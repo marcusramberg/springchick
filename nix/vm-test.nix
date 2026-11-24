@@ -36,6 +36,7 @@ mkTest {
     machine.succeed("test -d /run/current-system/sw/share/themes/WhiteSur-Dark/gtk-3.0")
     machine.succeed("test -e /run/current-system/sw/share/Kvantum/WhiteSur/WhiteSurDark.kvconfig")
     machine.succeed("grep -q WhiteSurDark /etc/xdg/Kvantum/kvantum.kvconfig")
+    machine.succeed("grep -q 'Name=WhiteSurDark' /etc/xdg/kdeglobals")
     machine.succeed("su - tester -c 'echo $QT_STYLE_OVERRIDE' | grep -qx kvantum")
 
     # app_id arrives after map, so this line proves the retag happened.

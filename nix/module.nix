@@ -115,6 +115,10 @@ in
           theme=WhiteSurDark
         '';
       };
+      # Kirigami colours come from kdeglobals, not the Qt style.
+      etc."xdg/kdeglobals" = lib.mkIf cfg.whitesur.enable {
+        source = "${pkgs.whitesur-kde}/share/color-schemes/WhiteSurDark.colors";
+      };
 
       sessionVariables.XDG_DATA_DIRS = [
         # mobi.phosh.FileSelector
