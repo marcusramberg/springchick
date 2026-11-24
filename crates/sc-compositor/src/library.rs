@@ -49,6 +49,26 @@ impl State {
         self.home_page_count() - 1
     }
 
+    /// Going home lands on `UiState::home(0, 1)`: restore the count, and
+    /// scroll to the library when the grid has nothing to show.
+    pub(crate) fn refresh_home_pages(&mut self) {
+        let pages = self.home_page_count();
+        let to_library = self.model.grid_is_empty();
+        if let UiState::Home {
+            page,
+            page_spring,
+            page_count,
+            ..
+        } = &mut self.ui
+        {
+            if *page_count == 1 && to_library {
+                *page = pages - 1;
+                page_spring.retarget((pages - 1) as f32);
+            }
+            *page_count = pages;
+        }
+    }
+
     pub(crate) fn on_library_page(&self) -> bool {
         matches!(&self.ui, UiState::Home { page, .. } if *page == self.library_page())
     }

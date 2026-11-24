@@ -683,10 +683,7 @@ pub fn on_release(state: &mut State) {
     }
     release_grab(state, still_for);
 
-    let pages = state.home_page_count();
-    if let UiState::Home { page_count, .. } = &mut state.ui {
-        *page_count = pages;
-    }
+    state.refresh_home_pages();
 }
 
 /// With no row armed the menu stays open: the opening long press ends in a

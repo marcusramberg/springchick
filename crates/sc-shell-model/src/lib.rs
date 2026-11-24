@@ -189,6 +189,11 @@ impl ShellModel {
         }
     }
 
+    /// No app on any page; the dock doesn't count.
+    pub fn grid_is_empty(&self) -> bool {
+        self.pages.iter().flatten().all(|a| a.is_empty())
+    }
+
     /// The first free cell on any page.
     pub fn place(&mut self, app: AppId) {
         for page in &mut self.pages {
@@ -312,8 +317,11 @@ mod tests {
     #[test]
     fn delete_then_repack_keeps_one_empty_page() {
         let mut m = ShellModel::default();
+        assert!(m.grid_is_empty());
         m.place("a".into());
+        assert!(!m.grid_is_empty());
         m.delete("a");
+        assert!(m.grid_is_empty());
         m.repack();
         assert_eq!(m.pages, vec![Vec::<AppId>::new()]);
     }

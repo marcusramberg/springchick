@@ -74,30 +74,16 @@ mkTest {
         panel's title band."""
         return (col(i % COLS), int(row(i // COLS) + TITLE_H))
 
-    # An empty home: tapping the first slot launches nothing.
-    dbg(f"tap {col(0)} {row(0)}")
+    # An empty home opens on the library, so the first tap already lands on
+    # tile 0. Game sorts before System.
     dbg("settle 2000")
-    machine.screenshot("01-empty-home")
-    machine.fail(f"{JOURNAL} | grep -qF 'state changed to App'")
-    assert foot_count() == 0, "a tap on empty home must not launch anything"
-
-    # Two pages: the empty home and the library.
-    machine.wait_until_succeeds(
-        f"{JOURNAL} | grep -qE 'state changed to Home .*page_count: 2'", timeout=15
-    )
-
-    # Past the library's edge on distance alone (> PAGE_COMMIT_FRAC).
-    dbg(f"swipe {int(W * 0.85)} {int(H * 0.5)} {int(W * 0.15)} {int(H * 0.5)} 400")
-    dbg("settle 2000")
-    machine.screenshot("02-library-page")
-
-    # Game sorts before System, so it's tile 0.
+    machine.screenshot("01-library-page")
     dbg(f"tap {col(0)} {row(0)}")
     machine.wait_until_succeeds(
         f"{JOURNAL} | grep -qE 'folder opened index=0 name=Game members=2'", timeout=15
     )
     dbg("settle 2000")
-    machine.screenshot("03-folder-open")
+    machine.screenshot("02-folder-open")
     assert foot_count() == 0, "opening a folder must not launch anything"
 
     # Members sort by name, so slot 0 is aaa.
@@ -113,7 +99,7 @@ mkTest {
         f"{JOURNAL} | grep -qF 'state changed to App {{ toplevel: 0, app_id: \"aaa\" }}'",
         timeout=15,
     )
-    machine.screenshot("04-launched-from-folder")
+    machine.screenshot("03-launched-from-folder")
 
     machine.fail(
         "journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"

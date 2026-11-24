@@ -533,11 +533,7 @@ impl State {
         // Super+Tab steps or release may have queued while the deck animated in.
         self.poll_kbd_switch();
 
-        // Settling home resets page_count to 1; restore it.
-        let pages = self.home_page_count();
-        if let UiState::Home { page_count, .. } = &mut self.ui {
-            *page_count = pages;
-        }
+        self.refresh_home_pages();
 
         let scene = compute_scene(
             &self.ui,

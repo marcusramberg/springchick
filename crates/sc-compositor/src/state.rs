@@ -638,7 +638,12 @@ impl State {
 
         // +1 for the library page.
         let page_count = model.pages.len().max(1) + 1;
-        let ui = UiState::home(0, page_count);
+        let start = if model.grid_is_empty() {
+            page_count - 1
+        } else {
+            0
+        };
+        let ui = UiState::home(start, page_count);
 
         State {
             compositor_state,
