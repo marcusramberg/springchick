@@ -491,6 +491,15 @@ impl SkiaGl {
         }
     }
 
+    /// Hands a draw's ops to GL without submitting; `end_frame` submits.
+    fn flush_draws(&mut self) {
+        if let Some(ctx) = self.context.as_mut() {
+            if ctx.flush(None).is_err() {
+                debug!("Skia flush failed");
+            }
+        }
+    }
+
     fn current_fbo(&self) -> u32 {
         let Some(get) = self.gl_get_integerv else {
             return 0;
@@ -504,13 +513,13 @@ impl SkiaGl {
         if self.font.is_none() {
             let mgr = FontMgr::default();
             let typeface = mgr
-                .new_from_data(sc_fonts::INTER, None)
+                .new_from_bytes(sc_fonts::INTER, None)
                 .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
                 .unwrap_or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()).unwrap());
             let mut font = Font::from_typeface(typeface, TEXT_SIZE * self.scale);
             font.set_subpixel(true);
             self.bold = mgr
-                .new_from_data(sc_fonts::INTER_SEMIBOLD, None)
+                .new_from_bytes(sc_fonts::INTER_SEMIBOLD, None)
                 .map(|face| {
                     let mut bold = font.clone();
                     bold.set_typeface(face);
@@ -547,9 +556,7 @@ impl SkiaGl {
         draw_menu_panel(canvas, menu, &self.font, p, self.theme, self.scale);
         canvas.restore();
 
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     /// Manual surface acquisition, as in `draw_icon_menu`.
@@ -637,9 +644,7 @@ impl SkiaGl {
         }
         canvas.restore_to_count(base);
 
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     /// Icons are keyed by app id; a rescan must drop them or re-themed apps keep
@@ -815,9 +820,7 @@ impl SkiaGl {
 
         canvas.restore_to_count(saved);
 
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     /// Takes the view size; the render target is the panel's. On false,
@@ -897,9 +900,7 @@ impl SkiaGl {
         f(canvas);
         canvas.restore();
 
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     /// `card` is the drawn rect the pill rides; `None` puts it in the bar band.
@@ -1001,9 +1002,7 @@ impl SkiaGl {
         canvas.draw_image(&snapshot, (bounds.left, bounds.top), Some(&paint));
         canvas.restore();
 
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     pub fn backdrop_cached(&self, key: BackdropKey) -> bool {
@@ -1056,9 +1055,7 @@ impl SkiaGl {
             &Paint::default(),
         );
         canvas.restore();
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     /// Frost what's drawn so far into the cache without painting it. False
@@ -1161,9 +1158,7 @@ impl SkiaGl {
             canvas.restore();
         }
         canvas.restore();
-        if let Some(ctx) = self.context.as_mut() {
-            ctx.flush(None);
-        }
+        self.flush_draws();
     }
 
     /// The rotation dip, drawn over everything.

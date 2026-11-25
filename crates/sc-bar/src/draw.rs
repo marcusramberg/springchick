@@ -37,7 +37,7 @@ fn skia(r: sc_layout::Rect) -> Rect {
 pub fn font() -> Font {
     let mgr = FontMgr::default();
     let typeface = mgr
-        .new_from_data(sc_fonts::INTER, None)
+        .new_from_bytes(sc_fonts::INTER, None)
         .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
         .or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()))
         .expect("a font");
@@ -1005,7 +1005,7 @@ fn pad(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, lock: &Lock) {
 fn font_weighted(font: &mut Font, bold: bool) {
     thread_local! {
         static FACES: [Option<skia_safe::Typeface>; 2] = [sc_fonts::INTER, sc_fonts::INTER_SEMIBOLD]
-            .map(|data| FontMgr::default().new_from_data(data, None));
+            .map(|data| FontMgr::default().new_from_bytes(data, None));
     }
     if let Some(face) = FACES.with(|faces| faces[bold as usize].clone()) {
         font.set_typeface(face);

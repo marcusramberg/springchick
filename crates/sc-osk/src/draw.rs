@@ -21,7 +21,7 @@ pub struct Fonts {
     emoji: Option<Font>,
     /// The same font for shaping: ZWJ sequences and flags are ligatures,
     /// which `draw_str` leaves as separate glyphs. Built on the first emoji
-    /// drawn: `to_font_data` copies the whole colour font, tens of megabytes
+    /// drawn: `to_font_bytes` copies the whole colour font, tens of megabytes
     /// a keyboard that never opens the picker shouldn't hold.
     shaper: Option<rustybuzz::Face<'static>>,
     shaper_built: bool,
@@ -33,10 +33,10 @@ impl Fonts {
             return;
         }
         self.shaper = self.emoji.as_ref().and_then(|f| {
-            let (data, index) = f.typeface().to_font_data()?;
+            let (data, index) = f.typeface().to_font_bytes()?;
             // Read once for the process; the face borrows it.
             let data: &'static [u8] = Box::leak(data.into_boxed_slice());
-            rustybuzz::Face::from_slice(data, index as u32)
+            rustybuzz::Face::from_slice(data, index)
         });
     }
 }
@@ -44,7 +44,7 @@ impl Fonts {
 pub fn fonts() -> Fonts {
     let mgr = FontMgr::default();
     let typeface = mgr
-        .new_from_data(sc_fonts::INTER, None)
+        .new_from_bytes(sc_fonts::INTER, None)
         .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
         .or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()))
         .expect("a font");

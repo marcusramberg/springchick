@@ -16,7 +16,7 @@ sc-layout = { path = "../sc-layout" }
 dbus = "0.9"
 libc = "0.2"
 rustix = { version = "1", features = ["event"] }
-skia-safe = { version = "0.99", features = ["gl"] }
+skia-safe = { version = "0.158", features = ["gl"] }
 smithay-client-toolkit = { version = "0.21", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

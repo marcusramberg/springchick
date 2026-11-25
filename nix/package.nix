@@ -34,10 +34,10 @@ let
   # Name: `skia-binaries-<repo hash>-<target>-<features>`. On a skia-safe bump,
   # update all three values from
   # https://github.com/rust-skia/skia-binaries/releases. `gl` resolves to
-  # features `gl-jpegd-jpege-pdf`.
-  skiaVersion = "0.99.0";
-  skiaRepoHash = "a25a0fdb7d90429aa2d1";
-  skiaFeatures = "gl-jpegd-jpege-pdf";
+  # features `ganesh-gl-jpegd-jpege-pdf`.
+  skiaVersion = "0.158.0";
+  skiaRepoHash = "92f4495fa0fd94959e3b";
+  skiaFeatures = "ganesh-gl-jpegd-jpege-pdf";
 
   # AOSP LatinIME word lists with per-word frequencies, for sc-osk's
   # completion. googlesource serves raw files base64-encoded.
@@ -78,8 +78,8 @@ let
   };
 
   skiaBinariesHashes = {
-    "aarch64-unknown-linux-gnu" = "sha256-VzULtbs9SmgdNX4/2K+Q7aFxfFz49Rdc/Az5d34PZ6o=";
-    "x86_64-unknown-linux-gnu" = "sha256-WJ8o/gHlqaxpfRhX1PvCzbw2TlaLyKlZI9EI5M7nu4w=";
+    "aarch64-unknown-linux-gnu" = "sha256-Kon6K/vpEbS0/9Y1tlCw/kwpWtAJfGSec2+IPVZV2yk=";
+    "x86_64-unknown-linux-gnu" = "sha256-FBvGMlj5xAJZ6h8QGvpygifMoOzIULXFbYwLGcyQ7hs=";
   };
 
   rustTarget = stdenv.hostPlatform.rust.rustcTarget;
