@@ -7,8 +7,8 @@
 //! smithay reports every `lock` request and treats whichever `SessionLocker`
 //! we confirm as the owner, so a second `lock` is refused and lock surfaces
 //! are only adopted from the owner. Otherwise any client could take over a
-//! locked session. A lock whose owner died goes only to another run of the
-//! same executable, so a restarted locker can let the user back in.
+//! locked session. A lock whose owner died goes only to a program of the same
+//! name, so a restarted locker can let the user back in.
 //!
 //! `locked` may only be sent after a frame drawn under the lock is presented,
 //! so [`SessionLock::tick`] holds the confirmation one frame.
@@ -50,13 +50,18 @@ pub enum LockView {
 }
 
 /// Whether a client may take the lock: when nothing holds it, or when its
-/// owner died and the asker is the program the owner was.
+/// owner died and the asker is the program the owner was. Compared by file
+/// name: an upgrade moves the executable (a new nix store path).
 pub fn may_lock(
     locked: bool,
     owner_alive: bool,
     owner: Option<&Path>,
     asker: Option<&Path>,
 ) -> bool {
+    let (owner, asker) = (
+        owner.and_then(Path::file_name),
+        asker.and_then(Path::file_name),
+    );
     !locked || (!owner_alive && owner.is_some() && owner == asker)
 }
 
@@ -287,6 +292,8 @@ mod tests {
         assert!(may_lock(true, false, Some(bar), Some(bar)));
         assert!(!may_lock(true, false, Some(bar), Some(other)));
         assert!(!may_lock(true, false, None, None));
+        let upgraded = Path::new("/nix/store/new/bin/sc-bar");
+        assert!(may_lock(true, false, Some(bar), Some(upgraded)));
     }
 
     #[test]
