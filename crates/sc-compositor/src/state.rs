@@ -244,6 +244,8 @@ pub(crate) struct State {
     pub hw_keyboard: bool,
     /// To avoid re-sending focus.
     pub focused_surface: Option<WlSurface>,
+    /// The one toplevel told it is `activated`: the app in front.
+    pub activated: Option<usize>,
     pub keys: keybinds::Keys,
     /// Acted on by DRM; inert under winit.
     pub blank: blank::Blank,
@@ -664,6 +666,7 @@ impl State {
             seat,
             keyboard,
             focused_surface: None,
+            activated: None,
             vk_keymap: None,
             xkb,
             hw_keyboard: false,

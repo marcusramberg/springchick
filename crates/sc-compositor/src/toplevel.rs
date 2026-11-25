@@ -371,6 +371,9 @@ impl State {
                 if tl.surface.wl_surface() == surface {
                     closed = Some(idx);
                     *slot = None;
+                    if self.activated == Some(idx) {
+                        self.activated = None;
+                    }
                     break;
                 }
             }
@@ -663,6 +666,7 @@ impl State {
     pub(crate) fn sync_keyboard_focus(&mut self) {
         // Locked: the lock surface or nothing. Never the app.
         if self.session_lock.is_locked() {
+            self.activate(None);
             let want = self.session_lock.wl_surface().cloned();
             if want != self.focused_surface {
                 self.focused_surface = want.clone();
@@ -684,7 +688,9 @@ impl State {
         ) {
             return;
         }
-        let app = ui_state::keyboard_focus(&self.ui)
+        let front = ui_state::keyboard_focus(&self.ui);
+        self.activate(front);
+        let app = front
             .and_then(|tid| self.toplevels.get(tid)?.as_ref())
             .map(|tl| tl.surface.wl_surface().clone());
         // A layer asking for focus (shell dialog) outranks the app. Otherwise the
@@ -708,6 +714,35 @@ impl State {
         keyboard.set_focus(self, want, SERIAL_COUNTER.next_serial());
         self.hide_text_input_from_ime();
         self.refresh_landscape_hint();
+    }
+
+    /// Only the app in front is `activated`. A client reads losing it as
+    /// going to the background (GTK's focus state, Flutter's lifecycle), which
+    /// is when it starts posting notifications instead of drawing.
+    fn activate(&mut self, front: Option<ToplevelId>) {
+        if front == self.activated {
+            return;
+        }
+        for (tid, on) in [(self.activated, false), (front, true)] {
+            let Some(tl) = tid.and_then(|tid| self.toplevels.get(tid)?.as_ref()) else {
+                continue;
+            };
+            tl.surface.with_pending_state(|st| {
+                if on {
+                    st.states.set(xdg_toplevel::State::Activated);
+                } else {
+                    st.states.unset(xdg_toplevel::State::Activated);
+                }
+            });
+            tl.surface.send_pending_configure();
+        }
+        self.activated = front;
+    }
+
+    /// A window not registered yet is a new one, opening in front.
+    fn is_front(&self, surface: &ToplevelSurface) -> bool {
+        self.toplevel_id(surface.wl_surface())
+            .is_none_or(|tid| self.activated == Some(tid))
     }
 
     pub(crate) fn set_hw_keyboard(&mut self, present: bool) {
@@ -1067,6 +1102,7 @@ impl State {
         let orientation = self.view_rotation();
         let deco = self.decoration_for(surface, None);
         let dialog = Self::is_dialog(surface);
+        let front = self.is_front(surface);
         // The VM xdg-dialog test asserts this line.
         info!(
             target: "springchick::debug",
@@ -1088,7 +1124,11 @@ impl State {
             } else {
                 state.states.set(xdg_toplevel::State::Maximized);
             }
-            state.states.set(xdg_toplevel::State::Activated);
+            if front {
+                state.states.set(xdg_toplevel::State::Activated);
+            } else {
+                state.states.unset(xdg_toplevel::State::Activated);
+            }
         });
         surface.send_configure();
         self.record_toplevel_rotation(surface, orientation);
@@ -1256,6 +1296,7 @@ impl State {
         let (ow, oh) = self.rotation.app_size(self.panel_size);
         let w = (ow as f64 / self.dpi).round() as i32;
         let h = (oh as f64 / self.dpi).round() as i32;
+        let front = self.is_front(surface);
         let orientation = self.rotation;
         info!(target: "springchick::debug", "fullscreen request; configure {w}x{h} {orientation:?}");
         surface.with_pending_state(|state| {
@@ -1263,7 +1304,11 @@ impl State {
             state.decoration_mode = Some(DecorationMode::ServerSide);
             state.states.unset(xdg_toplevel::State::Maximized);
             state.states.set(xdg_toplevel::State::Fullscreen);
-            state.states.set(xdg_toplevel::State::Activated);
+            if front {
+                state.states.set(xdg_toplevel::State::Activated);
+            } else {
+                state.states.unset(xdg_toplevel::State::Activated);
+            }
         });
         surface.send_configure();
         self.record_toplevel_rotation(surface, orientation);
