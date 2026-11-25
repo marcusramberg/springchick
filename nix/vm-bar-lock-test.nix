@@ -20,6 +20,7 @@ mkTest {
     { lib, ... }:
     {
       programs.springchick.bar.enable = lib.mkForce true;
+      security.soteria.enable = lib.mkForce true;
       programs.springchick.settings.main.lock_on_blank = true;
       programs.springchick.settings.main.wallpaper = "${wallpaper}";
       users.users.tester.password = "2580";
