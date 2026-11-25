@@ -409,6 +409,7 @@ pub(crate) struct State {
     pub landscape_hint: bool,
 
     pub skia: SkiaGl,
+    pub fx: crate::gles_fx::GlesFx,
     pub wallpaper: crate::wallpaper::Wallpaper,
     pub wayland_socket: String,
 
@@ -761,6 +762,7 @@ impl State {
                 .ok(),
             landscape_hint: false,
             skia: SkiaGl::new(theme, dpi as f32),
+            fx: crate::gles_fx::GlesFx::new(),
             wallpaper,
             wayland_socket,
             last_pointer_pos: None,

@@ -17,6 +17,7 @@ mod foreign_toplevel;
 mod frame;
 mod frame_stats;
 mod gamma_control;
+mod gles_fx;
 mod gpu_boost;
 mod handlers;
 mod icon_menu;

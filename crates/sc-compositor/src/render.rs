@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::background_effect::BlurRect;
+use crate::gles_fx::BackdropKey;
 use crate::scene::Scene;
 use crate::skia_gl::SkiaGl;
 use smithay::wayland::presentation::PresentationFeedbackCallback;
@@ -200,6 +202,8 @@ pub struct DrawCtx<'a> {
     pub scene: &'a Scene,
     pub app_surface: Option<&'a WlSurface>,
     pub skia: &'a mut SkiaGl,
+    /// The blur and the cards' shadow and scrim.
+    pub fx: &'a mut crate::gles_fx::GlesFx,
     pub wallpaper: &'a mut crate::wallpaper::Wallpaper,
     pub model: &'a ShellModel,
     pub icon_cache: &'a HashMap<String, IconPixels>,
@@ -297,24 +301,59 @@ impl DrawCtx<'_> {
 /// Blur whatever is already drawn behind `surface`, if it asked. Run after
 /// everything behind it and before the surface.
 fn blur_behind(
-    skia: &mut SkiaGl,
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
     size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
     surface: &WlSurface,
     origin: (i32, i32),
     scale: f64,
-    flip_y: bool,
 ) {
     let rects = crate::background_effect::blur_rects(surface, origin, scale);
     if rects.is_empty() {
         return;
     }
-    skia.blur_backdrop(
-        size.w,
-        size.h,
-        &rects,
-        BLUR_SIGMA_LOGICAL * scale as f32,
-        flip_y,
-    );
+    let sigma = BLUR_SIGMA_LOGICAL * scale as f32;
+    frost_live(renderer, framebuffer, size, ctx, &rects, sigma);
+}
+
+/// View-space blur rects as the framebuffer region [`crate::gles_fx`] paints.
+fn fb_region(
+    size: Size<i32, Physical>,
+    ctx: &DrawCtx<'_>,
+    rects: &[BlurRect],
+) -> Vec<Rectangle<i32, Physical>> {
+    let base = ctx.base();
+    crate::gles_fx::clip_region(rects, |r| fb_rect((r.x, r.y, r.w, r.h), base, size))
+}
+
+/// Blur what's drawn so far inside `rects`, afresh.
+fn frost_live(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+    rects: &[BlurRect],
+    sigma: f32,
+) {
+    let region = fb_region(size, ctx, rects);
+    ctx.fx
+        .blur_backdrop(renderer, framebuffer, size, &region, sigma);
+}
+
+/// Paint the cached frost for `key`, priming it from what's drawn so far.
+/// `clip` of `None` paints everything.
+fn frost_cached(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+    (key, sigma): (BackdropKey, f32),
+    clip: Option<&[BlurRect]>,
+) {
+    let region = clip.map(|rects| fb_region(size, ctx, rects));
+    ctx.fx
+        .blur_backdrop_cached(renderer, framebuffer, size, key, sigma, region.as_deref());
 }
 
 fn draw_layer(
@@ -415,9 +454,7 @@ impl Card {
             slot.origin(),
             (slot.size.0 as i32, slot.size.1 as i32).into(),
         );
-        let framebuffer = base.transform_size(view);
-        let on_screen = base.transform_rect_in(rect, &view);
-        let turned = Card::inverse_transform(card_t).transform_rect_in(on_screen, &framebuffer);
+        let turned = Card::turned_rect(rect, view, base, card_t);
         Card {
             x: turned.loc.x,
             y: turned.loc.y,
@@ -425,6 +462,32 @@ impl Card {
             corner_radius,
             size: (turned.size.w as f32, turned.size.h as f32),
         }
+    }
+
+    /// A view rect in the space of a frame drawn with `card_t`.
+    fn turned_rect(
+        rect: Rectangle<i32, Physical>,
+        view: Size<i32, Physical>,
+        base: Transform,
+        card_t: Transform,
+    ) -> Rectangle<i32, Physical> {
+        if card_t == base {
+            return rect;
+        }
+        let framebuffer = base.transform_size(view);
+        let on_screen = base.transform_rect_in(rect, &view);
+        Card::inverse_transform(card_t).transform_rect_in(on_screen, &framebuffer)
+    }
+
+    /// The view's left as a unit vector in a frame drawn with `card_t`: where
+    /// the fan's shadow falls on a card turned against the view.
+    fn view_left(view: Size<i32, Physical>, base: Transform, card_t: Transform) -> (f32, f32) {
+        let at = |x: i32| {
+            let px = Rectangle::new((x, 0).into(), (1, 1).into());
+            Card::turned_rect(px, view, base, card_t).loc
+        };
+        let d = at(0) - at(1);
+        (d.x as f32, d.y as f32)
     }
 
     fn origin(&self) -> Point<i32, Physical> {
@@ -457,28 +520,38 @@ impl Card {
     /// is right on winit and upside-down on DRM.
     fn fb_rect(
         &self,
-        (x, y, w, h): Bounds,
+        bounds: Bounds,
         pass_transform: Transform,
         fb_size: Size<i32, Physical>,
     ) -> [f32; 4] {
-        // Axis-swapped for a quarter turn, as `GlesFrame::render` does.
-        let elem = pass_transform.transform_size(fb_size);
-        let (ew, eh) = (elem.w as f32, elem.h as f32);
-        let (fw, fh) = (fb_size.w as f32, fb_size.h as f32);
-        let m = pass_transform.matrix().to_cols_array();
-
-        let project = |px: f32, py: f32| -> (f32, f32) {
-            let (nx, ny) = (2.0 * px / ew - 1.0, 1.0 - 2.0 * py / eh);
-            let tx = m[0] * nx + m[2] * ny + m[4];
-            let ty = m[1] * nx + m[3] * ny + m[5];
-            // GL's y flip, after the transform like the renderer's `flip180`.
-            ((tx + 1.0) * 0.5 * fw, (-ty + 1.0) * 0.5 * fh)
-        };
-
-        let (x0, y0) = project(x, y);
-        let (x1, y1) = project(x + w, y + h);
-        [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()]
+        fb_rect(bounds, pass_transform, fb_size)
     }
+}
+
+/// See [`Card::fb_rect`]; `bounds` is in the space of a pass drawn with
+/// `pass_transform`.
+pub(crate) fn fb_rect(
+    (x, y, w, h): Bounds,
+    pass_transform: Transform,
+    fb_size: Size<i32, Physical>,
+) -> [f32; 4] {
+    // Axis-swapped for a quarter turn, as `GlesFrame::render` does.
+    let elem = pass_transform.transform_size(fb_size);
+    let (ew, eh) = (elem.w as f32, elem.h as f32);
+    let (fw, fh) = (fb_size.w as f32, fb_size.h as f32);
+    let m = pass_transform.matrix().to_cols_array();
+
+    let project = |px: f32, py: f32| -> (f32, f32) {
+        let (nx, ny) = (2.0 * px / ew - 1.0, 1.0 - 2.0 * py / eh);
+        let tx = m[0] * nx + m[2] * ny + m[4];
+        let ty = m[1] * nx + m[3] * ny + m[5];
+        // GL's y flip, after the transform like the renderer's `flip180`.
+        ((tx + 1.0) * 0.5 * fw, (-ty + 1.0) * 0.5 * fh)
+    };
+
+    let (x0, y0) = project(x, y);
+    let (x1, y1) = project(x + w, y + h);
+    [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()]
 }
 
 /// `(x, y, w, h)` in view px.
@@ -673,7 +746,7 @@ struct ScenePlan {
     is_fullscreen: bool,
     /// A fullscreen-scaled window with no content yet must still show Home.
     app_fills_screen: bool,
-    app_blur: Vec<crate::background_effect::BlurRect>,
+    app_blur: Vec<BlurRect>,
     /// Translucent, so Home is drawn and blurred behind it.
     app_blurred: bool,
 }
@@ -756,6 +829,7 @@ fn flip_damage(
         && ctx.layers_above.is_empty()
         && ctx.app_popups.is_empty()
         && ctx.layer_popups.is_empty()
+        && ctx.dialog.is_none()
         && ctx.closing.is_none();
     if !(ctx.report_partial_damage
         && only_app
@@ -857,7 +931,7 @@ fn pass_home(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan)
     if !(plan.app_blurred || (scene.show_home && !plan.app_fills_screen)) {
         return;
     }
-    if backdrop_key(size, ctx, plan).is_some_and(|k| ctx.skia.backdrop_cached(k)) {
+    if backdrop_key(size, ctx, plan).is_some_and(|k| ctx.fx.backdrop_cached(k)) {
         return;
     }
     let view = HomeView {
@@ -916,16 +990,11 @@ fn pass_blurred_app(
     if !plan.app_blurred {
         return Ok(());
     }
-    let v = ctx.view(size);
     let sigma = BLUR_SIGMA_LOGICAL * ctx.app_scale as f32;
+    let rects = plan.app_blur.as_slice();
     match backdrop_key(size, ctx, plan) {
-        Some(key) => {
-            let clip = Some((plan.app_blur.as_slice(), ctx.skia_flip_y));
-            ctx.skia.blur_backdrop_cached(v.w, v.h, key, sigma, clip);
-        }
-        None => ctx
-            .skia
-            .blur_backdrop(v.w, v.h, &plan.app_blur, sigma, ctx.skia_flip_y),
+        Some(key) => frost_cached(renderer, framebuffer, size, ctx, (key, sigma), Some(rects)),
+        None => frost_live(renderer, framebuffer, size, ctx, rects, sigma),
     }
     let damage = Rectangle::from_size(ctx.view(size));
     let mut frame = renderer
@@ -1021,26 +1090,19 @@ fn pass_app_card(
         ctx.base(),
         card_t,
     );
-    // Skipped for a card turned against the view: its rect isn't in Skia's
-    // view space.
+    // Skipped for a card turned against the view: its rect isn't in view
+    // space.
     if let (Some(surface), true) = (ctx.app_surface, upright) {
-        let (v, scale) = (ctx.view(size), ctx.app_scale * t.scale as f64);
-        let key = card_frost_key(size, ctx, plan).filter(|k| ctx.skia.backdrop_cached(*k));
+        let scale = ctx.app_scale * t.scale as f64;
+        let origin = (card.x, card.y);
+        let key = card_frost_key(size, ctx, plan).filter(|k| ctx.fx.backdrop_cached(*k));
         if let Some(key) = key {
-            let rects = crate::background_effect::blur_rects(surface, (card.x, card.y), scale);
-            let clip = Some((rects.as_slice(), ctx.skia_flip_y));
+            let rects = crate::background_effect::blur_rects(surface, origin, scale);
             let sigma = BLUR_SIGMA_LOGICAL * ctx.app_scale as f32;
-            ctx.skia.blur_backdrop_cached(v.w, v.h, key, sigma, clip);
+            frost_cached(renderer, framebuffer, size, ctx, (key, sigma), Some(&rects));
         } else if ctx.scene.backdrop_blur < 1.0 {
             // Over the full deck frost a second blur shows nothing.
-            blur_behind(
-                ctx.skia,
-                v,
-                surface,
-                (card.x, card.y),
-                scale,
-                ctx.skia_flip_y,
-            );
+            blur_behind(renderer, framebuffer, size, ctx, surface, origin, scale);
         }
     }
     let mut bounds = card.drawn_bounds(&plan.app_elements, ctx.app_scale);
@@ -1079,34 +1141,37 @@ fn pass_app_card(
 /// Frost Home before the deck. Ramps with `scene.backdrop_blur`; popping to
 /// full reads as a cut. Skipped while the app still fills the screen: Home
 /// isn't drawn, so it would frost the app itself.
-fn pass_backdrop_blur(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
+fn pass_backdrop_blur(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+    plan: &ScenePlan,
+) {
     let strength = ctx.scene.backdrop_blur.clamp(0.0, 1.0);
     let key = backdrop_key(size, ctx, plan);
     if strength <= 0.0 || plan.app_fills_screen {
-        ctx.skia.drop_backdrop(true);
+        ctx.fx.drop_backdrop(true);
         return;
     }
-    let v = ctx.view(size);
+    let sigma = BACKDROP_BLUR_SIGMA_LOGICAL * ctx.app_scale as f32;
     if let Some(key) = key {
-        let sigma = BACKDROP_BLUR_SIGMA_LOGICAL * ctx.app_scale as f32;
-        ctx.skia.blur_backdrop_cached(v.w, v.h, key, sigma, None);
+        frost_cached(renderer, framebuffer, size, ctx, (key, sigma), None);
         return;
     }
-    ctx.skia.drop_backdrop(true);
-    let full = [crate::background_effect::BlurRect {
+    ctx.fx.drop_backdrop(true);
+    let full = [whole_view(ctx.view(size))];
+    frost_live(renderer, framebuffer, size, ctx, &full, sigma * strength);
+}
+
+fn whole_view(v: Size<i32, Physical>) -> BlurRect {
+    BlurRect {
         x: 0.0,
         y: 0.0,
         w: v.w as f32,
         h: v.h as f32,
         add: true,
-    }];
-    ctx.skia.blur_backdrop(
-        v.w,
-        v.h,
-        &full,
-        BACKDROP_BLUR_SIGMA_LOGICAL * ctx.app_scale as f32 * strength,
-        ctx.skia_flip_y,
-    );
+    }
 }
 
 /// `Some` while the deck, or a settled translucent app (search), sits on a
@@ -1115,7 +1180,7 @@ fn backdrop_key(
     size: Size<i32, Physical>,
     ctx: &DrawCtx<'_>,
     plan: &ScenePlan,
-) -> Option<crate::skia_gl::BackdropKey> {
+) -> Option<BackdropKey> {
     let scene = ctx.scene;
     let deck = scene.backdrop_blur >= 1.0 && !plan.app_fills_screen;
     let app = plan.app_blurred && scene.backdrop_blur <= 0.0;
@@ -1128,7 +1193,7 @@ fn card_frost_key(
     size: Size<i32, Physical>,
     ctx: &DrawCtx<'_>,
     plan: &ScenePlan,
-) -> Option<crate::skia_gl::BackdropKey> {
+) -> Option<BackdropKey> {
     let card = !plan.is_fullscreen && plan.window_transform.is_some() && !plan.app_blur.is_empty();
     (card && home_static(ctx)).then(|| frost_key(size, ctx, false))
 }
@@ -1143,12 +1208,8 @@ fn home_static(ctx: &DrawCtx<'_>) -> bool {
         && ctx.arrange.is_none()
 }
 
-fn frost_key(
-    size: Size<i32, Physical>,
-    ctx: &DrawCtx<'_>,
-    deck: bool,
-) -> crate::skia_gl::BackdropKey {
-    crate::skia_gl::BackdropKey {
+fn frost_key(size: Size<i32, Physical>, ctx: &DrawCtx<'_>, deck: bool) -> BackdropKey {
+    BackdropKey {
         page: ctx.scene.home_page,
         catalog_gen: ctx.catalog_gen,
         running: ctx.running_apps.len(),
@@ -1161,20 +1222,26 @@ fn frost_key(
 
 /// Frost the sharp Home for the app card before anything else lands on it.
 /// Not while the deck's frost stands in for Home.
-fn pass_prime_card_frost(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
+fn pass_prime_card_frost(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+    plan: &ScenePlan,
+) {
     if plan.app_blur.is_empty() {
-        ctx.skia.drop_backdrop(false);
+        ctx.fx.drop_backdrop(false);
         return;
     }
     let Some(key) = card_frost_key(size, ctx, plan) else {
         return;
     };
-    if backdrop_key(size, ctx, plan).is_some_and(|k| ctx.skia.backdrop_cached(k)) {
+    if backdrop_key(size, ctx, plan).is_some_and(|k| ctx.fx.backdrop_cached(k)) {
         return;
     }
-    let v = ctx.view(size);
     let sigma = BLUR_SIGMA_LOGICAL * ctx.app_scale as f32;
-    ctx.skia.prime_backdrop(v.w, v.h, key, sigma);
+    ctx.fx
+        .prime_backdrop(renderer, framebuffer, size, key, sigma);
 }
 
 /// A deck card with its elements collected and placement solved.
@@ -1310,7 +1377,23 @@ fn pass_switcher_cards(
                     bounds: (0.0, 0.0, 0.0, 0.0),
                 },
             );
-            draw_card_in_frame(&mut frame, size, ctx, content, deck[i].placement, t);
+            let placement = deck[i].placement;
+            // The decor rect is the view's; a turned card's frame isn't.
+            let decor = if t == ctx.base() {
+                deck[i].decor
+            } else {
+                crate::skia_gl::CardDecor {
+                    x: placement.x as f32,
+                    y: placement.y as f32,
+                    w: placement.size.0,
+                    h: placement.size.1,
+                    ..deck[i].decor
+                }
+            };
+            let left = Card::view_left(view, ctx.base(), t);
+            ctx.fx.card_shadow(&mut frame, &decor, left);
+            draw_card_in_frame(&mut frame, size, ctx, content, placement, t);
+            ctx.fx.card_dim(&mut frame, &decor);
             i += 1;
         }
         let _sync = frame.finish().map_err(SwapBuffersError::from)?;
@@ -1344,21 +1427,9 @@ fn pass_dialog(
     let Some((surface, origin, scale, alpha)) = ctx.dialog else {
         return Ok(());
     };
-    let v = ctx.view(size);
-    let full = [crate::background_effect::BlurRect {
-        x: 0.0,
-        y: 0.0,
-        w: v.w as f32,
-        h: v.h as f32,
-        add: true,
-    }];
-    ctx.skia.blur_backdrop(
-        v.w,
-        v.h,
-        &full,
-        BACKDROP_BLUR_SIGMA_LOGICAL * ctx.app_scale as f32 * alpha,
-        ctx.skia_flip_y,
-    );
+    let full = [whole_view(ctx.view(size))];
+    let sigma = BACKDROP_BLUR_SIGMA_LOGICAL * ctx.app_scale as f32 * alpha;
+    frost_live(renderer, framebuffer, size, ctx, &full, sigma);
     draw_layer(
         renderer,
         framebuffer,
@@ -1409,14 +1480,8 @@ fn draw_overlay(
     surface: &WlSurface,
     origin: (i32, i32),
 ) -> Result<(), SwapBuffersError> {
-    blur_behind(
-        ctx.skia,
-        ctx.view(size),
-        surface,
-        origin,
-        ctx.app_scale,
-        ctx.skia_flip_y,
-    );
+    let scale = ctx.app_scale;
+    blur_behind(renderer, framebuffer, size, ctx, surface, origin, scale);
     // Layer clients render at `dpi`, so their buffers land 1:1 like apps.
     draw_layer(
         renderer,
@@ -1532,8 +1597,8 @@ pub fn draw_scene(
     ctx: &mut DrawCtx<'_>,
 ) -> Result<Vec<Rectangle<i32, Physical>>, SwapBuffersError> {
     if ctx.wallpaper.load(renderer, size) {
-        ctx.skia.drop_backdrop(true);
-        ctx.skia.drop_backdrop(false);
+        ctx.fx.drop_backdrop(true);
+        ctx.fx.drop_backdrop(false);
     }
     // Before planning, so no client content can reach the framebuffer.
     if ctx.lock_view != crate::session_lock::LockView::Unlocked {
@@ -1542,6 +1607,7 @@ pub fn draw_scene(
 
     ctx.skia.sync_catalog_gen(ctx.catalog_gen);
     ctx.skia.set_view(ctx.rotation);
+    ctx.fx.prepare(renderer);
 
     let mut plan = plan_scene(renderer, ctx);
     // Before drawing: reads the pre-draw commit counter.
@@ -1552,9 +1618,9 @@ pub fn draw_scene(
     pass_home(size, ctx, &plan);
     pass_folder(size, ctx, &plan);
     pass_icon_menu(size, ctx, &plan);
-    pass_prime_card_frost(size, ctx, &plan);
+    pass_prime_card_frost(renderer, &mut *framebuffer, size, ctx, &plan);
     // Before any card pass, or a dragged card gets blurred too.
-    pass_backdrop_blur(size, ctx, &plan);
+    pass_backdrop_blur(renderer, &mut *framebuffer, size, ctx, &plan);
     pass_blurred_app(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_app_card(renderer, &mut *framebuffer, size, ctx, &mut plan)?;
     pass_switcher_cards(renderer, &mut *framebuffer, size, ctx)?;
@@ -1722,6 +1788,31 @@ mod tests {
                     "{out:?} + {rotation:?}: size {:?} vs {:?}",
                     got.size,
                     want.size
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_shadow_of_a_turned_card_still_falls_to_the_views_left() {
+        let (cx, cy, scale) = (500.0_f32, 900.0_f32, 0.62_f32);
+        for out in OUT_TRANSFORMS {
+            assert_eq!(Card::view_left(output(), out, out), (-1.0, 0.0));
+            let mut slot = Card::centered(output(), cx, cy, scale, 40.0);
+            slot.x -= 10;
+            let want = on_framebuffer(&slot, out);
+            for rotation in [Rotation::LeftUp, Rotation::RightUp] {
+                let card_t = out + rotation.transform();
+                let mut turned = Card::placed(output(), cx, cy, scale, 40.0, out, card_t);
+                let (lx, ly) = Card::view_left(output(), out, card_t);
+                turned.x += (lx * 10.0) as i32;
+                turned.y += (ly * 10.0) as i32;
+                let got = on_framebuffer(&turned, card_t);
+                assert!(
+                    (got.loc.x - want.loc.x).abs() <= 1 && (got.loc.y - want.loc.y).abs() <= 1,
+                    "{out:?} + {rotation:?}: shadow at {:?}, wanted {:?}",
+                    got.loc,
+                    want.loc
                 );
             }
         }

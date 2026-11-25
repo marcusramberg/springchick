@@ -1,6 +1,6 @@
 //! ext-background-effect-v1: blur behind translucent surfaces. smithay caches
 //! the region; this maps it to screen space for
-//! [`crate::skia_gl::SkiaGl::blur_backdrop`]. Only advertise `blur` while it
+//! [`crate::gles_fx::GlesFx::blur_backdrop`]. Only advertise `blur` while it
 //! is really implemented: clients draw thinner chrome when they see it.
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

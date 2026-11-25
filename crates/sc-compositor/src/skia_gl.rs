@@ -12,14 +12,11 @@ use sc_config::style::{radius, wash};
 use sc_config::Theme;
 use skia_safe::gpu::gl::{Format, FramebufferInfo, Interface};
 use skia_safe::gpu::{
-    backend_render_targets, direct_contexts, surfaces, Budgeted, DirectContext, SurfaceOrigin,
+    backend_render_targets, direct_contexts, surfaces, DirectContext, SurfaceOrigin,
 };
-use skia_safe::image_filters;
-use skia_safe::PathOp;
 use skia_safe::{
-    images, BlurStyle, ClipOp, Color, ColorType, FilterMode, Font, FontMgr, FontStyle, IRect,
-    Image, ImageInfo, MaskFilter, Matrix, MipmapMode, Paint, PathBuilder, RRect, Rect,
-    SamplingOptions, Surface, TextBlob, TileMode,
+    images, BlurStyle, ClipOp, Color, ColorType, Font, FontMgr, FontStyle, Image, ImageInfo,
+    MaskFilter, Matrix, Paint, RRect, Rect, Surface, TextBlob, TileMode,
 };
 
 use std::collections::HashMap;
@@ -32,60 +29,6 @@ const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 type GlGetIntegerv = unsafe extern "system" fn(pname: u32, params: *mut c_int);
 type GlFinish = unsafe extern "system" fn();
 type GlFlush = unsafe extern "system" fn();
-
-/// What the cached backdrop was built from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BackdropKey {
-    pub page: usize,
-    pub catalog_gen: u64,
-    pub running: usize,
-    pub size: (i32, i32),
-    pub view: Rotation,
-    pub library: bool,
-    /// The deck's frost, not a translucent app's lighter one.
-    pub deck: bool,
-}
-
-/// The blur region as a canvas clip. `None` without an additive rect.
-fn blur_clip(
-    view: Rotation,
-    (pw, ph): (i32, i32),
-    rects: &[crate::background_effect::BlurRect],
-    flip_y: bool,
-) -> Option<skia_safe::Path> {
-    let to_canvas = |r: &crate::background_effect::BlurRect| {
-        // Inverse of `Rotation::map_input`.
-        let (x, y, w, h) = match view {
-            Rotation::None => (r.x, r.y, r.w, r.h),
-            Rotation::LeftUp => (r.y, ph as f32 - r.x - r.w, r.h, r.w),
-            Rotation::RightUp => (pw as f32 - r.y - r.h, r.x, r.h, r.w),
-        };
-        let y = if flip_y { ph as f32 - (y + h) } else { y };
-        Rect::from_xywh(x, y, w, h)
-    };
-    let mut add = PathBuilder::new();
-    let mut sub = PathBuilder::new();
-    let mut any_add = false;
-    let mut any_sub = false;
-    for r in rects {
-        if r.add {
-            add.add_rect(to_canvas(r), None, None);
-            any_add = true;
-        } else {
-            sub.add_rect(to_canvas(r), None, None);
-            any_sub = true;
-        }
-    }
-    if !any_add {
-        return None;
-    }
-    let add = add.detach();
-    Some(if any_sub {
-        skia_safe::op(&add, &sub.detach(), PathOp::Difference).unwrap_or(add)
-    } else {
-        add
-    })
-}
 
 /// Label and menu text, logical px.
 const TEXT_SIZE: f32 = 12.0;
@@ -106,8 +49,6 @@ pub struct SkiaGl {
     /// SemiBold, for "Done".
     bold: Option<Font>,
     draws: u64,
-    /// Frosted Home at quarter size, `[app, deck]`; see `blur_backdrop_cached`.
-    backdrop: [Option<(BackdropKey, Image)>; 2],
     /// Every draw takes view-space sizes; set per frame by [`Self::set_view`].
     view: Rotation,
 }
@@ -137,13 +78,6 @@ pub struct CardDecorItem<'a> {
     /// `(text, alpha)`, already multiplied by the card alpha.
     pub title: Option<(&'a str, f32)>,
 }
-
-/// Fractions of card width. The deck fans left, so the shadow is cast left
-/// only and kept tight enough to stay inside the neighbour's exposed strip;
-/// wider reads as dirt.
-const SHADOW_SIGMA_FRAC: f32 = 0.005;
-const SHADOW_DX_FRAC: f32 = 0.006;
-const SHADOW_ALPHA: f32 = 0.30;
 
 /// Badge side as a fraction of card width, sitting above the card's top edge
 /// with nothing over the client's pixels.
@@ -200,28 +134,6 @@ fn lighten(rgb: u32, t: f32) -> u32 {
     up(r) << 16 | up(g) << 8 | up(b)
 }
 
-fn draw_card_shadow_rrect(canvas: &skia_safe::Canvas, card: &CardDecor) {
-    let sigma = (card.w * SHADOW_SIGMA_FRAC).max(1.0);
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(Color::from_argb(
-        (SHADOW_ALPHA * card.alpha * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8,
-        0,
-        0,
-        0,
-    ));
-    // `Normal`, not `Outer`: Outer leaves a bright line of the covered card
-    // right at the edge. The clip keeps the shadow off the card.
-    paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, sigma, false));
-    canvas.save();
-    canvas.clip_rrect(card.rrect(), Some(ClipOp::Difference), Some(true));
-    canvas.translate((-card.w * SHADOW_DX_FRAC, 0.0));
-    canvas.draw_rrect(card.rrect(), &paint);
-    canvas.restore();
-}
-
 #[derive(Clone, Copy)]
 struct IconAssets<'a> {
     icon_images: &'a HashMap<String, Image>,
@@ -236,24 +148,6 @@ struct IconCues {
     pressed: bool,
     launching: Option<f32>,
     running: bool,
-}
-
-/// Shared by the badge and title so they can't drift apart.
-/// Drawn after the card so it tints the client's pixels.
-fn draw_card_dim_rrect(canvas: &skia_safe::Canvas, card: &CardDecor) {
-    let a = card.dim * card.alpha;
-    if a <= 0.0 {
-        return;
-    }
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(Color::from_argb(
-        (a * 255.0).round().clamp(0.0, 255.0) as u8,
-        0,
-        0,
-        0,
-    ));
-    canvas.draw_rrect(card.rrect(), &paint);
 }
 
 /// Floats above the card's top-left, after the scrim so it stays legible.
@@ -405,7 +299,6 @@ impl SkiaGl {
             font: None,
             bold: None,
             draws: 0,
-            backdrop: [None, None],
             view: Rotation::None,
         }
     }
@@ -952,161 +845,10 @@ impl SkiaGl {
         });
     }
 
-    /// ext-background-effect-v1: blur what's already drawn inside `rects`. Call
-    /// after everything behind the surface and before the surface itself. The
-    /// snapshot is in surface space, so it is drawn unflipped and the clip is
-    /// flipped instead; flipping both mirrors the blur.
-    pub fn blur_backdrop(
-        &mut self,
-        width: i32,
-        height: i32,
-        rects: &[crate::background_effect::BlurRect],
-        sigma: f32,
-        flip_y: bool,
-    ) {
-        if rects.is_empty() || sigma <= 0.0 {
-            return;
-        }
-        if !self.ensure_surface(width, height) {
-            return;
-        }
-
-        let (pw, ph) = self.view.app_size((width, height));
-        let Some(clip) = blur_clip(self.view, (pw, ph), rects, flip_y) else {
-            return;
-        };
-
-        let surface = &mut self.cached_surface.as_mut().unwrap().surface;
-        // A full-surface snapshot copies the whole frame; the blur only reads
-        // 3 sigma around the clip.
-        let bounds: IRect =
-            skia_safe::RoundOut::round_out(&clip.bounds().with_outset((3.0 * sigma, 3.0 * sigma)));
-        let Some(bounds) = IRect::intersect(&bounds, &IRect::from_wh(pw, ph)) else {
-            return;
-        };
-        let Some(snapshot) = surface.image_snapshot_with_bounds(bounds) else {
-            return;
-        };
-        let canvas = surface.canvas();
-
-        let mut paint = Paint::default();
-        paint.set_image_filter(image_filters::blur(
-            (sigma, sigma),
-            TileMode::Clamp,
-            None,
-            None,
-        ));
-
-        canvas.save();
-        canvas.clip_path(&clip, None, true);
-        canvas.draw_image(&snapshot, (bounds.left, bounds.top), Some(&paint));
-        canvas.restore();
-
-        self.flush_draws();
-    }
-
-    pub fn backdrop_cached(&self, key: BackdropKey) -> bool {
-        self.backdrop[key.deck as usize]
-            .as_ref()
-            .is_some_and(|(k, _)| *k == key)
-    }
-
-    pub fn drop_backdrop(&mut self, deck: bool) {
-        self.backdrop[deck as usize] = None;
-    }
-
-    /// Full-strength deck blur. Home is static behind the deck, so it is
-    /// frosted once at quarter size (blur cost scales with pixels) and the
-    /// cached image is painted over the wallpaper on later frames; the
-    /// caller skips drawing Home while `backdrop_cached`.
-    pub fn blur_backdrop_cached(
-        &mut self,
-        width: i32,
-        height: i32,
-        key: BackdropKey,
-        sigma: f32,
-        clip: Option<(&[crate::background_effect::BlurRect], bool)>,
-    ) {
-        if !self.ensure_surface(width, height) {
-            return;
-        }
-        let (pw, ph) = self.view.app_size((width, height));
-        let clip = match clip {
-            Some((rects, flip_y)) => match blur_clip(self.view, (pw, ph), rects, flip_y) {
-                Some(path) => Some(path),
-                None => return,
-            },
-            None => None,
-        };
-        if !self.prime_backdrop(width, height, key, sigma) {
-            return;
-        }
-        let image = self.backdrop[key.deck as usize].as_ref().unwrap().1.clone();
-        let canvas = self.cached_surface.as_mut().unwrap().surface.canvas();
-        canvas.save();
-        if let Some(clip) = &clip {
-            canvas.clip_path(clip, None, true);
-        }
-        canvas.draw_image_rect_with_sampling_options(
-            &image,
-            None,
-            Rect::from_wh(pw as f32, ph as f32),
-            SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
-            &Paint::default(),
-        );
-        canvas.restore();
-        self.flush_draws();
-    }
-
-    /// Frost what's drawn so far into the cache without painting it. False
-    /// when there is nothing cached afterwards.
-    pub fn prime_backdrop(
-        &mut self,
-        width: i32,
-        height: i32,
-        key: BackdropKey,
-        sigma: f32,
-    ) -> bool {
-        if self.backdrop_cached(key) {
-            return true;
-        }
-        if !self.ensure_surface(width, height) {
-            return false;
-        }
-        let (pw, ph) = self.view.app_size((width, height));
-        let (sw, sh) = ((pw / 4).max(1), (ph / 4).max(1));
-        let surface = &mut self.cached_surface.as_mut().unwrap().surface;
-        let sharp = surface.image_snapshot();
-        let Some(ctx) = self.context.as_mut() else {
-            return false;
-        };
-        let info = ImageInfo::new_n32_premul((sw, sh), None);
-        let Some(mut small) =
-            surfaces::render_target(ctx, Budgeted::Yes, &info, None, None, None, None, None)
-        else {
-            return false;
-        };
-        let mut paint = Paint::default();
-        paint.set_image_filter(image_filters::blur(
-            (sigma / 4.0, sigma / 4.0),
-            TileMode::Clamp,
-            None,
-            None,
-        ));
-        small.canvas().draw_image_rect_with_sampling_options(
-            &sharp,
-            None,
-            Rect::from_wh(sw as f32, sh as f32),
-            SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
-            &paint,
-        );
-        self.backdrop[key.deck as usize] = Some((key, small.image_snapshot()));
-        true
-    }
-
     /// All cards' decor in one pass, back-to-front, after the cards were
     /// drawn. Each card's pieces are clipped out of every card in front, which
     /// is what the old draw order (shadow, card, scrim, badge per card) gave.
+    /// The shadow and scrim are [`crate::gles_fx`]'s.
     pub fn draw_cards_decor(
         &mut self,
         width: i32,
@@ -1115,7 +857,9 @@ impl SkiaGl {
         icon_cache: &HashMap<String, IconPixels>,
         flip_y: bool,
     ) {
-        if cards.is_empty() {
+        let chrome =
+            |c: &CardDecorItem<'_>| c.decor.alpha * c.decor.chrome > 0.0 || c.title.is_some();
+        if !cards.iter().any(chrome) {
             return;
         }
         self.ensure_font();
@@ -1142,10 +886,6 @@ impl SkiaGl {
             for front in &cards[k + 1..] {
                 canvas.clip_rrect(front.decor.rrect(), Some(ClipOp::Difference), Some(true));
             }
-            if card.alpha > 0.0 {
-                draw_card_shadow_rrect(canvas, card);
-            }
-            draw_card_dim_rrect(canvas, card);
             let chrome = (card.alpha * card.chrome).clamp(0.0, 1.0);
             if chrome > 0.0 {
                 if let Some(image) = self.icon_images.get(c.app_id) {

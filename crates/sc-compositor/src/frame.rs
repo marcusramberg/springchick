@@ -806,6 +806,7 @@ impl State {
             scene: &prep.scene,
             app_surface: prep.app_surface.as_ref(),
             skia: &mut self.skia,
+            fx: &mut self.fx,
             wallpaper: &mut self.wallpaper,
             model: &self.model,
             icon_cache: &self.icon_cache,
