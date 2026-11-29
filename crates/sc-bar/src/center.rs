@@ -292,10 +292,14 @@ impl Center {
 
     /// The app took one back.
     pub fn remove(&mut self, id: u32) {
-        self.entries.retain(|e| e.notification.id != id);
         if self.banner.as_ref().is_some_and(|b| b.id == id) {
-            self.dismiss_banner();
+            // The banner draws from its entry on the way up: it goes with it.
+            if let Some(e) = self.entries.iter_mut().find(|e| e.notification.id == id) {
+                e.notification.transient = true;
+            }
+            return self.dismiss_banner();
         }
+        self.entries.retain(|e| e.notification.id != id);
     }
 
     /// The sheet went away: next time it starts over, everything in its place.
@@ -980,6 +984,18 @@ mod tests {
         let (_, rect) = c.banner(402.0).unwrap();
         assert!(rect.y > 0.0 && !c.banner_animating());
         c.dismiss_banner();
+        settle(&mut c);
+        assert!(c.banner_gone() && c.entry(1).is_none());
+    }
+
+    #[test]
+    fn a_banner_taken_back_by_its_app_is_drawn_until_it_has_gone_up() {
+        let mut c = Center::default();
+        c.add(notification(1, "a"), true);
+        settle(&mut c);
+        c.remove(1);
+        assert!(!c.any(), "no longer listed");
+        assert!(c.banner(402.0).is_some(), "still there to draw going up");
         settle(&mut c);
         assert!(c.banner_gone() && c.entry(1).is_none());
     }
