@@ -27,6 +27,8 @@ pub struct WindowTransform {
     pub center_y: f32,
     /// Logical px.
     pub corner_radius: f32,
+    /// Only the fullscreen path honours it.
+    pub alpha: f32,
 }
 
 impl WindowTransform {
@@ -36,6 +38,15 @@ impl WindowTransform {
             center_x: width / 2.0,
             center_y: height / 2.0,
             corner_radius: 0.0,
+            alpha: 1.0,
+        }
+    }
+
+    /// Fullscreen from the start, so the window lands where it will stay.
+    pub fn fade(progress: f32, width: f32, height: f32) -> Self {
+        Self {
+            alpha: sc_anim::ease_out_cubic(progress.clamp(0.0, 1.0)),
+            ..Self::fullscreen(width, height)
         }
     }
 
@@ -61,6 +72,7 @@ impl WindowTransform {
             center_x: cx,
             center_y: cy,
             corner_radius,
+            alpha: 1.0,
         }
     }
 
@@ -74,6 +86,7 @@ impl WindowTransform {
             center_x: width / 2.0,
             center_y: height * 0.5 + (1.0 - ease) * height,
             corner_radius: lerp(corners.card, corners.screen, ease),
+            alpha: 1.0,
         }
     }
 
@@ -87,6 +100,7 @@ impl WindowTransform {
             center_x: width * 0.5 - (1.0 - ease) * width,
             center_y: height / 2.0,
             corner_radius: lerp(corners.card, corners.screen, ease),
+            alpha: 1.0,
         }
     }
 
@@ -119,6 +133,7 @@ impl WindowTransform {
             center_x,
             center_y,
             corner_radius,
+            alpha: 1.0,
         }
     }
 }
@@ -214,6 +229,7 @@ pub fn compute_scene(
                 crate::ui_state::OpenMode::SlideFromLeft => {
                     WindowTransform::slide_in_from_left(p, w, h, corners)
                 }
+                crate::ui_state::OpenMode::Fade => WindowTransform::fade(p, w, h),
                 crate::ui_state::OpenMode::Zoom => {
                     WindowTransform::from_zoom_progress(p, *origin, w, h, corners)
                 }
@@ -563,6 +579,19 @@ mod tests {
         assert!(compute_scene(&slide, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
             .home_recede
             .is_none());
+
+        let over = UiState::AppOpening {
+            toplevel: 0,
+            app_id: String::new(),
+            progress,
+            origin,
+            open_mode: OpenMode::Fade,
+        };
+        let scene = compute_scene(&over, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
+        assert!(scene.home_recede.is_none());
+        assert!(scene.show_home && scene.window_covers_screen());
+        let alpha = scene.window.unwrap().1.alpha;
+        assert!(alpha > 0.0 && alpha < 1.0);
 
         let closing = UiState::AppClosing {
             toplevel: 0,

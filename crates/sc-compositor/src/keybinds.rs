@@ -350,7 +350,7 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::VolumeDown => adjust_volume(state, VolumeChange::Down),
         Action::VolumeMute => adjust_volume(state, VolumeChange::Mute),
         Action::ToggleFullscreen => state.toggle_fullscreen(),
-        Action::Search => state.open_search(),
+        Action::Search => state.open_search(false),
         // Positive walks toward older apps, so Super+Tab lands on the previous app.
         Action::SwitcherNext => state.switcher_step(1),
         Action::SwitcherPrev => state.switcher_step(-1),

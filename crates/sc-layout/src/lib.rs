@@ -176,10 +176,14 @@ struct GridMetrics {
 }
 
 fn grid_metrics(width: f32, height: f32) -> GridMetrics {
+    grid_metrics_below(width, height, height * TOP_PAD)
+}
+
+/// The same grid squeezed under `grid_top`.
+fn grid_metrics_below(width: f32, height: f32, grid_top: f32) -> GridMetrics {
     let dock_top = bar_rect(width, height).y - dock_band_h(width, height);
     let dots_top = dock_top - height * DOTS_HEIGHT;
 
-    let grid_top = height * TOP_PAD;
     let grid_bottom = dots_top;
     let grid_height = grid_bottom - grid_top;
 

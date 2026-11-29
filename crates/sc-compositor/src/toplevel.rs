@@ -69,21 +69,32 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Raises it instead if already running.
-    pub(crate) fn open_search(&mut self) {
+    fn search_open_mode(&self) -> ui_state::OpenMode {
+        if self.search_fades {
+            ui_state::OpenMode::Fade
+        } else {
+            ui_state::OpenMode::SlideUp
+        }
+    }
+
+    /// Raises it instead if already running. `fade` brings it in in place,
+    /// over the library's search bar; otherwise it slides up.
+    pub(crate) fn open_search(&mut self, fade: bool) {
+        self.search_fades = fade;
+        let open_mode = self.search_open_mode();
         self.search_arm = None;
         self.cancel_page_drag();
         self.pending_launch = None;
         for (idx, slot) in self.toplevels.iter().enumerate() {
             if slot.as_ref().is_some_and(|tl| tl.app_id == SEARCH_APP_ID) {
-                // Slide up like the first map; `RaiseApp` would pop it in.
+                // Animate like the first map; `RaiseApp` would pop it in.
                 transition(
                     &mut self.ui,
                     UiEvent::AppMapped {
                         toplevel: idx,
                         app_id: SEARCH_APP_ID.to_string(),
                         origin: self.last_origin,
-                        open_mode: ui_state::OpenMode::SlideUp,
+                        open_mode,
                     },
                 );
                 self.needs_render = true;
@@ -332,7 +343,7 @@ impl State {
             self.history.push_foreground(id);
         }
         let open_mode = if is_search {
-            ui_state::OpenMode::SlideUp
+            self.search_open_mode()
         } else {
             ui_state::OpenMode::Zoom
         };

@@ -57,6 +57,9 @@ mkTest {
     COLS, ROWS = 4, 6
     ICON_FRAC, LABEL_FRAC = 0.62, 0.18
     TITLE_H = H * 0.035  # sc_layout::library::TITLE_H_FRAC
+    # Library tiles are squeezed under the search bar: `search_field` TOP +
+    # HEIGHT plus library.rs TILES_GAP, logical px. No bar in the checks.
+    TILES_TOP = (20 + 48 + 8) * ${toString phone.dpi}
 
     CELL_W = W * (1 - 2 * H_MARGIN) / COLS
     CELL_H = H * (1 - BAR_H - DOCK_H - DOTS_H - TOP_PAD) / ROWS
@@ -78,7 +81,8 @@ mkTest {
     # tile 0. Game sorts before System.
     dbg("settle 2000")
     machine.screenshot("01-library-page")
-    dbg(f"tap {col(0)} {row(0)}")
+    lib_cell_h = (H * (1 - BAR_H - DOCK_H - DOTS_H) - TILES_TOP) / ROWS
+    dbg(f"tap {col(0)} {int(TILES_TOP + lib_cell_h / 2)}")
     machine.wait_until_succeeds(
         f"{JOURNAL} | grep -qE 'folder opened index=0 name=Game members=2'", timeout=15
     )

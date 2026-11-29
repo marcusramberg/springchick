@@ -328,8 +328,8 @@ pub(crate) struct State {
     /// Derived from the catalog, never persisted.
     pub folders: Vec<sc_catalog::Folder>,
     pub folder: Option<crate::library::OpenFolder>,
-    /// `(index, start pos)`; opens on a release within the tap slop.
-    pub pending_folder: Option<(usize, (f32, f32))>,
+    /// `(target, start pos)`; opens on a release within the tap slop.
+    pub pending_folder: Option<(crate::library::LibraryTarget, (f32, f32))>,
     /// Icon textures are keyed by app id alone; a new generation drops them.
     pub catalog_gen: u64,
     pub toplevels: Vec<Option<AppToplevel>>,
@@ -437,6 +437,8 @@ pub(crate) struct State {
     /// The next toplevel to map is the search app. Its `app_id` isn't readable
     /// yet at `new_toplevel`, so the spawn intent is the signal.
     pub expecting_search: bool,
+    /// Search fades in over the library's search bar instead of sliding up.
+    pub search_fades: bool,
     pub switcher_drag: input_common::SwitcherDrag,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
@@ -782,6 +784,7 @@ impl State {
             bg_press: None,
             search_arm: None,
             expecting_search: false,
+            search_fades: false,
             switcher_drag: input_common::SwitcherDrag::None,
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),

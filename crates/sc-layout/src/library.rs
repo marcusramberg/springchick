@@ -1,7 +1,7 @@
 //! App library geometry. Tiles and panel rows reuse the home grid cells, so an
 //! app dragged out of a folder keeps its size.
 
-use crate::{grid_metrics, grid_slot, IconSlot, Rect};
+use crate::{grid_metrics, grid_metrics_below, grid_slot, IconSlot, Rect};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderSlot {
@@ -16,9 +16,10 @@ pub struct FolderSlot {
 const PREVIEW_PAD_FRAC: f32 = 0.12;
 const PREVIEW_GAP_FRAC: f32 = 0.06;
 
-/// `(name, member count)` in display order.
-pub fn folders(width: f32, height: f32, names: &[(String, usize)]) -> Vec<FolderSlot> {
-    let gm = grid_metrics(width, height);
+/// `(name, member count)` in display order. The grid is squeezed under
+/// `top`, the bottom of the search bar.
+pub fn folders(width: f32, height: f32, top: f32, names: &[(String, usize)]) -> Vec<FolderSlot> {
+    let gm = grid_metrics_below(width, height, top.max(grid_metrics(width, height).grid_top));
     names
         .iter()
         .enumerate()
@@ -188,7 +189,7 @@ mod tests {
     #[test]
     fn tiles_land_in_grid_cells_and_hit_test_back() {
         for &(w, h) in SIZES {
-            let f = folders(w, h, &names(11));
+            let f = folders(w, h, 0.0, &names(11));
             assert_eq!(f.len(), 11);
             for (i, slot) in f.iter().enumerate() {
                 assert_eq!(
@@ -204,8 +205,32 @@ mod tests {
     }
 
     #[test]
+    fn a_full_grid_of_tiles_fits_under_the_search_bar() {
+        for &(w, h) in SIZES {
+            let top = h * 0.12;
+            let f = folders(w, h, top, &names(24));
+            let gm = grid_metrics(w, h);
+            for (i, slot) in f.iter().enumerate() {
+                assert!(slot.tile_rect.y >= top, "{w}x{h} tile {i}");
+                assert!(slot.tile_rect.h > 0.0, "{w}x{h} tile {i}");
+                let l = slot.label_rect;
+                assert!(l.y + l.h <= gm.dots_top + 0.01, "{w}x{h} tile {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_top_inside_the_padding_leaves_the_home_grid() {
+        let (w, h) = (1224.0, 2700.0);
+        assert_eq!(
+            folders(w, h, 0.0, &names(3)),
+            folders(w, h, h * 0.04, &names(3))
+        );
+    }
+
+    #[test]
     fn preview_is_a_2x2_inside_the_tile() {
-        let f = folders(1224.0, 2700.0, &names(1));
+        let f = folders(1224.0, 2700.0, 0.0, &names(1));
         let t = f[0].tile_rect;
         assert_eq!(f[0].preview.len(), 4);
         for r in &f[0].preview {
@@ -220,7 +245,12 @@ mod tests {
 
     #[test]
     fn preview_shows_only_what_the_folder_holds() {
-        let f = folders(1224.0, 2700.0, &[("One".into(), 1), ("Many".into(), 9)]);
+        let f = folders(
+            1224.0,
+            2700.0,
+            0.0,
+            &[("One".into(), 1), ("Many".into(), 9)],
+        );
         assert_eq!(f[0].preview.len(), 1);
         assert_eq!(f[1].preview.len(), 4);
     }

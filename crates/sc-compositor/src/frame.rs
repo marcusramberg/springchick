@@ -710,6 +710,7 @@ impl State {
             render::LibraryView {
                 tiles,
                 previews,
+                search: self.library_search_bar(),
                 x_offset: self.library_x_offset(),
             }
         });

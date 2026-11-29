@@ -18,6 +18,14 @@ pub mod wash {
     pub const SHADOW: f32 = 0.43;
 }
 
+/// The search field, logical px from the usable area's edges. The library's
+/// search bar is drawn where sc-search puts its own, so one fades into the other.
+pub mod search_field {
+    pub const MARGIN: f32 = 16.0;
+    pub const TOP: f32 = 20.0;
+    pub const HEIGHT: f32 = 48.0;
+}
+
 /// Corner radii, logical px.
 pub mod radius {
     /// Keyboard keys.

@@ -98,6 +98,8 @@ impl ZoomOrigin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OpenMode {
     Zoom,
+    /// In place over a still Home: search from the library's search bar.
+    Fade,
     /// The search app; it has no icon origin.
     SlideUp,
     /// Home-bar rightward swipe: Home slides right, uncovering the top card.

@@ -5,6 +5,7 @@
 use crate::arrange::BgPress;
 use crate::icon_menu;
 use crate::input_dispatch::{self, DownAction};
+use crate::library::LibraryTarget;
 use crate::scene::{Corners, WindowTransform};
 use crate::switcher;
 use crate::ui_state::{transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
@@ -242,7 +243,7 @@ fn motion_pull_down_search(state: &mut State, x: f32, y: f32) -> Stage {
     };
     let (_, h) = state.output_size_f();
     if home::is_pull_down_search(x - sx, y - sy, h) {
-        state.open_search();
+        state.open_search(false);
         return Stage::Done;
     }
     Stage::Fallthrough
@@ -794,10 +795,17 @@ fn resolve_arrange_drop(state: &mut State, drag: DragItem) {
 /// Armed by `State::library_press`; the slop check drops it so a swipe
 /// starting on a tile pages instead.
 fn release_folder_tap(state: &mut State) -> Stage {
-    let Some((index, _)) = state.pending_folder.take() else {
+    let Some((target, _)) = state.pending_folder.take() else {
         return Stage::Fallthrough;
     };
     state.cancel_page_drag();
+    let index = match target {
+        LibraryTarget::Folder(index) => index,
+        LibraryTarget::Search => {
+            state.open_search(true);
+            return Stage::Done;
+        }
+    };
     // The VM test greps this; Home stays Home, so no state-change line fires.
     debug!(
         target: "springchick::debug",

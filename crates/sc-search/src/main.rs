@@ -14,7 +14,7 @@ use eframe::egui;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use provider::{Hit, Provider};
 use sc_catalog::AppEntry;
-use sc_config::style::{radius, wash};
+use sc_config::style::{radius, search_field, wash};
 use sc_shell_model::{unix_now, FrecencyStore};
 
 /// Must match `SEARCH_APP_ID` in the compositor.
@@ -457,7 +457,7 @@ fn ipc_cmd(line: &str) -> bool {
 
 /// Rounded pill with a magnifier glyph and a frameless text edit inside.
 fn search_field(ui: &mut egui::Ui, query: &mut String, palette: Palette) -> egui::Response {
-    let h = 48.0;
+    let h = search_field::HEIGHT;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(h / 2.0), palette.field);
@@ -506,9 +506,9 @@ impl eframe::App for SearchApp {
 
         let frame = egui::Frame::central_panel(&ctx.style())
             .fill(self.palette.backdrop)
-            .inner_margin(egui::Margin::symmetric(16.0, 0.0));
+            .inner_margin(egui::Margin::symmetric(search_field::MARGIN, 0.0));
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            ui.add_space(20.0);
+            ui.add_space(search_field::TOP);
             let edit = search_field(ui, &mut self.query, self.palette);
             if !self.focus_requested {
                 edit.request_focus();

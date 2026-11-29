@@ -157,6 +157,7 @@ pub struct LibraryView {
     pub tiles: Vec<sc_layout::library::FolderSlot>,
     /// Up to four ids per tile, parallel to `tiles`.
     pub previews: Vec<Vec<String>>,
+    pub search: sc_layout::Rect,
     pub x_offset: f32,
 }
 
@@ -747,13 +748,16 @@ struct ScenePlan {
     /// A fullscreen-scaled window with no content yet must still show Home.
     app_fills_screen: bool,
     app_blur: Vec<BlurRect>,
-    /// Translucent, so Home is drawn and blurred behind it.
+    /// Translucent or fading in, so Home is drawn and blurred behind it.
     app_blurred: bool,
+    /// Below 1 while a fullscreen window fades in; its blur ramps with it.
+    app_alpha: f32,
 }
 
 fn plan_scene(renderer: &mut GlesRenderer, ctx: &DrawCtx<'_>) -> ScenePlan {
     let scene = ctx.scene;
     let is_fullscreen = scene.window_covers_screen();
+    let app_alpha = scene.window.as_ref().map_or(1.0, |(_, t)| t.alpha);
 
     let app_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         if let Some(wl_surface) = ctx.app_surface {
@@ -766,7 +770,7 @@ fn plan_scene(renderer: &mut GlesRenderer, ctx: &DrawCtx<'_>) -> ScenePlan {
                     (0, 0)
                 },
                 ctx.app_scale,
-                1.0,
+                app_alpha,
                 Kind::Unspecified,
             )
         } else {
@@ -796,7 +800,8 @@ fn plan_scene(renderer: &mut GlesRenderer, ctx: &DrawCtx<'_>) -> ScenePlan {
         .unwrap_or_default();
 
     ScenePlan {
-        app_blurred: app_fills_screen && !app_blur.is_empty(),
+        app_blurred: app_fills_screen && (!app_blur.is_empty() || app_alpha < 1.0),
+        app_alpha,
         app_elements,
         below_elements,
         window_transform: scene.window.as_ref().map(|(_, t)| *t),
@@ -994,7 +999,14 @@ fn pass_blurred_app(
     let rects = plan.app_blur.as_slice();
     match backdrop_key(size, ctx, plan) {
         Some(key) => frost_cached(renderer, framebuffer, size, ctx, (key, sigma), Some(rects)),
-        None => frost_live(renderer, framebuffer, size, ctx, rects, sigma),
+        None => frost_live(
+            renderer,
+            framebuffer,
+            size,
+            ctx,
+            rects,
+            sigma * plan.app_alpha,
+        ),
     }
     let damage = Rectangle::from_size(ctx.view(size));
     let mut frame = renderer
@@ -1183,7 +1195,8 @@ fn backdrop_key(
 ) -> Option<BackdropKey> {
     let scene = ctx.scene;
     let deck = scene.backdrop_blur >= 1.0 && !plan.app_fills_screen;
-    let app = plan.app_blurred && scene.backdrop_blur <= 0.0;
+    // A fade ramps the blur, which the cache can't.
+    let app = plan.app_blurred && scene.backdrop_blur <= 0.0 && plan.app_alpha >= 1.0;
     ((deck || app) && home_static(ctx)).then(|| frost_key(size, ctx, deck))
 }
 

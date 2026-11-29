@@ -653,6 +653,7 @@ impl SkiaGl {
         if let Some(lib) = library {
             canvas.save();
             canvas.translate((lib.x_offset, 0.0));
+            draw_library_search(canvas, lib.search, assets);
             for (tile, preview) in lib.tiles.iter().zip(lib.previews.iter()) {
                 draw_folder_tile(canvas, tile, preview, assets);
             }
@@ -1253,6 +1254,36 @@ fn draw_icon_slot(
             }
         }
     }
+}
+
+/// Mirrors sc-search's field: pill, magnifier, hint.
+fn draw_library_search(canvas: &skia_safe::Canvas, bar: sc_layout::Rect, assets: IconAssets<'_>) {
+    let theme = assets.theme;
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(washed(theme.foreground, wash::FILL));
+    let rect = Rect::new(bar.x, bar.y, bar.x + bar.w, bar.y + bar.h);
+    canvas.draw_rrect(RRect::new_rect_xy(rect, bar.h / 2.0, bar.h / 2.0), &paint);
+
+    paint.set_color(argb(255, theme.muted));
+    let u = bar.h / sc_config::style::search_field::HEIGHT;
+    let c = (bar.x + 26.0 * u, bar.center_y() - u);
+    if let Some(f) = assets.font.as_ref().and_then(|f| f.with_size(17.0 * u)) {
+        canvas.draw_str(
+            "Search",
+            (bar.x + 46.0 * u, bar.center_y() + 6.0 * u),
+            &f,
+            &paint,
+        );
+    }
+    paint.set_stroke(true);
+    paint.set_stroke_width(2.0 * u);
+    canvas.draw_circle(c, 7.0 * u, &paint);
+    canvas.draw_line(
+        (c.0 + 5.0 * u, c.1 + 5.0 * u),
+        (c.0 + 10.5 * u, c.1 + 10.5 * u),
+        &paint,
+    );
 }
 
 fn draw_folder_tile(
