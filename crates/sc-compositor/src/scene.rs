@@ -12,6 +12,8 @@ pub struct Corners {
     /// The panel's own corners, where a card leaves fullscreen. 0 = square or
     /// unknown.
     pub screen: f32,
+    /// `side = "left"`: the deck fans to the right.
+    pub mirror: bool,
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -175,6 +177,17 @@ pub struct Scene {
     pub home_recede: Option<HomeRecede>,
     /// 0..1 blur of what's behind the deck; 0 skips the pass.
     pub backdrop_blur: f32,
+    /// The empty workspace's outline.
+    pub ghost: Option<switcher::Slot>,
+    pub dots: Option<Dots>,
+}
+
+/// One dot per workspace, down the edge the deck leaves free.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dots {
+    pub count: usize,
+    pub current: usize,
+    pub alpha: f32,
 }
 
 impl Scene {
@@ -203,6 +216,8 @@ pub fn compute_scene(
             home_shift: 0.0,
             home_recede: None,
             home_page: *page,
+            ghost: None,
+            dots: None,
             backdrop_blur: 0.0,
             cards: Vec::new(),
         },
@@ -213,6 +228,8 @@ pub fn compute_scene(
             home_shift: 0.0,
             home_recede: None,
             home_page: 0,
+            ghost: None,
+            dots: None,
             backdrop_blur: 0.0,
             cards: Vec::new(),
         },
@@ -253,6 +270,8 @@ pub fn compute_scene(
                     amount: p,
                 }),
                 home_page: 0,
+                ghost: None,
+                dots: None,
                 backdrop_blur: if from_deck { 1.0 } else { 0.0 },
                 cards: Vec::new(),
             }
@@ -275,6 +294,8 @@ pub fn compute_scene(
                 amount: progress.value.clamp(0.0, 1.0),
             }),
             home_page: 0,
+            ghost: None,
+            dots: None,
             backdrop_blur: 0.0,
             cards: Vec::new(),
         },
@@ -307,6 +328,7 @@ pub fn compute_scene(
                     alpha,
                     t.corner_radius,
                     (w, h),
+                    corners.mirror,
                 );
                 card_rects.push(switcher::CardRect {
                     toplevel: *toplevel,
@@ -317,6 +339,7 @@ pub fn compute_scene(
                     z: 1000,
                     alpha: 1.0,
                     dim: 0.0,
+                    row: 0,
                 });
                 card_rects.sort_by_key(|r| r.z);
                 Scene {
@@ -326,6 +349,8 @@ pub fn compute_scene(
                     home_shift: 0.0,
                     home_recede: None,
                     home_page: 0,
+                    ghost: None,
+                    dots: None,
                     backdrop_blur: blur,
                     cards: card_rects,
                 }
@@ -337,6 +362,8 @@ pub fn compute_scene(
                     home_shift: 0.0,
                     home_recede: None,
                     home_page: 0,
+                    ghost: None,
+                    dots: None,
                     backdrop_blur: blur,
                     cards: Vec::new(),
                 }
@@ -398,6 +425,7 @@ pub fn compute_scene(
                     1.0,
                     transform.corner_radius,
                     (w, h),
+                    corners.mirror,
                 );
                 card_rects.push(switcher::CardRect {
                     toplevel: *toplevel,
@@ -408,6 +436,7 @@ pub fn compute_scene(
                     z: 1000,
                     alpha: 1.0,
                     dim: 0.0,
+                    row: 0,
                 });
                 card_rects.sort_by_key(|r| r.z);
                 return Scene {
@@ -417,6 +446,8 @@ pub fn compute_scene(
                     home_shift: 0.0,
                     home_recede: None,
                     home_page: 0,
+                    ghost: None,
+                    dots: None,
                     // Hold full blur so the hand-off doesn't flash a sharp Home.
                     backdrop_blur: 1.0,
                     cards: card_rects,
@@ -429,6 +460,8 @@ pub fn compute_scene(
                 home_shift: 0.0,
                 home_recede: None,
                 home_page: 0,
+                ghost: None,
+                dots: None,
                 backdrop_blur: match target {
                     NavTarget::Home => grab_backdrop_blur(progress.value),
                     NavTarget::Switcher | NavTarget::BackToApp => 1.0,
@@ -471,6 +504,7 @@ pub fn compute_scene(
                     z: 0,
                     alpha: 1.0,
                     dim: 0.0,
+                    row: 0,
                 });
             }
             cards.push(switcher::CardRect {
@@ -482,6 +516,7 @@ pub fn compute_scene(
                 z: 1,
                 alpha: 1.0,
                 dim: 0.0,
+                row: 0,
             });
             Scene {
                 window: None,
@@ -490,30 +525,55 @@ pub fn compute_scene(
                 home_shift: 0.0,
                 home_recede: None,
                 home_page: 0,
+                ghost: None,
+                dots: None,
                 backdrop_blur: 0.0,
                 cards,
             }
         }
         UiState::Switcher {
-            cards,
-            scroll,
+            rows,
+            row,
+            row_pos,
+            zoom,
             close,
+            carry,
             enter,
             exit_left,
         } => {
-            let close_geo = close.map(|c| (c.toplevel, c.progress.value));
-            let mut card_rects =
-                switcher::layout(cards, scroll.value, (w, h), close_geo, card_radius);
+            let view = switcher::DeckView {
+                rows,
+                row_pos: row_pos.value,
+                zoom: zoom.value,
+                mirror: corners.mirror,
+                close: close.map(|c| (c.toplevel, c.progress.value)),
+                corner_radius: card_radius,
+            };
+            let mut card_rects = view.layout((w, h));
+            let mut ghost = view.ghost((w, h));
             // From Home the deck rises from below; from a grab `enter` is already 1.
             let travel = 1.0 - enter.value.clamp(0.0, 1.0);
-            if travel > 0.0 {
-                for c in &mut card_rects {
-                    // Far enough that the front (rightmost) card clears the edge.
-                    if *exit_left {
-                        c.center_x -= travel * w * 1.7;
-                    } else {
-                        c.center_y += travel * h;
-                    }
+            // Far enough that the front card clears the edge it sits by.
+            let (dx, dy) = if *exit_left {
+                let away = if corners.mirror { 1.7 } else { -1.7 };
+                (travel * w * away, 0.0)
+            } else {
+                (0.0, travel * h)
+            };
+            for c in &mut card_rects {
+                c.center_x += dx;
+                c.center_y += dy;
+            }
+            if let Some(g) = &mut ghost {
+                g.center_x += dx;
+                g.center_y += dy;
+            }
+            if let Some(c) = carry {
+                if let Some(r) = card_rects.iter_mut().find(|r| r.toplevel == c.toplevel) {
+                    r.center_x += c.dx.value;
+                    r.center_y += c.dy.value;
+                    r.z = usize::MAX;
+                    r.dim = 0.0;
                 }
             }
             card_rects.sort_by_key(|r| r.z);
@@ -524,6 +584,13 @@ pub fn compute_scene(
                 home_shift: 0.0,
                 home_recede: None,
                 home_page: 0,
+                ghost,
+                // The overview shows every row; the dots would say it twice.
+                dots: Some(Dots {
+                    count: rows.len(),
+                    current: *row,
+                    alpha: enter.value.clamp(0.0, 1.0) * (1.0 - zoom.value * 2.0).clamp(0.0, 1.0),
+                }),
                 backdrop_blur: enter.value.clamp(0.0, 1.0),
                 cards: card_rects,
             }
@@ -541,7 +608,17 @@ mod tests {
     const TEST_RADIUS: Corners = Corners {
         card: 40.0,
         screen: 0.0,
+        mirror: false,
     };
+
+    /// One workspace (plus the empty one), front card first.
+    fn deck(cards: Vec<usize>, enter: Spring, exit_left: bool) -> UiState {
+        let mut state = UiState::switcher(vec![(cards, 0), (vec![], 0)], 0, enter);
+        if let UiState::Switcher { exit_left: e, .. } = &mut state {
+            *e = exit_left;
+        }
+        state
+    }
 
     #[test]
     fn home_state_no_window() {
@@ -718,13 +795,7 @@ mod tests {
 
     #[test]
     fn switcher_backdrop_blur_ramps_with_the_entrance() {
-        let mk = |enter: f32| UiState::Switcher {
-            cards: vec![0, 1],
-            scroll: sc_anim::Spring::new(0.0),
-            close: None,
-            enter: sc_anim::Spring::new(enter),
-            exit_left: false,
-        };
+        let mk = |enter: f32| deck(vec![0, 1], sc_anim::Spring::new(enter), false);
         let opening = compute_scene(&mk(0.0), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let settled = compute_scene(&mk(1.0), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert_eq!(opening.backdrop_blur, 0.0);
@@ -755,22 +826,10 @@ mod tests {
     fn switcher_deck_rises_from_below_while_entering() {
         let mut entering = sc_anim::Spring::new(0.0);
         entering.retarget(1.0);
-        let state = UiState::Switcher {
-            cards: vec![0, 1],
-            scroll: sc_anim::Spring::new(0.0),
-            close: None,
-            enter: entering,
-            exit_left: false,
-        };
+        let state = deck(vec![0, 1], entering, false);
         let rising = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let at_rest = compute_scene(
-            &UiState::Switcher {
-                cards: vec![0, 1],
-                scroll: sc_anim::Spring::new(0.0),
-                close: None,
-                enter: sc_anim::Spring::new(1.0),
-                exit_left: false,
-            },
+            &deck(vec![0, 1], sc_anim::Spring::new(1.0), false),
             TEST_SIZE,
             (0.0, 0.0),
             TEST_RADIUS,
@@ -913,6 +972,7 @@ mod tests {
     fn a_known_panel_leaves_and_reaches_fullscreen_at_its_own_corners() {
         let (w, h) = (TEST_SIZE.0 as f32, TEST_SIZE.1 as f32);
         let c = Corners {
+            mirror: false,
             card: 40.0,
             screen: 100.0,
         };
@@ -1032,13 +1092,8 @@ mod tests {
 
     #[test]
     fn dismissed_deck_slides_off_the_left_edge() {
-        let mk = |enter: f32, exit_left: bool| UiState::Switcher {
-            cards: vec![0, 1],
-            scroll: sc_anim::Spring::new(0.0),
-            close: None,
-            enter: sc_anim::Spring::new(enter),
-            exit_left,
-        };
+        let mk =
+            |enter: f32, exit_left: bool| deck(vec![0, 1], sc_anim::Spring::new(enter), exit_left);
         let at_rest = compute_scene(&mk(1.0, true), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let gone = compute_scene(&mk(0.0, true), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let w = TEST_SIZE.0 as f32;
@@ -1052,18 +1107,65 @@ mod tests {
 
     #[test]
     fn switcher_scene_has_cards_back_to_front() {
-        let state = UiState::Switcher {
-            cards: vec![0, 1, 2],
-            scroll: sc_anim::Spring::new(0.0),
-            close: None,
-            enter: sc_anim::Spring::new(1.0),
-            exit_left: false,
-        };
+        let state = deck(vec![0, 1, 2], sc_anim::Spring::new(1.0), false);
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert_eq!(scene.cards.len(), 3);
         assert!(scene.show_home);
         assert!(scene.window.is_none());
         assert!(scene.cards[0].z < scene.cards[1].z);
         assert!(scene.cards[1].z < scene.cards[2].z);
+        assert_eq!(
+            scene.dots,
+            Some(Dots {
+                count: 2,
+                current: 0,
+                alpha: 1.0
+            })
+        );
+        assert!(scene.ghost.is_some(), "the empty workspace peeks in below");
+    }
+
+    #[test]
+    fn a_carried_card_rides_above_the_rest_by_its_offset() {
+        let mut state = deck(vec![0, 1, 2], Spring::new(1.0), false);
+        let rest = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
+        if let UiState::Switcher { carry, .. } = &mut state {
+            let mut c = crate::ui_state::Carry::held(1);
+            c.pin(30.0, 400.0);
+            *carry = Some(c);
+        }
+        let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
+        let top = scene.cards.last().unwrap();
+        let was = rest.cards.iter().find(|c| c.toplevel == 1).unwrap();
+        assert_eq!(top.toplevel, 1);
+        assert_eq!(
+            (top.center_x, top.center_y),
+            (was.center_x + 30.0, was.center_y + 400.0)
+        );
+    }
+
+    #[test]
+    fn dots_fade_out_into_the_overview() {
+        let mut state = deck(vec![0, 1], Spring::new(1.0), false);
+        if let UiState::Switcher { zoom, .. } = &mut state {
+            zoom.value = 1.0;
+        }
+        let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
+        assert_eq!(scene.dots.unwrap().alpha, 0.0);
+    }
+
+    #[test]
+    fn a_mirrored_deck_leaves_by_the_right_edge() {
+        let mirrored = Corners {
+            mirror: true,
+            ..TEST_RADIUS
+        };
+        let state = deck(vec![0, 1], Spring::new(0.0), true);
+        let gone = compute_scene(&state, TEST_SIZE, (0.0, 0.0), mirrored);
+        let w = TEST_SIZE.0 as f32;
+        assert!(gone
+            .cards
+            .iter()
+            .all(|c| c.center_x - w * c.scale / 2.0 > w));
     }
 }

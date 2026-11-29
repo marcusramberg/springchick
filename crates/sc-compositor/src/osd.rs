@@ -35,24 +35,30 @@ impl Osd {
     }
 
     pub fn alpha(&self, now: Instant) -> f32 {
-        let Some(shown_at) = self.shown_at else {
-            return 0.0;
-        };
-        let elapsed = now.saturating_duration_since(shown_at);
-        if elapsed <= HOLD {
-            1.0
-        } else {
-            let into_fade = elapsed - HOLD;
-            if into_fade >= FADE {
-                0.0
-            } else {
-                1.0 - into_fade.as_secs_f32() / FADE.as_secs_f32()
-            }
-        }
+        fade_alpha(self.shown_at, now)
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
         self.alpha(now) > 0.0
+    }
+}
+
+/// Full for [`HOLD`] after `shown_at`, then fading out over [`FADE`]. Shared
+/// with the workspace minimap.
+pub fn fade_alpha(shown_at: Option<Instant>, now: Instant) -> f32 {
+    let Some(shown_at) = shown_at else {
+        return 0.0;
+    };
+    let elapsed = now.saturating_duration_since(shown_at);
+    if elapsed <= HOLD {
+        1.0
+    } else {
+        let into_fade = elapsed - HOLD;
+        if into_fade >= FADE {
+            0.0
+        } else {
+            1.0 - into_fade.as_secs_f32() / FADE.as_secs_f32()
+        }
     }
 }
 

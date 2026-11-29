@@ -19,6 +19,8 @@ const VERBS: &[(&str, &str)] = &[
     ("haptic", "[EVENT]: feedbackd event"),
     ("layers", "Dump layer surfaces and popups"),
     ("busy", "What keeps the frame loop running"),
+    ("workspaces", "The UI level and each workspace's windows"),
+    ("columns", "The columns tiled on a wide output"),
     ("home", "Dump home grid and catalog"),
     ("shortcuts", "[APP_ID]: control sheet apps"),
     ("pill", "Blink the home pill"),

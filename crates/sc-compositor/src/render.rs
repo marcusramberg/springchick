@@ -227,6 +227,8 @@ pub struct DrawCtx<'a> {
     pub frame_time: u32,
     /// `(level, muted, alpha)`.
     pub osd: Option<(f32, bool, f32)>,
+    pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
+    pub rail: Option<(f32, usize, usize)>,
     pub screenshot_flash: Option<f32>,
     pub home_arrival: Option<(f32, f32)>,
     /// Physical coords.
@@ -271,6 +273,7 @@ pub struct DrawCtx<'a> {
     pub library: Option<&'a LibraryView>,
     pub folder: Option<&'a FolderView>,
     pub card_chrome: &'a CardChromeView,
+    pub deck_mirror: bool,
     /// Screen-space centers from `State.grid_anim`.
     pub grid_positions: &'a HashMap<String, (f32, f32)>,
     /// Screen-space centers from `State.dock_anim`.
@@ -830,6 +833,7 @@ fn flip_damage(
             .any(|(surface, _)| crate::background_effect::has_blur_region(surface));
 
     let only_app = ctx.scene.cards.is_empty()
+        && ctx.scene.ghost.is_none()
         && ctx.layers_below.is_empty()
         && ctx.layers_above.is_empty()
         && ctx.app_popups.is_empty()
@@ -1345,7 +1349,9 @@ fn pass_switcher_cards(
             );
             (slot.x as f32, slot.y as f32, slot.size.0, slot.size.1)
         };
-        if upright {
+        // The overview's cards are too small to carry it, and beside an app
+        // the pill is the app's.
+        if upright && card.scale > 0.5 && ctx.scene.window.is_none() {
             // Ascending z: the front card's rect is what's left for the pill.
             ctx.pill_anchor = Some(sc_layout::Rect { x, y, w, h });
         }
@@ -1367,6 +1373,7 @@ fn pass_switcher_cards(
                 dim: card.dim,
                 chrome: ctx.card_chrome.icon_alpha,
                 dpi: ctx.app_scale as f32,
+                mirror: ctx.deck_mirror,
             },
             toplevel: card.toplevel,
             app_id: tl.app_id.clone(),
@@ -1425,8 +1432,33 @@ fn pass_switcher_cards(
                 .map(|(_, title)| (title.as_str(), c.alpha * ctx.card_chrome.title_alpha)),
         })
         .collect();
-    ctx.skia
-        .draw_cards_decor(view.w, view.h, &items, ctx.icon_cache, ctx.skia_flip_y);
+    let (vw, vh) = (view.w as f32, view.h as f32);
+    let deck = crate::skia_gl::DeckChrome {
+        ghost: ctx.scene.ghost.map(|g| {
+            let (w, h) = (vw * g.scale, vh * g.scale);
+            let rect = sc_layout::Rect {
+                x: g.center_x - w / 2.0,
+                y: g.center_y - h / 2.0,
+                w,
+                h,
+            };
+            (rect, g.corner_radius, g.alpha * ctx.card_chrome.icon_alpha)
+        }),
+        // Fades in with the rest of the chrome when the deck arrives.
+        dots: ctx.scene.dots.map(|d| crate::scene::Dots {
+            alpha: d.alpha * ctx.card_chrome.icon_alpha,
+            ..d
+        }),
+        mirror: ctx.deck_mirror,
+    };
+    ctx.skia.draw_cards_decor(
+        view.w,
+        view.h,
+        &items,
+        deck,
+        ctx.icon_cache,
+        ctx.skia_flip_y,
+    );
     Ok(())
 }
 
@@ -1549,6 +1581,14 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
     if let Some((level, muted, alpha)) = ctx.osd {
         ctx.skia
             .draw_osd_overlay(size.w, size.h, level, muted, alpha, ctx.skia_flip_y);
+    }
+    if let Some((width, count, current)) = ctx.rail {
+        ctx.skia
+            .draw_rail_overlay(size.w, size.h, width, count, current, ctx.skia_flip_y);
+    }
+    if let Some((map, alpha)) = ctx.minimap {
+        ctx.skia
+            .draw_minimap_overlay(size.w, size.h, map, *alpha, ctx.skia_flip_y);
     }
 
     if let Some(t) = ctx.screenshot_flash {
@@ -1720,6 +1760,14 @@ fn draw_locked(
     if let Some((level, muted, alpha)) = ctx.osd {
         ctx.skia
             .draw_osd_overlay(size.w, size.h, level, muted, alpha, ctx.skia_flip_y);
+    }
+    if let Some((width, count, current)) = ctx.rail {
+        ctx.skia
+            .draw_rail_overlay(size.w, size.h, width, count, current, ctx.skia_flip_y);
+    }
+    if let Some((map, alpha)) = ctx.minimap {
+        ctx.skia
+            .draw_minimap_overlay(size.w, size.h, map, *alpha, ctx.skia_flip_y);
     }
     if !ctx.touches.is_empty() {
         ctx.skia

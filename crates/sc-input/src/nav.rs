@@ -14,7 +14,7 @@ pub enum NavTarget {
     BackToApp,
     Home,
     Switcher,
-    QuickSwitch(i32), // -1 = more recent (swipe left), +1 = older (swipe right)
+    QuickSwitch(i32), // -1 = swipe left (window on the right), +1 = swipe right
 }
 
 /// Called each frame during a grab.

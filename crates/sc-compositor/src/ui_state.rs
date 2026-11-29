@@ -1,5 +1,6 @@
 //! Pure UI state machine: `transition(state, event) -> Effect`.
 
+use crate::switcher::DeckRow;
 use sc_anim::Spring;
 use sc_input::{NavTarget, Tracker};
 use tracing::debug;
@@ -7,49 +8,63 @@ use tracing::debug;
 /// Index into the compositor's toplevel vec.
 pub type ToplevelId = usize;
 
-/// `progress > 0` lifts toward closing, `< 0` pushes below the stack. Pinned
-/// to the finger while dragging; on a short release it springs back to 0.
+/// A card leaving by its close button. `progress` is its lift in screen
+/// heights; the toplevel is closed once it has flown off.
 #[derive(Clone, Copy, Debug)]
 pub struct CardClose {
     pub toplevel: ToplevelId,
     pub progress: Spring,
-    pub releasing: bool,
 }
 
-impl CardClose {
-    pub fn dragging(toplevel: ToplevelId, progress: f32) -> Self {
-        let mut s = close_spring();
-        s.value = progress;
-        s.target = progress;
-        s.velocity = 0.0;
+/// Past the top edge from the deck's front slot.
+const CLOSE_GONE: f32 = 0.85;
+
+/// A card picked up by a long press, to drop on another workspace. Offsets
+/// are px from its slot: pinned to the finger while `held`, then sprung back.
+#[derive(Clone, Copy, Debug)]
+pub struct Carry {
+    pub toplevel: ToplevelId,
+    pub dx: Spring,
+    pub dy: Spring,
+    pub held: bool,
+}
+
+/// Under-damped (critical ≈ 36) for one small bounce past rest.
+fn card_spring(value: f32, target: f32) -> Spring {
+    let mut s = Spring::new(value);
+    s.stiffness = 320.0;
+    s.damping = 26.0;
+    s.retarget(target);
+    s
+}
+
+impl Carry {
+    pub fn held(toplevel: ToplevelId) -> Self {
         Self {
             toplevel,
-            progress: s,
-            releasing: false,
+            dx: card_spring(0.0, 0.0),
+            dy: card_spring(0.0, 0.0),
+            held: true,
         }
     }
 
-    /// Carries the finger's speed into the springback. `vy` is in heights/s,
-    /// negative upward (opposite sign to progress).
-    pub fn release(&mut self, vy: f32) {
-        // Unclamped, a fast release dives off-screen and back. Faster upward would
-        // have committed anyway.
-        self.progress.velocity = (-vy).clamp(-CLOSE_RELEASE_MAX_SPEED, CLOSE_RELEASE_MAX_SPEED);
-        self.progress.retarget(0.0);
-        self.releasing = true;
+    /// Pins the card `(dx, dy)` px from its slot.
+    pub fn pin(&mut self, dx: f32, dy: f32) {
+        self.dx = card_spring(dx, dx);
+        self.dy = card_spring(dy, dy);
+    }
+
+    /// Lets go: the card springs to its slot from where it is.
+    pub fn release(&mut self) {
+        self.held = false;
+        self.dx.retarget(0.0);
+        self.dy.retarget(0.0);
     }
 }
 
-/// Matches the close flick threshold.
-const CLOSE_RELEASE_MAX_SPEED: f32 = 0.9;
-
-/// Under-damped (critical ≈ 36) for one small bounce past rest.
-fn close_spring() -> Spring {
-    let mut s = Spring::new(0.0);
-    s.stiffness = 320.0;
-    s.damping = 26.0;
-    s
-}
+/// Every workspace as a deck and its focused index, for seeding the
+/// switcher (`Workspaces::decks`).
+pub type Decks = Vec<(Vec<ToplevelId>, usize)>;
 
 /// Window → icon shrink, much stiffer than `Spring::zoom`: there's nothing
 /// to watch while it runs. `MINIMIZE_HANDOVER` cuts the tail.
@@ -141,7 +156,8 @@ pub enum UiState {
         tracker: Tracker,
         /// The switcher haptic has fired on this drag.
         tapped: bool,
-        /// MRU deck for the live fan, filled in by the caller after the grab starts.
+        /// The live fan: this window, then its left neighbours. Filled in by
+        /// the caller after the grab starts.
         cards: Vec<ToplevelId>,
     },
     Settling {
@@ -155,14 +171,14 @@ pub enum UiState {
         /// settle.
         cards: Vec<ToplevelId>,
     },
-    /// The current app follows the finger sideways, revealing the MRU
-    /// neighbour. Rubber-bands at the ends.
+    /// The current app follows the finger sideways, revealing its neighbour
+    /// in the row. Rubber-bands at the ends.
     QuickSwitch {
         current: ToplevelId,
         current_app: String,
-        /// Revealed by a rightward swipe: the older app.
+        /// Revealed by a rightward swipe: the window on the left.
         prev: Option<(ToplevelId, String)>,
-        /// Revealed by a leftward swipe: the more recent app.
+        /// Revealed by a leftward swipe: the window on the right.
         next: Option<(ToplevelId, String)>,
         /// Fraction of screen width; `+` slides right, revealing `prev`.
         offset: Spring,
@@ -177,11 +193,16 @@ pub enum UiState {
         origin: sc_input::Pt,
     },
     Switcher {
-        /// cards[0] = most recent.
-        cards: Vec<ToplevelId>,
-        /// Continuous card index.
-        scroll: Spring,
+        /// Every workspace, the empty one last.
+        rows: Vec<DeckRow>,
+        /// The workspace in front.
+        row: usize,
+        /// Continuous row index.
+        row_pos: Spring,
+        /// 0 = the deck, 1 = the overview.
+        zoom: Spring,
         close: Option<CardClose>,
+        carry: Option<Carry>,
         /// 0 = below the bottom edge, 1 = at rest. Starts at 1 from a grab (the
         /// settle already placed it); only the Home-bar swipe-up plays the rise.
         /// Retargeted to 0 to leave; settled at 0 tells `Tick` the exit is done.
@@ -200,6 +221,23 @@ fn bounce_spring() -> Spring {
 }
 
 impl UiState {
+    pub(crate) fn switcher(decks: Decks, row: usize, enter: Spring) -> Self {
+        let row = row.min(decks.len().saturating_sub(1));
+        UiState::Switcher {
+            rows: decks
+                .into_iter()
+                .map(|(cards, focus)| DeckRow::new(cards, focus))
+                .collect(),
+            row,
+            row_pos: Spring::new(row as f32),
+            zoom: Spring::new(0.0).zoomed(),
+            close: None,
+            carry: None,
+            enter,
+            exit_left: false,
+        }
+    }
+
     pub fn home(page: usize, page_count: usize) -> Self {
         let mut spring = Spring::new(page as f32);
         spring.retarget(page as f32);
@@ -272,7 +310,7 @@ impl UiState {
             | UiState::Settling { toplevel, .. } => Some(*toplevel),
             UiState::QuickSwitch { current, .. } => Some(*current),
             UiState::Home { .. } => None,
-            UiState::Switcher { cards, .. } => cards.first().copied(),
+            UiState::Switcher { rows, row, .. } => rows.get(*row).and_then(DeckRow::focused),
         }
     }
 
@@ -293,14 +331,20 @@ impl UiState {
             } => *releasing && !offset.is_settled(),
             UiState::App { .. } => false,
             UiState::Switcher {
-                scroll,
+                rows,
+                row_pos,
+                zoom,
                 close,
+                carry,
                 enter,
                 ..
             } => {
-                !scroll.is_settled()
+                rows.iter().any(|r| !r.scroll.is_settled())
+                    || !row_pos.is_settled()
+                    || !zoom.is_settled()
                     || !enter.is_settled()
-                    || close.is_some_and(|c| c.releasing && !c.progress.is_settled())
+                    || close.is_some()
+                    || carry.is_some_and(|c| !c.held)
             }
         }
     }
@@ -323,7 +367,7 @@ pub enum UiEvent {
         origin: ZoomOrigin,
     },
     /// `next` is the fallback when the closed one was in front, resolved by the
-    /// caller from MRU; `None` lands Home.
+    /// caller from the workspace; `None` lands Home.
     ToplevelClosed {
         toplevel: ToplevelId,
         next: Option<(ToplevelId, String)>,
@@ -345,11 +389,18 @@ pub enum UiEvent {
     },
     /// From a grab release: the settle already fanned it open, so no entrance.
     EnterSwitcher {
-        cards: Vec<ToplevelId>,
+        decks: Decks,
+        row: usize,
     },
     /// From Home (bar swipe-up): the deck rises from below.
     OpenSwitcherFromHome {
-        cards: Vec<ToplevelId>,
+        decks: Decks,
+        row: usize,
+    },
+    /// The workspaces changed under the switcher (a window closed or moved).
+    SwitcherSync {
+        decks: Decks,
+        row: usize,
     },
     /// From an app without a gesture (Super+Tab): the app shrinks into the
     /// front slot via the same `Settling` path as a grab release.
@@ -357,9 +408,16 @@ pub enum UiEvent {
         cards: Vec<ToplevelId>,
         origin: ZoomOrigin,
     },
-    /// Negative = toward the more recent end. Wraps both ways.
+    /// Positive = toward the cards fanned behind. Wraps both ways.
     SwitcherStep {
         delta: i32,
+    },
+    /// Bring a workspace in front. Clamped.
+    SwitcherGoRow {
+        row: usize,
+    },
+    SwitcherZoom {
+        overview: bool,
     },
     /// Rubber-band Home and stay.
     HomeBounce,
@@ -369,6 +427,7 @@ pub enum UiEvent {
         app_id: String,
         origin: ZoomOrigin,
     },
+    /// The card flies off first; `Tick` then answers `CloseToplevel`.
     SwitcherCloseCard {
         toplevel: ToplevelId,
     },
@@ -474,12 +533,7 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     None => UiState::home(0, 1),
                 };
             }
-            if let UiState::Switcher { cards, .. } = state {
-                cards.retain(|&t| t != toplevel);
-                if cards.is_empty() {
-                    *state = UiState::home(0, 1);
-                }
-            }
+            // The switcher is re-seeded by the caller (`SwitcherSync`).
             Effect::None
         }
         UiEvent::GrabStart { point } => {
@@ -655,24 +709,38 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     bounce.step(dt);
                 }
                 UiState::Switcher {
-                    scroll,
+                    rows,
+                    row_pos,
+                    zoom,
                     close,
+                    carry,
                     enter,
                     ..
                 } => {
-                    scroll.step(dt);
+                    for r in rows.iter_mut() {
+                        r.scroll.step(dt);
+                    }
+                    row_pos.step(dt);
+                    zoom.step(dt);
                     enter.step(dt);
                     // Settled at 0: the deck has finished sinking.
                     if enter.target == 0.0 && enter.is_settled() {
                         *state = UiState::home(0, 1);
                         return Effect::None;
                     }
+                    if let Some(c) = carry.as_mut().filter(|c| !c.held) {
+                        c.dx.step(dt);
+                        c.dy.step(dt);
+                        if c.dx.is_settled() && c.dy.is_settled() {
+                            *carry = None;
+                        }
+                    }
                     if let Some(c) = close {
-                        if c.releasing {
-                            c.progress.step(dt);
-                            if c.progress.is_settled() {
-                                *close = None;
-                            }
+                        c.progress.step(dt);
+                        if c.progress.value >= CLOSE_GONE {
+                            let toplevel = c.toplevel;
+                            *close = None;
+                            return Effect::CloseToplevel { toplevel };
                         }
                     }
                 }
@@ -697,34 +765,58 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             }
             Effect::None
         }
-        UiEvent::EnterSwitcher { cards } => {
-            debug!(target: "springchick::debug", "EnterSwitcher cards={:?}", cards);
-            // Already fanned by the settle, so no entrance. Focus scrolls to cards[1]
-            // (you came from cards[0]), so the card you left slides out right.
-            let mut scroll = Spring::new(0.0);
-            if cards.len() > 1 {
-                scroll.retarget(1.0);
-            }
-            *state = UiState::Switcher {
-                cards,
-                scroll,
-                close: None,
-                enter: Spring::new(1.0),
-                exit_left: false,
-            };
+        UiEvent::EnterSwitcher { decks, row } => {
+            debug!(target: "springchick::debug", "EnterSwitcher decks={:?}", decks);
+            // Already fanned by the settle, so no entrance.
+            *state = UiState::switcher(decks, row, Spring::new(1.0));
             Effect::None
         }
-        UiEvent::OpenSwitcherFromHome { cards } => {
-            debug!(target: "springchick::debug", "OpenSwitcherFromHome cards={:?}", cards);
+        UiEvent::OpenSwitcherFromHome { decks, row } => {
+            debug!(target: "springchick::debug", "OpenSwitcherFromHome decks={:?}", decks);
             // Only from Home; the grab path has its own entry.
-            if matches!(state, UiState::Home { .. }) && !cards.is_empty() {
-                *state = UiState::Switcher {
-                    cards,
-                    scroll: Spring::new(0.0),
-                    close: None,
-                    enter: Spring::zoom(0.0, 1.0),
-                    exit_left: false,
-                };
+            if matches!(state, UiState::Home { .. }) && decks.iter().any(|(c, _)| !c.is_empty()) {
+                *state = UiState::switcher(decks, row, Spring::zoom(0.0, 1.0));
+            }
+            Effect::None
+        }
+        UiEvent::SwitcherSync { decks, row } => {
+            if let UiState::Switcher {
+                rows,
+                row: cur,
+                row_pos,
+                close,
+                carry,
+                ..
+            } = state
+            {
+                if decks.iter().all(|(c, _)| c.is_empty()) {
+                    *state = UiState::home(0, 1);
+                    return Effect::None;
+                }
+                let row = row.min(decks.len() - 1);
+                // A workspace went away: the ones below it move up without the
+                // view paging after them.
+                if decks.len() < rows.len() {
+                    row_pos.value += row as f32 - *cur as f32;
+                }
+                let mut old = std::mem::take(rows).into_iter();
+                *rows = decks
+                    .into_iter()
+                    .map(|(cards, focus)| {
+                        let mut scroll = old.next().map_or(Spring::new(focus as f32), |r| r.scroll);
+                        scroll.retarget(focus as f32);
+                        DeckRow { cards, scroll }
+                    })
+                    .collect();
+                *cur = row;
+                row_pos.retarget(row as f32);
+                let gone = |t: ToplevelId| !rows.iter().any(|r| r.cards.contains(&t));
+                if close.is_some_and(|c| gone(c.toplevel)) {
+                    *close = None;
+                }
+                if carry.is_some_and(|c| gone(c.toplevel)) {
+                    *carry = None;
+                }
             }
             Effect::None
         }
@@ -751,13 +843,31 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             Effect::None
         }
         UiEvent::SwitcherStep { delta } => {
-            if let UiState::Switcher { cards, scroll, .. } = state {
-                let n = cards.len() as i32;
-                if n > 0 {
-                    // Step from the target, so repeats mid-flight each add a card.
-                    let from = scroll.target.round() as i32;
-                    scroll.retarget((from + delta).rem_euclid(n) as f32);
+            if let UiState::Switcher { rows, row, .. } = state {
+                if let Some(DeckRow { cards, scroll }) = rows.get_mut(*row) {
+                    let n = cards.len() as i32;
+                    if n > 0 {
+                        // Step from the target, so repeats mid-flight each add a card.
+                        let from = scroll.target.round() as i32;
+                        scroll.retarget((from + delta).rem_euclid(n) as f32);
+                    }
                 }
+            }
+            Effect::None
+        }
+        UiEvent::SwitcherGoRow { row: to } => {
+            if let UiState::Switcher {
+                rows, row, row_pos, ..
+            } = state
+            {
+                *row = to.min(rows.len().saturating_sub(1));
+                row_pos.retarget(*row as f32);
+            }
+            Effect::None
+        }
+        UiEvent::SwitcherZoom { overview } => {
+            if let UiState::Switcher { zoom, .. } = state {
+                zoom.retarget(if overview { 1.0 } else { 0.0 });
             }
             Effect::None
         }
@@ -772,8 +882,8 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             app_id,
             origin,
         } => {
-            if let UiState::Switcher { cards, .. } = state {
-                if cards.contains(&toplevel) {
+            if let UiState::Switcher { rows, .. } = state {
+                if rows.iter().any(|r| r.cards.contains(&toplevel)) {
                     *state = UiState::AppOpening {
                         toplevel,
                         app_id,
@@ -786,14 +896,12 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             Effect::None
         }
         UiEvent::SwitcherCloseCard { toplevel } => {
-            if let UiState::Switcher { cards, close, .. } = state {
-                if let Some(pos) = cards.iter().position(|&t| t == toplevel) {
-                    cards.remove(pos);
-                    *close = None;
-                    if cards.is_empty() {
-                        *state = UiState::home(0, 1);
-                    }
-                    return Effect::CloseToplevel { toplevel };
+            if let UiState::Switcher { rows, close, .. } = state {
+                if close.is_none() && rows.iter().any(|r| r.cards.contains(&toplevel)) {
+                    *close = Some(CardClose {
+                        toplevel,
+                        progress: card_spring(0.0, 1.2),
+                    });
                 }
             }
             Effect::None
@@ -1181,64 +1289,6 @@ mod tests {
     }
 
     #[test]
-    fn switcher_preview_release_enters_switcher() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::EnterSwitcher {
-                cards: vec![1, 2, 3],
-            },
-        );
-        assert!(matches!(state, UiState::Switcher { .. }));
-        if let UiState::Switcher { cards, .. } = &state {
-            assert_eq!(cards, &vec![1, 2, 3]);
-        }
-    }
-
-    #[test]
-    fn entering_the_deck_from_an_app_focuses_the_second_card() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
-        transition(&mut state, UiEvent::EnterSwitcher { cards: vec![1, 2] });
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("not in switcher");
-        };
-        assert_eq!(scroll.target, 1.0, "focus lands behind the app you left");
-        assert_eq!(
-            scroll.value, 0.0,
-            "…by scrolling there, so card 1 slides off"
-        );
-
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
-        transition(&mut state, UiEvent::EnterSwitcher { cards: vec![1] });
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("not in switcher");
-        };
-        assert_eq!(scroll.target, 0.0);
-    }
-
-    #[test]
-    fn entering_the_deck_from_home_focuses_the_front_card() {
-        let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::OpenSwitcherFromHome { cards: vec![1, 2] },
-        );
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("not in switcher");
-        };
-        assert_eq!(scroll.target, 0.0);
-    }
-
-    #[test]
     fn settling_to_switcher_emits_effect() {
         let mut state = UiState::Settling {
             toplevel: 1,
@@ -1326,49 +1376,8 @@ mod tests {
     }
 
     #[test]
-    fn switcher_step_springs_the_focus_and_wraps() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        transition(&mut state, UiEvent::SwitcherStep { delta: 1 });
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("left the switcher");
-        };
-        assert_eq!(scroll.target, 1.0);
-        assert!(scroll.value < 1.0, "it springs there rather than jumping");
-
-        transition(&mut state, UiEvent::SwitcherStep { delta: 1 });
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("left the switcher");
-        };
-        assert_eq!(scroll.target, 2.0);
-
-        transition(&mut state, UiEvent::SwitcherStep { delta: 1 });
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("left the switcher");
-        };
-        assert_eq!(scroll.target, 0.0);
-
-        transition(&mut state, UiEvent::SwitcherStep { delta: -1 });
-        let UiState::Switcher { scroll, .. } = &state else {
-            panic!("left the switcher");
-        };
-        assert_eq!(scroll.target, 2.0);
-    }
-
-    #[test]
     fn home_from_the_switcher_sinks_the_deck_instead_of_cutting() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
+        let mut state = deck(vec![1, 2], Spring::new(1.0));
         transition(
             &mut state,
             UiEvent::ReturnHome {
@@ -1391,42 +1400,28 @@ mod tests {
     }
 
     #[test]
-    fn home_bar_swipe_up_opens_the_switcher_rising_from_below() {
+    fn home_bar_swipe_up_with_one_app_still_opens_the_switcher() {
         let mut state = UiState::home(0, 1);
         transition(
             &mut state,
-            UiEvent::OpenSwitcherFromHome { cards: vec![4, 2] },
+            UiEvent::OpenSwitcherFromHome {
+                decks: vec![(vec![7], 0)],
+                row: 0,
+            },
         );
-        let UiState::Switcher { cards, enter, .. } = &state else {
-            panic!("expected switcher, got {state:?}");
-        };
-        assert_eq!(cards, &vec![4, 2]);
-        assert_eq!(enter.value, 0.0, "deck starts below the bottom edge");
-        assert!(state.needs_animation(), "the rise must be ticked");
-
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if !state.needs_animation() {
-                break;
-            }
-        }
-        let UiState::Switcher { enter, .. } = &state else {
-            panic!("left the switcher");
-        };
-        assert!((enter.value - 1.0).abs() < 0.01, "enter={}", enter.value);
-    }
-
-    #[test]
-    fn home_bar_swipe_up_with_one_app_still_opens_the_switcher() {
-        let mut state = UiState::home(0, 1);
-        transition(&mut state, UiEvent::OpenSwitcherFromHome { cards: vec![7] });
         assert!(matches!(state, UiState::Switcher { .. }));
     }
 
     #[test]
     fn opening_an_empty_switcher_is_a_noop() {
         let mut state = UiState::home(0, 1);
-        transition(&mut state, UiEvent::OpenSwitcherFromHome { cards: vec![] });
+        transition(
+            &mut state,
+            UiEvent::OpenSwitcherFromHome {
+                decks: vec![(vec![], 0)],
+                row: 0,
+            },
+        );
         assert!(matches!(state, UiState::Home { .. }));
     }
 
@@ -1487,13 +1482,7 @@ mod tests {
 
     #[test]
     fn tap_card_opens_that_toplevel() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
+        let mut state = deck(vec![1, 2, 3], Spring::new(1.0));
         // Events carry the toplevel id, not a positional index, so z-order and MRU
         // order can't desync.
         let _eff = transition(
@@ -1511,90 +1500,8 @@ mod tests {
     }
 
     #[test]
-    fn close_card_removes_and_emits_effect() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        let eff = transition(&mut state, UiEvent::SwitcherCloseCard { toplevel: 2 });
-        assert_eq!(eff, Effect::CloseToplevel { toplevel: 2 });
-        if let UiState::Switcher { cards, .. } = &state {
-            assert_eq!(cards, &vec![1, 3]);
-        } else {
-            panic!("still in switcher");
-        }
-    }
-
-    #[test]
-    fn released_push_down_bounces_past_rest_then_settles() {
-        let mut c = CardClose::dragging(2, -0.08);
-        c.progress.retarget(0.0);
-        c.releasing = true;
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: Some(c),
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        let dt = 1.0 / 90.0;
-        let mut peak = -1.0_f32;
-        for _ in 0..600 {
-            transition(&mut state, UiEvent::Tick { dt });
-            let UiState::Switcher { close, .. } = &state else {
-                panic!("left the switcher");
-            };
-            match close {
-                Some(c) => peak = peak.max(c.progress.value),
-                None => break,
-            }
-        }
-        assert!(peak > 0.001, "no bounce past rest: peak={peak}");
-        assert!(peak < 0.02, "bounce too big: peak={peak}");
-        assert!(
-            matches!(&state, UiState::Switcher { close: None, .. }),
-            "springback never settled"
-        );
-    }
-
-    #[test]
-    fn fast_downward_release_does_not_dive() {
-        let mut c = CardClose::dragging(2, -0.08);
-        c.release(6.0);
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: Some(c),
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        let dt = 1.0 / 90.0;
-        let mut low = 0.0_f32;
-        for _ in 0..600 {
-            transition(&mut state, UiEvent::Tick { dt });
-            let UiState::Switcher { close, .. } = &state else {
-                panic!("left the switcher");
-            };
-            match close {
-                Some(c) => low = low.min(c.progress.value),
-                None => break,
-            }
-        }
-        assert!(low > -0.15, "card dove off the deck: low={low}");
-    }
-
-    #[test]
     fn tap_unknown_toplevel_is_noop() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
+        let mut state = deck(vec![1, 2, 3], Spring::new(1.0));
         transition(
             &mut state,
             UiEvent::SwitcherTapCard {
@@ -1607,27 +1514,8 @@ mod tests {
     }
 
     #[test]
-    fn close_last_card_goes_home() {
-        let mut state = UiState::Switcher {
-            cards: vec![9],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        transition(&mut state, UiEvent::SwitcherCloseCard { toplevel: 9 });
-        assert!(matches!(state, UiState::Home { .. }));
-    }
-
-    #[test]
     fn dismiss_slides_the_deck_out_left_then_lands_home() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
+        let mut state = deck(vec![1, 2], Spring::new(1.0));
         transition(&mut state, UiEvent::SwitcherDismiss);
         let UiState::Switcher {
             enter, exit_left, ..
@@ -1641,55 +1529,6 @@ mod tests {
             transition(&mut state, UiEvent::Tick { dt: 1.0 / 60.0 });
         }
         assert!(matches!(state, UiState::Home { .. }));
-    }
-
-    #[test]
-    fn toplevel_closed_removes_card_from_switcher() {
-        let mut state = UiState::Switcher {
-            cards: vec![1, 2, 3],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        transition(
-            &mut state,
-            UiEvent::ToplevelClosed {
-                toplevel: 2,
-                next: None,
-            },
-        );
-        if let UiState::Switcher { cards, .. } = &state {
-            assert_eq!(cards, &vec![1, 3]);
-        } else {
-            panic!("expected still switcher");
-        }
-    }
-
-    #[test]
-    fn switcher_needs_animation_while_scroll_moving() {
-        let mut spring = Spring::new(0.0);
-        spring.retarget(1.0);
-        let state = UiState::Switcher {
-            cards: vec![1],
-            scroll: spring,
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        assert!(state.needs_animation());
-    }
-
-    #[test]
-    fn switcher_foreground_toplevel_returns_front_card() {
-        let state = UiState::Switcher {
-            cards: vec![5, 3, 1],
-            scroll: Spring::new(0.0),
-            close: None,
-            enter: Spring::new(1.0),
-            exit_left: false,
-        };
-        assert_eq!(state.foreground_toplevel(), Some(5));
     }
 
     #[test]
@@ -1749,5 +1588,216 @@ mod tests {
         }
         // The spring alone takes 87 frames at 120 Hz.
         assert!((55..70).contains(&frames), "frames={frames}");
+    }
+
+    /// One workspace (plus the empty one), front card first.
+    fn deck(cards: Vec<ToplevelId>, enter: Spring) -> UiState {
+        UiState::switcher(vec![(cards, 0), (vec![], 0)], 0, enter)
+    }
+
+    fn two_rows() -> UiState {
+        UiState::switcher(
+            vec![(vec![2, 1], 1), (vec![3], 0), (vec![], 0)],
+            0,
+            Spring::new(1.0),
+        )
+    }
+
+    fn settle(state: &mut UiState) -> Effect {
+        for _ in 0..900 {
+            let eff = transition(state, UiEvent::Tick { dt: 1.0 / 90.0 });
+            if eff != Effect::None || !state.needs_animation() {
+                return eff;
+            }
+        }
+        panic!("never settled: {state:?}");
+    }
+
+    #[test]
+    fn entering_the_deck_keeps_the_focused_window_in_front() {
+        let mut state = UiState::App {
+            toplevel: 1,
+            app_id: "a".into(),
+        };
+        let decks = vec![(vec![2, 1, 0], 1), (vec![], 0)];
+        transition(&mut state, UiEvent::EnterSwitcher { decks, row: 0 });
+        let UiState::Switcher { rows, enter, .. } = &state else {
+            panic!("not in switcher");
+        };
+        assert_eq!(rows[0].cards, vec![2, 1, 0]);
+        assert_eq!((rows[0].scroll.value, rows[0].scroll.target), (1.0, 1.0));
+        assert_eq!(enter.value, 1.0, "the settle already placed it");
+        assert_eq!(state.foreground_toplevel(), Some(1));
+        assert!(!state.needs_animation());
+    }
+
+    #[test]
+    fn home_bar_swipe_up_opens_the_switcher_rising_from_below() {
+        let mut state = UiState::home(0, 1);
+        let decks = vec![(vec![4, 2], 1), (vec![], 0)];
+        transition(&mut state, UiEvent::OpenSwitcherFromHome { decks, row: 0 });
+        let UiState::Switcher { enter, .. } = &state else {
+            panic!("expected switcher, got {state:?}");
+        };
+        assert_eq!(enter.value, 0.0, "deck starts below the bottom edge");
+        assert_eq!(state.foreground_toplevel(), Some(2));
+        settle(&mut state);
+        let UiState::Switcher { enter, .. } = &state else {
+            panic!("left the switcher");
+        };
+        assert!((enter.value - 1.0).abs() < 0.01, "enter={}", enter.value);
+    }
+
+    #[test]
+    fn the_switcher_opens_on_an_empty_workspace_when_others_have_windows() {
+        let mut state = UiState::home(0, 1);
+        let decks = vec![(vec![4], 0), (vec![], 0)];
+        transition(&mut state, UiEvent::OpenSwitcherFromHome { decks, row: 1 });
+        assert!(matches!(state, UiState::Switcher { row: 1, .. }));
+        assert_eq!(state.foreground_toplevel(), None);
+    }
+
+    #[test]
+    fn switcher_step_springs_the_focus_and_wraps() {
+        let mut state = deck(vec![1, 2, 3], Spring::new(1.0));
+        let target = |state: &UiState| match state {
+            UiState::Switcher { rows, .. } => rows[0].scroll.target,
+            _ => panic!("left the switcher"),
+        };
+        transition(&mut state, UiEvent::SwitcherStep { delta: 1 });
+        assert_eq!(target(&state), 1.0);
+        assert!(
+            state.needs_animation(),
+            "it springs there rather than jumping"
+        );
+        transition(&mut state, UiEvent::SwitcherStep { delta: 1 });
+        assert_eq!(target(&state), 2.0);
+        transition(&mut state, UiEvent::SwitcherStep { delta: 1 });
+        assert_eq!(target(&state), 0.0);
+        transition(&mut state, UiEvent::SwitcherStep { delta: -1 });
+        assert_eq!(target(&state), 2.0);
+    }
+
+    #[test]
+    fn paging_brings_another_workspace_in_front() {
+        let mut state = two_rows();
+        assert_eq!(state.foreground_toplevel(), Some(1));
+        transition(&mut state, UiEvent::SwitcherGoRow { row: 1 });
+        assert_eq!(state.foreground_toplevel(), Some(3));
+        assert!(state.needs_animation());
+        settle(&mut state);
+        let UiState::Switcher { row_pos, .. } = &state else {
+            panic!("left the switcher");
+        };
+        assert!((row_pos.value - 1.0).abs() < 0.01);
+        transition(&mut state, UiEvent::SwitcherGoRow { row: 9 });
+        assert!(matches!(state, UiState::Switcher { row: 2, .. }), "clamped");
+    }
+
+    #[test]
+    fn overview_zooms_out_and_back() {
+        let mut state = two_rows();
+        transition(&mut state, UiEvent::SwitcherZoom { overview: true });
+        settle(&mut state);
+        let UiState::Switcher { zoom, .. } = &state else {
+            panic!("left the switcher");
+        };
+        assert!((zoom.value - 1.0).abs() < 0.01);
+        transition(&mut state, UiEvent::SwitcherZoom { overview: false });
+        assert!(state.needs_animation());
+    }
+
+    #[test]
+    fn close_button_flies_the_card_off_then_closes_it() {
+        let mut state = two_rows();
+        assert_eq!(
+            transition(&mut state, UiEvent::SwitcherCloseCard { toplevel: 1 }),
+            Effect::None,
+            "nothing closes until the card has left"
+        );
+        assert_eq!(settle(&mut state), Effect::CloseToplevel { toplevel: 1 });
+        assert!(matches!(state, UiState::Switcher { close: None, .. }));
+        transition(&mut state, UiEvent::SwitcherCloseCard { toplevel: 77 });
+        assert!(matches!(state, UiState::Switcher { close: None, .. }));
+    }
+
+    #[test]
+    fn sync_keeps_the_view_when_a_workspace_above_goes_away() {
+        let mut state = two_rows();
+        transition(&mut state, UiEvent::SwitcherGoRow { row: 1 });
+        settle(&mut state);
+        // Row 0's windows closed: row 1 is now row 0.
+        let decks = vec![(vec![3], 0), (vec![], 0)];
+        transition(&mut state, UiEvent::SwitcherSync { decks, row: 0 });
+        let UiState::Switcher {
+            rows, row, row_pos, ..
+        } = &state
+        else {
+            panic!("left the switcher");
+        };
+        assert_eq!((rows.len(), *row), (2, 0));
+        assert!(row_pos.value.abs() < 0.01, "no page animation");
+        assert_eq!(state.foreground_toplevel(), Some(3));
+    }
+
+    #[test]
+    fn sync_scrolls_to_the_new_focus_and_pages_after_a_moved_card() {
+        let mut state = two_rows();
+        // 1 was carried from row 0 onto row 1.
+        let decks = vec![(vec![2], 0), (vec![1, 3], 0), (vec![], 0)];
+        transition(&mut state, UiEvent::SwitcherSync { decks, row: 1 });
+        let UiState::Switcher { rows, row_pos, .. } = &state else {
+            panic!("left the switcher");
+        };
+        assert_eq!(rows[0].scroll.target, 0.0);
+        assert_eq!(rows[0].scroll.value, 1.0, "the row slides over");
+        assert_eq!(
+            (row_pos.value, row_pos.target),
+            (0.0, 1.0),
+            "the view follows"
+        );
+    }
+
+    #[test]
+    fn sync_with_nothing_left_goes_home() {
+        let mut state = two_rows();
+        let decks = vec![(vec![], 0)];
+        transition(&mut state, UiEvent::SwitcherSync { decks, row: 0 });
+        assert!(matches!(state, UiState::Home { .. }));
+    }
+
+    #[test]
+    fn sync_drops_a_carry_whose_window_is_gone() {
+        let mut state = two_rows();
+        if let UiState::Switcher { carry, .. } = &mut state {
+            *carry = Some(Carry::held(1));
+        }
+        let decks = vec![(vec![2], 0), (vec![3], 0), (vec![], 0)];
+        transition(&mut state, UiEvent::SwitcherSync { decks, row: 0 });
+        assert!(matches!(state, UiState::Switcher { carry: None, .. }));
+    }
+
+    #[test]
+    fn a_released_carry_springs_back_and_ends() {
+        let mut state = two_rows();
+        let mut c = Carry::held(1);
+        c.pin(40.0, -300.0);
+        if let UiState::Switcher { carry, .. } = &mut state {
+            *carry = Some(c);
+        }
+        assert!(!state.needs_animation(), "a held card moves on input only");
+        c.release();
+        if let UiState::Switcher { carry, .. } = &mut state {
+            *carry = Some(c);
+        }
+        assert!(state.needs_animation());
+        settle(&mut state);
+        assert!(matches!(state, UiState::Switcher { carry: None, .. }));
+    }
+
+    #[test]
+    fn switcher_foreground_is_the_current_rows_focused_card() {
+        let state = two_rows();
+        assert_eq!(state.foreground_toplevel(), Some(1));
     }
 }

@@ -40,7 +40,7 @@ pub(crate) struct MenuItem {
     pub label: String,
 }
 
-/// Rows for an icon, `windows` in MRU order. One window gets a plain "Open";
+/// Rows for an icon, `windows` front one first. One window gets a plain "Open";
 /// several are listed by title. `in_library` swaps "Remove" for "Add to Home";
 /// `shortcut` is whether the app is on the control sheet now.
 pub(crate) fn items_for(

@@ -1,0 +1,331 @@
+//! Wide outputs: at the app level a workspace's windows tile as columns
+//! beside a rail that carries the workspace dots. The focused column is the
+//! foreground app, drawn and fed input at its column's origin; the others are
+//! drawn beside it and take the focus on a press.
+
+use crate::switcher::CardRect;
+use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
+use crate::State;
+use sc_layout::Rect;
+
+/// The rail's width, logical px. It sits on the output's shorter side: the
+/// left of a wide one.
+const RAIL_LOGICAL: f32 = 32.0;
+/// Around every column, logical px.
+const GAP_LOGICAL: f32 = 4.0;
+/// Scrim over the columns that don't have the focus.
+const UNFOCUSED_DIM: f32 = 0.25;
+
+/// Rects of the columns at least partly inside `area`. `cols` are
+/// `(window, left, width)` in area widths and `scroll` the view's left edge.
+pub fn column_rects(
+    cols: &[(ToplevelId, f32, f32)],
+    scroll: f32,
+    area: Rect,
+    gap: f32,
+) -> Vec<(ToplevelId, Rect)> {
+    cols.iter()
+        .map(|&(id, left, width)| {
+            let rect = Rect {
+                x: area.x + (left - scroll) * area.w + gap,
+                y: area.y + gap,
+                w: width * area.w - gap * 2.0,
+                h: area.h - gap * 2.0,
+            };
+            (id, rect)
+        })
+        .filter(|(_, r)| r.x < area.x + area.w && r.x + r.w > area.x)
+        .collect()
+}
+
+impl State {
+    pub(crate) fn columns_mode(&self) -> bool {
+        let (w, h) = self.output_size_f();
+        self.layout.columns(w, h)
+    }
+
+    fn rail_width(&self) -> f32 {
+        RAIL_LOGICAL * self.dpi as f32
+    }
+
+    /// The rail, while it is shown: beside columns and over the overview.
+    pub(crate) fn rail_rect(&self) -> Option<Rect> {
+        let shown = self.columns_mode()
+            && !matches!(self.ui, UiState::Home { .. })
+            && !self.foreground_is_fullscreen();
+        let (_, h) = self.output_size_f();
+        shown.then(|| Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.rail_width(),
+            h,
+        })
+    }
+
+    /// What is left of the usable area beside the rail.
+    fn columns_area(&self, usable: Rect) -> Rect {
+        let rail = self.rail_width();
+        Rect {
+            x: usable.x + rail,
+            w: usable.w - rail,
+            ..usable
+        }
+    }
+
+    /// Logical size a non-fullscreen window is configured to: its column on
+    /// a wide output, else the usable area.
+    pub(crate) fn window_logical(&self, tid: Option<ToplevelId>, usable: Rect) -> (i32, i32) {
+        if !self.columns_mode() {
+            return self.maximized_logical(usable);
+        }
+        let area = self.columns_area(usable);
+        let gap = GAP_LOGICAL * self.dpi as f32 * 2.0;
+        // A window not yet in a workspace gets the default width.
+        let frac = tid.map_or(0.5, |t| self.workspaces.width(t));
+        let px = |v: f32| (v as f64 / self.dpi).round() as i32;
+        (px(area.w * frac - gap), px(area.h - gap))
+    }
+
+    /// The focused column's rect, while columns are tiled.
+    pub(crate) fn focused_column(&self) -> Option<Rect> {
+        let tid = ui_state::desired_focus(&self.ui)?;
+        let (_, rect) = self.columns.iter().find(|(t, _)| *t == tid)?;
+        Some(*rect)
+    }
+
+    /// Once per frame: scrolls the view to the focused column and works out
+    /// which columns are on screen. Those are sized to their column and kept
+    /// awake.
+    pub(crate) fn tick_columns(&mut self, dt: f32) {
+        let wide = self.columns_mode();
+        // A wide output has no deck: its switcher is the overview.
+        if let (true, UiState::Switcher { zoom, .. }) = (wide, &mut self.ui) {
+            if zoom.target < 0.5 {
+                *zoom = sc_anim::Spring::new(1.0).zoomed();
+            }
+        }
+        let front = match &self.ui {
+            UiState::App { toplevel, .. } if wide && !self.foreground_is_fullscreen() => {
+                Some(*toplevel)
+            }
+            _ => None,
+        };
+        let (cols, scroll) = self.workspaces.columns(self.center_focused_column);
+        // Not for a window outside the workspaces (search): it has no column.
+        let rects = match front.filter(|t| cols.iter().any(|(c, ..)| c == t)) {
+            Some(_) => {
+                let (_, (row, _)) = self.workspaces.marks();
+                if self.column_row != row || self.columns.is_empty() {
+                    // Another workspace: no scroll to animate from.
+                    self.column_row = row;
+                    self.column_scroll = sc_anim::Spring::new(scroll);
+                }
+                self.column_scroll.retarget(scroll);
+                if !self.column_scroll.step(dt) {
+                    // Settled is within a pixel or so; land on it.
+                    self.column_scroll = sc_anim::Spring::new(scroll);
+                }
+                let area = self.columns_area(self.layers.usable(self.dpi));
+                let gap = GAP_LOGICAL * self.dpi as f32;
+                column_rects(&cols, self.column_scroll.value, area, gap)
+            }
+            None => {
+                // Nothing tiled: no scroll left to wait for.
+                self.column_scroll = sc_anim::Spring::new(self.column_scroll.target);
+                Vec::new()
+            }
+        };
+        let shown = |list: &[(ToplevelId, Rect)], t: ToplevelId| list.iter().any(|(c, _)| *c == t);
+        let arrived: Vec<ToplevelId> = rects
+            .iter()
+            .map(|(t, _)| *t)
+            .filter(|t| !shown(&self.columns, *t))
+            .collect();
+        let changed = !arrived.is_empty() || rects.len() != self.columns.len();
+        self.columns = rects;
+        for tid in arrived {
+            self.resize_if_stale(tid);
+        }
+        if changed {
+            // Wake what came into view now, not on the freezer's next round.
+            self.freezer.force();
+            self.needs_render = true;
+        }
+    }
+
+    /// The columns beside the focused one, as full-scale cards.
+    pub(crate) fn column_cards(&self) -> Vec<CardRect> {
+        let Some(front) = ui_state::desired_focus(&self.ui) else {
+            return Vec::new();
+        };
+        let (w, h) = self.output_size_f();
+        self.columns
+            .iter()
+            .filter(|(t, _)| *t != front)
+            .map(|&(toplevel, r)| CardRect {
+                toplevel,
+                // A card's slot is the whole view; its window draws from the
+                // slot's top-left.
+                center_x: r.x + w / 2.0,
+                center_y: r.y + h / 2.0,
+                scale: 1.0,
+                corner_radius: 0.0,
+                z: 0,
+                alpha: 1.0,
+                dim: UNFOCUSED_DIM,
+                row: 0,
+            })
+            .collect()
+    }
+
+    /// A press beside the focused column: on another column it takes the
+    /// focus, on the rail it toggles the overview. False if it was neither.
+    pub(crate) fn press_columns(&mut self, x: f32, y: f32) -> bool {
+        if self.rail_rect().is_some_and(|r| r.contains(x, y)) {
+            self.toggle_overview();
+            return true;
+        }
+        let front = ui_state::desired_focus(&self.ui);
+        let hit = self
+            .columns
+            .iter()
+            .find(|(t, r)| Some(*t) != front && r.contains(x, y))
+            .map(|(t, _)| *t);
+        match hit {
+            Some(tid) => {
+                self.raise_toplevel_centered(tid, true);
+                self.needs_render = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// True where a wide output shows something other than the focused
+    /// column: the app gets no input from there.
+    pub(crate) fn beside_focused_column(&self, x: f32, y: f32) -> bool {
+        self.focused_column().is_some_and(|r| !r.contains(x, y))
+    }
+
+    /// Out to the overview, or back. A phone's switcher toggles between its
+    /// deck and the overview; a wide output's switcher is the overview, so
+    /// there it leaves for the workspace in front.
+    pub(crate) fn toggle_overview(&mut self) {
+        let (decks, row) = self.workspaces.decks();
+        match &mut self.ui {
+            UiState::Switcher { zoom, .. } => {
+                let overview = zoom.target < 0.5;
+                if self.columns_mode() {
+                    self.leave_overview();
+                } else {
+                    transition(&mut self.ui, UiEvent::SwitcherZoom { overview });
+                }
+            }
+            UiState::App { .. } => {
+                transition(&mut self.ui, UiEvent::EnterSwitcher { decks, row });
+                if let UiState::Switcher { zoom, .. } = &mut self.ui {
+                    *zoom = sc_anim::Spring::new(1.0).zoomed();
+                }
+            }
+            UiState::Home { .. } => {
+                transition(&mut self.ui, UiEvent::OpenSwitcherFromHome { decks, row });
+                transition(&mut self.ui, UiEvent::SwitcherZoom { overview: true });
+            }
+            _ => {}
+        }
+        self.needs_render = true;
+    }
+
+    /// From the switcher to the workspace in front: its focused window, or
+    /// Home if it is the empty one.
+    pub(crate) fn leave_overview(&mut self) {
+        match self.ui.foreground_toplevel() {
+            Some(toplevel) => self.open_card(toplevel),
+            None => self.handle_return_home(),
+        }
+    }
+
+    /// One window left or right in the workspace, stopping at its ends.
+    pub(crate) fn window_step(&mut self, dx: i32) {
+        match self.ui {
+            // The deck runs right to left.
+            UiState::Switcher { .. } => {
+                transition(&mut self.ui, UiEvent::SwitcherStep { delta: -dx });
+            }
+            UiState::App { .. } => {
+                if let Some(tid) = self.workspaces.step(dx) {
+                    self.raise_toplevel_centered(tid, false);
+                }
+                self.show_minimap();
+            }
+            _ => {}
+        }
+        self.needs_render = true;
+    }
+
+    /// The front column's next preset width.
+    pub(crate) fn cycle_column_width(&mut self) {
+        let Some(tid) = ui_state::desired_focus(&self.ui) else {
+            return;
+        };
+        self.workspaces.cycle_width(tid);
+        self.resize_if_stale(tid);
+        self.needs_render = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AREA: Rect = Rect {
+        x: 32.0,
+        y: 0.0,
+        w: 1000.0,
+        h: 800.0,
+    };
+
+    #[test]
+    fn columns_tile_the_area_with_a_gap_around_each() {
+        let cols = [(7, 0.0, 0.5), (8, 0.5, 0.5)];
+        let rects = column_rects(&cols, 0.0, AREA, 4.0);
+        assert_eq!(
+            rects,
+            vec![
+                (
+                    7,
+                    Rect {
+                        x: 36.0,
+                        y: 4.0,
+                        w: 492.0,
+                        h: 792.0
+                    }
+                ),
+                (
+                    8,
+                    Rect {
+                        x: 536.0,
+                        y: 4.0,
+                        w: 492.0,
+                        h: 792.0
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn columns_scrolled_out_of_view_are_dropped() {
+        let cols = [(1, 0.0, 0.5), (2, 0.5, 0.5), (3, 1.0, 0.5), (4, 1.5, 1.0)];
+        let ids = |scroll| -> Vec<ToplevelId> {
+            column_rects(&cols, scroll, AREA, 4.0)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect()
+        };
+        assert_eq!(ids(0.0), vec![1, 2]);
+        assert_eq!(ids(0.5), vec![2, 3]);
+        assert_eq!(ids(0.75), vec![2, 3, 4], "a partly visible one stays");
+        assert_eq!(ids(1.5), vec![4]);
+    }
+}

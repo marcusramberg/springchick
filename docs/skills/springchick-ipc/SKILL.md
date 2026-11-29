@@ -32,8 +32,8 @@ Default `$XDG_RUNTIME_DIR/springchick-ipc.sock`; `SPRINGCHICK_IPC_SOCK` override
 - Under a session lock the shell-gesture verbs (`down/move/up`, `swipe`,
   `launch`, `drag`) answer `ok locked` and do nothing. `tap`, `tswipe` and
   `key` still reach the lock client.
-- Quick-switch: swipe **right** along the bottom edge for the older app,
-  **left** for the more recent one.
+- Quick-switch: swipe **right** along the bottom edge for the window on the
+  left in the workspace, **left** for the one on the right. It stops at the ends.
 
 ## Input verbs
 
@@ -47,7 +47,7 @@ Default `$XDG_RUNTIME_DIR/springchick-ipc.sock`; `SPRINGCHICK_IPC_SOCK` override
 | `keydown NAME` / `keyup NAME` | Leave a key held, for chords: `keydown Super_L`, `key Tab`, `keyup Super_L` |
 | `settle [TIMEOUT_MS=2000]` | Block until nothing animates. `err timeout: REASON` names what still is |
 | `launch APP_ID [new]` | As an icon tap (raise, else launch); `new` forces another window. `err unknown-app` |
-| `action NAME` | A built-in binding action: `home`, `close-app`, `toggle-display`, `toggle-fullscreen`, `search`, `switcher-next`, `switcher-prev`, `screenshot`, `volume-up`, `volume-down`, `volume-mute` |
+| `action NAME` | A built-in binding action: `home`, `close-app`, `toggle-display`, `toggle-fullscreen`, `search`, `switcher-next`, `switcher-prev`, `workspace-up`, `workspace-down`, `workspace-1`…`workspace-9`, `window-left`, `window-right`, `cycle-column-width`, `overview`, `move-window-up`, `move-window-down`, `screenshot`, `volume-up`, `volume-down`, `volume-mute` |
 | `orientation NAME` | Fake an accelerometer report, iio-sensor-proxy spelling (`normal`, `left-up`, `right-up`, `bottom-up`) |
 | `drag APP_ID [X Y]` | Take over an icon drag from the search app |
 
@@ -56,6 +56,8 @@ Default `$XDG_RUNTIME_DIR/springchick-ipc.sock`; `SPRINGCHICK_IPC_SOCK` override
 | Verb | Answers |
 |---|---|
 | `layers` | `ok out=WxH dpi=N usable=… regrow=… layers=N layer-popups=N`, then one line per layer surface and layer-rooted popup: `ns`, `layer`, `geo` (logical), `draw` (physical rect composited, slide included), `buf`, `anchor`, `excl`. Nothing is filtered. Run it first when the screen shows something no client admits to |
+| `workspaces` | `ok LEVEL ROWS`: `home`, `app`, `switcher`, `overview` or `moving`, then each workspace's toplevel ids left to right, ` / ` between workspaces, `*` on the current one and `[]` round each focused window: `ok app 0 [1] / *[2] / ` |
+| `columns` | The columns tiled on a wide output, left to right, as `ID@X,Y+WxH` in physical px with `*` on the focused one. Empty on a phone or away from an app |
 | `busy` | `ok idle`, or what keeps the frame loop running right now. Run it before restarting a compositor that draws with nothing moving |
 | `home` | The home grid as drawn plus catalog resolution; `!` marks an id not in the catalog |
 | `layout [N]` | `ok ACTIVE NAME\|NAME\|…`; `N` locks that xkb layout |

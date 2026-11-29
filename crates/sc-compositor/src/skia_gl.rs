@@ -69,23 +69,28 @@ pub struct CardDecor {
     /// don't ride it.
     pub chrome: f32,
     pub dpi: f32,
+    /// Badge on the right, close button on the left.
+    pub mirror: bool,
 }
 
 /// One switcher card for [`SkiaGl::draw_cards_decor`].
 pub struct CardDecorItem<'a> {
     pub decor: CardDecor,
     pub app_id: &'a str,
-    /// `(text, alpha)`, already multiplied by the card alpha.
+    /// `(text, alpha)`, already multiplied by the card alpha. The titled card
+    /// is the one in front, so it also gets the close button.
     pub title: Option<(&'a str, f32)>,
 }
 
-/// Badge side as a fraction of card width, sitting above the card's top edge
-/// with nothing over the client's pixels.
-const CARD_ICON_FRAC: f32 = 0.20;
-/// Cap in logical px, so a wide low-dpi panel doesn't get a huge badge.
-const CARD_ICON_MAX_LOGICAL: f32 = 45.0;
-const CARD_ICON_INSET_FRAC: f32 = 0.05;
-const CARD_ICON_GAP_FRAC: f32 = 0.3;
+/// What the switcher draws besides its cards.
+#[derive(Clone, Copy, Default)]
+pub struct DeckChrome {
+    /// The empty workspace's outline: `(rect, corner radius, alpha)`.
+    pub ghost: Option<(sc_layout::Rect, f32, f32)>,
+    pub dots: Option<crate::scene::Dots>,
+    pub mirror: bool,
+}
+
 const CARD_ICON_SHADOW_OFFSET_FRAC: f32 = 0.06;
 const CARD_ICON_SHADOW_SIGMA_FRAC: f32 = 0.13;
 const CARD_ICON_SHADOW_ALPHA: f32 = 0.45;
@@ -193,9 +198,14 @@ fn draw_card_title_text(
     if alpha <= 0.0 || title.is_empty() {
         return;
     }
-    let icon = card_icon_rect(card);
-    let x0 = icon.right() + icon.width() * CARD_TITLE_GAP_FRAC;
-    let right = card.x + card.w - card.w * CARD_ICON_INSET_FRAC;
+    // Between the badge and the close button, whichever way round they are.
+    let (icon, close) = card_chrome_rects(card);
+    let gap = icon.width() * CARD_TITLE_GAP_FRAC;
+    let (x0, right) = if card.mirror {
+        (close.right() + gap, icon.left() - gap)
+    } else {
+        (icon.right() + gap, close.left() - gap)
+    };
     let avail = right - x0;
     if avail <= 0.0 {
         return;
@@ -207,12 +217,19 @@ fn draw_card_title_text(
         return;
     };
     let text_w = font.measure_str(title, None).0;
+    let left = x0;
+    // Mirrored, a title that fits ends at the badge.
+    let x0 = if card.mirror && text_w <= avail {
+        right - text_w
+    } else {
+        x0
+    };
     // Metrics are negative above the baseline.
     let (_, metrics) = font.metrics();
     let baseline = icon.center_y() - (metrics.ascent + metrics.descent) / 2.0;
 
     // A DstIn fade needs its own layer or it eats the card.
-    let bounds = Rect::new(x0, icon.top(), right, icon.bottom());
+    let bounds = Rect::new(left, icon.top(), right, icon.bottom());
     canvas.save_layer_alpha_f(bounds, 1.0);
     canvas.clip_rect(bounds, None, true);
 
@@ -264,16 +281,88 @@ fn draw_card_title_text(
     canvas.restore();
 }
 
+/// The badge and the close button's touch target ([`switcher::chrome_rects`]).
+fn card_chrome_rects(card: &CardDecor) -> (Rect, Rect) {
+    let (icon, close) =
+        crate::switcher::chrome_rects(card.x, card.y, card.w, card.dpi, card.mirror);
+    let skia = |r: sc_layout::Rect| Rect::from_xywh(r.x, r.y, r.w, r.h);
+    (skia(icon), skia(close))
+}
+
 fn card_icon_rect(card: &CardDecor) -> Rect {
-    let side = (card.w * CARD_ICON_FRAC)
-        .min(CARD_ICON_MAX_LOGICAL * card.dpi)
-        .max(1.0);
-    Rect::from_xywh(
-        card.x + card.w * CARD_ICON_INSET_FRAC,
-        card.y - side - side * CARD_ICON_GAP_FRAC,
-        side,
-        side,
-    )
+    card_chrome_rects(card).0
+}
+
+/// The disc is this much of its touch target, which is badge-sized.
+const CARD_CLOSE_DISC_FRAC: f32 = 48.0 / 73.0;
+
+/// A glass disc with a cross, the shape of Notification Centre's clear button.
+fn draw_card_close(canvas: &skia_safe::Canvas, card: &CardDecor, alpha: f32, foreground: u32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let hit = card_chrome_rects(card).1;
+    let (cx, cy) = (hit.center_x(), hit.center_y());
+    let r = hit.width() * CARD_CLOSE_DISC_FRAC / 2.0;
+    let mut disc = Paint::default();
+    disc.set_anti_alias(true);
+    disc.set_color(washed(foreground, wash::FILL * alpha));
+    canvas.draw_circle((cx, cy), r, &disc);
+    let mut stroke = Paint::default();
+    stroke.set_anti_alias(true);
+    stroke.set_style(skia_safe::PaintStyle::Stroke);
+    stroke.set_stroke_cap(skia_safe::PaintCap::Round);
+    stroke.set_stroke_width((r * 0.1).max(1.0));
+    stroke.set_color(argb(255, foreground));
+    stroke.set_alpha_f(alpha);
+    let arm = r * 0.3;
+    canvas.draw_line((cx - arm, cy - arm), (cx + arm, cy + arm), &stroke);
+    canvas.draw_line((cx - arm, cy + arm), (cx + arm, cy - arm), &stroke);
+}
+
+/// An outlined card with a plus: the empty workspace.
+fn draw_ghost(
+    canvas: &skia_safe::Canvas,
+    rect: sc_layout::Rect,
+    radius: f32,
+    alpha: f32,
+    foreground: u32,
+    scale: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 || rect.w <= 0.0 {
+        return;
+    }
+    let mut outline = Paint::default();
+    outline.set_anti_alias(true);
+    outline.set_style(skia_safe::PaintStyle::Stroke);
+    outline.set_stroke_width(1.5 * scale);
+    outline.set_color(washed(foreground, wash::HAIRLINE * alpha));
+    canvas.draw_rrect(
+        RRect::new_rect_xy(
+            Rect::from_xywh(rect.x, rect.y, rect.w, rect.h),
+            radius,
+            radius,
+        ),
+        &outline,
+    );
+    let (cx, cy) = (rect.center_x(), rect.center_y());
+    let r = rect.w * 0.115;
+    let mut disc = Paint::default();
+    disc.set_anti_alias(true);
+    disc.set_color(washed(foreground, wash::PRESSED * alpha));
+    canvas.draw_circle((cx, cy), r, &disc);
+    let mut plus = Paint::default();
+    plus.set_anti_alias(true);
+    plus.set_style(skia_safe::PaintStyle::Stroke);
+    plus.set_stroke_cap(skia_safe::PaintCap::Round);
+    plus.set_stroke_width((r * 0.13).max(1.0));
+    plus.set_color(argb(255, foreground));
+    plus.set_alpha_f(alpha);
+    let arm = r * 0.45;
+    canvas.draw_line((cx - arm, cy), (cx + arm, cy), &plus);
+    canvas.draw_line((cx, cy - arm), (cx, cy + arm), &plus);
 }
 
 struct CachedSurface {
@@ -846,6 +935,56 @@ impl SkiaGl {
         });
     }
 
+    /// The rail down the left of a wide output: one dot per workspace.
+    pub fn draw_rail_overlay(
+        &mut self,
+        width: i32,
+        height: i32,
+        rail: f32,
+        count: usize,
+        current: usize,
+        flip_y: bool,
+    ) {
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            let mut ground = Paint::default();
+            ground.set_color(argb(255, theme.background));
+            canvas.draw_rect(Rect::from_xywh(0.0, 0.0, rail, height as f32), &ground);
+            let run = DotRun {
+                center: (rail / 2.0, height as f32 / 2.0),
+                count,
+                current,
+                vertical: true,
+            };
+            draw_dot_run(canvas, run, theme.foreground, scale, 1.0);
+        });
+    }
+
+    pub fn draw_minimap_overlay(
+        &mut self,
+        width: i32,
+        height: i32,
+        map: &crate::minimap::Minimap,
+        alpha: f32,
+        flip_y: bool,
+    ) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            draw_minimap(
+                canvas,
+                width as f32,
+                height as f32,
+                map,
+                alpha,
+                theme,
+                scale,
+            );
+        });
+    }
+
     /// All cards' decor in one pass, back-to-front, after the cards were
     /// drawn. Each card's pieces are clipped out of every card in front, which
     /// is what the old draw order (shadow, card, scrim, badge per card) gave.
@@ -855,12 +994,14 @@ impl SkiaGl {
         width: i32,
         height: i32,
         cards: &[CardDecorItem<'_>],
+        deck: DeckChrome,
         icon_cache: &HashMap<String, IconPixels>,
         flip_y: bool,
     ) {
         let chrome =
             |c: &CardDecorItem<'_>| c.decor.alpha * c.decor.chrome > 0.0 || c.title.is_some();
-        if !cards.iter().any(chrome) {
+        let dots = deck.dots.filter(|d| d.alpha > 0.0);
+        if !cards.iter().any(chrome) && deck.ghost.is_none() && dots.is_none() {
             return;
         }
         self.ensure_font();
@@ -874,10 +1015,30 @@ impl SkiaGl {
             return;
         }
         let view = self.view;
+        let (foreground, scale) = (self.theme.foreground, self.scale);
         let surface = &mut self.cached_surface.as_mut().unwrap().surface;
         let canvas = surface.canvas();
         canvas.save();
         orient(canvas, view, width, height, flip_y);
+        if let Some((rect, radius, alpha)) = deck.ghost {
+            draw_ghost(canvas, rect, radius, alpha, foreground, scale);
+        }
+        if let Some(d) = dots {
+            // Down the gutter the deck leaves free.
+            let gutter = width as f32 * crate::switcher::DOTS_GUTTER_FRAC / 2.0;
+            let x = if deck.mirror {
+                gutter
+            } else {
+                width as f32 - gutter
+            };
+            let run = DotRun {
+                center: (x, height as f32 * 0.51),
+                count: d.count,
+                current: d.current,
+                vertical: true,
+            };
+            draw_dot_run(canvas, run, foreground, scale, d.alpha);
+        }
         for (k, c) in cards.iter().enumerate() {
             let card = &c.decor;
             if card.w <= 0.0 || card.h <= 0.0 {
@@ -893,8 +1054,11 @@ impl SkiaGl {
                     draw_card_icon_image(canvas, card, image, chrome);
                 }
             }
-            if let (Some((title, alpha)), Some(font)) = (c.title, &self.font) {
-                draw_card_title_text(canvas, card, title, alpha, font, self.theme.foreground);
+            if let Some((title, alpha)) = c.title {
+                draw_card_close(canvas, card, alpha, foreground);
+                if let Some(font) = &self.font {
+                    draw_card_title_text(canvas, card, title, alpha, font, foreground);
+                }
             }
             canvas.restore();
         }
@@ -1086,6 +1250,59 @@ fn draw_touch_marks(
             ring.set_stroke_width(m.radius * 0.12);
             ring.set_color(argb(a(255.0), highlight));
             canvas.draw_circle((m.x, m.y), m.radius, &ring);
+        }
+    }
+}
+
+/// A small panel above the bottom edge: a row of marks per workspace, the
+/// current row brighter and the window in front solid.
+fn draw_minimap(
+    canvas: &skia_safe::Canvas,
+    width: f32,
+    height: f32,
+    map: &crate::minimap::Minimap,
+    alpha: f32,
+    theme: Theme,
+    scale: f32,
+) {
+    let (mark_w, mark_h) = (8.0 * scale, 13.0 * scale);
+    let (gap, row_gap, pad) = (4.0 * scale, 5.0 * scale, 12.0 * scale);
+    let cols = map.rows.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let rows = map.rows.len().max(1) as f32;
+    let panel_w = pad * 2.0 + cols * mark_w + (cols - 1.0) * gap;
+    let panel_h = pad * 2.0 + rows * mark_h + (rows - 1.0) * row_gap;
+    let x = (width - panel_w) / 2.0;
+    let y = height * 0.91 - panel_h;
+
+    let mut panel = Paint::default();
+    panel.set_anti_alias(true);
+    panel.set_color(argb(245, theme.surface));
+    panel.set_alpha_f(panel.alpha_f() * alpha);
+    let r = sc_config::style::radius::PANEL * scale;
+    canvas.draw_rrect(
+        RRect::new_rect_xy(Rect::from_xywh(x, y, panel_w, panel_h), r, r),
+        &panel,
+    );
+    for (j, &n) in map.rows.iter().enumerate() {
+        for i in 0..n {
+            let on = (j, i) == map.current;
+            let wash = if on {
+                1.0
+            } else if j == map.current.0 {
+                0.5
+            } else {
+                0.35
+            };
+            let mut mark = Paint::default();
+            mark.set_anti_alias(true);
+            mark.set_color(washed(theme.foreground, wash * alpha));
+            let rect = Rect::from_xywh(
+                x + pad + i as f32 * (mark_w + gap),
+                y + pad + j as f32 * (mark_h + row_gap),
+                mark_w,
+                mark_h,
+            );
+            canvas.draw_rrect(RRect::new_rect_xy(rect, 2.5 * scale, 2.5 * scale), &mark);
         }
     }
 }
@@ -1438,18 +1655,40 @@ fn draw_dots(
     foreground: u32,
     scale: f32,
 ) {
+    let run = DotRun {
+        center: (layout.dots_rect.center_x(), layout.dots_rect.center_y()),
+        count: layout.page_count,
+        current: current_page,
+        vertical: false,
+    };
+    draw_dot_run(canvas, run, foreground, scale, 1.0);
+}
+
+/// Page dots: Home's pages across, the switcher's workspaces down.
+#[derive(Clone, Copy)]
+struct DotRun {
+    center: (f32, f32),
+    count: usize,
+    current: usize,
+    vertical: bool,
+}
+
+fn draw_dot_run(canvas: &skia_safe::Canvas, run: DotRun, foreground: u32, scale: f32, alpha: f32) {
     let dot_radius = 2.0 * scale;
     let dot_spacing = 7.0 * scale;
-    let total_width = layout.page_count as f32 * dot_spacing;
-    let start_x = layout.dots_rect.x + (layout.dots_rect.w - total_width) / 2.0;
-    let cy = layout.dots_rect.y + layout.dots_rect.h / 2.0;
-
-    for i in 0..layout.page_count {
-        let cx = start_x + i as f32 * dot_spacing + dot_spacing / 2.0;
+    let first = -(run.count as f32 - 1.0) / 2.0 * dot_spacing;
+    for i in 0..run.count {
+        let along = first + i as f32 * dot_spacing;
+        let at = if run.vertical {
+            (run.center.0, run.center.1 + along)
+        } else {
+            (run.center.0 + along, run.center.1)
+        };
         let mut paint = Paint::default();
         paint.set_anti_alias(true);
-        paint.set_color(argb(if i == current_page { 255 } else { 128 }, foreground));
-        canvas.draw_circle((cx, cy), dot_radius, &paint);
+        paint.set_color(argb(if i == run.current { 255 } else { 128 }, foreground));
+        paint.set_alpha_f(paint.alpha_f() * alpha.clamp(0.0, 1.0));
+        canvas.draw_circle(at, dot_radius, &paint);
     }
 }
 

@@ -324,6 +324,15 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Search
         | Action::SwitcherNext
         | Action::SwitcherPrev
+        | Action::WorkspaceUp
+        | Action::WorkspaceDown
+        | Action::MoveWindowUp
+        | Action::MoveWindowDown
+        | Action::Workspace(_)
+        | Action::WindowLeft
+        | Action::WindowRight
+        | Action::CycleColumnWidth
+        | Action::Overview
         | Action::Screenshot => false,
     }
 }
@@ -354,6 +363,15 @@ pub fn run_action(state: &mut State, action: Action) {
         // Positive walks toward older apps, so Super+Tab lands on the previous app.
         Action::SwitcherNext => state.switcher_step(1),
         Action::SwitcherPrev => state.switcher_step(-1),
+        Action::WorkspaceUp => state.workspace_step(-1, false),
+        Action::WorkspaceDown => state.workspace_step(1, false),
+        Action::MoveWindowUp => state.workspace_step(-1, true),
+        Action::MoveWindowDown => state.workspace_step(1, true),
+        Action::Workspace(n) => state.workspace_go((n as usize).saturating_sub(1)),
+        Action::WindowLeft => state.window_step(-1),
+        Action::WindowRight => state.window_step(1),
+        Action::CycleColumnWidth => state.cycle_column_width(),
+        Action::Overview => state.toggle_overview(),
         Action::Screenshot => {
             state.screenshot_pending = Some(true);
             state.needs_render = true;
@@ -406,6 +424,15 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::Search => "search",
         Action::SwitcherNext => "switcher-next",
         Action::SwitcherPrev => "switcher-prev",
+        Action::WorkspaceUp => "workspace-up",
+        Action::WorkspaceDown => "workspace-down",
+        Action::MoveWindowUp => "move-window-up",
+        Action::MoveWindowDown => "move-window-down",
+        Action::Workspace(_) => "workspace",
+        Action::WindowLeft => "window-left",
+        Action::WindowRight => "window-right",
+        Action::CycleColumnWidth => "cycle-column-width",
+        Action::Overview => "overview",
         Action::Screenshot => "screenshot",
     }
 }

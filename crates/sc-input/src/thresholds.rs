@@ -51,14 +51,15 @@ pub const BAR_SWITCH_FRAC: f32 = 0.15;
 /// Quick-switch slide fraction needed at release to commit.
 pub const QUICK_SWITCH_COMMIT_FRAC: f32 = 0.2;
 
-/// Upward travel for a slow card drag to close the card. Tracks the finger 1:1.
-pub const CARD_CLOSE_COMMIT: f32 = 0.18;
-/// Card-close flick speed. Same as [`HOME_FLICK_VELOCITY`] on purpose: it is
-/// the same hand motion.
-pub const CARD_CLOSE_FLICK_VELOCITY: f32 = -HOME_FLICK_VELOCITY;
-pub const CARD_CLOSE_FLICK_MIN_FRAC: f32 = 0.02;
-/// Scale of a downward card drag into negative close progress (resistance).
-pub const CARD_PUSH_DOWN_RUBBER: f32 = 0.35;
-pub const CARD_PUSH_DOWN_MAX: f32 = 0.08;
 /// Finger travel (fraction of width) that scrolls the switcher one card.
 pub const CARD_SCROLL_PER_INDEX_FRAC: f32 = 0.42;
+/// How far ahead (seconds) a released workspace drag is projected before it
+/// snaps to the nearest row.
+pub const ROW_FLICK_LOOKAHEAD: f32 = 0.2;
+/// Holding a switcher card this long picks it up.
+pub const CARD_HOLD_MS: u128 = 500;
+/// Switcher zoom per halving of the distance between two pinching fingers.
+pub const PINCH_ZOOM_PER_OCTAVE: f32 = 1.2;
+/// A pinch that moved the zoom this far commits that way from short of half.
+pub const PINCH_COMMIT: f32 = 0.15;
+pub const PINCH_LEAN: f32 = 0.35;

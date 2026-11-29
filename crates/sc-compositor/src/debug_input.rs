@@ -64,6 +64,10 @@ pub enum DebugCmd {
     /// Why the frame loop is running, sampled now: `ok idle` or the first
     /// term of [`State::animating_reason`], with `settle`'s detail.
     Busy,
+    /// The UI level and every workspace's windows.
+    Workspaces,
+    /// The columns tiled on a wide output.
+    Columns,
     /// A query; see [`State::layers_dump`].
     Layers,
     /// Locks xkb layout `N`, if given. Answers `ok ACTIVE NAME|NAME|…`, for the
@@ -186,6 +190,14 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
         "pill" => {
             done(tok)?;
             DebugCmd::Pill
+        }
+        "workspaces" => {
+            done(tok)?;
+            DebugCmd::Workspaces
+        }
+        "columns" => {
+            done(tok)?;
+            DebugCmd::Columns
         }
         "home" => {
             done(tok)?;
@@ -314,6 +326,7 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::time::Instant;
 
 use crate::input_common;
+use crate::ui_state::UiState;
 use crate::State;
 
 /// Newline-terminated.
@@ -444,6 +457,8 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Haptic(_)
             | DebugCmd::Pill
             | DebugCmd::Busy
+            | DebugCmd::Workspaces
+            | DebugCmd::Columns
             | DebugCmd::Shortcuts(_)
             | DebugCmd::Layers
             | DebugCmd::Home
@@ -610,6 +625,29 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         DebugCmd::Busy => {
             let reason = state.animating_reason(Instant::now()).unwrap_or("idle");
             let _ = reply.send(format!("ok {reason} [{}]\n", busy(state)));
+        }
+        DebugCmd::Workspaces => {
+            let ui = match &state.ui {
+                UiState::Home { .. } => "home",
+                UiState::App { .. } => "app",
+                UiState::Switcher { zoom, .. } if zoom.target > 0.5 => "overview",
+                UiState::Switcher { .. } => "switcher",
+                _ => "moving",
+            };
+            state.pull_switcher_view();
+            let _ = reply.send(format!("ok {ui} {}\n", state.workspaces.describe()));
+        }
+        DebugCmd::Columns => {
+            let front = crate::ui_state::desired_focus(&state.ui);
+            let cols: Vec<String> = state
+                .columns
+                .iter()
+                .map(|(t, r)| {
+                    let star = if Some(*t) == front { "*" } else { "" };
+                    format!("{star}{t}@{:.0},{:.0}+{:.0}x{:.0}", r.x, r.y, r.w, r.h)
+                })
+                .collect();
+            let _ = reply.send(format!("ok {}\n", cols.join(" ")));
         }
         DebugCmd::Pill => {
             state.bar_hint.hint(Instant::now());
@@ -791,6 +829,7 @@ fn busy(state: &State) -> String {
     let flags = [
         (state.orientation_settle.is_pending(), "orientation"),
         (state.rotation_fade.is_active(), "rotation-fade"),
+        (!state.column_scroll.is_settled(), "columns"),
         (state.active_gesture.is_some(), "gesture"),
         (state.active_key.is_some(), "key"),
         (state.active_touch.is_some(), "touch"),
@@ -809,6 +848,7 @@ fn idle(state: &State) -> bool {
     is_idle(
         state.ui.needs_animation()
             || !grid_settled
+            || !state.column_scroll.is_settled()
             // Mid-dip screenshots are black.
             || state.orientation_settle.is_pending()
             || state.rotation_fade.is_active(),

@@ -83,6 +83,11 @@ fn root_under(state: &State, x: f32, y: f32) -> Option<Target> {
                 t
             });
         }
+        // Beside the focused column the shell takes the press: another
+        // column to focus, or the rail.
+        if !bar && state.beside_focused_column(x, y) {
+            return None;
+        }
         if let Some(Some(tl)) = state.toplevels.get(*toplevel) {
             let (ox, oy) = state.app_origin();
             let mut t = Target::at(
@@ -492,6 +497,9 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
         state.gesture_slot = Some(slot);
         input_common::on_motion(state, x, y);
         input_common::on_press(state);
+    } else if state.gesture_slot.is_some() && state.pinch.is_none() {
+        // A second finger in the switcher pinches between deck and overview.
+        crate::switcher_input::pinch_begin(state, slot, x, y);
     }
 }
 
@@ -520,6 +528,9 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
         };
         touch.motion(state, None, &event);
         state.touch_frame_due = true;
+        return;
+    }
+    if crate::switcher_input::pinch_motion(state, slot, x, y) {
         return;
     }
     if state.gesture_slot == Some(slot) {
@@ -602,6 +613,8 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
         state.touch_frame_due = true;
         return;
     }
+    // The pinch has settled the zoom; the finger left down does nothing more.
+    crate::switcher_input::pinch_end(state, slot);
     if state.gesture_slot == Some(slot) {
         state.gesture_slot = None;
         input_common::on_release(state);

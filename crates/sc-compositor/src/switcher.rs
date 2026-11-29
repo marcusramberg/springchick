@@ -1,9 +1,11 @@
-//! Switcher deck geometry. `cards[0]` is the most recent. `scroll` is a
-//! continuous focus index: 0 has the front card on the right with older cards
-//! fanned behind to the left.
+//! Switcher geometry. A deck is one workspace, rightmost window first; its
+//! `scroll` is a continuous focus index: 0 has the front card on the right
+//! with the windows left of it fanned behind to the left. Workspaces stack
+//! vertically, and the overview shrinks every one to a strip of small cards.
 
 use crate::ui_state::ToplevelId;
 use sc_anim::Spring;
+use sc_layout::Rect;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CardRect {
@@ -17,6 +19,52 @@ pub struct CardRect {
     pub alpha: f32,
     /// Scrim that grows with depth so back cards read as receding.
     pub dim: f32,
+    /// Its workspace; 0 outside the switcher.
+    pub row: usize,
+}
+
+impl CardRect {
+    pub fn contains(&self, x: f32, y: f32, (w, h): (f32, f32)) -> bool {
+        (x - self.center_x).abs() <= w * self.scale / 2.0
+            && (y - self.center_y).abs() <= h * self.scale / 2.0
+    }
+}
+
+/// The outlined slot of the empty workspace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub scale: f32,
+    pub corner_radius: f32,
+    pub alpha: f32,
+}
+
+/// One workspace in the switcher.
+#[derive(Clone, Debug)]
+pub struct DeckRow {
+    /// Rightmost window first.
+    pub cards: Vec<ToplevelId>,
+    /// Continuous card index.
+    pub scroll: Spring,
+}
+
+impl DeckRow {
+    pub fn new(cards: Vec<ToplevelId>, focus: usize) -> Self {
+        Self {
+            cards,
+            scroll: Spring::new(focus as f32),
+        }
+    }
+
+    /// The card the scroll is settling on.
+    pub fn focus(&self) -> usize {
+        (self.scroll.target.round().max(0.0) as usize).min(self.cards.len().saturating_sub(1))
+    }
+
+    pub fn focused(&self) -> Option<ToplevelId> {
+        self.cards.get(self.focus()).copied()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +83,210 @@ const SLIDE_OFF_FRAC: f32 = 1.15;
 const PASSED_PEEK_FRAC: f32 = 0.28;
 const DIM_PER_STEP: f32 = 0.16;
 const DIM_MAX: f32 = 0.55;
+
+/// Between workspaces in the deck, in screen heights: the neighbours peek in
+/// above and below the current one.
+const ROW_PITCH: f32 = 0.728;
+/// Scrim on a workspace one row away.
+const ROW_DIM: f32 = 0.45;
+const OVERVIEW_SCALE: f32 = 0.24;
+/// Fractions of the width.
+const OVERVIEW_LEFT: f32 = 0.10;
+const OVERVIEW_COL_GAP: f32 = 0.026;
+/// Fractions of the height.
+const OVERVIEW_TOP: f32 = 0.07;
+const OVERVIEW_ROW_GAP: f32 = 0.057;
+const OVERVIEW_ROW_DIM: f32 = 0.35;
+/// Rows the overview shows before it scrolls.
+const OVERVIEW_ROWS: f32 = 3.3;
+/// Cards left of the focused one the overview keeps on screen.
+const OVERVIEW_LEAD: f32 = 2.0;
+
+/// Badge side as a fraction of card width, sitting above the card's top edge
+/// with nothing over the client's pixels.
+const CARD_ICON_FRAC: f32 = 0.20;
+/// Cap in logical px, so a wide low-dpi panel doesn't get a huge badge.
+const CARD_ICON_MAX_LOGICAL: f32 = 45.0;
+pub const CARD_ICON_INSET_FRAC: f32 = 0.05;
+const CARD_ICON_GAP_FRAC: f32 = 0.3;
+const CARD_CLOSE_INSET_FRAC: f32 = 0.03;
+/// The dots' touch strip, as a fraction of the width; the dots themselves
+/// sit in the gutter the deck leaves ([`front_slot`]).
+const DOTS_STRIP_FRAC: f32 = 0.09;
+pub const DOTS_GUTTER_FRAC: f32 = 0.06;
+
+/// Top of the overview's first row: its margin, or on a wide output the
+/// room the first row's badges need.
+fn overview_top((w, h): (f32, f32)) -> f32 {
+    (h * OVERVIEW_TOP).max(w * OVERVIEW_SCALE * CARD_ICON_FRAC * 1.5)
+}
+
+/// Exact at both ends.
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0 - t) + b * t
+}
+
+/// The app badge above a card's top edge and, at the other end of that row,
+/// the close button's touch target. `(x, y, w)` is the card as drawn;
+/// `mirror` swaps the ends.
+pub fn chrome_rects(x: f32, y: f32, w: f32, dpi: f32, mirror: bool) -> (Rect, Rect) {
+    let side = (w * CARD_ICON_FRAC)
+        .min(CARD_ICON_MAX_LOGICAL * dpi)
+        .max(1.0);
+    let top = y - side - side * CARD_ICON_GAP_FRAC;
+    let near = x + w * CARD_ICON_INSET_FRAC;
+    let far = x + w - w * CARD_CLOSE_INSET_FRAC - side;
+    let at = |x| Rect {
+        x,
+        y: top,
+        w: side,
+        h: side,
+    };
+    if mirror {
+        (
+            at(x + w - w * CARD_ICON_INSET_FRAC - side),
+            at(x + w * CARD_CLOSE_INSET_FRAC),
+        )
+    } else {
+        (at(near), at(far))
+    }
+}
+
+/// Touch target of the workspace dots, on the edge the deck fans away from.
+pub fn dots_rect((w, h): (f32, f32), mirror: bool) -> Rect {
+    let strip = w * DOTS_STRIP_FRAC;
+    Rect {
+        x: if mirror { 0.0 } else { w - strip },
+        y: h * 0.2,
+        w: strip,
+        h: h * 0.62,
+    }
+}
+
+/// The switcher as the scene lays it out.
+pub struct DeckView<'a> {
+    pub rows: &'a [DeckRow],
+    /// Continuous row index.
+    pub row_pos: f32,
+    /// 0 = the deck, 1 = the overview.
+    pub zoom: f32,
+    /// The deck fans to the right instead (`side = "left"`).
+    pub mirror: bool,
+    pub close: Option<(ToplevelId, f32)>,
+    pub corner_radius: f32,
+}
+
+impl DeckView<'_> {
+    fn zoom(&self) -> f32 {
+        self.zoom.clamp(0.0, 1.0)
+    }
+
+    /// Pixels between workspaces.
+    pub fn row_pitch(&self, h: f32) -> f32 {
+        h * lerp(ROW_PITCH, OVERVIEW_SCALE + OVERVIEW_ROW_GAP, self.zoom())
+    }
+
+    /// Finger travel that scrolls a row by one card.
+    pub fn col_pitch(&self, w: f32) -> f32 {
+        w * lerp(
+            sc_input::thresholds::CARD_SCROLL_PER_INDEX_FRAC,
+            OVERVIEW_SCALE + OVERVIEW_COL_GAP,
+            self.zoom(),
+        )
+    }
+
+    /// The overview's first row, once there are too many to fit.
+    fn top_row(&self) -> f32 {
+        (self.row_pos - 1.0).clamp(0.0, (self.rows.len() as f32 - OVERVIEW_ROWS).max(0.0))
+    }
+
+    /// Centre of the overview cell `col` columns from its row's first
+    /// visible one.
+    fn overview_cell(&self, col: f32, row: usize, (w, h): (f32, f32)) -> (f32, f32) {
+        let x = w * (OVERVIEW_LEFT + col * (OVERVIEW_SCALE + OVERVIEW_COL_GAP));
+        let y = overview_top((w, h))
+            + h * (row as f32 - self.top_row()) * (OVERVIEW_SCALE + OVERVIEW_ROW_GAP);
+        (x + w * OVERVIEW_SCALE / 2.0, y + h * OVERVIEW_SCALE / 2.0)
+    }
+
+    /// Every card of every workspace, off-screen ones included.
+    pub fn layout(&self, size: (f32, f32)) -> Vec<CardRect> {
+        let (w, h) = size;
+        let z = self.zoom();
+        let mut out = Vec::new();
+        for (j, row) in self.rows.iter().enumerate() {
+            let dy = j as f32 - self.row_pos;
+            let away = dy.abs().min(1.0);
+            let n = row.cards.len() as f32;
+            // Spatial column of the first card the overview shows.
+            let first =
+                (n - 1.0 - clamp_focus(row.scroll.value, row.cards.len()) - OVERVIEW_LEAD).max(0.0);
+            let deck = layout(
+                &row.cards,
+                row.scroll.value,
+                size,
+                self.close,
+                self.corner_radius,
+            );
+            for (k, d) in deck.into_iter().enumerate() {
+                let deck_x = if self.mirror {
+                    w - d.center_x
+                } else {
+                    d.center_x
+                };
+                let (ox, oy) = self.overview_cell(n - 1.0 - k as f32 - first, j, size);
+                out.push(CardRect {
+                    center_x: lerp(deck_x, ox, z),
+                    center_y: lerp(d.center_y + dy * h * ROW_PITCH, oy, z),
+                    scale: lerp(d.scale, OVERVIEW_SCALE, z),
+                    corner_radius: d.corner_radius * lerp(1.0, OVERVIEW_SCALE / FRONT_SCALE, z),
+                    dim: lerp(d.dim + away * ROW_DIM, away * OVERVIEW_ROW_DIM, z),
+                    row: j,
+                    ..d
+                });
+            }
+        }
+        out
+    }
+
+    /// The empty workspace's outline: a place to drop a card.
+    pub fn ghost(&self, size: (f32, f32)) -> Option<Slot> {
+        let (_, h) = size;
+        let j = self.rows.iter().rposition(|r| r.cards.is_empty())?;
+        let dy = j as f32 - self.row_pos;
+        let z = self.zoom();
+        let (cx, cy, scale) = front_slot(size, self.mirror);
+        let (ox, oy) = self.overview_cell(0.0, j, size);
+        Some(Slot {
+            center_x: lerp(cx, ox, z),
+            center_y: lerp(cy + dy * h * ROW_PITCH, oy, z),
+            scale: lerp(scale, OVERVIEW_SCALE, z),
+            corner_radius: self.corner_radius * lerp(1.0, OVERVIEW_SCALE / FRONT_SCALE, z),
+            alpha: 1.0 - dy.abs().min(1.0) * 0.5,
+        })
+    }
+
+    /// The overview row under `y`.
+    pub fn overview_row_at(&self, y: f32, size: (f32, f32)) -> Option<usize> {
+        let h = size.1;
+        let pitch = OVERVIEW_SCALE + OVERVIEW_ROW_GAP;
+        let top = overview_top(size) / h;
+        let j = ((y / h - top + OVERVIEW_ROW_GAP / 2.0) / pitch + self.top_row()).floor();
+        (j >= 0.0 && (j as usize) < self.rows.len()).then_some(j as usize)
+    }
+
+    /// Where a card dragged `dy` px from `row` lands.
+    pub fn drop_row(&self, row: usize, dy: f32, h: f32) -> usize {
+        let to = (row as f32 + dy / self.row_pitch(h)).round().max(0.0) as usize;
+        to.min(self.rows.len().saturating_sub(1))
+    }
+}
+
+/// On-screen at all: the rest are neither drawn nor sent frame callbacks.
+pub fn visible(r: &CardRect, (w, h): (f32, f32)) -> bool {
+    let (hw, hh) = (w * r.scale / 2.0, h * r.scale / 2.0);
+    r.center_x + hw > 0.0 && r.center_x - hw < w && r.center_y + hh > 0.0 && r.center_y - hh < h
+}
 
 fn depth_dim(depth: f32) -> f32 {
     (depth.max(0.0) * DIM_PER_STEP).min(DIM_MAX)
@@ -58,7 +310,7 @@ pub fn layout(
     if n == 0 {
         return Vec::new();
     }
-    let (front_cx, cy, front_scale) = front_slot(size);
+    let (front_cx, cy, front_scale) = front_slot(size, false);
     let front_w = w * FRONT_SCALE;
     let gap_back = w * FOLDED_PEEK_FRAC;
     let slide_off = front_w * SLIDE_OFF_FRAC;
@@ -89,7 +341,7 @@ pub fn layout(
             };
 
             // The parked card nearest the focus is topmost, so the sliver is what you
-            // came from, not the MRU front.
+            // came from, not the deck's first card.
             let z = if rel < 0.0 {
                 (2000.0 + rel * 10.0) as usize
             } else {
@@ -105,13 +357,16 @@ pub fn layout(
                 z,
                 alpha: 1.0,
                 dim: depth_dim(rel),
+                row: 0,
             }
         })
         .collect()
 }
 
 /// The grab gesture's live fan: neighbours to the left of a finger-driven
-/// front card. `cards[0]` is not returned; the scene draws it.
+/// front card (to the right with `mirror`). `cards[0]` is not returned; the
+/// scene draws it.
+#[allow(clippy::too_many_arguments)]
 pub fn fan_around(
     front_cx: f32,
     front_cy: f32,
@@ -120,9 +375,10 @@ pub fn fan_around(
     alpha: f32,
     corner: f32,
     size: (f32, f32),
+    mirror: bool,
 ) -> Vec<CardRect> {
     let (w, _h) = size;
-    let gap = w * FOLDED_PEEK_FRAC;
+    let gap = w * FOLDED_PEEK_FRAC * if mirror { -1.0 } else { 1.0 };
     cards
         .iter()
         .enumerate()
@@ -136,15 +392,16 @@ pub fn fan_around(
             z: 100usize.saturating_sub(i),
             alpha,
             dim: depth_dim(i as f32),
+            row: 0,
         })
         .collect()
 }
 
 /// `(center_x, center_y, scale)`. A release into the switcher settles here.
-pub fn front_slot(size: (f32, f32)) -> (f32, f32, f32) {
+pub fn front_slot(size: (f32, f32), mirror: bool) -> (f32, f32, f32) {
     let (w, h) = size;
-    let front_w = w * FRONT_SCALE;
-    (w - front_w / 2.0 - w * 0.06, h / 2.0, FRONT_SCALE)
+    let cx = w - w * FRONT_SCALE / 2.0 - w * DOTS_GUTTER_FRAC;
+    (if mirror { w - cx } else { cx }, h / 2.0, FRONT_SCALE)
 }
 
 /// Uses the same rubber-banded focus as the layout.
@@ -180,10 +437,9 @@ impl CardChrome {
         }
     }
 
-    /// `focused` is `None` when the deck isn't on screen.
-    pub fn advance(&mut self, dt: f32, focused: Option<(ToplevelId, &str)>) {
-        self.visible
-            .retarget(if focused.is_some() { 1.0 } else { 0.0 });
+    /// `up`: the deck is on screen. `focused` is the card to title, if any.
+    pub fn advance(&mut self, dt: f32, up: bool, focused: Option<(ToplevelId, &str)>) {
+        self.visible.retarget(if up { 1.0 } else { 0.0 });
         self.visible.step(dt);
 
         match focused {
@@ -242,10 +498,7 @@ pub fn hit_test(rects: &[CardRect], x: f32, y: f32, size: (f32, f32)) -> CardHit
     let (w, h) = size;
     let mut best: Option<usize> = None;
     for (i, r) in rects.iter().enumerate() {
-        let cw = w * r.scale;
-        let ch = h * r.scale;
-        let inside = (x - r.center_x).abs() <= cw / 2.0 && (y - r.center_y).abs() <= ch / 2.0;
-        if inside && best.is_none_or(|b| r.z > rects[b].z) {
+        if r.contains(x, y, (w, h)) && best.is_none_or(|b| r.z > rects[b].z) {
             best = Some(i);
         }
     }
@@ -367,7 +620,21 @@ mod tests {
 
     #[test]
     fn fan_neighbours_dim_by_depth() {
-        let fan = fan_around(900.0, 1350.0, FRONT_SCALE, &[0, 1, 2], 1.0, CORNER, SIZE);
+        let fan = fan_around(
+            900.0,
+            1350.0,
+            FRONT_SCALE,
+            &[0, 1, 2],
+            1.0,
+            CORNER,
+            SIZE,
+            false,
+        );
+        let mirrored = fan_around(900.0, 1350.0, FRONT_SCALE, &[0, 1], 1.0, CORNER, SIZE, true);
+        assert!(
+            mirrored[0].center_x > 900.0,
+            "a mirrored fan opens rightwards"
+        );
         assert_eq!(fan.len(), 2, "front card is not returned");
         assert!(fan[0].dim > 0.0 && fan[1].dim > fan[0].dim);
     }
@@ -384,7 +651,7 @@ mod tests {
 
     fn run(chrome: &mut CardChrome, focused: Option<(ToplevelId, &str)>, steps: usize) {
         for _ in 0..steps {
-            chrome.advance(1.0 / 60.0, focused);
+            chrome.advance(1.0 / 60.0, focused.is_some(), focused);
         }
     }
 
@@ -392,12 +659,12 @@ mod tests {
     fn chrome_fades_in_with_the_deck_and_out_when_it_leaves() {
         let mut c = CardChrome::new();
         assert_eq!(c.icon_alpha(), 0.0, "nothing drawn before the deck is up");
-        c.advance(1.0 / 60.0, Some((1, "Terminal")));
+        c.advance(1.0 / 60.0, true, Some((1, "Terminal")));
         let first = c.icon_alpha();
         assert!(first > 0.0 && first < 1.0, "ramps in, doesn't pop: {first}");
         run(&mut c, Some((1, "Terminal")), 120);
         assert!(c.icon_alpha() > 0.99);
-        c.advance(1.0 / 60.0, None);
+        c.advance(1.0 / 60.0, false, None);
         assert!(c.icon_alpha() < 1.0);
         run(&mut c, None, 120);
         assert!(c.icon_alpha() < 0.01);
@@ -412,7 +679,7 @@ mod tests {
         assert_eq!((id, text), (1, "Terminal"));
         assert!(alpha > 0.99);
 
-        c.advance(1.0 / 60.0, Some((2, "Browser")));
+        c.advance(1.0 / 60.0, true, Some((2, "Browser")));
         let (id, text, alpha) = c.title().unwrap();
         assert_eq!((id, text), (1, "Terminal"), "old title fades out first");
         assert!(alpha < 1.0);
@@ -444,10 +711,153 @@ mod tests {
     fn chrome_animates_only_while_a_fade_is_moving() {
         let mut c = CardChrome::new();
         assert!(!c.is_animating(), "idle at rest");
-        c.advance(1.0 / 60.0, Some((1, "Terminal")));
+        c.advance(1.0 / 60.0, true, Some((1, "Terminal")));
         assert!(c.is_animating());
         run(&mut c, Some((1, "Terminal")), 300);
         assert!(!c.is_animating(), "settles so the render loop can idle");
+    }
+
+    fn view(rows: &[DeckRow], row_pos: f32, zoom: f32) -> DeckView<'_> {
+        DeckView {
+            rows,
+            row_pos,
+            zoom,
+            mirror: false,
+            close: None,
+            corner_radius: CORNER,
+        }
+    }
+
+    fn three_rows() -> Vec<DeckRow> {
+        vec![
+            DeckRow::new(vec![1, 0], 0),
+            DeckRow::new(vec![5, 4, 3, 2], 1),
+            DeckRow::new(vec![], 0),
+        ]
+    }
+
+    #[test]
+    fn the_current_row_lays_out_as_the_single_deck_does() {
+        let rows = three_rows();
+        let all = view(&rows, 1.0, 0.0).layout(SIZE);
+        let alone = layout(&rows[1].cards, 1.0, SIZE, None, CORNER);
+        for a in &alone {
+            let r = all.iter().find(|r| r.toplevel == a.toplevel).unwrap();
+            assert_eq!(
+                (r.center_x, r.center_y, r.dim),
+                (a.center_x, a.center_y, a.dim)
+            );
+            assert_eq!(r.row, 1);
+        }
+    }
+
+    #[test]
+    fn neighbour_rows_peek_in_dimmed_above_and_below() {
+        let (_, h) = SIZE;
+        let rows = three_rows();
+        let v = view(&rows, 1.0, 0.0);
+        let all = v.layout(SIZE);
+        let above = all.iter().find(|r| r.toplevel == 1).unwrap();
+        let bottom = above.center_y + h * above.scale / 2.0;
+        assert!(
+            bottom > 0.0 && bottom < h * 0.12,
+            "a sliver at the top: {bottom}"
+        );
+        assert!(above.dim >= ROW_DIM);
+        assert!(visible(above, SIZE));
+        let ghost = v.ghost(SIZE).unwrap();
+        let top = ghost.center_y - h * ghost.scale / 2.0;
+        assert!(top < h && top > h * 0.88, "and one at the bottom: {top}");
+    }
+
+    #[test]
+    fn mirroring_flips_the_deck_but_not_the_overview() {
+        let (w, _) = SIZE;
+        let rows = three_rows();
+        let plain = view(&rows, 1.0, 0.0).layout(SIZE);
+        let mut v = view(&rows, 1.0, 0.0);
+        v.mirror = true;
+        for (a, b) in plain.iter().zip(v.layout(SIZE)) {
+            assert!((a.center_x + b.center_x - w).abs() < 0.01);
+        }
+        let over = view(&rows, 1.0, 1.0).layout(SIZE);
+        v.zoom = 1.0;
+        for (a, b) in over.iter().zip(v.layout(SIZE)) {
+            assert_eq!(a.center_x, b.center_x);
+        }
+    }
+
+    #[test]
+    fn overview_strips_run_left_to_right_one_per_row() {
+        let rows = three_rows();
+        let v = view(&rows, 1.0, 1.0);
+        let all = v.layout(SIZE);
+        let at = |t| all.iter().find(|r| r.toplevel == t).unwrap();
+        // Row 1 is spatially 2 3 4 5.
+        assert!(at(2).center_x < at(3).center_x && at(3).center_x < at(4).center_x);
+        assert_eq!(at(2).center_y, at(5).center_y);
+        assert!(at(0).center_y < at(2).center_y);
+        assert!(all.iter().all(|r| r.scale == OVERVIEW_SCALE));
+        assert!(all.iter().all(|r| visible(r, SIZE)), "everything fits");
+        assert_eq!(v.overview_row_at(at(0).center_y, SIZE), Some(0));
+        assert_eq!(v.overview_row_at(at(4).center_y, SIZE), Some(1));
+        assert_eq!(v.overview_row_at(SIZE.1 * 0.99, SIZE), None);
+        let ghost = v.ghost(SIZE).unwrap();
+        assert_eq!(v.overview_row_at(ghost.center_y, SIZE), Some(2));
+        assert_eq!(ghost.center_x, at(2).center_x, "in the first column");
+        // A wide output leaves room for the first row's badges.
+        const WIDE: (f32, f32) = (1280.0, 800.0);
+        let first = view(&rows, 1.0, 1.0).layout(WIDE)[0];
+        let top = first.center_y - WIDE.1 * OVERVIEW_SCALE / 2.0;
+        assert!(
+            top > WIDE.0 * OVERVIEW_SCALE * CARD_ICON_FRAC * 1.3,
+            "{top}"
+        );
+    }
+
+    #[test]
+    fn overview_keeps_the_focused_card_on_screen() {
+        let rows = vec![DeckRow::new((0..9).collect(), 0), DeckRow::new(vec![], 0)];
+        let all = view(&rows, 0.0, 1.0).layout(SIZE);
+        // Deck index 0 is the rightmost window.
+        assert!(visible(&all[0], SIZE));
+        assert!(!visible(&all[8], SIZE), "the far end scrolled off");
+    }
+
+    #[test]
+    fn a_dragged_card_drops_on_the_nearest_row() {
+        let (_, h) = SIZE;
+        let rows = three_rows();
+        let v = view(&rows, 1.0, 0.0);
+        assert_eq!(v.drop_row(1, 0.2 * h, h), 1);
+        assert_eq!(v.drop_row(1, 0.5 * h, h), 2);
+        assert_eq!(v.drop_row(1, -0.5 * h, h), 0);
+        assert_eq!(v.drop_row(1, 5.0 * h, h), 2, "clamped to the empty row");
+        assert_eq!(
+            view(&rows, 1.0, 1.0).drop_row(0, 0.5 * h, h),
+            2,
+            "closer rows"
+        );
+    }
+
+    #[test]
+    fn close_button_sits_opposite_the_badge() {
+        let (icon, cross) = chrome_rects(100.0, 500.0, 400.0, 2.0, false);
+        assert!(icon.x < cross.x && cross.x + cross.w <= 500.0);
+        assert!(icon.y + icon.h < 500.0, "above the card");
+        let (icon, cross) = chrome_rects(100.0, 500.0, 400.0, 2.0, true);
+        assert!(cross.x < icon.x && cross.x >= 100.0);
+        assert!(dots_rect(SIZE, false).x > SIZE.0 / 2.0);
+        assert_eq!(dots_rect(SIZE, true).x, 0.0);
+    }
+
+    #[test]
+    fn deck_row_focus_follows_the_scroll_target() {
+        let mut row = DeckRow::new(vec![7, 3, 1], 1);
+        assert_eq!(row.focused(), Some(3));
+        row.scroll.retarget(9.0);
+        assert_eq!(row.focused(), Some(1));
+        assert_eq!(DeckRow::new(vec![], 0).focused(), None);
     }
 
     #[test]

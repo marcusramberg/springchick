@@ -41,9 +41,9 @@ use sc_shell_model::{persist, unix_now, ShellModel};
 
 use tracing::{debug, info, trace, warn};
 
-use crate::app_history::AppHistory;
 use crate::arrange::ArrangeState;
 use crate::ui_state::{ToplevelId, UiState, ZoomOrigin};
+use crate::workspaces::Workspaces;
 use crate::{
     background_effect, blank, content_type, debug_input, frame_stats, gamma_control, idle_inhibit,
     idle_notify, input_common, keybinds, layer_shell, osd, output_power, resources, rotation,
@@ -114,6 +114,10 @@ pub(crate) struct FramePrep {
     pub dialog: Option<(WlSurface, (i32, i32), f64, f32)>,
     pub frame_time: u32,
     pub osd_view: Option<(f32, bool, f32)>,
+    /// `(width, workspaces, current)` while the rail is shown.
+    pub rail: Option<(f32, usize, usize)>,
+    /// With its alpha.
+    pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
     /// Post-screenshot sparkle progress, 0..1.
     pub screenshot_flash: Option<f32>,
     /// Home's scale and alpha while it comes in after an unlock.
@@ -152,7 +156,7 @@ pub(crate) type PopupRect = (PopupKind, (i32, i32), (i32, i32));
 /// `(render node, [(fourcc, modifiers)])`.
 pub(crate) type CaptureFormats = (DrmNode, Vec<(Fourcc, Vec<Modifier>)>);
 
-/// Gets a slide-up open and stays out of the switcher and MRU history.
+/// Gets a slide-up open and stays out of the switcher and the workspaces.
 pub(crate) const SEARCH_APP_ID: &str = "chick.springchick.Search";
 pub(crate) const SEARCH_APP_EXEC: &str = "sc-search";
 
@@ -264,6 +268,7 @@ pub(crate) struct State {
     /// See [`crate::render::DrawCtx::last_present`].
     pub last_present: Option<(WlSurface, smithay::backend::renderer::utils::CommitCounter)>,
     pub osd: osd::Osd,
+    pub minimap: crate::minimap::Minimap,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     /// Held to keep the globals advertised.
     #[allow(dead_code)]
@@ -343,7 +348,7 @@ pub(crate) struct State {
     /// Presented tokens by surface, matched against `launching` at register.
     /// The token, not the app id, so two launches of one app stay distinct.
     pub pending_activation: HashMap<WlSurface, String>,
-    pub history: AppHistory,
+    pub workspaces: Workspaces,
     pub last_origin: ZoomOrigin,
     /// Physical, fixed at construction. The shell lays out in
     /// [`Self::output_size`], which is this turned by the view rotation.
@@ -439,7 +444,17 @@ pub(crate) struct State {
     pub expecting_search: bool,
     /// Search fades in over the library's search bar instead of sliding up.
     pub search_fades: bool,
-    pub switcher_drag: input_common::SwitcherDrag,
+    pub switcher_drag: Option<crate::switcher_input::SwitcherDrag>,
+    pub pinch: Option<crate::switcher_input::Pinch>,
+    /// `side = "left"`: the deck fans to the right, dots on the left.
+    pub deck_mirror: bool,
+    pub layout: sc_config::Layout,
+    pub center_focused_column: bool,
+    /// Columns on screen at the app level of a wide output, left to right.
+    pub columns: Vec<(usize, sc_layout::Rect)>,
+    /// The wide view's left edge, in area widths, and the workspace it is over.
+    pub column_scroll: sc_anim::Spring,
+    pub column_row: usize,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -506,6 +521,8 @@ impl State {
         let save_screenshots = config.save_screenshots;
         let prefer_no_csd = config.prefer_no_csd;
         let natural_scroll = config.natural_scroll;
+        let deck_mirror = config.side == sc_config::Side::Left;
+        let (layout, center_focused_column) = (config.layout, config.center_focused_column);
         let lock_on_blank = config.lock_on_blank;
         let uclamp_min = config.uclamp_min;
         let gpu_min_mhz = config.gpu_min_mhz;
@@ -682,6 +699,7 @@ impl State {
             screenshot_flash: None,
             last_present: None,
             osd: osd::Osd::new(),
+            minimap: crate::minimap::Minimap::default(),
             layer_shell_state,
             fractional_scale_manager_state,
             viewporter_state,
@@ -722,7 +740,7 @@ impl State {
             uninstalling: Vec::new(),
             xdg_activation_state,
             pending_activation: HashMap::new(),
-            history: AppHistory::new(),
+            workspaces: Workspaces::new(),
             last_origin: ZoomOrigin::icon((out_w as f32 / 2.0, out_h as f32 / 2.0)),
             panel_size: output_size,
             output,
@@ -785,7 +803,14 @@ impl State {
             search_arm: None,
             expecting_search: false,
             search_fades: false,
-            switcher_drag: input_common::SwitcherDrag::None,
+            switcher_drag: None,
+            pinch: None,
+            deck_mirror,
+            layout,
+            center_focused_column,
+            columns: Vec::new(),
+            column_scroll: sc_anim::Spring::new(0.0),
+            column_row: 0,
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,
@@ -848,7 +873,8 @@ impl State {
         self.icon_press = None;
         self.bg_press = None;
         self.search_arm = None;
-        self.switcher_drag = input_common::SwitcherDrag::None;
+        self.switcher_drag = None;
+        self.pinch = None;
         if let Some(arrange) = self.arrange.as_mut() {
             arrange.drag = None;
         }
@@ -861,6 +887,9 @@ impl State {
         self.card_radius = resolve_card_radius(config.card_radius, self.panel.as_ref());
         self.prefer_no_csd = config.prefer_no_csd;
         self.natural_scroll = config.natural_scroll;
+        self.deck_mirror = config.side == sc_config::Side::Left;
+        self.layout = config.layout;
+        self.center_focused_column = config.center_focused_column;
         self.lock_on_blank = config.lock_on_blank;
         self.show_touches = config.show_touches;
         self.save_screenshots = config.save_screenshots;
@@ -966,7 +995,8 @@ impl State {
                 let Some(unit) = self.toplevel_unit(tid) else {
                     continue;
                 };
-                if fg.as_ref() == Some(&unit) {
+                // A visible window never sleeps.
+                if fg.as_ref() == Some(&unit) || self.columns.iter().any(|(t, _)| *t == tid) {
                     continue;
                 }
                 // Caught up with the last configure it was sent (not the current
@@ -993,11 +1023,11 @@ impl State {
 
     /// Background apps don't follow usable-area changes (`reconfigure_toplevels`),
     /// so one coming to the front may have been sized for a stale area.
-    fn resize_if_stale(&mut self, tid: usize) {
+    pub(crate) fn resize_if_stale(&mut self, tid: usize) {
         let Some(tl) = self.toplevels.get(tid).and_then(|t| t.as_ref()) else {
             return;
         };
-        let target = self.maximized_logical(self.layers.settled_usable());
+        let target = self.window_logical(Some(tid), self.layers.settled_usable());
         let (sent, fullscreen) = tl.surface.with_pending_state(|st| {
             (
                 st.size.map(|sz| (sz.w, sz.h)),
@@ -1086,6 +1116,9 @@ impl State {
     pub(crate) fn app_origin(&self) -> (f32, f32) {
         if self.foreground_is_fullscreen() {
             return (0.0, 0.0);
+        }
+        if let Some(column) = self.focused_column() {
+            return (column.x, column.y);
         }
         let u = self.layers.usable(self.dpi);
         (u.x, u.y)

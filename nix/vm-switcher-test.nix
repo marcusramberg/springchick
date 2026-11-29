@@ -1,5 +1,6 @@
-# Switcher MRU: three foot windows (red/green/blue). Quick-switch browses
-# without reordering; picking a card in the switcher moves it to the front.
+# Switcher order: three foot windows (red/green/blue) keep their spatial
+# order. Quick-switch walks it and stops at the ends; picking a card in the
+# switcher does not reorder it.
 #
 # Run:  nix build .#checks.aarch64-linux.vm-switcher -L
 { self, pkgs }:
@@ -69,39 +70,50 @@ mkTest {
             timeout=25,
         )
 
-    # MRU becomes [blue, green, red].
+    def workspaces():
+        dbg("settle 3000")
+        return dbg("workspaces")
+
+    # One workspace, in launch order: red green blue.
     launch("red", "cc0000")
     launch("green", "00aa00")
     launch("blue", "0000cc")
     wait_front("blue")
     machine.screenshot("01-launched-blue-front")
+    assert workspaces() == "ok app *0 1 [2] /", workspaces()
 
     # Physical px on the 720x1440 phone profile.
 
     # Enter the switcher: slow bar swipe into the middle band (up_progress
-    # ~0.27, below home, no flick).
+    # ~0.27, below home, no flick). It opens on the app it came from.
     dbg("swipe 360 1418 360 1026 800")
     machine.wait_until_succeeds(f"{JOURNAL} | grep -qF 'state changed to Switcher'", timeout=15)
-    machine.screenshot("02-switcher-deck")  # blue front, green mid, red back
+    machine.screenshot("02-switcher-deck")  # blue front, green and red fanned left
+    assert workspaces() == "ok switcher *0 1 [2] /", workspaces()
 
-    # Green's exposed strip; blue's front card starts at ~x=232. MRU becomes
-    # [green, blue, red].
+    # Green's exposed strip; blue's front card starts at ~x=232.
     dbg("tap 163 720")
     wait_front("green")
     machine.screenshot("03-after-tap-green")
+    # Opening a card never reorders the workspace.
+    assert workspaces() == "ok app *0 [1] 2 /", workspaces()
 
-    # Quick-switch: swiping right walks toward older apps without reordering,
-    # green -> blue -> red.
-    dbg("swipe 360 1418 608 1418 500")
-    wait_front("blue")
-    machine.screenshot("04-qs-blue")
-
+    # Quick-switch walks the workspace spatially: swiping right brings in the
+    # window on the left, and stops at the end of the row.
     dbg("swipe 360 1418 608 1418 500")
     wait_front("red")
-    machine.screenshot("05-qs-red")
+    machine.screenshot("04-qs-red")
+    dbg("swipe 360 1418 608 1418 500")
+    assert workspaces() == "ok app *[0] 1 2 /", workspaces()
 
-    # Reaching red on the second swipe proves no reorder: a promoted blue would
-    # have bounced back to green.
+    dbg("swipe 360 1418 112 1418 500")
+    wait_front("green")
+    dbg("swipe 360 1418 112 1418 500")
+    wait_front("blue")
+    machine.screenshot("05-qs-blue")
+    dbg("swipe 360 1418 112 1418 500")
+    assert workspaces() == "ok app *0 1 [2] /", workspaces()
+
     machine.fail(
         "journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"
     )

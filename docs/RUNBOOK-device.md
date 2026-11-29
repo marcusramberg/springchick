@@ -93,7 +93,13 @@ command = "foot"
 | `volume-mute` | `wpctl` toggle mute and show the OSD |
 | `toggle-fullscreen` | flip the foreground app between immersive fullscreen (rotates with the device) and maximized |
 | `search` | open the search app — the same UI the Home pull-down opens |
-| `switcher-next` / `switcher-prev` | step the switcher deck one card toward older / more-recent apps, opening it first |
+| `switcher-next` / `switcher-prev` | step the switcher deck one card left / right along the workspace, opening it first |
+| `workspace-up` / `workspace-down` | go to the neighbouring workspace; an empty one shows Home |
+| `workspace-1` … `workspace-9` | go to that workspace, counted from the top |
+| `window-left` / `window-right` | the neighbouring window in the workspace; stops at its ends |
+| `cycle-column-width` | wide outputs: the front column's next width (a third, half, two thirds, all) |
+| `overview` | zoom out to every workspace, or back |
+| `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace |
 
 Blanking with an external display attached only powers the phone panel down. The scene is
 still composited every frame and blitted to the mirror, which keeps its own vblank as the

@@ -47,10 +47,25 @@ pub enum Action {
     /// Fullscreen (immersive, rotates) vs. maximized.
     ToggleFullscreen,
     Search,
-    /// Toward older apps, opening the deck if needed. Hold it on a modifier:
-    /// releasing the modifier commits the focused card.
+    /// Toward the cards fanned behind the front one, opening the deck if
+    /// needed. Hold it on a modifier: releasing the modifier commits the
+    /// focused card.
     SwitcherNext,
     SwitcherPrev,
+    WorkspaceUp,
+    WorkspaceDown,
+    /// Carries the front window to the neighbouring workspace.
+    MoveWindowUp,
+    MoveWindowDown,
+    /// Workspace 1 to 9, from the top.
+    Workspace(u8),
+    /// The neighbouring window in the workspace. Stops at its ends.
+    WindowLeft,
+    WindowRight,
+    /// Wide outputs: the front column's next preset width.
+    CycleColumnWidth,
+    /// Zoom out to every workspace, or back.
+    Overview,
     /// PNG to the clipboard.
     Screenshot,
 }
@@ -69,6 +84,23 @@ impl Action {
             "search" => Action::Search,
             "switcher-next" => Action::SwitcherNext,
             "switcher-prev" => Action::SwitcherPrev,
+            "workspace-up" => Action::WorkspaceUp,
+            "workspace-down" => Action::WorkspaceDown,
+            "move-window-up" => Action::MoveWindowUp,
+            "move-window-down" => Action::MoveWindowDown,
+            "window-left" => Action::WindowLeft,
+            "window-right" => Action::WindowRight,
+            "cycle-column-width" => Action::CycleColumnWidth,
+            "overview" => Action::Overview,
+            "workspace-1" => Action::Workspace(1),
+            "workspace-2" => Action::Workspace(2),
+            "workspace-3" => Action::Workspace(3),
+            "workspace-4" => Action::Workspace(4),
+            "workspace-5" => Action::Workspace(5),
+            "workspace-6" => Action::Workspace(6),
+            "workspace-7" => Action::Workspace(7),
+            "workspace-8" => Action::Workspace(8),
+            "workspace-9" => Action::Workspace(9),
             "screenshot" => Action::Screenshot,
             _ => return None,
         })
@@ -108,6 +140,12 @@ pub struct Config {
     pub save_screenshots: bool,
     /// Touchpads only, applied as they are added.
     pub natural_scroll: bool,
+    /// The hand the switcher is laid out for.
+    pub side: Side,
+    pub layout: Layout,
+    /// Keep the focused column mid-view on a wide output, instead of
+    /// scrolling only as far as needed.
+    pub center_focused_column: bool,
     /// Ask logind to lock the session whenever the panel goes dark.
     pub lock_on_blank: bool,
     /// Tell top-level windows to drop client-side titlebars. Dialogs keep CSD
@@ -137,6 +175,40 @@ pub struct Config {
     /// `[osk] haptics`: a feedbackd `button-pressed` on each key down.
     pub osk_haptics: bool,
     pub bindings: Vec<Binding>,
+}
+
+/// Which edge the switcher keeps its front card, title row and workspace
+/// dots by. `Left` mirrors all three for left-handed use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    #[default]
+    Right,
+}
+
+/// How an app level shows a workspace: one window at a time (the phone), or
+/// its windows tiled as columns beside a rail (a desktop).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// Columns on a wide output ([`Layout::columns`]).
+    #[default]
+    Auto,
+    Deck,
+    Columns,
+}
+
+impl Layout {
+    /// A wide output's height is at most 70% of its width.
+    const WIDE_MAX_HEIGHT: f32 = 0.7;
+
+    /// Whether an output of this size (any unit) tiles columns.
+    pub fn columns(self, width: f32, height: f32) -> bool {
+        match self {
+            Layout::Auto => height <= width * Self::WIDE_MAX_HEIGHT,
+            Layout::Deck => false,
+            Layout::Columns => true,
+        }
+    }
 }
 
 /// The uinput device name of springchick's on-screen keyboard. It types
@@ -761,6 +833,9 @@ struct RawMain {
     show_touches: Option<bool>,
     save_screenshots: Option<bool>,
     natural_scroll: Option<bool>,
+    side: Option<String>,
+    layout: Option<String>,
+    center_focused_column: Option<bool>,
     lock_on_blank: Option<bool>,
     prefer_no_csd: Option<bool>,
     uclamp_min: Option<toml::Value>,
@@ -852,6 +927,29 @@ impl Config {
         let show_touches = main.show_touches.unwrap_or(DEFAULT_SHOW_TOUCHES);
         let save_screenshots = main.save_screenshots.unwrap_or(DEFAULT_SAVE_SCREENSHOTS);
         let natural_scroll = main.natural_scroll.unwrap_or(DEFAULT_NATURAL_SCROLL);
+        let side = match main.side.as_deref() {
+            None | Some("right") => Side::Right,
+            Some("left") => Side::Left,
+            Some(other) => {
+                warn!(
+                    side = other,
+                    "side must be \"left\" or \"right\", using right"
+                );
+                Side::Right
+            }
+        };
+        let layout = match main.layout.as_deref() {
+            None | Some("auto") => Layout::Auto,
+            Some("deck") => Layout::Deck,
+            Some("columns") => Layout::Columns,
+            Some(other) => {
+                warn!(
+                    layout = other,
+                    "layout must be \"auto\", \"deck\" or \"columns\", using auto"
+                );
+                Layout::Auto
+            }
+        };
         let lock_on_blank = main.lock_on_blank.unwrap_or(false);
         let prefer_no_csd = main.prefer_no_csd.unwrap_or(DEFAULT_PREFER_NO_CSD);
         let uclamp_min = parse_uclamp_min(main.uclamp_min.as_ref());
@@ -916,6 +1014,9 @@ impl Config {
             show_touches,
             save_screenshots,
             natural_scroll,
+            side,
+            layout,
+            center_focused_column: main.center_focused_column.unwrap_or(false),
             lock_on_blank,
             prefer_no_csd,
             uclamp_min,
@@ -1211,6 +1312,31 @@ mod tests {
     fn lock_on_blank_is_opt_in() {
         assert!(!Config::parse("").lock_on_blank);
         assert!(Config::parse("[main]\nlock_on_blank = true").lock_on_blank);
+    }
+
+    #[test]
+    fn layout_is_columns_on_a_wide_output_unless_told_otherwise() {
+        let auto = Config::parse("").layout;
+        assert!(auto.columns(1280.0, 800.0));
+        assert!(auto.columns(1920.0, 1080.0));
+        assert!(!auto.columns(1024.0, 768.0), "4:3 is not wide");
+        assert!(!auto.columns(720.0, 1440.0));
+        let deck = Config::parse("[main]\nlayout = \"deck\"").layout;
+        assert!(!deck.columns(1920.0, 1080.0));
+        let columns = Config::parse("[main]\nlayout = \"columns\"").layout;
+        assert!(columns.columns(720.0, 1440.0));
+        assert_eq!(
+            Config::parse("[main]\nlayout = \"grid\"").layout,
+            Layout::Auto
+        );
+        assert!(Config::parse("[main]\ncenter_focused_column = true").center_focused_column);
+    }
+
+    #[test]
+    fn side_defaults_right_and_a_bad_value_falls_back() {
+        assert_eq!(Config::parse("").side, Side::Right);
+        assert_eq!(Config::parse("[main]\nside = \"left\"").side, Side::Left);
+        assert_eq!(Config::parse("[main]\nside = \"up\"").side, Side::Right);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use crate::state::State;
 use crate::switcher;
-use crate::ui_state::{transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
+use crate::ui_state::{transition, UiEvent, UiState, ZoomOrigin};
 use sc_input::NavTarget;
 use tracing::debug;
 
@@ -17,16 +17,7 @@ pub struct KbdSwitch {
 }
 
 impl State {
-    /// MRU order, minus toplevels that have gone away.
-    fn live_deck(&self) -> Vec<ToplevelId> {
-        self.history
-            .deck_order()
-            .into_iter()
-            .filter(|tid| matches!(self.toplevels.get(*tid), Some(Some(_))))
-            .collect()
-    }
-
-    /// Positive walks toward older apps.
+    /// Positive walks toward the cards fanned behind the front one.
     pub(crate) fn switcher_step(&mut self, delta: i32) {
         match &self.ui {
             // Adopt the session so releasing the modifier commits.
@@ -35,12 +26,13 @@ impl State {
                 self.kbd_switch.get_or_insert_default();
             }
             UiState::App { .. } => {
-                let cards = self.live_deck();
+                // The settle only draws the fan; the deck arrives on `EnterSwitcher`.
+                let cards = self.workspaces.fan();
                 if cards.is_empty() {
                     return;
                 }
                 // Land in the front slot so the shrinking app flows into the fan.
-                let (cx, cy, scale) = switcher::front_slot(self.output_size_f());
+                let (cx, cy, scale) = switcher::front_slot(self.output_size_f(), self.deck_mirror);
                 transition(
                     &mut self.ui,
                     UiEvent::OpenSwitcherFromApp {
@@ -48,21 +40,20 @@ impl State {
                         origin: ZoomOrigin::card((cx, cy), scale),
                     },
                 );
-                // EnterSwitcher already focuses cards[1]; that is this Tab's step.
                 self.kbd_switch = Some(KbdSwitch {
-                    pending: delta - 1,
+                    pending: delta,
                     commit: false,
                 });
             }
             UiState::Home { .. } => {
-                let cards = self.live_deck();
-                if cards.is_empty() {
+                let (decks, row) = self.workspaces.decks();
+                if self.workspaces.focused().is_none() {
                     transition(&mut self.ui, UiEvent::HomeBounce);
                     return;
                 }
-                transition(&mut self.ui, UiEvent::OpenSwitcherFromHome { cards });
-                // The deck opens on the most recent app; Tab lands there, Shift+Tab
-                // steps back to the oldest.
+                transition(&mut self.ui, UiEvent::OpenSwitcherFromHome { decks, row });
+                // The deck opens on the focused window; Tab lands there, Shift+Tab
+                // steps the other way.
                 self.kbd_switch = Some(KbdSwitch {
                     pending: if delta > 0 { delta - 1 } else { delta },
                     commit: false,
@@ -127,39 +118,9 @@ impl State {
 
     /// Zooms from wherever the card is now; it may still be flying.
     fn open_focused_card(&mut self) {
-        let UiState::Switcher { cards, scroll, .. } = &self.ui else {
-            return;
-        };
-        if cards.is_empty() {
-            return;
+        if let Some(toplevel) = self.ui.foreground_toplevel() {
+            debug!(target: "springchick::debug", "kbd switch commit toplevel={toplevel}");
+            self.open_card(toplevel);
         }
-        let idx = (scroll.target.round() as i32).clamp(0, cards.len() as i32 - 1) as usize;
-        let toplevel = cards[idx];
-        let origin = self
-            .switcher_cards
-            .iter()
-            .find(|c| c.toplevel == toplevel)
-            .map(|c| ZoomOrigin::card((c.center_x, c.center_y), c.scale))
-            .unwrap_or_else(|| {
-                let (cx, cy, scale) = switcher::front_slot(self.output_size_f());
-                ZoomOrigin::card((cx, cy), scale)
-            });
-        let app_id = self
-            .toplevels
-            .get(toplevel)
-            .and_then(|t| t.as_ref())
-            .map(|t| t.app_id.clone())
-            .unwrap_or_default();
-        debug!(target: "springchick::debug", "kbd switch commit toplevel={toplevel} idx={idx}");
-        self.history.push_foreground(toplevel);
-        transition(
-            &mut self.ui,
-            UiEvent::SwitcherTapCard {
-                toplevel,
-                app_id,
-                origin,
-            },
-        );
-        self.needs_render = true;
     }
 }

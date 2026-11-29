@@ -77,25 +77,6 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-// One per drag; boxing would cost `Copy`.
-#[allow(clippy::large_enum_variant)]
-pub enum SwitcherDrag {
-    /// A dominant vertical drag rides `toplevel` on the close axis; otherwise
-    /// it scrolls. `vertical` tracks the y velocity for spotting a close flick.
-    OnCard {
-        start_x: f32,
-        vertical: FingerDrag,
-        start_scroll: f32,
-        toplevel: ToplevelId,
-    },
-    InEmpty {
-        start_x: f32,
-        start_y: f32,
-    },
-    None,
-}
-
 /// Ordered chain. `-> Stage` steps can claim the movement; `-> ()` steps
 /// always run if reached. A Home press arms both pull-down and page drag, and
 /// the pull-down falls through until the drag turns downward.
@@ -114,7 +95,7 @@ pub fn on_motion(state: &mut State, x: f32, y: f32) {
     if motion_arrange_drag(state, x, y) == Stage::Done {
         return;
     }
-    if motion_switcher_card(state, x, y) == Stage::Done {
+    if crate::switcher_input::motion(state, x, y) {
         return;
     }
     motion_cancel_icon_press(state, x, y);
@@ -164,47 +145,6 @@ fn motion_arrange_drag(state: &mut State, x: f32, y: f32) -> Stage {
         drag.hover = hover;
     }
     Stage::Done
-}
-
-/// Falls through if the UI already left the switcher.
-fn motion_switcher_card(state: &mut State, x: f32, y: f32) -> Stage {
-    let SwitcherDrag::OnCard {
-        start_x,
-        mut vertical,
-        start_scroll,
-        toplevel,
-    } = state.switcher_drag
-    else {
-        return Stage::Fallthrough;
-    };
-    let (w, h) = state.output_size_f();
-    // Feed the y velocity even while horizontal; the gesture can turn vertical.
-    vertical.update(Pt { x: x / w, y: y / h });
-    let start_y = vertical.start().y * h;
-    state.switcher_drag = SwitcherDrag::OnCard {
-        start_x,
-        vertical,
-        start_scroll,
-        toplevel,
-    };
-    match home::classify_card_drag(x - start_x, y - start_y, w, h, start_scroll) {
-        home::CardDrag::Close { progress } => {
-            if let UiState::Switcher { close, .. } = &mut state.ui {
-                *close = Some(crate::ui_state::CardClose::dragging(toplevel, progress));
-                return Stage::Done;
-            }
-        }
-        home::CardDrag::Scroll { position } => {
-            if let UiState::Switcher { scroll, close, .. } = &mut state.ui {
-                *close = None;
-                scroll.value = position;
-                scroll.target = position;
-                scroll.velocity = 0.0;
-                return Stage::Done;
-            }
-        }
-    }
-    Stage::Fallthrough
 }
 
 /// Never consumes: the swipe it became still needs later stages.
@@ -306,8 +246,7 @@ fn motion_live_gesture(state: &mut State, x: f32, y: f32) {
     }
 }
 
-/// Commit past the threshold (moving the MRU cursor, no reorder), else
-/// spring back. `Tick` finishes it.
+/// Commit past the threshold (moving the row focus), else spring back. `Tick` finishes it.
 fn settle_quick_switch(state: &mut State) {
     let f = match &state.ui {
         UiState::QuickSwitch { offset, .. } => offset.value,
@@ -327,7 +266,9 @@ fn settle_quick_switch(state: &mut State) {
     };
 
     if dir != 0 {
-        state.history.quick_switch(dir);
+        // A rightward swipe (`dir > 0`) brings in the window on the left.
+        state.workspaces.step(-dir);
+        state.show_minimap();
     }
     if let UiState::QuickSwitch {
         offset,
@@ -381,9 +322,10 @@ fn enter_quick_switch(state: &mut State, start_x: f32, origin: Pt) {
         | UiState::App { toplevel, app_id } => (*toplevel, app_id.clone()),
         _ => return,
     };
-    // Rightward (`prev`) reveals the older app, leftward the more recent one.
-    let prev = state.history.peek(1).and_then(|t| app_id_of(state, t));
-    let next = state.history.peek(-1).and_then(|t| app_id_of(state, t));
+    // Rightward (`prev`) reveals the window on the left, leftward the one on
+    // the right.
+    let prev = state.workspaces.peek(-1).and_then(|t| app_id_of(state, t));
+    let next = state.workspaces.peek(1).and_then(|t| app_id_of(state, t));
     state.ui = UiState::QuickSwitch {
         current,
         current_app,
@@ -416,7 +358,7 @@ fn revert_quick_switch(state: &mut State, x: f32, y: f32) {
         y: origin.y,
     });
     tracker.current = Pt { x: x / w, y: y / h };
-    let cards = state.history.deck_order();
+    let cards = state.workspaces.fan();
     state.ui = UiState::Grabbing {
         toplevel: current,
         app_id,
@@ -468,7 +410,10 @@ pub fn on_press(state: &mut State) {
     if press_arrange(state, x, y) == Stage::Done {
         return;
     }
-    if press_switcher(state, x, y) == Stage::Done {
+    if state.press_columns(x, y) {
+        return;
+    }
+    if crate::switcher_input::press(state, x, y) {
         return;
     }
     press_arm_gesture(state, x, y);
@@ -550,41 +495,14 @@ fn lift(app_id: String, source: input_dispatch::IconSource, at: (f32, f32)) -> D
     }
 }
 
-fn press_switcher(state: &mut State, x: f32, y: f32) -> Stage {
-    if !matches!(state.ui, UiState::Switcher { .. }) {
-        return Stage::Fallthrough;
-    }
-    let norm_p = norm(state, x, y);
-    match switcher::hit_test(&state.switcher_cards, x, y, state.output_size_f()) {
-        switcher::CardHit::Card(idx) => {
-            let toplevel = state.switcher_cards.get(idx).map(|c| c.toplevel);
-            if let (UiState::Switcher { scroll, .. }, Some(toplevel)) = (&state.ui, toplevel) {
-                state.switcher_drag = SwitcherDrag::OnCard {
-                    start_x: x,
-                    vertical: FingerDrag::begin(norm_p),
-                    start_scroll: scroll.value,
-                    toplevel,
-                };
-            }
-        }
-        switcher::CardHit::Empty => {
-            state.switcher_drag = SwitcherDrag::InEmpty {
-                start_x: x,
-                start_y: y,
-            };
-        }
-    }
-    Stage::Done
-}
-
 /// Arms whatever the gesture might become; the release decides.
 fn press_arm_gesture(state: &mut State, x: f32, y: f32) {
     match input_dispatch::on_press(&state.ui, x, y, &state.model, state.output_size()) {
         DownAction::Event(ev) => {
             transition(&mut state.ui, ev);
-            // Seed the live fan with the MRU deck.
+            // Seed the live fan.
             if matches!(state.ui, UiState::Grabbing { ref cards, .. } if cards.is_empty()) {
-                let deck = state.history.deck_order();
+                let deck = state.workspaces.fan();
                 if let UiState::Grabbing { cards, .. } = &mut state.ui {
                     *cards = deck;
                 }
@@ -679,7 +597,7 @@ pub fn on_release(state: &mut State) {
     }
     release_bar_drag(state, x, y);
     release_page_swipe(state, x);
-    if release_switcher(state, x, y) == Stage::Done {
+    if crate::switcher_input::release(state, x, y) {
         return;
     }
     release_grab(state, still_for);
@@ -846,21 +764,18 @@ fn release_bar_drag(state: &mut State, x: f32, y: f32) {
     if matches!(verdict, home::BarRelease::None) {
         return;
     }
-    let cards: Vec<_> = state
-        .history
-        .deck_order()
-        .into_iter()
-        .filter(|tid| matches!(state.toplevels.get(*tid), Some(Some(_))))
-        .collect();
-    debug!(target: "springchick::debug", "bar release {:?} cards={:?}", verdict, cards);
+    let (decks, row) = state.workspaces.decks();
+    let any = decks.iter().any(|(cards, _)| !cards.is_empty());
+    debug!(target: "springchick::debug", "bar release {:?} decks={:?}", verdict, decks);
 
-    match (verdict, cards.first().copied()) {
+    match (verdict, state.workspaces.focused()) {
+        (home::BarRelease::OpenSwitcher, _) if any => {
+            transition(&mut state.ui, UiEvent::OpenSwitcherFromHome { decks, row });
+        }
         (_, None) => {
             transition(&mut state.ui, UiEvent::HomeBounce);
         }
-        (home::BarRelease::OpenSwitcher, Some(_)) => {
-            transition(&mut state.ui, UiEvent::OpenSwitcherFromHome { cards });
-        }
+        (home::BarRelease::OpenSwitcher, Some(_)) => unreachable!("matched above"),
         (home::BarRelease::SlideToTop, Some(tid)) => {
             state.slide_toplevel_from_home(tid);
         }
@@ -873,89 +788,6 @@ fn release_page_swipe(state: &mut State, x: f32) {
         let w = state.output_size().0 as f32;
         commit_page_swipe(state, x - drag.start().x * w, drag.velocity().x);
     }
-}
-
-fn release_switcher(state: &mut State, x: f32, y: f32) -> Stage {
-    if !matches!(state.ui, UiState::Switcher { .. }) {
-        return Stage::Fallthrough;
-    }
-    let tapped = |sx: f32, sy: f32| home::is_switcher_tap(x - sx, y - sy);
-    match std::mem::replace(&mut state.switcher_drag, SwitcherDrag::None) {
-        SwitcherDrag::OnCard {
-            start_x, vertical, ..
-        } => {
-            let closing = match &state.ui {
-                UiState::Switcher { close, .. } => *close,
-                _ => None,
-            };
-            if let Some(c) = closing {
-                resolve_card_close(state, c, vertical.velocity().y);
-                return Stage::Done;
-            }
-
-            let (_, h) = state.output_size_f();
-            if tapped(start_x, vertical.start().y * h) {
-                return open_tapped_card(state, x, y);
-            }
-            if let UiState::Switcher { cards, scroll, .. } = &mut state.ui {
-                let max = cards.len().saturating_sub(1) as f32;
-                let target = scroll.value.round().clamp(0.0, max);
-                scroll.retarget(target);
-            }
-        }
-        SwitcherDrag::InEmpty { start_x, start_y } => {
-            if tapped(start_x, start_y) {
-                transition(&mut state.ui, UiEvent::SwitcherDismiss);
-                return Stage::Done;
-            }
-        }
-        SwitcherDrag::None => {}
-    }
-    Stage::Fallthrough
-}
-
-/// `vy` in screen heights/s, negative upward.
-fn resolve_card_close(state: &mut State, mut closing: crate::ui_state::CardClose, vy: f32) {
-    if home::card_close_commits(closing.progress.value, vy) {
-        let toplevel = closing.toplevel;
-        let eff = transition(&mut state.ui, UiEvent::SwitcherCloseCard { toplevel });
-        if let crate::ui_state::Effect::CloseToplevel { toplevel } = eff {
-            state.detach_toplevel(toplevel);
-        }
-    } else if let UiState::Switcher { close, .. } = &mut state.ui {
-        closing.release(vy);
-        *close = Some(closing);
-    }
-}
-
-fn open_tapped_card(state: &mut State, x: f32, y: f32) -> Stage {
-    let switcher::CardHit::Card(idx) =
-        switcher::hit_test(&state.switcher_cards, x, y, state.output_size_f())
-    else {
-        return Stage::Fallthrough;
-    };
-    // `idx` is into the z-sorted array; resolve the toplevel so order can't
-    // desync.
-    let Some(card) = state.switcher_cards.get(idx).copied() else {
-        return Stage::Fallthrough;
-    };
-    let origin = ZoomOrigin::card((card.center_x, card.center_y), card.scale);
-    let app_id = state
-        .toplevels
-        .get(card.toplevel)
-        .and_then(|t| t.as_ref())
-        .map(|t| t.app_id.clone())
-        .unwrap_or_default();
-    state.history.push_foreground(card.toplevel);
-    transition(
-        &mut state.ui,
-        UiEvent::SwitcherTapCard {
-            toplevel: card.toplevel,
-            app_id,
-            origin,
-        },
-    );
-    Stage::Done
 }
 
 /// `still_for`: seconds since the last motion, so a drag-and-hold doesn't
@@ -987,6 +819,7 @@ fn release_grab(state: &mut State, still_for: f32) {
         Corners {
             card: 0.0,
             screen: 0.0,
+            mirror: false,
         },
     );
     let release = ZoomOrigin::card((pose.center_x, pose.center_y), pose.scale);
@@ -994,27 +827,30 @@ fn release_grab(state: &mut State, still_for: f32) {
 
     match target {
         sc_input::NavTarget::QuickSwitch(dir) => {
-            // Browse without reordering; snap back with no neighbour.
+            // A rightward swipe brings in the window on the left; snap back with
+            // no neighbour.
             let adj = state
-                .history
-                .quick_switch(dir)
+                .workspaces
+                .step(-dir)
                 .filter(|tid| matches!(state.toplevels.get(*tid), Some(Some(_))));
             let (toplevel, app_id) = match adj {
                 Some(tid) => (tid, state.toplevels[tid].as_ref().unwrap().app_id.clone()),
                 None => (cur_tid, cur_app),
             };
             transition(&mut state.ui, UiEvent::RaiseApp { toplevel, app_id });
+            state.show_minimap();
         }
         _ => {
             let home_origin = state.home_origin();
             let size = state.output_size_f();
+            let mirror = state.deck_mirror;
             transition(&mut state.ui, UiEvent::GrabRelease);
             // Toward the switcher, settle into the front slot so the shrink flows into
             // the fan.
             if let UiState::Settling { origin, target, .. } = &mut state.ui {
                 *origin = match target {
                     sc_input::NavTarget::Switcher => {
-                        let (cx, cy, s) = switcher::front_slot(size);
+                        let (cx, cy, s) = switcher::front_slot(size, mirror);
                         ZoomOrigin::card((cx, cy), s)
                     }
                     sc_input::NavTarget::BackToApp => release,

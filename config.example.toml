@@ -66,6 +66,20 @@ save_screenshots = true
 # Touchpad content follows the fingers. Mouse wheels are unaffected.
 natural_scroll = true
 
+# The edge the switcher keeps its front card, close button and workspace dots
+# by: "right" or "left". "left" mirrors the whole deck for left-handed use.
+side = "right"
+
+# How an app level shows a workspace. "deck": one window at a time, as on a
+# phone. "columns": its windows tiled side by side, a third, half, two thirds
+# or all of the width each, beside a rail with the workspace dots. "auto":
+# columns on an output whose height is at most 70% of its width.
+layout = "auto"
+
+# With columns, keep the focused one in the middle of the view. Off, the
+# view scrolls only as far as it takes to show it.
+center_focused_column = false
+
 # Lock the session whenever the screen goes dark (power key, idle, suspend),
 # by asking logind as `loginctl lock-session` does. sc-bar answers with its
 # lock screen (`[bar] lock`), whose pad types digits only: leave this off
@@ -239,6 +253,9 @@ long_press_ms = 800
 #
 # Actions: close-app, home, toggle-display, volume-up, volume-down,
 # volume-mute, toggle-fullscreen, search, switcher-next, switcher-prev,
+# workspace-up, workspace-down, workspace-1 to workspace-9,
+# window-left, window-right, cycle-column-width, overview,
+# move-window-up, move-window-down,
 # screenshot (PNG to the clipboard).
 #
 # Bind switcher-next/prev with Super: each press steps the deck, releasing

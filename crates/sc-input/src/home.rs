@@ -14,18 +14,18 @@ pub enum BarRelease {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CardDrag {
-    /// Mostly vertical. Positive up to `1.0` toward closing; negative is a small
-    /// rubber-banded push that never commits.
-    Close { progress: f32 },
-    /// Carousel scroll position, in cards.
-    Scroll { position: f32 },
+/// A switcher drag picks its axis as it leaves the tap slop and keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragAxis {
+    /// Scrolls a workspace's cards.
+    Cards,
+    /// Pages workspaces.
+    Rows,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum QuickSwitchRelease {
-    /// `dir` walks the MRU cursor; `target` is where the offset spring settles.
+    /// `dir` is +1 for a rightward swipe; `target` is where the offset spring settles.
     Commit {
         dir: i32,
         target: f32,
@@ -106,32 +106,64 @@ pub fn classify_bar_release(dx: f32, dy_up: f32, width: f32, height: f32) -> Bar
     }
 }
 
-/// `dy` is negative upward; `start_scroll` is the deck position at press.
-pub fn classify_card_drag(
-    dx: f32,
-    dy: f32,
-    width: f32,
-    height: f32,
-    start_scroll: f32,
-) -> CardDrag {
-    if dy.abs() > dx.abs() {
-        let travel = dy / height;
-        let progress = if dy < 0.0 {
-            // The card rides the finger exactly.
-            (-travel).min(1.0)
-        } else {
-            // Asymptotic, not clamped: a hard cap reads as the card snapping off the
-            // finger.
-            let max = th::CARD_PUSH_DOWN_MAX;
-            -max * (1.0 - (-travel * th::CARD_PUSH_DOWN_RUBBER / max).exp())
-        };
-        CardDrag::Close { progress }
+/// `None` while still a tap.
+pub fn switcher_drag_axis(dx: f32, dy: f32) -> Option<DragAxis> {
+    if is_switcher_tap(dx, dy) {
+        None
+    } else if dx.abs() > dy.abs() {
+        Some(DragAxis::Cards)
     } else {
-        let per_index = width * th::CARD_SCROLL_PER_INDEX_FRAC;
-        CardDrag::Scroll {
-            position: start_scroll + dx / per_index,
-        }
+        Some(DragAxis::Rows)
     }
+}
+
+/// Continuous row index while a finger drags the workspaces by `dy` px
+/// (positive down, which brings the row above). Rubber-bands past the ends.
+pub fn row_drag_value(start: f32, dy: f32, pitch: f32, rows: usize) -> f32 {
+    let raw = start - dy / pitch;
+    let max = rows.saturating_sub(1) as f32;
+    if raw < 0.0 {
+        raw * th::RUBBER_BAND_FOLLOW
+    } else if raw > max {
+        max + (raw - max) * th::RUBBER_BAND_FOLLOW
+    } else {
+        raw
+    }
+}
+
+/// The row a released drag lands on: the nearest to where the finger's speed
+/// (`vy`, px/s) would carry it, at most `reach` rows from `from`.
+pub fn row_after_drag(
+    pos: f32,
+    vy: f32,
+    pitch: f32,
+    from: usize,
+    rows: usize,
+    reach: usize,
+) -> usize {
+    let want = (pos - vy * th::ROW_FLICK_LOOKAHEAD / pitch)
+        .round()
+        .max(0.0) as usize;
+    want.clamp(from.saturating_sub(reach), from + reach)
+        .min(rows.saturating_sub(1))
+}
+
+/// Switcher zoom (0 = deck, 1 = overview) while two fingers that started
+/// `d0` apart at zoom `z0` are now `d` apart. Pinching in zooms out.
+pub fn pinch_zoom(z0: f32, d0: f32, d: f32) -> f32 {
+    (z0 - (d / d0.max(1.0)).max(0.01).log2() * th::PINCH_ZOOM_PER_OCTAVE).clamp(0.0, 1.0)
+}
+
+/// Whether a pinch released at zoom `z` lands in the overview: the nearer
+/// level, leaning the way the pinch went.
+pub fn pinch_lands_in_overview(z0: f32, z: f32) -> bool {
+    let dz = z - z0;
+    let lean = if dz.abs() > th::PINCH_COMMIT {
+        th::PINCH_LEAN.copysign(dz)
+    } else {
+        0.0
+    };
+    z + lean >= 0.5
 }
 
 /// Distance at any speed, or a flick past a token distance. `travel` and
@@ -146,18 +178,7 @@ pub fn commits_by_distance_or_flick(
     travel >= commit || (velocity >= flick_velocity && travel >= flick_min)
 }
 
-/// `vy` is negative upward, the same divide as the in-app fling home.
-pub fn card_close_commits(progress: f32, vy: f32) -> bool {
-    commits_by_distance_or_flick(
-        progress,
-        -vy,
-        th::CARD_CLOSE_COMMIT,
-        th::CARD_CLOSE_FLICK_VELOCITY,
-        th::CARD_CLOSE_FLICK_MIN_FRAC,
-    )
-}
-
-/// In screens, `-1.0..=1.0`. Positive slides right, revealing the older app.
+/// In screens, `-1.0..=1.0`. Positive slides right, revealing the window on the left.
 pub fn quick_switch_offset(dx: f32, width: f32, has_prev: bool, has_next: bool) -> f32 {
     let mut f = dx / width;
     let at_end = (f > 0.0 && !has_prev) || (f < 0.0 && !has_next);
@@ -172,7 +193,7 @@ pub fn classify_quick_switch_release(
     has_prev: bool,
     has_next: bool,
 ) -> QuickSwitchRelease {
-    // Rightward (`prev` slot) holds the older app, so it walks +1; leftward -1.
+    // Rightward reveals the `prev` slot and reports +1; leftward -1.
     // `target` follows the slide direction.
     if offset >= th::QUICK_SWITCH_COMMIT_FRAC && has_prev {
         QuickSwitchRelease::Commit {
@@ -325,96 +346,58 @@ mod tests {
     }
 
     #[test]
-    fn dominant_up_drag_closes_a_card() {
-        assert_eq!(
-            classify_card_drag(0.0, -H, W, H, 0.0),
-            CardDrag::Close { progress: 1.0 }
-        );
-        assert_eq!(
-            classify_card_drag(0.0, -H * 2.0, W, H, 0.0),
-            CardDrag::Close { progress: 1.0 }
-        );
-        assert_eq!(
-            classify_card_drag(0.0, -500.0, W, H, 0.0),
-            CardDrag::Close { progress: 0.25 }
-        );
+    fn a_switcher_drag_picks_the_dominant_axis_past_the_slop() {
+        assert_eq!(switcher_drag_axis(5.0, -8.0), None);
+        assert_eq!(switcher_drag_axis(40.0, -20.0), Some(DragAxis::Cards));
+        assert_eq!(switcher_drag_axis(20.0, -40.0), Some(DragAxis::Rows));
+        assert_eq!(switcher_drag_axis(0.0, 60.0), Some(DragAxis::Rows));
     }
 
     #[test]
-    fn sideways_drag_scrolls_the_carousel() {
-        assert_eq!(
-            classify_card_drag(420.0, 0.0, W, H, 0.0),
-            CardDrag::Scroll { position: 1.0 }
-        );
-        assert_eq!(
-            classify_card_drag(420.0, 0.0, W, H, 2.0),
-            CardDrag::Scroll { position: 3.0 }
-        );
+    fn pinching_in_zooms_out_to_the_overview() {
+        assert_eq!(pinch_zoom(0.0, 400.0, 400.0), 0.0);
+        let half = pinch_zoom(0.0, 400.0, 300.0);
+        assert!(half > 0.4 && half < 0.6, "{half}");
+        assert_eq!(pinch_zoom(0.0, 400.0, 100.0), 1.0);
+        assert_eq!(pinch_zoom(0.0, 400.0, 900.0), 0.0, "clamped at the deck");
+        assert!(pinch_zoom(1.0, 200.0, 300.0) < 0.5, "and out zooms back in");
     }
 
     #[test]
-    fn a_diagonal_drag_needs_up_to_dominate_to_close() {
-        assert!(matches!(
-            classify_card_drag(300.0, -200.0, W, H, 0.0),
-            CardDrag::Scroll { .. }
-        ));
-        assert!(matches!(
-            classify_card_drag(200.0, -300.0, W, H, 0.0),
-            CardDrag::Close { .. }
-        ));
+    fn a_pinch_commits_the_way_it_went() {
+        assert!(pinch_lands_in_overview(0.0, 0.6));
+        assert!(pinch_lands_in_overview(0.0, 0.2), "a short pinch leans in");
+        assert!(!pinch_lands_in_overview(0.0, 0.1));
+        assert!(!pinch_lands_in_overview(1.0, 0.8));
+        assert!(pinch_lands_in_overview(1.0, 0.9));
     }
 
     #[test]
-    fn downward_drag_rubber_bands_below_the_stack() {
-        let CardDrag::Close { progress } = classify_card_drag(0.0, 300.0, W, H, 0.0) else {
-            panic!("downward drag should be a close drag");
-        };
-        assert!(progress < 0.0);
-        assert!(progress > -0.1, "progress={progress}");
-        assert!(!card_close_commits(progress, 0.0));
-        assert!(!card_close_commits(progress, -5.0));
+    fn row_drag_tracks_the_finger_and_rubber_bands() {
+        // Dragging up brings the row below.
+        assert_eq!(row_drag_value(1.0, -500.0, 1000.0, 3), 1.5);
+        assert_eq!(row_drag_value(1.0, 500.0, 1000.0, 3), 0.5);
+        let past = row_drag_value(0.0, 1000.0, 1000.0, 3);
+        assert!(past < 0.0 && past > -0.5, "{past}");
+        let past = row_drag_value(2.0, -1000.0, 1000.0, 3);
+        assert!(past > 2.0 && past < 2.5, "{past}");
     }
 
     #[test]
-    fn downward_drag_caps_and_never_commits() {
-        let CardDrag::Close { progress } = classify_card_drag(0.0, 5000.0, W, H, 0.0) else {
-            panic!("downward drag should be a close drag");
-        };
-        assert!(
-            (progress + th::CARD_PUSH_DOWN_MAX).abs() < 1e-3,
-            "{progress}"
-        );
-        assert!(!card_close_commits(progress, 0.0));
-        let near = |dy: f32| match classify_card_drag(0.0, dy, W, H, 0.0) {
-            CardDrag::Close { progress } => progress,
-            _ => panic!("downward drag should be a close drag"),
-        };
-        let step = near(600.0) - near(560.0);
-        assert!(step < 0.0 && step > -0.01, "step={step}");
+    fn a_row_drag_lands_on_the_nearest_row_nudged_by_speed() {
+        assert_eq!(row_after_drag(1.4, 0.0, 1000.0, 1, 4, 1), 1);
+        assert_eq!(row_after_drag(1.6, 0.0, 1000.0, 1, 4, 1), 2);
+        // A short upward flick still pages down.
+        assert_eq!(row_after_drag(1.1, -3000.0, 1000.0, 1, 4, 1), 2);
+        assert_eq!(row_after_drag(0.9, 3000.0, 1000.0, 1, 4, 1), 0);
     }
 
     #[test]
-    fn upward_drag_tracks_the_finger_one_to_one() {
-        let CardDrag::Close { progress } = classify_card_drag(0.0, -H * 0.3, W, H, 0.0) else {
-            panic!("upward drag should be a close drag");
-        };
-        assert!((progress - 0.3).abs() < 1e-6, "progress={progress}");
-    }
-
-    #[test]
-    fn card_close_commits_on_distance_at_any_speed() {
-        let just_under = th::CARD_CLOSE_COMMIT - 0.01;
-        assert!(!card_close_commits(just_under, 0.0));
-        assert!(card_close_commits(th::CARD_CLOSE_COMMIT, 0.0));
-        assert!(card_close_commits(th::CARD_CLOSE_COMMIT, -0.05));
-    }
-
-    #[test]
-    fn card_close_commits_on_a_short_upward_flick() {
-        let short = th::CARD_CLOSE_COMMIT / 2.0;
-        assert!(card_close_commits(short, -th::CARD_CLOSE_FLICK_VELOCITY));
-        assert!(!card_close_commits(short, th::CARD_CLOSE_FLICK_VELOCITY));
-        assert!(!card_close_commits(0.001, -5.0));
+    fn a_row_drag_is_limited_by_reach_and_the_ends() {
+        assert_eq!(row_after_drag(1.2, -30000.0, 1000.0, 1, 9, 1), 2);
+        assert_eq!(row_after_drag(1.2, -30000.0, 1000.0, 1, 9, 8), 7);
+        assert_eq!(row_after_drag(1.2, -30000.0, 1000.0, 1, 3, 8), 2);
+        assert_eq!(row_after_drag(0.2, 30000.0, 1000.0, 1, 3, 8), 0);
     }
 
     #[test]

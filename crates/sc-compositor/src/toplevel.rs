@@ -117,7 +117,7 @@ impl State {
         };
         let app_id = tl.app_id.clone();
         self.last_origin = origin;
-        self.history.push_foreground(tid);
+        self.workspaces.focus(tid);
         transition(
             &mut self.ui,
             UiEvent::AppMapped {
@@ -142,13 +142,12 @@ impl State {
         .unwrap_or_default()
     }
 
-    /// MRU first, so "raise the app" lands on the last-used window. The search
-    /// app never enters the history and is absent.
+    /// Front window first, so "raise the app" lands there. The search app
+    /// never enters the workspaces and is absent.
     pub(crate) fn instances(&self, app_id: &str) -> Vec<ToplevelId> {
-        self.history
-            .stack
-            .iter()
-            .copied()
+        self.workspaces
+            .windows()
+            .into_iter()
             .filter(|id| {
                 self.toplevels
                     .get(*id)
@@ -164,7 +163,7 @@ impl State {
         // Frecency is recorded at map (`register_toplevel`), so launches that bypass
         // this count too.
         if let Some(&idx) = self.instances(app_id).first() {
-            self.history.push_foreground(idx);
+            self.workspaces.focus(idx);
             transition(
                 &mut self.ui,
                 UiEvent::AppMapped {
@@ -340,7 +339,7 @@ impl State {
         }));
 
         if !is_search {
-            self.history.push_foreground(id);
+            self.workspaces.focus(id);
         }
         let open_mode = if is_search {
             self.search_open_mode()
@@ -399,13 +398,14 @@ impl State {
     /// Only [`Self::close_front_app`] goes Home.
     pub(crate) fn close_toplevel(&mut self, id: ToplevelId) {
         self.detach_toplevel(id);
-        let next = self.mru_app();
+        let next = self.next_app();
         transition(&mut self.ui, UiEvent::ToplevelClosed { toplevel: id, next });
     }
 
-    /// `detach_toplevel` has already pruned the closed id.
-    fn mru_app(&self) -> Option<(ToplevelId, String)> {
-        let id = *self.history.stack.first()?;
+    /// `detach_toplevel` has already pruned the closed id, so this is its
+    /// neighbour. An emptied workspace is gone too: the one below takes over.
+    fn next_app(&self) -> Option<(ToplevelId, String)> {
+        let id = self.workspaces.focused()?;
         let tl = self.toplevels.get(id)?.as_ref()?;
         Some((id, tl.app_id.clone()))
     }
@@ -421,7 +421,9 @@ impl State {
         if let Some(Some(tl)) = self.toplevels.get(id) {
             tl.surface.send_close();
         }
-        self.history.remove(id);
+        self.pull_switcher_view();
+        self.workspaces.remove(id);
+        self.sync_switcher();
     }
 
     pub(crate) fn close_front_app(&mut self) {
@@ -439,8 +441,8 @@ impl State {
         );
     }
 
-    /// Centered zoom. `reorder = false` lets quick-switch browse without
-    /// shuffling the MRU order.
+    /// Centered zoom. `reorder = false` leaves the workspace focus to the
+    /// caller.
     pub(crate) fn raise_toplevel_centered(&mut self, tid: ToplevelId, reorder: bool) {
         let Some(Some(tl)) = self.toplevels.get(tid) else {
             return;
@@ -449,7 +451,7 @@ impl State {
         let (w, h) = self.output_size_f();
         self.last_origin = ZoomOrigin::icon((w / 2.0, h / 2.0));
         if reorder {
-            self.history.push_foreground(tid);
+            self.workspaces.focus(tid);
         }
         transition(
             &mut self.ui,
@@ -458,6 +460,67 @@ impl State {
                 app_id,
             },
         );
+    }
+
+    /// `dy` workspaces down, carrying the front window along with `carry`.
+    /// An empty workspace shows Home.
+    pub(crate) fn workspace_step(&mut self, dy: i32, carry: bool) {
+        if let ui_state::UiState::Switcher { row, .. } = &self.ui {
+            if !carry {
+                let row = row.saturating_add_signed(dy as isize);
+                transition(&mut self.ui, UiEvent::SwitcherGoRow { row });
+                self.needs_render = true;
+            }
+            return;
+        }
+        let ok = match self.ui {
+            ui_state::UiState::App { .. } => true,
+            ui_state::UiState::Home { .. } => !carry,
+            _ => false,
+        };
+        if !ok {
+            return;
+        }
+        let moved = if carry {
+            self.workspaces.move_focused(dy)
+        } else {
+            self.workspaces.step_row(dy)
+        };
+        self.show_workspace(moved);
+    }
+
+    /// Straight to workspace `row`, counted from 0; past the end is the
+    /// empty one.
+    pub(crate) fn workspace_go(&mut self, row: usize) {
+        match self.ui {
+            ui_state::UiState::Switcher { .. } => {
+                transition(&mut self.ui, UiEvent::SwitcherGoRow { row });
+                self.needs_render = true;
+            }
+            ui_state::UiState::App { .. } | ui_state::UiState::Home { .. } => {
+                let moved = self.workspaces.go_to(row);
+                self.show_workspace(moved);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts the current workspace's focused window in front after a change
+    /// of workspace. An empty workspace shows Home.
+    fn show_workspace(&mut self, moved: bool) {
+        match self.workspaces.focused() {
+            Some(tid) if moved => self.raise_toplevel_centered(tid, false),
+            None if moved => self.handle_return_home(),
+            _ => {}
+        }
+        self.show_minimap();
+    }
+
+    /// After a step sideways or to another workspace under an app.
+    pub(crate) fn show_minimap(&mut self) {
+        let (rows, current) = self.workspaces.marks();
+        self.minimap.show(rows, current, std::time::Instant::now());
+        self.needs_render = true;
     }
 
     /// xdg-activation of a running app (e.g. a browser handed a URL).
@@ -485,7 +548,7 @@ impl State {
             return;
         };
         let target = (tid, tl.app_id.clone());
-        self.history.push_foreground(tid);
+        self.workspaces.focus(tid);
         let offset = sc_anim::Spring::zoom(0.0, -1.0);
         self.ui = ui_state::UiState::QuickSwitch {
             current,
@@ -501,7 +564,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// The Home-bar rightward swipe. Reorders the MRU stack.
+    /// The Home-bar rightward swipe.
     pub(crate) fn slide_toplevel_from_home(&mut self, tid: ToplevelId) {
         let Some(Some(tl)) = self.toplevels.get(tid) else {
             return;
@@ -509,7 +572,7 @@ impl State {
         let app_id = tl.app_id.clone();
         let (w, h) = self.output_size_f();
         self.last_origin = ZoomOrigin::icon((w / 2.0, h / 2.0));
-        self.history.push_foreground(tid);
+        self.workspaces.focus(tid);
         transition(
             &mut self.ui,
             UiEvent::AppMapped {
@@ -605,15 +668,20 @@ impl State {
     }
 
     fn reconfigure_toplevels(&mut self, usable: sc_layout::Rect) {
-        let size = self.maximized_logical(usable);
+        let sizes: Vec<(i32, i32)> = (0..self.toplevels.len())
+            .map(|tid| self.window_logical(Some(tid), usable))
+            .collect();
         // What the geometry followed: the layer map arranges against the view,
         // which is upright while locked however `rotation` reads.
         let orientation = self.view_rotation();
         // Only the app in front (and the one just left, so its card stays
-        // right) needs the OSK zone. The rest are sized on raise
-        // (`resize_if_stale`), and a frozen app couldn't ack anyway.
-        let follow = [self.ui.foreground_toplevel(), self.last_app_toplevel];
+        // right) and the columns beside it need the OSK zone. The rest are
+        // sized on raise (`resize_if_stale`), and a frozen app couldn't ack
+        // anyway.
+        let mut follow = vec![self.ui.foreground_toplevel(), self.last_app_toplevel];
+        follow.extend(self.columns.iter().map(|(t, _)| Some(*t)));
         for (tid, slot) in self.toplevels.iter_mut().enumerate() {
+            let size = sizes[tid];
             let Some(slot) = slot else { continue };
             // A fullscreen app owns the whole view; the usable area is not its
             // size, turned or not. `configure_fullscreen` sizes it instead.
@@ -642,10 +710,13 @@ impl State {
     /// the keyboard up) would keep a short switcher card once the OSK goes.
     /// Only growth: shrinking stays with the app in front.
     fn regrow_background(&mut self, usable: sc_layout::Rect) {
-        let size = self.maximized_logical(usable);
+        let sizes: Vec<(i32, i32)> = (0..self.toplevels.len())
+            .map(|tid| self.window_logical(Some(tid), usable))
+            .collect();
         let orientation = self.view_rotation();
         let mut thaw = Vec::new();
         for (tid, slot) in self.toplevels.iter_mut().enumerate() {
+            let size = sizes[tid];
             let Some(slot) = slot else { continue };
             if surface_is_fullscreen(&slot.surface) {
                 continue;
@@ -1109,7 +1180,8 @@ impl State {
     /// floats instead: width capped, height its own.
     /// Returns the logical size requested, which the rotation fade waits for.
     pub(crate) fn configure_maximized(&mut self, surface: &ToplevelSurface) -> (i32, i32) {
-        let (w, h) = self.maximized_logical(self.layers.settled_usable());
+        let tid = self.toplevel_id(surface.wl_surface());
+        let (w, h) = self.window_logical(tid, self.layers.settled_usable());
         let orientation = self.view_rotation();
         let deco = self.decoration_for(surface, None);
         let dialog = Self::is_dialog(surface);
@@ -1190,14 +1262,14 @@ impl State {
         self.toplevels[id].as_mut()
     }
 
-    /// The xdg parent, else the app behind it in MRU (portal dialogs have no
-    /// in-process parent).
+    /// The xdg parent, else the window it opened after (portal dialogs have
+    /// no in-process parent).
     pub(crate) fn dialog_parent(&self, id: ToplevelId) -> Option<ToplevelId> {
         let tl = self.toplevels.get(id)?.as_ref()?;
         tl.surface
             .parent()
             .and_then(|p| self.toplevel_id(&p))
-            .or_else(|| self.history.stack.iter().copied().find(|&t| t != id))
+            .or_else(|| self.workspaces.before(id))
     }
 
     /// A floating dialog: its rect (physical, view space, centred in the

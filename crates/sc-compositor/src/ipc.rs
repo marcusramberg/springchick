@@ -54,6 +54,8 @@ pub fn run_client(args: &[String]) -> ExitCode {
         );
         eprintln!("       springchick ipc busy     # why the frame loop is running, or idle");
         eprintln!("       springchick ipc home     # dump home grid + catalog resolution");
+        eprintln!("       springchick ipc workspaces # UI level + windows per workspace");
+        eprintln!("       springchick ipc columns  # columns tiled on a wide output");
         eprintln!("       springchick ipc layout [N] # list xkb layouts / lock layout N");
         eprintln!(
             "       springchick ipc record start PATH [SCALE] | stop # hardware H.264 of every frame"

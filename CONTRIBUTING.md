@@ -50,7 +50,7 @@ client, then picks a backend from `SPRINGCHICK_BACKEND`.
 | `winit_backend.rs` / `drm_backend.rs` | The two ways to present |
 | `session.rs`, `mirror.rs` | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM |
 | `debug_input.rs`, `ipc.rs` | Synthetic-input socket and its CLI client |
-| `app_history.rs`, `switcher.rs` | MRU stack and the task-switcher deck |
+| `workspaces.rs`, `switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
 | `launcher.rs`, `provenance.rs`, `resources.rs` | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers |
 | `catalog_watch.rs` | inotify watch on the XDG `applications/` dirs |
 | `layer_shell.rs`, `popups.rs`, `idle_notify.rs`, `idle_inhibit.rs`, `gamma_control.rs`, `output_power.rs`, `background_effect.rs`, `content_type.rs`, `session_lock.rs`, `presentation.rs`, `pacing.rs` | Protocol extras |
@@ -121,7 +121,8 @@ assert against the guest journal and framebuffer screenshots.
 
 ```bash
 nix build .#checks.aarch64-linux.vm-boot -L      # boot + client render + app_id
-nix build .#checks.aarch64-linux.vm-switcher -L  # gesture semantics (MRU, quick-switch)
+nix build .#checks.aarch64-linux.vm-switcher -L  # gesture semantics (spatial order, quick-switch)
+nix build .#checks.aarch64-linux.vm-workspaces -L  # rows: paging, overview, move, close, side
 nix build .#checks.aarch64-linux.vm-dialog -L    # xdg-dialog / CSD child windows
 nix build .#checks.aarch64-linux.vm-rotation -L  # rotation / content-type hints
 nix build .#checks.aarch64-linux.vm-lock -L      # ext-session-lock (swaylock)
@@ -211,11 +212,16 @@ States: `Home`, `App`, `AppOpening`, `AppClosing`, `Grabbing`, `Settling`,
 `QuickSwitch`, `Switcher`.
 Events: `AppMapped`, `RaiseApp`, `ReturnHome`, `ToplevelClosed`, `GrabStart`,
 `GrabMove`, `GrabRelease`, `Interrupt`, `Tick`, `EnterSwitcher`,
-`OpenSwitcherFromHome`, `OpenSwitcherFromApp`, `SwitcherStep`, `HomeBounce`,
-`SwitcherTapCard`, `SwitcherCloseCard`, `SwitcherDismiss`.
+`OpenSwitcherFromHome`, `OpenSwitcherFromApp`, `SwitcherSync`, `SwitcherStep`,
+`SwitcherGoRow`, `SwitcherZoom`, `HomeBounce`, `SwitcherTapCard`,
+`SwitcherCloseCard`, `SwitcherDismiss`.
 
-The switcher/quick-switch carousel puts the most recent app on the right. A
-swipe right goes to the older app and a swipe left to the more recent one.
+A workspace is a row of windows in spatial order; nothing reorders it but
+opening, closing or moving a window. `workspaces.rs` owns the rows; the
+switcher holds a snapshot (`rows`) that `State::sync_switcher` re-seeds after
+every change and `State::pull_switcher_view` reads the view back from. A
+quick-switch swipe right goes to the window on the left, a swipe left to the
+one on the right, and both stop at the row's ends.
 
 ### Scene computation (scene.rs)
 

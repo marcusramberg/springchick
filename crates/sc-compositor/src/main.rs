@@ -1,6 +1,5 @@
 //! springchick: a phone shell compositor on smithay.
 
-mod app_history;
 mod arrange;
 mod backend;
 mod background_effect;
@@ -8,6 +7,7 @@ mod bar_hint;
 mod blank;
 mod capture;
 mod catalog_watch;
+mod columns;
 mod complete;
 mod content_type;
 mod cpu_boost;
@@ -31,6 +31,7 @@ mod keybinds;
 mod launcher;
 mod layer_shell;
 mod library;
+mod minimap;
 mod mirror;
 mod osd;
 mod output_power;
@@ -51,6 +52,7 @@ mod skia_gl;
 mod sleep;
 mod state;
 mod switcher;
+mod switcher_input;
 mod toplevel;
 mod touch;
 mod touch_viz;
@@ -59,6 +61,7 @@ pub mod ui_state;
 mod wallpaper;
 mod winit_backend;
 mod wlr_screencopy;
+mod workspaces;
 
 pub(crate) use arrange::{DragItem, IconPress};
 pub(crate) use session::{accept_client, create_display, publish_wayland_display};

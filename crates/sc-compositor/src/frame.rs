@@ -410,6 +410,11 @@ impl State {
             (self.ui.needs_animation(), "ui"),
             (!self.launching.is_empty(), "launching"),
             (self.osd.is_active(now), "osd"),
+            (self.minimap.is_active(now), "minimap"),
+            (
+                !self.columns.is_empty() && !self.column_scroll.is_settled(),
+                "columns",
+            ),
             (
                 crate::screenshot::flash_progress(self.screenshot_flash, now).is_some(),
                 "screenshot-flash",
@@ -430,6 +435,10 @@ impl State {
             (
                 self.pointer_down && (self.icon_press.is_some() || self.bg_press.is_some()),
                 "press-held",
+            ),
+            (
+                self.pointer_down && self.switcher_drag.is_some_and(|d| d.awaiting_hold()),
+                "card-held",
             ),
             (
                 self.icon_menu
@@ -517,21 +526,25 @@ impl State {
             sy.step(dt);
         }
 
+        self.poll_card_hold();
+        self.pull_switcher_view();
         let effect = transition(&mut self.ui, UiEvent::Tick { dt });
         match effect {
             ui_state::Effect::CloseToplevel { toplevel } => {
                 self.close_toplevel(toplevel);
             }
             ui_state::Effect::EnterSwitcher => {
-                let cards = self.history.deck_order();
-                debug!(target: "springchick::debug", "Effect::EnterSwitcher deck={:?}", cards);
-                transition(&mut self.ui, UiEvent::EnterSwitcher { cards });
+                let (decks, row) = self.workspaces.decks();
+                debug!(target: "springchick::debug", "Effect::EnterSwitcher decks={:?}", decks);
+                transition(&mut self.ui, UiEvent::EnterSwitcher { decks, row });
             }
             _ => {}
         }
 
         // Super+Tab steps or release may have queued while the deck animated in.
         self.poll_kbd_switch();
+        // After the tick, so the frame an app lands in already tiles.
+        self.tick_columns(dt);
 
         self.refresh_home_pages();
 
@@ -542,9 +555,17 @@ impl State {
             crate::scene::Corners {
                 card: self.card_radius,
                 screen: self.panel.as_ref().map_or(0.0, |p| p.corner_radius),
+                mirror: self.deck_mirror,
             },
         );
         self.switcher_cards = scene.cards.clone();
+        // Off-screen workspaces are neither drawn nor sent frame callbacks.
+        let mut scene = scene;
+        if matches!(self.ui, UiState::App { .. }) {
+            scene.cards.extend(self.column_cards());
+        }
+        let size = self.output_size_f();
+        scene.cards.retain(|c| crate::switcher::visible(c, size));
         // A commit from a toplevel absent here gets no frame (`commit_affects_frame`).
         self.drawn_toplevels.clear();
         self.drawn_toplevels
@@ -664,14 +685,19 @@ impl State {
 
         // `CardChrome` owns its title copy so it survives the fade-out.
         let focused = match &self.ui {
-            UiState::Switcher { cards, scroll, .. } => {
-                crate::switcher::focused_card(cards, scroll.value)
-            }
+            // The overview is too small for titles.
+            UiState::Switcher {
+                rows, row, zoom, ..
+            } if zoom.target < 0.5 => rows
+                .get(*row)
+                .and_then(|r| crate::switcher::focused_card(&r.cards, r.scroll.value)),
             _ => None,
         };
+        let deck_up = matches!(self.ui, UiState::Switcher { .. });
         let focused_title = focused.map(|tid| (tid, self.toplevel_title(tid)));
         self.card_chrome.advance(
             dt,
+            deck_up,
             focused_title
                 .as_ref()
                 .map(|(tid, title)| (*tid, title.as_str())),
@@ -732,6 +758,14 @@ impl State {
             dialog,
             frame_time,
             osd_view,
+            rail: self.rail_rect().map(|r| {
+                let (rows, (row, _)) = self.workspaces.marks();
+                (r.w, rows.len(), row)
+            }),
+            // Only under an app: the switcher shows the workspaces itself.
+            minimap_view: (self.minimap.is_active(osd_now)
+                && matches!(self.ui, UiState::App { .. }))
+            .then(|| (self.minimap.clone(), self.minimap.alpha(osd_now))),
             screenshot_flash,
             home_arrival: crate::session_lock::arrival(self.session_lock.unlocked_at, osd_now),
             bar_alpha,
@@ -821,6 +855,8 @@ impl State {
             skia_flip_y,
             frame_time: prep.frame_time,
             osd: prep.osd_view,
+            minimap: prep.minimap_view.as_ref(),
+            rail: prep.rail,
             screenshot_flash: prep.screenshot_flash,
             home_arrival: prep.home_arrival,
             touches: &prep.touch_marks,
@@ -845,6 +881,7 @@ impl State {
             library: prep.library.as_ref(),
             folder: prep.folder.as_ref(),
             card_chrome: &prep.card_chrome,
+            deck_mirror: self.deck_mirror,
             dim: prep.dim,
             report_partial_damage,
             last_present: &mut self.last_present,
