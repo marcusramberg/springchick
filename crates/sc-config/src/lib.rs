@@ -275,16 +275,16 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Theme {
-            background: 0x0f1a24,
-            surface: 0x1c1e24,
-            foreground: 0xffffff,
-            muted: 0x969ca8,
-            danger: 0xff786e,
-            badge: 0xdc3232,
-            warning: 0xffaa3c,
-            highlight: 0xffcd46,
-            accent: 0x0a84ff,
-            positive: 0x1c943f,
+            background: 0x141210,
+            surface: 0x1a1815,
+            foreground: 0xede8de,
+            muted: 0x857e75,
+            danger: 0xd95050,
+            badge: 0xd95050,
+            warning: 0xe07800,
+            highlight: 0xe07800,
+            accent: 0x4a9f82,
+            positive: 0x48a068,
             caution: 0xc76a00,
         }
     }

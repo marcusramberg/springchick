@@ -127,6 +127,20 @@
       }
     ]
   },
+  "google,caiman": {
+    "name": "Google Pixel 9 Pro",
+    "x-res": 1280,
+    "y-res": 2856,
+    "border-radius": 157,
+    "width": 70,
+    "height": 155,
+    "cutouts": [
+      {
+        "name": "notch",
+        "path": "M 689 102 a 49 49 0 0 0 -98 0 a 49 49 0 0 0 98 0 Z"
+      }
+    ]
+  },
   "google,gs101-bluejay": {
     "name": "Google Pixel 6a",
     "x-res": 1080,

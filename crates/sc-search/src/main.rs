@@ -562,8 +562,11 @@ mod tests {
     }
 
     #[test]
-    fn default_field_and_press_are_the_shared_washes() {
-        let palette = Palette::new(&sc_config::Theme::default());
+    fn field_and_press_are_the_shared_washes() {
+        let palette = Palette::new(&sc_config::Theme {
+            foreground: 0xffffff,
+            ..Default::default()
+        });
         assert_eq!(
             palette.field,
             Color32::from_rgba_premultiplied(46, 46, 46, 46)

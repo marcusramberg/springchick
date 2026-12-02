@@ -35,9 +35,18 @@ fn skia(r: sc_layout::Rect) -> Rect {
 }
 
 pub fn font() -> Font {
+    face(sc_fonts::INTER)
+}
+
+thread_local! {
+    /// The status row's face, as on fjordxy's rail.
+    static MONO: std::cell::RefCell<Font> = std::cell::RefCell::new(face(sc_fonts::PLEX_MONO));
+}
+
+fn face(bytes: &[u8]) -> Font {
     let mgr = FontMgr::default();
     let typeface = mgr
-        .new_from_bytes(sc_fonts::INTER, None)
+        .new_from_bytes(bytes, None)
         .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
         .or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()))
         .expect("a font");
@@ -225,60 +234,64 @@ fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
 }
 
 /// The clock on the left; signal, Wi-Fi and the battery on the right.
-/// Centred on `y`, `pad` in from the screen's edges.
+/// Centred on `y`, `pad` in from the screen's edges. Styled after fjordxy's
+/// rail: Plex Mono, text in `foreground`, marks as tall as a digit in `muted`
+/// and colour only for a state that will pass.
 fn status_row(canvas: &Canvas, w: f32, y: f32, pad: f32, look: &mut Scene) {
+    /// fjordxy's `fontSize` and `gaugeHeight`.
+    const SIZE: f32 = 13.0;
+    const GAUGE: f32 = 10.0;
     let ink = rgba(look.theme.foreground, 1.0);
+    let mark = rgba(look.theme.muted, 1.0);
     let faint = rgba(look.theme.foreground, 0.35);
-    text(canvas, look.font, look.clock, (pad, y), 15.0, ink, false, w);
+    let mono = |s: &str, at: (f32, f32), end: bool| {
+        MONO.with_borrow_mut(|font| text(canvas, font, s, at, SIZE, ink, end, w))
+    };
+    mono(look.clock, (pad, y), false);
     let mut right = w - pad;
     if let Some((percent, plugged_in)) = look.system.battery {
-        let body = Rect::from_xywh(right - 2.5 - 23.0, y - 5.5, 23.0, 11.0);
+        // A column that fills from the bottom.
+        let body = Rect::from_xywh(right - 4.0, y - GAUGE / 2.0, 4.0, GAUGE);
         // Low stays red on the charger: the bolt says it is charging.
         let level = if percent <= 20.0 {
             rgba(look.theme.badge, 1.0)
         } else if plugged_in {
             rgba(look.theme.positive, 1.0)
         } else {
-            ink
+            mark
         };
-        let shape = RRect::new_rect_xy(body, 3.5, 3.5);
-        canvas.draw_rrect(shape, &fill(faint));
-        canvas.save();
-        canvas.clip_rrect(shape, ClipOp::Intersect, true);
-        let charge = body.width() * (percent / 100.0).clamp(0.0, 1.0);
+        canvas.draw_rect(body, &fill(faint));
+        let charge = (GAUGE * (percent / 100.0).clamp(0.0, 1.0)).round();
         canvas.draw_rect(
-            Rect::from_xywh(body.left(), body.top(), charge, body.height()),
+            Rect::from_xywh(body.left(), body.bottom() - charge, body.width(), charge),
             &fill(level),
         );
-        canvas.restore();
-        let tip = Rect::from_xywh(body.right() + 1.0, y - 2.0, 1.5, 4.0);
-        canvas.draw_rrect(RRect::new_rect_xy(tip, 0.75, 0.75), &fill(faint));
-        right = body.left() - 5.0;
+        right = body.left() - 6.0;
         if plugged_in {
-            Symbol::Zap.draw(canvas, (right - 4.0, y), 10.0, ink);
+            Symbol::Zap.draw(canvas, (right - 4.0, y), GAUGE, mark);
             right -= 11.0;
         }
         let label = format!("{}%", percent.round() as u32);
-        right -= text(canvas, look.font, &label, (right, y), 12.0, ink, true, w) + 8.0;
+        right -= mono(&label, (right, y), true) + 12.0;
     }
     if Toggle::Airplane.get(&look.system.controls) == Some(true) {
-        Symbol::Plane.draw(canvas, (right - 7.0, y), 14.0, ink);
+        Symbol::Plane.draw(canvas, (right - 7.0, y), 14.0, mark);
         return;
     }
     if let Some(strength) = look.system.wifi {
+        // The fan, not fjordxy's bars: those are the cellular mark here.
         let at = (right - 8.0, y - 1.0);
         Symbol::Wifi.draw(canvas, at, 16.0, faint);
-        wifi_symbol(strength).draw(canvas, at, 16.0, ink);
-        right -= 16.0 + 7.0;
+        wifi_symbol(strength).draw(canvas, at, 16.0, mark);
+        right -= 16.0 + 8.0;
     }
     if let Some(quality) = look.system.cellular {
         // Phosh's thresholds.
         let lit = [5, 30, 55, 80].iter().filter(|&&t| quality > t).count();
         for i in 0..4 {
-            let h = 11.0 - 2.5 * (3 - i) as f32;
-            let bar = Rect::from_xywh(right - 17.0 + 4.5 * i as f32, y + 5.5 - h, 3.0, h);
-            let color = if i < lit { ink } else { faint };
-            canvas.draw_rrect(RRect::new_rect_xy(bar, 1.0, 1.0), &fill(color));
+            let h = GAUGE - 2.0 * (3 - i) as f32;
+            let bar = Rect::from_xywh(right - 14.0 + 4.0 * i as f32, y + GAUGE / 2.0 - h, 2.0, h);
+            canvas.draw_rect(bar, &fill(if i < lit { mark } else { faint }));
         }
     }
 }
@@ -1084,6 +1097,31 @@ mod tests {
         assert_eq!(dst, [9, 1, 5, 6, 0, 0]);
         reveal(&mut dst, &open, 1, 6, 1, 2);
         assert_eq!(dst, [9, 1, 1, 1, 5, 6]);
+    }
+
+    #[test]
+    fn the_bar_draws_the_clock_on_the_left_and_the_marks_on_the_right() {
+        let (w, h) = (402, BAR_H as i32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let system = System {
+            battery: Some((64.0, true)),
+            wifi: Some(50),
+            cellular: Some(60),
+            ..Default::default()
+        };
+        let mut scene = Scene {
+            font: &mut font(),
+            theme: &sc_config::Theme::default(),
+            system: &system,
+            clock: "08:48",
+            icons: &[],
+        };
+        bar(&mut pixels, w, h, 1.0, &mut scene);
+        let inked = |from: i32, to: i32| {
+            (0..h).any(|y| (from..to).any(|x| pixels[((y * w + x) * 4 + 3) as usize] != 0))
+        };
+        assert!(inked(20, 60) && inked(w - 110, w - 20));
+        assert!(!inked(0, 20) && !inked(w / 2 - 60, w / 2 + 60) && !inked(w - 20, w));
     }
 
     #[test]

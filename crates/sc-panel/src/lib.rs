@@ -5,6 +5,7 @@
 //! `display-panels.json` is gmobile 0.7.1's `data/devices/display-panels/`
 //! (LGPL-2.1-or-later) merged into one map keyed by compatible:
 //! `jq -n 'reduce inputs as $p ({}; . + {(input_filename | rtrimstr(".json")): $p})' *.json`
+//! `google,caiman` is ours, from AOSP's `device/google/caimito` overlay.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -133,6 +134,17 @@ mod tests {
         let c = p.cutouts[0];
         assert!(
             near(c.x, 570.0) && near(c.y, 16.0) && near(c.w, 84.0) && near(c.h, 84.0),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn pixel_9_pro_has_round_corners_and_a_camera_hole() {
+        let p = lookup(["google,caiman", "google,zumapro-caiman", "google,zumapro"]).unwrap();
+        assert_eq!((p.x_res, p.y_res, p.corner_radius), (1280, 2856, 157.0));
+        let c = p.cutouts[0];
+        assert!(
+            near(c.x, 591.0) && near(c.y, 53.0) && near(c.w, 98.0) && near(c.h, 98.0),
             "{c:?}"
         );
     }

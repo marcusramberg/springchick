@@ -158,18 +158,18 @@ hotspot = "foot sh -c 'nmcli device wifi show-password; read _'"
 # and stars stay fixed. The search app rereads these each time it opens; the
 # keyboard has its own [osk] colours, which only apply when it starts.
 [theme]
-background = "#0f1a24"   # behind Home and windows, tints the search backdrop
-surface = "#1c1e24"      # icon menu, folders, volume indicator
-foreground = "#ffffff"   # labels, dots, pill, and faint highlights and tiles
-muted = "#969ca8"        # secondary search text, muted volume, missing icons
-danger = "#ff786e"       # destructive menu rows, the mute slash
-badge = "#dc3232"        # the remove badge, Power Off, a low battery, rotation lock and silent
-warning = "#ffaa3c"      # volume above 100%
-highlight = "#ffcd46"    # touch markers, screenshot glow
+background = "#141210"   # behind Home and windows, tints the search backdrop
+surface = "#1a1815"      # icon menu, folders, volume indicator
+foreground = "#ede8de"   # labels, dots, pill, and faint highlights and tiles
+muted = "#857e75"        # secondary search text, muted volume, missing icons
+danger = "#d95050"       # destructive menu rows, the mute slash
+badge = "#d95050"        # the remove badge, Power Off, a low battery, rotation lock and silent
+warning = "#e07800"      # volume above 100%
+highlight = "#e07800"    # touch markers, screenshot glow
 # What a control is filled with when on, under a foreground symbol: keep
 # them dark enough for one (3:1).
-accent = "#0a84ff"       # Wi-Fi, Bluetooth, torch, dark mode; the keyboard popup's choice
-positive = "#1c943f"     # cellular, hotspot, a charging battery
+accent = "#4a9f82"       # Wi-Fi, Bluetooth, torch, dark mode; the keyboard popup's choice
+positive = "#48a068"     # cellular, hotspot, a charging battery
 caution = "#c76a00"      # airplane mode, low power
 
 # On-screen keyboard colours, "#rrggbb". A bad value keeps its default.

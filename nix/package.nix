@@ -217,9 +217,11 @@ rustPlatform.buildRustPackage {
     install -Dm444 ${../completions/springchick.bash} \
       $out/share/bash-completion/completions/springchick
 
-    # Inter is built into the binaries; the OFL travels with it.
+    # The fonts are built into the binaries; the OFL travels with them.
     install -Dm444 ${../crates/sc-fonts/Inter-LICENSE.txt} \
       $out/share/licenses/springchick/Inter-LICENSE.txt
+    install -Dm444 ${../crates/sc-fonts/IBMPlexMono-LICENSE.txt} \
+      $out/share/licenses/springchick/IBMPlexMono-LICENSE.txt
   '';
 
   # Must match the desktop file's DesktopNames.
