@@ -201,10 +201,16 @@ impl Layout {
     /// A wide output's height is at most 70% of its width.
     const WIDE_MAX_HEIGHT: f32 = 0.7;
 
-    /// Whether an output of this size (any unit) tiles columns.
+    /// Whether a view of this size (any unit) is wide.
+    pub fn wide(width: f32, height: f32) -> bool {
+        height <= width * Self::WIDE_MAX_HEIGHT
+    }
+
+    /// Whether a panel of this size (any unit) tiles columns. The panel as
+    /// mounted, not as held: a phone on its side is still a phone.
     pub fn columns(self, width: f32, height: f32) -> bool {
         match self {
-            Layout::Auto => height <= width * Self::WIDE_MAX_HEIGHT,
+            Layout::Auto => Self::wide(width, height),
             Layout::Deck => false,
             Layout::Columns => true,
         }

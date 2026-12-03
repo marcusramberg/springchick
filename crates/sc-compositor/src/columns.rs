@@ -8,9 +8,6 @@ use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
 use crate::State;
 use sc_layout::Rect;
 
-/// The rail's width, logical px. It sits on the output's shorter side: the
-/// left of a wide one.
-const RAIL_LOGICAL: f32 = 32.0;
 /// Around every column, logical px.
 const GAP_LOGICAL: f32 = 4.0;
 /// Scrim over the columns that don't have the focus.
@@ -40,12 +37,61 @@ pub fn column_rects(
 
 impl State {
     pub(crate) fn columns_mode(&self) -> bool {
-        let (w, h) = self.output_size_f();
-        self.layout.columns(w, h)
+        let (w, h) = self.panel_size;
+        self.layout.columns(w as f32, h as f32)
+    }
+
+    /// Before each scene: how wide the switcher draws each card. Columns
+    /// are narrower than the view, and the overview packs them.
+    pub(crate) fn sync_card_spans(&mut self) {
+        if !self.columns_mode() {
+            return;
+        }
+        let (w, _) = self.output_size_f();
+        let usable = self.layers.settled_usable();
+        // What the window committed; until then, what it was configured to.
+        let span = |t: ToplevelId| {
+            let logical = self
+                .committed_width(t)
+                .unwrap_or_else(|| self.window_logical(Some(t), usable).0);
+            (logical as f32 * self.dpi as f32 / w).min(1.0)
+        };
+        let spans: Vec<Vec<f32>> = match &self.ui {
+            UiState::Switcher { rows, .. } => rows
+                .iter()
+                .map(|r| r.cards.iter().map(|&t| span(t)).collect())
+                .collect(),
+            _ => return,
+        };
+        if let UiState::Switcher { rows, .. } = &mut self.ui {
+            for (row, spans) in rows.iter_mut().zip(spans) {
+                row.spans = spans;
+            }
+        }
+    }
+
+    fn committed_width(&self, tid: ToplevelId) -> Option<i32> {
+        let tl = self.toplevels.get(tid)?.as_ref()?;
+        let geo = smithay::wayland::compositor::with_states(tl.surface.wl_surface(), |states| {
+            states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
+                .current()
+                .geometry
+        })?;
+        (geo.size.w > 0).then_some(geo.size.w)
     }
 
     fn rail_width(&self) -> f32 {
-        RAIL_LOGICAL * self.dpi as f32
+        sc_config::style::RAIL * self.dpi as f32
+    }
+
+    /// Where a press on the rail toggles the overview: anywhere, or around
+    /// the dots when a bar docked there has the rest.
+    pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
+        let docked = self.layers.usable(self.dpi).x > 0.0;
+        self.rail_rect()
+            .is_some_and(|r| r.contains(x, y) && (!docked || (y - r.h / 2.0).abs() < r.h / 6.0))
     }
 
     /// The rail, while it is shown: beside columns and over the overview.
@@ -62,12 +108,13 @@ impl State {
         })
     }
 
-    /// What is left of the usable area beside the rail.
+    /// What is left of the usable area beside the rail. A bar docked down
+    /// the left already keeps the rail's strip clear.
     fn columns_area(&self, usable: Rect) -> Rect {
-        let rail = self.rail_width();
+        let x = usable.x.max(self.rail_width());
         Rect {
-            x: usable.x + rail,
-            w: usable.w - rail,
+            x,
+            w: usable.x + usable.w - x,
             ..usable
         }
     }
@@ -174,6 +221,7 @@ impl State {
                 alpha: 1.0,
                 dim: UNFOCUSED_DIM,
                 row: 0,
+                span: r.w / w,
             })
             .collect()
     }
@@ -181,7 +229,7 @@ impl State {
     /// A press beside the focused column: on another column it takes the
     /// focus, on the rail it toggles the overview. False if it was neither.
     pub(crate) fn press_columns(&mut self, x: f32, y: f32) -> bool {
-        if self.rail_rect().is_some_and(|r| r.contains(x, y)) {
+        if self.on_rail(x, y) {
             self.toggle_overview();
             return true;
         }

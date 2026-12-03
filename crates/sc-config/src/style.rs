@@ -26,6 +26,10 @@ pub mod search_field {
     pub const HEIGHT: f32 = 48.0;
 }
 
+/// Width of the rail down the left of a wide output, logical px: the
+/// compositor's workspace dots, and sc-bar's status around them.
+pub const RAIL: f32 = 32.0;
+
 /// Corner radii, logical px.
 pub mod radius {
     /// Keyboard keys.

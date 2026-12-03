@@ -221,7 +221,8 @@ opening, closing or moving a window. `workspaces.rs` owns the rows; the
 switcher holds a snapshot (`rows`) that `State::sync_switcher` re-seeds after
 every change and `State::pull_switcher_view` reads the view back from. A
 quick-switch swipe right goes to the window on the left, a swipe left to the
-one on the right, and both stop at the row's ends.
+one on the right. Past a row's end it wraps as text does, onto the near end of
+the workspace above or below, and stops at the first and last window.
 
 ### Scene computation (scene.rs)
 

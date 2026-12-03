@@ -1043,8 +1043,9 @@ fn drawn_size(
 }
 
 /// The stored rotation only says which way; the committed buffer decides
-/// whether. A background window can be reconfigured back to portrait by any
-/// layer change, and turning it then breaks the card.
+/// whether, by fitting the turned output. A background window can be
+/// reconfigured back to portrait by any layer change, and turning it then
+/// breaks the card.
 fn card_rotation(
     stored: crate::rotation::Rotation,
     buffer: Option<Size<i32, Physical>>,
@@ -1053,9 +1054,8 @@ fn card_rotation(
     let Some(buffer) = buffer else {
         return crate::rotation::Rotation::None;
     };
-    let turned = buffer.w != buffer.h
-        && output.w != output.h
-        && (buffer.w > buffer.h) != (output.w > output.h);
+    // By fit, not by shape: a column of a turned view can be taller than wide.
+    let turned = buffer.w <= output.h && buffer.h <= output.w;
     if stored.swaps_axes() && turned {
         stored
     } else {
@@ -1374,11 +1374,22 @@ fn pass_switcher_cards(
                 chrome: ctx.card_chrome.icon_alpha,
                 dpi: ctx.app_scale as f32,
                 mirror: ctx.deck_mirror,
+                shown: w,
             },
             toplevel: card.toplevel,
             app_id: tl.app_id.clone(),
             alpha: card.alpha,
         });
+    }
+    for i in 0..deck.len() {
+        let d = deck[i].decor;
+        // Ascending z: what follows in the same row is in front.
+        let front = deck[i + 1..]
+            .iter()
+            .map(|c| c.decor)
+            .filter(|f| (f.y - d.y).abs() < 1.0)
+            .map(|f| (f.x, f.w));
+        deck[i].decor.shown = crate::switcher::shown_width((d.x, d.w), front, d.mirror);
     }
 
     // A turned card breaks the batch: the frame transform is per frame.
@@ -1567,6 +1578,44 @@ fn draw_closing(
     Ok(())
 }
 
+/// The rail's strip, over any column scrolled under it and under the
+/// overlays: its ground, a bar docked there drawn again, the workspace dots.
+fn pass_rail(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+    plan: &ScenePlan,
+) -> Result<(), SwapBuffersError> {
+    let Some((width, count, current)) = ctx.rail else {
+        return Ok(());
+    };
+    let view = ctx.view(size);
+    let strip: Rectangle<i32, Physical> =
+        Rectangle::new((0, 0).into(), (width.ceil() as i32, view.h).into());
+    let mut frame = renderer
+        .render(framebuffer, size, ctx.base())
+        .map_err(SwapBuffersError::from)?;
+    let [_, r, g, b] = ctx
+        .skia
+        .theme
+        .background
+        .to_be_bytes()
+        .map(|c| c as f32 / 255.0);
+    frame
+        .clear(Color32F::new(r, g, b, 1.0), &[strip])
+        .map_err(SwapBuffersError::from)?;
+    for elements in &plan.below_elements {
+        if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, elements, &[strip]) {
+            warn!(?e, "failed to draw the rail's layer surface");
+        }
+    }
+    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    ctx.skia
+        .draw_rail_overlay(view.w, view.h, width, count, current, ctx.skia_flip_y);
+    Ok(())
+}
+
 fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
     let size = ctx.view(size);
     // Always on top: it's the only way out of a fullscreen app.
@@ -1581,10 +1630,6 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
     if let Some((level, muted, alpha)) = ctx.osd {
         ctx.skia
             .draw_osd_overlay(size.w, size.h, level, muted, alpha, ctx.skia_flip_y);
-    }
-    if let Some((width, count, current)) = ctx.rail {
-        ctx.skia
-            .draw_rail_overlay(size.w, size.h, width, count, current, ctx.skia_flip_y);
     }
     if let Some((map, alpha)) = ctx.minimap {
         ctx.skia
@@ -1678,6 +1723,7 @@ pub fn draw_scene(
     pass_app_card(renderer, &mut *framebuffer, size, ctx, &mut plan)?;
     pass_switcher_cards(renderer, &mut *framebuffer, size, ctx)?;
     pass_dialog(renderer, &mut *framebuffer, size, ctx)?;
+    pass_rail(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_overlays(renderer, &mut *framebuffer, size, ctx)?;
     pass_chrome(size, ctx);
     let v = ctx.view(size);
@@ -1760,10 +1806,6 @@ fn draw_locked(
     if let Some((level, muted, alpha)) = ctx.osd {
         ctx.skia
             .draw_osd_overlay(size.w, size.h, level, muted, alpha, ctx.skia_flip_y);
-    }
-    if let Some((width, count, current)) = ctx.rail {
-        ctx.skia
-            .draw_rail_overlay(size.w, size.h, width, count, current, ctx.skia_flip_y);
     }
     if let Some((map, alpha)) = ctx.minimap {
         ctx.skia
@@ -1933,6 +1975,12 @@ mod tests {
         let landscape: Size<i32, Physical> = Size::from((2700, 1224));
         assert_eq!(
             card_rotation(Rotation::LeftUp, Some(landscape), portrait),
+            Rotation::LeftUp
+        );
+        // A half-width column of the landscape view: taller than wide.
+        let column: Size<i32, Physical> = Size::from((1200, 1224));
+        assert_eq!(
+            card_rotation(Rotation::LeftUp, Some(column), portrait),
             Rotation::LeftUp
         );
         // Reconfigured back to portrait while the stored value says LeftUp.

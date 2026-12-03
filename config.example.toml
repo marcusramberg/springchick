@@ -73,7 +73,9 @@ side = "right"
 # How an app level shows a workspace. "deck": one window at a time, as on a
 # phone. "columns": its windows tiled side by side, a third, half, two thirds
 # or all of the width each, beside a rail with the workspace dots. "auto":
-# columns on an output whose height is at most 70% of its width.
+# columns on a panel whose height is at most 70% of its width as it is
+# mounted, so not on a phone turned on its side. sc-bar docks down the left
+# edge instead of along the top whenever the view is that wide.
 layout = "auto"
 
 # With columns, keep the focused one in the middle of the view. Off, the

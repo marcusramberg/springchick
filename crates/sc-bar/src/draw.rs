@@ -233,14 +233,15 @@ fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
         .collect()
 }
 
+/// fjordxy's `fontSize` and `gaugeHeight`.
+const SIZE: f32 = 13.0;
+const GAUGE: f32 = 10.0;
+
 /// The clock on the left; signal, Wi-Fi and the battery on the right.
 /// Centred on `y`, `pad` in from the screen's edges. Styled after fjordxy's
 /// rail: Plex Mono, text in `foreground`, marks as tall as a digit in `muted`
 /// and colour only for a state that will pass.
 fn status_row(canvas: &Canvas, w: f32, y: f32, pad: f32, look: &mut Scene) {
-    /// fjordxy's `fontSize` and `gaugeHeight`.
-    const SIZE: f32 = 13.0;
-    const GAUGE: f32 = 10.0;
     let ink = rgba(look.theme.foreground, 1.0);
     let mark = rgba(look.theme.muted, 1.0);
     let faint = rgba(look.theme.foreground, 0.35);
@@ -250,23 +251,8 @@ fn status_row(canvas: &Canvas, w: f32, y: f32, pad: f32, look: &mut Scene) {
     mono(look.clock, (pad, y), false);
     let mut right = w - pad;
     if let Some((percent, plugged_in)) = look.system.battery {
-        // A column that fills from the bottom.
-        let body = Rect::from_xywh(right - 4.0, y - GAUGE / 2.0, 4.0, GAUGE);
-        // Low stays red on the charger: the bolt says it is charging.
-        let level = if percent <= 20.0 {
-            rgba(look.theme.badge, 1.0)
-        } else if plugged_in {
-            rgba(look.theme.positive, 1.0)
-        } else {
-            mark
-        };
-        canvas.draw_rect(body, &fill(faint));
-        let charge = (GAUGE * (percent / 100.0).clamp(0.0, 1.0)).round();
-        canvas.draw_rect(
-            Rect::from_xywh(body.left(), body.bottom() - charge, body.width(), charge),
-            &fill(level),
-        );
-        right = body.left() - 6.0;
+        battery(canvas, (right - 4.0, y), percent, plugged_in, look.theme);
+        right -= 4.0 + 6.0;
         if plugged_in {
             Symbol::Zap.draw(canvas, (right - 4.0, y), GAUGE, mark);
             right -= 11.0;
@@ -286,14 +272,90 @@ fn status_row(canvas: &Canvas, w: f32, y: f32, pad: f32, look: &mut Scene) {
         right -= 16.0 + 8.0;
     }
     if let Some(quality) = look.system.cellular {
-        // Phosh's thresholds.
-        let lit = [5, 30, 55, 80].iter().filter(|&&t| quality > t).count();
-        for i in 0..4 {
-            let h = GAUGE - 2.0 * (3 - i) as f32;
-            let bar = Rect::from_xywh(right - 14.0 + 4.0 * i as f32, y + GAUGE / 2.0 - h, 2.0, h);
-            canvas.draw_rect(bar, &fill(if i < lit { mark } else { faint }));
+        cellular(canvas, (right - 14.0, y), signal_bars(quality), mark, faint);
+    }
+}
+
+/// The battery from `x`, centred on `y`: a column that fills from the bottom.
+fn battery(
+    canvas: &Canvas,
+    (x, y): (f32, f32),
+    percent: f32,
+    plugged_in: bool,
+    theme: &sc_config::Theme,
+) {
+    let body = Rect::from_xywh(x, y - GAUGE / 2.0, 4.0, GAUGE);
+    // Low stays red on the charger: the bolt says it is charging.
+    let level = if percent <= 20.0 {
+        rgba(theme.badge, 1.0)
+    } else if plugged_in {
+        rgba(theme.positive, 1.0)
+    } else {
+        rgba(theme.muted, 1.0)
+    };
+    canvas.draw_rect(body, &fill(rgba(theme.foreground, 0.35)));
+    let charge = (GAUGE * (percent / 100.0).clamp(0.0, 1.0)).round();
+    canvas.draw_rect(
+        Rect::from_xywh(body.left(), body.bottom() - charge, body.width(), charge),
+        &fill(level),
+    );
+}
+
+/// Four signal bars from `x`, centred on `y`, the first `lit` in `mark`.
+fn cellular(canvas: &Canvas, (x, y): (f32, f32), lit: usize, mark: Color, faint: Color) {
+    for i in 0..4 {
+        let h = GAUGE - 2.0 * (3 - i) as f32;
+        let bar = Rect::from_xywh(x + 4.0 * i as f32, y + GAUGE / 2.0 - h, 2.0, h);
+        canvas.draw_rect(bar, &fill(if i < lit { mark } else { faint }));
+    }
+}
+
+/// The status row turned down a rail `w` wide: the clock at the top, the
+/// rest stacked up from the bottom. The middle third is left to the
+/// compositor's workspace dots.
+fn status_column(canvas: &Canvas, w: f32, h: f32, look: &mut Scene) {
+    const STEP: f32 = 18.0;
+    let ink = rgba(look.theme.foreground, 1.0);
+    let mark = rgba(look.theme.muted, 1.0);
+    let faint = rgba(look.theme.foreground, 0.35);
+    let mono = |s: &str, at: (f32, f32), size: f32| {
+        MONO.with_borrow_mut(|font| centred(canvas, font, s, at, size, ink))
+    };
+    let x = w / 2.0;
+    let mut y = 16.0;
+    for part in look.clock.split(':') {
+        mono(part, (x, y), SIZE);
+        y += 15.0;
+    }
+    let mut y = h - 16.0;
+    if let Some((percent, plugged_in)) = look.system.battery {
+        battery(canvas, (x - 2.0, y), percent, plugged_in, look.theme);
+        y -= 15.0;
+        let label = format!("{}", percent.round() as u32);
+        mono(&label, (x, y), 11.0);
+        y -= STEP;
+        if plugged_in {
+            Symbol::Zap.draw(canvas, (x, y), GAUGE, mark);
+            y -= STEP;
         }
     }
+    if Toggle::Airplane.get(&look.system.controls) == Some(true) {
+        Symbol::Plane.draw(canvas, (x, y), 14.0, mark);
+        return;
+    }
+    if let Some(strength) = look.system.wifi {
+        Symbol::Wifi.draw(canvas, (x, y - 1.0), 16.0, faint);
+        wifi_symbol(strength).draw(canvas, (x, y - 1.0), 16.0, mark);
+        y -= STEP;
+    }
+    if let Some(quality) = look.system.cellular {
+        cellular(canvas, (x - 7.0, y), signal_bars(quality), mark, faint);
+    }
+}
+
+/// Bars lit at a modem quality of 0..100, by Phosh's thresholds.
+fn signal_bars(quality: u8) -> usize {
+    [5, 30, 55, 80].iter().filter(|&&t| quality > t).count()
 }
 
 /// The bands lit at a strength of 0..100.
@@ -324,9 +386,15 @@ fn canvas_over(pixels: &mut [u8], w: i32, h: i32, scale: f32, draw: impl FnOnce(
 }
 
 /// `pixels`: ARGB8888 (little-endian BGRA), `w`×`h` buffer px at `scale`.
-pub fn bar(pixels: &mut [u8], w: i32, h: i32, scale: f32, look: &mut Scene) {
+/// `vertical`: down the rail instead of along the top.
+pub fn bar(pixels: &mut [u8], w: i32, h: i32, scale: f32, vertical: bool, look: &mut Scene) {
     canvas_for(pixels, w, h, scale, |canvas| {
-        status_row(canvas, w as f32 / scale, BAR_H / 2.0, PAD, look)
+        let (w, h) = (w as f32 / scale, h as f32 / scale);
+        if vertical {
+            status_column(canvas, w, h, look)
+        } else {
+            status_row(canvas, w, BAR_H / 2.0, PAD, look)
+        }
     });
 }
 
@@ -1116,7 +1184,7 @@ mod tests {
             clock: "08:48",
             icons: &[],
         };
-        bar(&mut pixels, w, h, 1.0, &mut scene);
+        bar(&mut pixels, w, h, 1.0, false, &mut scene);
         let inked = |from: i32, to: i32| {
             (0..h).any(|y| (from..to).any(|x| pixels[((y * w + x) * 4 + 3) as usize] != 0))
         };

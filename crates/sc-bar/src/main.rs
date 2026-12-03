@@ -212,6 +212,12 @@ struct App {
     bar_hidpi: Option<Hidpi>,
     /// Logical px; 0 until configured.
     bar_w: u32,
+    bar_h: u32,
+    /// Docked down the left of a wide view. Where columns tile that is the
+    /// compositor's rail, whose workspace dots take the middle.
+    vertical: bool,
+    /// `[main] layout`, as the compositor read it.
+    layout: sc_config::Layout,
     sheet: Option<Sheet>,
     panel: Option<Panel>,
     scale: f32,
@@ -341,6 +347,9 @@ fn main() {
         bar,
         bar_hidpi: None,
         bar_w: 0,
+        bar_h: 0,
+        vertical: false,
+        layout: config.layout,
         sheet: None,
         panel: None,
         scale: 1.0,
@@ -895,8 +904,35 @@ impl App {
         }
     }
 
+    /// Along the top, or down the left of a wide output.
+    fn dock(&mut self) {
+        let size = self.output_state.outputs().next();
+        let Some((w, h)) = size.and_then(|o| self.output_state.info(&o)?.logical_size) else {
+            return;
+        };
+        let vertical = sc_config::Layout::wide(w as f32, h as f32)
+            || self.layout == sc_config::Layout::Columns;
+        if vertical == self.vertical {
+            return;
+        }
+        self.vertical = vertical;
+        let rail = sc_config::style::RAIL;
+        if vertical {
+            self.bar
+                .set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT);
+            self.bar.set_size(rail as u32, 0);
+            self.bar.set_exclusive_zone(rail as i32);
+        } else {
+            self.bar
+                .set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            self.bar.set_size(0, BAR_H as u32);
+            self.bar.set_exclusive_zone(BAR_H as i32);
+        }
+        self.bar.commit();
+    }
+
     fn draw_bar(&mut self) {
-        if self.bar_w == 0 {
+        if self.bar_w == 0 || self.bar_h == 0 {
             return;
         }
         let scale = self.scale;
@@ -904,7 +940,7 @@ impl App {
             self.bar.wl_surface(),
             &self.bar_hidpi,
             self.bar_w,
-            BAR_H as u32,
+            self.bar_h,
         );
         let Some((buffer, pixels)) = buffer(&mut self.pool, &self.shm, w, h) else {
             return;
@@ -919,7 +955,7 @@ impl App {
                 clock: &self.clock,
                 icons: &self.icons,
             };
-            draw::bar(pixels, w, h, scale, &mut scene);
+            draw::bar(pixels, w, h, scale, self.vertical, &mut scene);
         }
         let surface = self.bar.wl_surface();
         surface.damage_buffer(0, 0, w, h);
@@ -1403,9 +1439,15 @@ impl App {
         });
         let (w, h) = self.screen();
         match target {
-            // Notification Centre comes down the left half, the controls the right.
+            // Notification Centre comes down the clock's half, the controls
+            // the other.
             Target::Bar if self.sheet.is_none() => {
-                let page = if at.0 < self.bar_w as f32 / 2.0 {
+                let clock_half = if self.vertical {
+                    at.1 < self.bar_h as f32 / 2.0
+                } else {
+                    at.0 < self.bar_w as f32 / 2.0
+                };
+                let page = if clock_half {
                     Page::Notifications
                 } else {
                     Page::Main
@@ -1660,8 +1702,11 @@ impl OutputHandler for App {
         if self.lock_screen && self.locked.is_none() && lock_marker().is_some_and(|m| m.exists()) {
             self.lock();
         }
+        self.dock();
     }
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.dock();
+    }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
@@ -1687,7 +1732,7 @@ impl LayerShellHandler for App {
         _: u32,
     ) {
         if *layer == self.bar {
-            self.bar_w = configure.new_size.0;
+            (self.bar_w, self.bar_h) = configure.new_size;
             self.draw_bar();
         } else if let Some(banner) = self.banner.as_mut().filter(|b| b.layer == *layer) {
             banner.w = configure.new_size.0;

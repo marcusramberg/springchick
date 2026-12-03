@@ -805,7 +805,11 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     .map(|(cards, focus)| {
                         let mut scroll = old.next().map_or(Spring::new(focus as f32), |r| r.scroll);
                         scroll.retarget(focus as f32);
-                        DeckRow { cards, scroll }
+                        DeckRow {
+                            cards,
+                            scroll,
+                            spans: Vec::new(),
+                        }
                     })
                     .collect();
                 *cur = row;
@@ -844,7 +848,7 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
         }
         UiEvent::SwitcherStep { delta } => {
             if let UiState::Switcher { rows, row, .. } = state {
-                if let Some(DeckRow { cards, scroll }) = rows.get_mut(*row) {
+                if let Some(DeckRow { cards, scroll, .. }) = rows.get_mut(*row) {
                     let n = cards.len() as i32;
                     if n > 0 {
                         // Step from the target, so repeats mid-flight each add a card.

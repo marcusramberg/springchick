@@ -548,6 +548,7 @@ impl State {
 
         self.refresh_home_pages();
 
+        self.sync_card_spans();
         let scene = compute_scene(
             &self.ui,
             self.output_size(),

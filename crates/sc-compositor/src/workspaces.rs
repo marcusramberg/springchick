@@ -159,12 +159,22 @@ impl Workspaces {
         self.row().windows.get(self.row().focus).copied()
     }
 
-    /// The window `dx` columns right of the focused one. `None` past either
-    /// end of the row: stepping stops there.
+    /// The window `dx` columns right of the focused one. Past the row's end
+    /// it wraps as text does: onto the near end of the next workspace that
+    /// way. `None` only before the first window and after the last.
     pub fn peek(&self, dx: i32) -> Option<ToplevelId> {
         let row = self.row();
-        let i = row.focus.checked_add_signed(dx as isize)?;
-        row.windows.get(i).copied()
+        let i = row.focus.checked_add_signed(dx as isize);
+        if let Some(&id) = i.and_then(|i| row.windows.get(i)) {
+            return Some(id);
+        }
+        let beyond = &self.rows[self.step_from_current(dx.signum())?].windows;
+        if dx > 0 {
+            beyond.first()
+        } else {
+            beyond.last()
+        }
+        .copied()
     }
 
     pub fn step(&mut self, dx: i32) -> Option<ToplevelId> {
@@ -358,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn stepping_stops_at_the_row_ends() {
+    fn stepping_stops_at_the_first_and_last_window() {
         let mut w = with(&[1, 2, 3]);
         assert_eq!(w.step(1), None);
         assert_eq!(w.step(-1), Some(2));
@@ -366,6 +376,24 @@ mod tests {
         assert_eq!(w.step(-1), Some(1));
         assert_eq!(w.step(-1), None);
         assert_eq!(w.focused(), Some(1));
+    }
+
+    #[test]
+    fn stepping_past_a_row_end_wraps_onto_the_next_workspace() {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.move_focused(1);
+        w.focus(3);
+        w.move_focused(1);
+        assert_eq!(w.describe(), "1 [2] / *4 [3] / ");
+        assert_eq!(w.step(1), None, "the empty workspace is not a stop");
+        assert_eq!(w.step(-1), Some(4));
+        assert_eq!(w.step(-1), Some(2), "onto the row above's right end");
+        assert_eq!(w.step(-1), Some(1));
+        assert_eq!(w.step(-1), None);
+        assert_eq!(w.step(1), Some(2));
+        assert_eq!(w.step(1), Some(4), "and the row below's left end");
+        w.go_to(2);
+        assert_eq!(w.peek(-1), Some(3), "back in from the empty workspace");
     }
 
     #[test]

@@ -642,7 +642,7 @@ impl State {
         // Mid-slide sizes must be undone even if the guard held the final growth.
         let followed = self.slide_size.take().is_some();
         if self.layers.usable_changed(self.dpi).is_some() || followed {
-            self.reconfigure_toplevels(self.layers.settled_usable());
+            self.reconfigure_toplevels(self.layers.settled_usable(), false);
             self.regrow_background(self.layers.settled_usable());
             // Re-solve popups so an open menu flips instead of being covered.
             self.reconstrain_popups();
@@ -663,11 +663,13 @@ impl State {
         );
         if self.slide_size != Some(size) {
             self.slide_size = Some(size);
-            self.reconfigure_toplevels(usable);
+            self.reconfigure_toplevels(usable, false);
         }
     }
 
-    fn reconfigure_toplevels(&mut self, usable: sc_layout::Rect) {
+    /// `all`: the whole shell turned, so the windows behind are resized too
+    /// and their cards stay upright.
+    fn reconfigure_toplevels(&mut self, usable: sc_layout::Rect, all: bool) {
         let sizes: Vec<(i32, i32)> = (0..self.toplevels.len())
             .map(|tid| self.window_logical(Some(tid), usable))
             .collect();
@@ -680,6 +682,7 @@ impl State {
         // anyway.
         let mut follow = vec![self.ui.foreground_toplevel(), self.last_app_toplevel];
         follow.extend(self.columns.iter().map(|(t, _)| Some(*t)));
+        let mut thaw = Vec::new();
         for (tid, slot) in self.toplevels.iter_mut().enumerate() {
             let size = sizes[tid];
             let Some(slot) = slot else { continue };
@@ -693,8 +696,21 @@ impl State {
             if entering || surface_is_fullscreen(&slot.surface) {
                 continue;
             }
-            if !follow.contains(&Some(tid)) || self.frozen_toplevels.contains(&tid) {
-                continue;
+            let frozen = self.frozen_toplevels.contains(&tid);
+            if follow.contains(&Some(tid)) {
+                if frozen {
+                    continue;
+                }
+            } else {
+                let stale = slot
+                    .surface
+                    .with_pending_state(|st| st.size != Some(size.into()));
+                if !all || !stale {
+                    continue;
+                }
+                if frozen {
+                    thaw.push(tid);
+                }
             }
             slot.surface.with_pending_state(|state| {
                 state.size = Some(size.into());
@@ -703,6 +719,17 @@ impl State {
             // A stale record would make `sync_anchor_orientation` skip the resize
             // later.
             slot.rotation = orientation;
+        }
+        self.thaw_to_resize(thaw);
+    }
+
+    /// The freezer re-freezes each once the resize is acked (`ready`).
+    fn thaw_to_resize(&mut self, tids: Vec<ToplevelId>) {
+        for tid in tids {
+            if let Some(unit) = self.toplevel_unit(tid) {
+                self.freezer.thaw(&unit.unit, &self.resources);
+            }
+            self.frozen_toplevels.remove(&tid);
         }
     }
 
@@ -735,13 +762,7 @@ impl State {
             slot.surface.send_configure();
             slot.rotation = orientation;
         }
-        // The freezer re-freezes it once the resize is acked (`ready`).
-        for tid in thaw {
-            if let Some(unit) = self.toplevel_unit(tid) {
-                self.freezer.thaw(&unit.unit, &self.resources);
-            }
-            self.frozen_toplevels.remove(&tid);
-        }
+        self.thaw_to_resize(thaw);
     }
 
     /// Cheap enough per frame.
@@ -991,7 +1012,9 @@ impl State {
         // False for a LeftUp->RightUp swap: same height, so the layer map and
         // every window size are already right.
         if self.layers.set_view_height(vh as f32, self.dpi) {
-            self.reconfigure_toplevels(self.layers.settled_usable());
+            // Not for one fullscreen app's turn, nor the lock's turn back.
+            let all = self.rotate_ui && !self.session_lock.is_locked();
+            self.reconfigure_toplevels(self.layers.settled_usable(), all);
             self.reconstrain_popups();
         }
         // Capture hands out view-space pixels, so a turn changes the buffer

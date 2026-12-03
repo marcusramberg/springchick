@@ -71,6 +71,8 @@ pub struct CardDecor {
     pub dpi: f32,
     /// Badge on the right, close button on the left.
     pub mirror: bool,
+    /// [`crate::switcher::shown_width`].
+    pub shown: f32,
 }
 
 /// One switcher card for [`SkiaGl::draw_cards_decor`].
@@ -284,7 +286,7 @@ fn draw_card_title_text(
 /// The badge and the close button's touch target ([`switcher::chrome_rects`]).
 fn card_chrome_rects(card: &CardDecor) -> (Rect, Rect) {
     let (icon, close) =
-        crate::switcher::chrome_rects(card.x, card.y, card.w, card.dpi, card.mirror);
+        crate::switcher::chrome_rects(card.x, card.y, card.w, card.shown, card.dpi, card.mirror);
     let skia = |r: sc_layout::Rect| Rect::from_xywh(r.x, r.y, r.w, r.h);
     (skia(icon), skia(close))
 }
@@ -947,9 +949,6 @@ impl SkiaGl {
     ) {
         let (theme, scale) = (self.theme, self.scale);
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
-            let mut ground = Paint::default();
-            ground.set_color(argb(255, theme.background));
-            canvas.draw_rect(Rect::from_xywh(0.0, 0.0, rail, height as f32), &ground);
             let run = DotRun {
                 center: (rail / 2.0, height as f32 / 2.0),
                 count,

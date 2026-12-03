@@ -102,7 +102,8 @@ composited (slide offset included), `buf` the committed buffer. Nothing is
 filtered, so a surface still being drawn after its client moved on shows up —
 that is the handle on the "two keyboards, one wvkbd process" bug.
 
-Quick-switch walks the workspace spatially and stops at its ends: swipe
+Quick-switch walks the workspaces spatially, wrapping from one row's end onto
+the next row, and stops at the first and last window: swipe
 **right** → the window on the left, swipe **left** → the one on the right.
 `springchick ipc workspaces` prints the UI level and every workspace.
 

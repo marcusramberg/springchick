@@ -97,10 +97,17 @@ impl State {
         let card = self.card_rect(front)?;
         let (w, h) = self.output_size_f();
         let (cw, ch) = (w * card.scale, h * card.scale);
+        let span = |c: &CardRect| (c.center_x - w * c.scale / 2.0, w * c.scale);
+        let over = self
+            .switcher_cards
+            .iter()
+            .filter(|c| c.row == card.row && c.z > card.z)
+            .map(span);
         let (_, close) = switcher::chrome_rects(
             card.center_x - cw / 2.0,
             card.center_y - ch / 2.0,
             cw,
+            switcher::shown_width(span(&card), over, self.deck_mirror),
             self.dpi as f32,
             self.deck_mirror,
         );

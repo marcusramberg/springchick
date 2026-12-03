@@ -21,11 +21,15 @@ pub struct CardRect {
     pub dim: f32,
     /// Its workspace; 0 outside the switcher.
     pub row: usize,
+    /// How much of the slot's width the window takes, from its left: 1.0
+    /// but for a column.
+    pub span: f32,
 }
 
 impl CardRect {
     pub fn contains(&self, x: f32, y: f32, (w, h): (f32, f32)) -> bool {
-        (x - self.center_x).abs() <= w * self.scale / 2.0
+        let left = self.center_x - w * self.scale / 2.0;
+        (left..=left + w * self.scale * self.span).contains(&x)
             && (y - self.center_y).abs() <= h * self.scale / 2.0
     }
 }
@@ -47,6 +51,8 @@ pub struct DeckRow {
     pub cards: Vec<ToplevelId>,
     /// Continuous card index.
     pub scroll: Spring,
+    /// Each card's [`CardRect::span`]; a card it is short of spans 1.0.
+    pub spans: Vec<f32>,
 }
 
 impl DeckRow {
@@ -54,6 +60,25 @@ impl DeckRow {
         Self {
             cards,
             scroll: Spring::new(focus as f32),
+            spans: Vec::new(),
+        }
+    }
+
+    fn span(&self, card: usize) -> f32 {
+        self.spans.get(card).copied().unwrap_or(1.0)
+    }
+
+    /// Left edge of the overview card at spatial column `col`, in view
+    /// widths from the row's first: each card takes its span, then a gap.
+    fn overview_left(&self, col: f32) -> f32 {
+        let n = self.cards.len();
+        let step = |s: usize| self.span(n - 1 - s) * OVERVIEW_SCALE + OVERVIEW_COL_GAP;
+        let whole = (col.max(0.0) as usize).min(n);
+        let before: f32 = (0..whole).map(step).sum();
+        if whole < n {
+            before + (col - whole as f32).max(0.0) * step(whole)
+        } else {
+            before
         }
     }
 
@@ -127,15 +152,16 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// The app badge above a card's top edge and, at the other end of that row,
-/// the close button's touch target. `(x, y, w)` is the card as drawn;
-/// `mirror` swaps the ends.
-pub fn chrome_rects(x: f32, y: f32, w: f32, dpi: f32, mirror: bool) -> (Rect, Rect) {
+/// the close button's touch target. `(x, y, w)` is the card as drawn and
+/// `shown` how much of its width the cards parked in front leave
+/// ([`shown_width`]): the close button stays on that. `mirror` swaps the ends.
+pub fn chrome_rects(x: f32, y: f32, w: f32, shown: f32, dpi: f32, mirror: bool) -> (Rect, Rect) {
     let side = (w * CARD_ICON_FRAC)
         .min(CARD_ICON_MAX_LOGICAL * dpi)
         .max(1.0);
     let top = y - side - side * CARD_ICON_GAP_FRAC;
     let near = x + w * CARD_ICON_INSET_FRAC;
-    let far = x + w - w * CARD_CLOSE_INSET_FRAC - side;
+    let far = x + shown - w * CARD_CLOSE_INSET_FRAC - side;
     let at = |x| Rect {
         x,
         y: top,
@@ -145,11 +171,25 @@ pub fn chrome_rects(x: f32, y: f32, w: f32, dpi: f32, mirror: bool) -> (Rect, Re
     if mirror {
         (
             at(x + w - w * CARD_ICON_INSET_FRAC - side),
-            at(x + w * CARD_CLOSE_INSET_FRAC),
+            at(x + w - shown + w * CARD_CLOSE_INSET_FRAC),
         )
     } else {
         (at(near), at(far))
     }
+}
+
+/// How much of a card spanning `x..x + w` shows beside the cards in `front`
+/// (their `(x, w)`), which park over its far end. At least half, so a card
+/// sliding across mid-scroll doesn't push the close button onto the badge.
+pub fn shown_width(
+    (x, w): (f32, f32),
+    front: impl Iterator<Item = (f32, f32)>,
+    mirror: bool,
+) -> f32 {
+    front
+        .map(|(fx, fw)| if mirror { x + w - fx - fw } else { fx - x })
+        .fold(w, f32::min)
+        .max(w / 2.0)
 }
 
 /// Touch target of the workspace dots, on the edge the deck fans away from.
@@ -200,10 +240,10 @@ impl DeckView<'_> {
         (self.row_pos - 1.0).clamp(0.0, (self.rows.len() as f32 - OVERVIEW_ROWS).max(0.0))
     }
 
-    /// Centre of the overview cell `col` columns from its row's first
-    /// visible one.
-    fn overview_cell(&self, col: f32, row: usize, (w, h): (f32, f32)) -> (f32, f32) {
-        let x = w * (OVERVIEW_LEFT + col * (OVERVIEW_SCALE + OVERVIEW_COL_GAP));
+    /// Centre of the overview slot whose left edge is `left` view widths
+    /// from its row's first visible one.
+    fn overview_cell(&self, left: f32, row: usize, (w, h): (f32, f32)) -> (f32, f32) {
+        let x = w * (OVERVIEW_LEFT + left);
         let y = overview_top((w, h))
             + h * (row as f32 - self.top_row()) * (OVERVIEW_SCALE + OVERVIEW_ROW_GAP);
         (x + w * OVERVIEW_SCALE / 2.0, y + h * OVERVIEW_SCALE / 2.0)
@@ -234,7 +274,8 @@ impl DeckView<'_> {
                 } else {
                     d.center_x
                 };
-                let (ox, oy) = self.overview_cell(n - 1.0 - k as f32 - first, j, size);
+                let left = row.overview_left(n - 1.0 - k as f32) - row.overview_left(first);
+                let (ox, oy) = self.overview_cell(left, j, size);
                 out.push(CardRect {
                     center_x: lerp(deck_x, ox, z),
                     center_y: lerp(d.center_y + dy * h * ROW_PITCH, oy, z),
@@ -242,6 +283,7 @@ impl DeckView<'_> {
                     corner_radius: d.corner_radius * lerp(1.0, OVERVIEW_SCALE / FRONT_SCALE, z),
                     dim: lerp(d.dim + away * ROW_DIM, away * OVERVIEW_ROW_DIM, z),
                     row: j,
+                    span: row.span(k),
                     ..d
                 });
             }
@@ -358,6 +400,7 @@ pub fn layout(
                 alpha: 1.0,
                 dim: depth_dim(rel),
                 row: 0,
+                span: 1.0,
             }
         })
         .collect()
@@ -393,6 +436,7 @@ pub fn fan_around(
             alpha,
             dim: depth_dim(i as f32),
             row: 0,
+            span: 1.0,
         })
         .collect()
 }
@@ -816,6 +860,30 @@ mod tests {
     }
 
     #[test]
+    fn overview_packs_narrow_cards_with_an_even_gap() {
+        let (w, _) = SIZE;
+        let mut rows = vec![DeckRow::new(vec![3, 2, 1], 0), DeckRow::new(vec![], 0)];
+        // Deck order: 3 is the rightmost. Spatially 1 (half), 2 (third), 3.
+        rows[0].spans = vec![1.0, 1.0 / 3.0, 0.5];
+        let all = view(&rows, 0.0, 1.0).layout(SIZE);
+        let at = |t| all.iter().find(|r| r.toplevel == t).unwrap();
+        let left = |t| at(t).center_x - w * OVERVIEW_SCALE / 2.0;
+        let right = |t| left(t) + w * OVERVIEW_SCALE * at(t).span;
+        let gap = w * OVERVIEW_COL_GAP;
+        assert!((left(2) - right(1) - gap).abs() < 0.01);
+        assert!((left(3) - right(2) - gap).abs() < 0.01);
+        // A press lands on the card drawn there, not on a slot's empty rest.
+        let y = at(1).center_y;
+        let hit = |x| match hit_test(&all, x, y, SIZE) {
+            CardHit::Card(i) => Some(all[i].toplevel),
+            CardHit::Empty => None,
+        };
+        assert_eq!(hit(right(1) - 1.0), Some(1));
+        assert_eq!(hit(right(1) + gap / 2.0), None);
+        assert_eq!(hit(left(2) + 1.0), Some(2));
+    }
+
+    #[test]
     fn overview_keeps_the_focused_card_on_screen() {
         let rows = vec![DeckRow::new((0..9).collect(), 0), DeckRow::new(vec![], 0)];
         let all = view(&rows, 0.0, 1.0).layout(SIZE);
@@ -842,13 +910,39 @@ mod tests {
 
     #[test]
     fn close_button_sits_opposite_the_badge() {
-        let (icon, cross) = chrome_rects(100.0, 500.0, 400.0, 2.0, false);
+        let (icon, cross) = chrome_rects(100.0, 500.0, 400.0, 400.0, 2.0, false);
         assert!(icon.x < cross.x && cross.x + cross.w <= 500.0);
         assert!(icon.y + icon.h < 500.0, "above the card");
-        let (icon, cross) = chrome_rects(100.0, 500.0, 400.0, 2.0, true);
+        let (icon, cross) = chrome_rects(100.0, 500.0, 400.0, 400.0, 2.0, true);
         assert!(cross.x < icon.x && cross.x >= 100.0);
         assert!(dots_rect(SIZE, false).x > SIZE.0 / 2.0);
         assert_eq!(dots_rect(SIZE, true).x, 0.0);
+    }
+
+    #[test]
+    fn close_button_keeps_clear_of_a_card_parked_in_front() {
+        let (w, h) = SIZE;
+        for mirror in [false, true] {
+            let rows = [DeckRow::new(vec![0, 1, 2], 1)];
+            let mut v = view(&rows, 0.0, 0.0);
+            v.mirror = mirror;
+            let all = v.layout(SIZE);
+            let span = |c: &CardRect| (c.center_x - w * c.scale / 2.0, w * c.scale);
+            let (x, cw) = span(&all[1]);
+            let shown = shown_width((x, cw), all[..1].iter().map(span), mirror);
+            assert!(shown < cw, "the parked card covers some of it");
+            let (_, cross) = chrome_rects(x, h / 2.0, cw, shown, 2.0, mirror);
+            let (px, pw) = span(&all[0]);
+            assert!(
+                cross.x + cross.w <= px || cross.x >= px + pw,
+                "mirror={mirror}: {cross:?} under the parked card at {px}+{pw}"
+            );
+        }
+        assert_eq!(
+            shown_width((0.0, 100.0), [(10.0, 100.0)].into_iter(), false),
+            50.0,
+            "never less than half"
+        );
     }
 
     #[test]

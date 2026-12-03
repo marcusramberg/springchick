@@ -340,6 +340,7 @@ pub fn compute_scene(
                     alpha: 1.0,
                     dim: 0.0,
                     row: 0,
+                    span: 1.0,
                 });
                 card_rects.sort_by_key(|r| r.z);
                 Scene {
@@ -437,6 +438,7 @@ pub fn compute_scene(
                     alpha: 1.0,
                     dim: 0.0,
                     row: 0,
+                    span: 1.0,
                 });
                 card_rects.sort_by_key(|r| r.z);
                 return Scene {
@@ -505,6 +507,7 @@ pub fn compute_scene(
                     alpha: 1.0,
                     dim: 0.0,
                     row: 0,
+                    span: 1.0,
                 });
             }
             cards.push(switcher::CardRect {
@@ -517,6 +520,7 @@ pub fn compute_scene(
                 alpha: 1.0,
                 dim: 0.0,
                 row: 0,
+                span: 1.0,
             });
             Scene {
                 window: None,

@@ -33,7 +33,8 @@ Default `$XDG_RUNTIME_DIR/springchick-ipc.sock`; `SPRINGCHICK_IPC_SOCK` override
   `launch`, `drag`) answer `ok locked` and do nothing. `tap`, `tswipe` and
   `key` still reach the lock client.
 - Quick-switch: swipe **right** along the bottom edge for the window on the
-  left in the workspace, **left** for the one on the right. It stops at the ends.
+  left in the workspace, **left** for the one on the right. Past a row's end it
+  goes on into the next workspace; it stops at the first and last window.
 
 ## Input verbs
 
