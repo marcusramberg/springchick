@@ -56,6 +56,11 @@ rotate_ui = false
 # (sc-bar's dark-mode toggle, `gsettings`) is not prefer-dark.
 # wallpaper_light = "~/Pictures/wallpaper-light.jpg"
 
+# Wide outputs: also show the wallpaper behind the columns of windows, in the
+# gaps around and between them, instead of the [theme] background colour.
+# Fullscreen apps and phone-width layouts are unaffected.
+wallpaper_behind_windows = false
+
 # Draw a marker under each touch/pointer contact, for demo recordings.
 show_touches = false
 

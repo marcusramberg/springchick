@@ -143,6 +143,9 @@ pub struct Config {
     pub wallpaper: Option<PathBuf>,
     /// Replaces `wallpaper` while the colour scheme is light.
     pub wallpaper_light: Option<PathBuf>,
+    /// Also draw the wallpaper behind the columns, in place of `[theme]
+    /// background` in the gaps.
+    pub wallpaper_behind_windows: bool,
     /// For demo recordings.
     pub show_touches: bool,
     /// Also write each screenshot to `$XDG_PICTURES_DIR/Screenshots/`.
@@ -859,6 +862,7 @@ struct RawMain {
     card_radius: Option<toml::Value>,
     wallpaper: Option<PathBuf>,
     wallpaper_light: Option<PathBuf>,
+    wallpaper_behind_windows: Option<bool>,
     show_touches: Option<bool>,
     save_screenshots: Option<bool>,
     natural_scroll: Option<bool>,
@@ -1041,6 +1045,7 @@ impl Config {
             card_radius,
             wallpaper: main.wallpaper,
             wallpaper_light: main.wallpaper_light,
+            wallpaper_behind_windows: main.wallpaper_behind_windows.unwrap_or(false),
             show_touches,
             save_screenshots,
             natural_scroll,
@@ -1872,6 +1877,10 @@ mod tests {
         assert_eq!(
             Config::parse("[main]\nwallpaper_light = \"/l.webp\"\n").wallpaper_light,
             Some(PathBuf::from("/l.webp"))
+        );
+        assert!(!Config::parse("").wallpaper_behind_windows);
+        assert!(
+            Config::parse("[main]\nwallpaper_behind_windows = true\n").wallpaper_behind_windows
         );
     }
 

@@ -897,7 +897,10 @@ fn pass_background(
     frame
         .clear(Color32F::new(r, g, b, 1.0), &[damage])
         .map_err(SwapBuffersError::from)?;
-    if let Some(tex) = ctx.wallpaper.texture().filter(|_| !app_covers) {
+    // Columns cover the view only up to their gaps: with the rail shown,
+    // `wallpaper_behind_windows` fills those with the wallpaper.
+    let wallpaper_shows = !app_covers || (ctx.rail.is_some() && ctx.wallpaper.behind_windows());
+    if let Some(tex) = ctx.wallpaper.texture().filter(|_| wallpaper_shows) {
         let src = crate::wallpaper::cover_src(tex.size(), damage.size);
         frame
             .render_texture_from_to(

@@ -1,6 +1,7 @@
 //! `[main] wallpaper`: one image behind Home, decoded by Skia and drawn as a
 //! GLES texture in the background pass. `wallpaper_light` replaces it while
-//! the GNOME colour scheme (what `sc-bar`'s dark-mode toggle sets) is light.
+//! the GNOME colour scheme (what `sc-bar`'s dark-mode toggle sets) is light,
+//! and `wallpaper_behind_windows` shows it in the gaps between columns too.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,6 +28,8 @@ const SCHEME_KEY: &str = "/org/gnome/desktop/interface/color-scheme";
 pub struct Wallpaper {
     dark: Option<PathBuf>,
     light: Option<PathBuf>,
+    /// `wallpaper_behind_windows`: also under the columns.
+    behind_windows: bool,
     /// The scheme watcher's flag; started by the first `wallpaper_light`.
     is_light: Option<Arc<AtomicBool>>,
     /// The scheme the texture was loaded for, so a bad file is tried once.
@@ -36,13 +39,19 @@ pub struct Wallpaper {
 
 impl Wallpaper {
     /// Also on reload: the files are read again.
-    pub fn set(&mut self, dark: Option<PathBuf>, light: Option<PathBuf>) {
+    pub fn set(&mut self, dark: Option<PathBuf>, light: Option<PathBuf>, behind_windows: bool) {
         self.dark = dark.map(expand_home);
         self.light = light.map(expand_home);
+        self.behind_windows = behind_windows;
         self.loaded = None;
         if self.light.is_some() && self.is_light.is_none() {
             self.is_light = Some(watch_scheme());
         }
+    }
+
+    /// Drawn behind the columns as well as behind Home.
+    pub fn behind_windows(&self) -> bool {
+        self.behind_windows
     }
 
     /// True when the texture changed.
