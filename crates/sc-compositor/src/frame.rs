@@ -759,10 +759,7 @@ impl State {
             dialog,
             frame_time,
             osd_view,
-            rail: self.rail_rect().map(|r| {
-                let (rows, (row, _)) = self.workspaces.marks();
-                (r.w, rows.len(), row)
-            }),
+            rail: self.rail(),
             // Only under an app: the switcher shows the workspaces itself.
             minimap_view: (self.minimap.is_active(osd_now)
                 && matches!(self.ui, UiState::App { .. }))
@@ -857,7 +854,7 @@ impl State {
             frame_time: prep.frame_time,
             osd: prep.osd_view,
             minimap: prep.minimap_view.as_ref(),
-            rail: prep.rail,
+            rail: prep.rail.as_ref(),
             screenshot_flash: prep.screenshot_flash,
             home_arrival: prep.home_arrival,
             touches: &prep.touch_marks,

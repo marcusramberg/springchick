@@ -937,25 +937,25 @@ impl SkiaGl {
         });
     }
 
-    /// The rail down the left of a wide output: one dot per workspace.
+    /// The rail down the left of a wide output: one dot per workspace,
+    /// top-anchored under sc-bar's clock.
     pub fn draw_rail_overlay(
         &mut self,
         width: i32,
         height: i32,
-        rail: f32,
-        count: usize,
-        current: usize,
+        rail: &crate::columns::Rail,
         flip_y: bool,
     ) {
+        use sc_config::style::rail::{dot_y, DOT};
         let (theme, scale) = (self.theme, self.scale);
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
-            let run = DotRun {
-                center: (rail / 2.0, height as f32 / 2.0),
-                count,
-                current,
-                vertical: true,
-            };
-            draw_dot_run(canvas, run, theme.foreground, scale, 1.0);
+            let x = rail.width / 2.0;
+            for i in 0..rail.occupied.len() {
+                let mut paint = Paint::default();
+                paint.set_anti_alias(true);
+                paint.set_color(argb(255, rail.dot_colour(i, &theme)));
+                canvas.draw_circle((x, dot_y(i) * scale), DOT / 2.0 * scale, &paint);
+            }
         });
     }
 
