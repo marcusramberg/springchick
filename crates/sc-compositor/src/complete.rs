@@ -43,6 +43,7 @@ const ACTIONS: &[&str] = &[
     "switcher-next",
     "switcher-prev",
     "screenshot",
+    "logout",
 ];
 
 const ORIENTATIONS: &[&str] = &["normal", "bottom-up", "left-up", "right-up", "undefined"];

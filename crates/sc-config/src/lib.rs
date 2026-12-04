@@ -68,6 +68,8 @@ pub enum Action {
     Overview,
     /// PNG to the clipboard.
     Screenshot,
+    /// End the session, as `ipc quit`.
+    Logout,
 }
 
 impl Action {
@@ -102,6 +104,7 @@ impl Action {
             "workspace-8" => Action::Workspace(8),
             "workspace-9" => Action::Workspace(9),
             "screenshot" => Action::Screenshot,
+            "logout" => Action::Logout,
             _ => return None,
         })
     }

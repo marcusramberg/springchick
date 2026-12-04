@@ -333,7 +333,8 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::WindowRight
         | Action::CycleColumnWidth
         | Action::Overview
-        | Action::Screenshot => false,
+        | Action::Screenshot
+        | Action::Logout => false,
     }
 }
 
@@ -376,6 +377,7 @@ pub fn run_action(state: &mut State, action: Action) {
             state.screenshot_pending = Some(true);
             state.needs_render = true;
         }
+        Action::Logout => state.running = false,
     }
 }
 
@@ -434,6 +436,7 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::CycleColumnWidth => "cycle-column-width",
         Action::Overview => "overview",
         Action::Screenshot => "screenshot",
+        Action::Logout => "logout",
     }
 }
 
@@ -495,6 +498,7 @@ mod tests {
     fn session_lock_suppresses_shell_actions() {
         assert!(!allowed_while_locked(&Action::Home));
         assert!(!allowed_while_locked(&Action::CloseApp));
+        assert!(!allowed_while_locked(&Action::Logout));
         assert!(!allowed_while_locked(&Action::Command("foot".into())));
         assert!(allowed_while_locked(&Action::VolumeUp));
         assert!(allowed_while_locked(&Action::VolumeDown));

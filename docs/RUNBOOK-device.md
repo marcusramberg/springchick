@@ -100,6 +100,7 @@ command = "foot"
 | `cycle-column-width` | wide outputs: the front column's next width (a third, half, two thirds, all) |
 | `overview` | zoom out to every workspace, or back |
 | `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace |
+| `logout` | end the session, as sc-bar's Log out does |
 
 Blanking with an external display attached only powers the phone panel down. The scene is
 still composited every frame and blitted to the mirror, which keeps its own vblank as the

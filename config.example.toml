@@ -258,7 +258,7 @@ long_press_ms = 800
 # workspace-up, workspace-down, workspace-1 to workspace-9,
 # window-left, window-right, cycle-column-width, overview,
 # move-window-up, move-window-down,
-# screenshot (PNG to the clipboard).
+# screenshot (PNG to the clipboard), logout (end the session).
 #
 # Bind switcher-next/prev with Super: each press steps the deck, releasing
 # Super opens the focused card.
