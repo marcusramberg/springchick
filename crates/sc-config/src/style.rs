@@ -30,6 +30,30 @@ pub mod search_field {
 /// compositor's workspace dots, and sc-bar's status around them.
 pub const RAIL: f32 = 32.0;
 
+/// The rail's column, logical px down from its top, after fjordxy's: the
+/// clock as hours over minutes on two lines from `PAD`, a `GAP`, then one
+/// line per workspace with its dot centred in it. Top-anchored, so a
+/// workspace coming or going moves no other dot.
+pub mod rail {
+    pub const PAD: f32 = 8.0;
+    pub const LINE: f32 = 20.0;
+    pub const GAP: f32 = 8.0;
+    /// A workspace dot's diameter.
+    pub const DOT: f32 = 6.0;
+    /// Top of the first workspace's line.
+    pub const DOTS_TOP: f32 = PAD + 2.0 * LINE + GAP;
+
+    /// Centre of clock line `i`: 0 the hours, 1 the minutes.
+    pub fn clock_y(i: usize) -> f32 {
+        PAD + LINE * (i as f32 + 0.5)
+    }
+
+    /// Centre of workspace `i`'s dot.
+    pub fn dot_y(i: usize) -> f32 {
+        DOTS_TOP + LINE * (i as f32 + 0.5)
+    }
+}
+
 /// Corner radii, logical px.
 pub mod radius {
     /// Keyboard keys.
@@ -38,4 +62,18 @@ pub mod radius {
     pub const PANEL: f32 = 10.0;
     /// Folders, the dock and control modules: of their own size.
     pub const CONTAINER: f32 = 0.24;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rail;
+
+    #[test]
+    fn the_rail_stacks_the_dots_right_under_the_clock() {
+        assert_eq!(rail::clock_y(0), 18.0);
+        assert_eq!(rail::clock_y(1), 38.0);
+        assert_eq!(rail::dot_y(0), 66.0);
+        assert_eq!(rail::dot_y(1) - rail::dot_y(0), rail::LINE);
+        assert!(rail::dot_y(0) - rail::DOT / 2.0 > rail::clock_y(1) + rail::LINE / 2.0);
+    }
 }

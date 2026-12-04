@@ -13,6 +13,29 @@ const GAP_LOGICAL: f32 = 4.0;
 /// Scrim over the columns that don't have the focus.
 const UNFOCUSED_DIM: f32 = 0.25;
 
+/// The rail as drawn: its width in physical px, whether each workspace has
+/// windows, and the current one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rail {
+    pub width: f32,
+    pub occupied: Vec<bool>,
+    pub current: usize,
+}
+
+impl Rail {
+    /// Workspace `i`'s dot, after fjordxy's rail: `accent` for the current
+    /// one, `muted` if it has windows, `dim` if not.
+    pub fn dot_colour(&self, i: usize, theme: &sc_config::Theme) -> u32 {
+        if i == self.current {
+            theme.accent
+        } else if self.occupied.get(i).copied().unwrap_or(false) {
+            theme.muted
+        } else {
+            theme.dim
+        }
+    }
+}
+
 /// Rects of the columns at least partly inside `area`. `cols` are
 /// `(window, left, width)` in area widths and `scroll` the view's left edge.
 pub fn column_rects(
@@ -86,12 +109,27 @@ impl State {
         sc_config::style::RAIL * self.dpi as f32
     }
 
-    /// Where a press on the rail toggles the overview: anywhere, or around
-    /// the dots when a bar docked there has the rest.
+    /// Where a press on the rail toggles the overview: anywhere, or on the
+    /// dots when a bar docked there has the rest.
     pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
+        use sc_config::style::rail::{DOTS_TOP, LINE};
         let docked = self.layers.usable(self.dpi).x > 0.0;
+        let rows = self.workspaces.marks().0.len() as f32;
+        let (top, bottom) = (DOTS_TOP, DOTS_TOP + rows * LINE);
+        let on_dots = |y: f32| (top..bottom).contains(&(y / self.dpi as f32));
         self.rail_rect()
-            .is_some_and(|r| r.contains(x, y) && (!docked || (y - r.h / 2.0).abs() < r.h / 6.0))
+            .is_some_and(|r| r.contains(x, y) && (!docked || on_dots(y)))
+    }
+
+    /// The rail to draw this frame, while it is shown.
+    pub(crate) fn rail(&self) -> Option<Rail> {
+        let r = self.rail_rect()?;
+        let (rows, (current, _)) = self.workspaces.marks();
+        Some(Rail {
+            width: r.w,
+            occupied: rows.iter().map(|&n| n > 0).collect(),
+            current,
+        })
     }
 
     /// The rail, while it is shown: beside columns and over the overview.
@@ -335,6 +373,20 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_dots_are_accent_then_muted_or_dim_by_windows() {
+        let theme = sc_config::Theme::default();
+        let rail = Rail {
+            width: 64.0,
+            occupied: vec![true, true, false],
+            current: 1,
+        };
+        assert_eq!(rail.dot_colour(0, &theme), theme.muted);
+        assert_eq!(rail.dot_colour(1, &theme), theme.accent);
+        assert_eq!(rail.dot_colour(2, &theme), theme.dim);
+        assert_eq!(rail.dot_colour(3, &theme), theme.dim);
+    }
 
     const AREA: Rect = Rect {
         x: 32.0,

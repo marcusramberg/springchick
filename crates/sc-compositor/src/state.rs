@@ -114,8 +114,8 @@ pub(crate) struct FramePrep {
     pub dialog: Option<(WlSurface, (i32, i32), f64, f32)>,
     pub frame_time: u32,
     pub osd_view: Option<(f32, bool, f32)>,
-    /// `(width, workspaces, current)` while the rail is shown.
-    pub rail: Option<(f32, usize, usize)>,
+    /// While the rail is shown.
+    pub rail: Option<crate::columns::Rail>,
     /// With its alpha.
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
     /// Post-screenshot sparkle progress, 0..1.

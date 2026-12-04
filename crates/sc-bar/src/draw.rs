@@ -13,7 +13,7 @@ use crate::panel::{
 };
 use crate::symbols::Symbol;
 use crate::system::System;
-use sc_config::style::{radius, wash};
+use sc_config::style::{radius, rail, wash};
 
 /// An ON tile, and the filled part of a slider.
 const TILE_ON: f32 = 0.92;
@@ -358,21 +358,23 @@ pub fn charging(system: &System) -> bool {
         .is_some_and(|(percent, plugged_in)| plugged_in && percent.round() < 100.0)
 }
 
-/// The status row turned down a rail `w` wide: the clock at the top, the
-/// rest stacked up from the bottom. The middle third is left to the
-/// compositor's workspace dots. `fade`: the charging dot's opacity.
+/// The status row turned down a rail `w` wide: the clock at the top, hours
+/// over minutes, the rest stacked up from the bottom. The compositor's
+/// workspace dots go right under the clock (`style::rail`). `fade`: the
+/// charging dot's opacity.
 fn status_column(canvas: &Canvas, w: f32, h: f32, fade: f32, look: &mut Scene) {
     const STEP: f32 = 18.0;
-    let ink = rgba(look.theme.foreground, 1.0);
     let mark = rgba(look.theme.muted, 1.0);
     let faint = rgba(look.theme.foreground, 0.35);
-    let mut mono =
-        |s: &str, at: (f32, f32), size: f32| centred(canvas, look.font, s, at, size, ink);
     let x = w / 2.0;
-    let mut y = 16.0;
-    for part in look.clock.split(':') {
-        mono(part, (x, y), SIZE);
-        y += 15.0;
+    // The minutes in `muted` at half, as fjordxy's rail has them.
+    let inks = [
+        rgba(look.theme.foreground, 1.0),
+        rgba(look.theme.muted, 0.5),
+    ];
+    for (i, part) in look.clock.split(':').take(2).enumerate() {
+        let at = (x, rail::clock_y(i));
+        centred(canvas, look.font, part, at, SIZE, inks[i]);
     }
     let mut y = h - 16.0;
     if let Some((percent, _)) = look.system.battery {

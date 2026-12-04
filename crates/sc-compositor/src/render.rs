@@ -228,7 +228,7 @@ pub struct DrawCtx<'a> {
     /// `(level, muted, alpha)`.
     pub osd: Option<(f32, bool, f32)>,
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
-    pub rail: Option<(f32, usize, usize)>,
+    pub rail: Option<&'a crate::columns::Rail>,
     pub screenshot_flash: Option<f32>,
     pub home_arrival: Option<(f32, f32)>,
     /// Physical coords.
@@ -1587,9 +1587,10 @@ fn pass_rail(
     ctx: &mut DrawCtx<'_>,
     plan: &ScenePlan,
 ) -> Result<(), SwapBuffersError> {
-    let Some((width, count, current)) = ctx.rail else {
+    let Some(rail) = ctx.rail else {
         return Ok(());
     };
+    let width = rail.width;
     let view = ctx.view(size);
     let strip: Rectangle<i32, Physical> =
         Rectangle::new((0, 0).into(), (width.ceil() as i32, view.h).into());
@@ -1620,7 +1621,7 @@ fn pass_rail(
     }
     let _sync = frame.finish().map_err(SwapBuffersError::from)?;
     ctx.skia
-        .draw_rail_overlay(view.w, view.h, width, count, current, ctx.skia_flip_y);
+        .draw_rail_overlay(view.w, view.h, rail, ctx.skia_flip_y);
     Ok(())
 }
 
