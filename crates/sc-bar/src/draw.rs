@@ -6,6 +6,7 @@ use skia_safe::{
 };
 
 use crate::center::{self, Center, Notification, Row, View};
+use crate::dots;
 use crate::lock::{self, Key, Lock};
 use crate::panel::{
     self, Control, Grid, Look, MediaAction, Page, Panel, PowerAction, Slider, Toggle, BAR_H,
@@ -302,10 +303,65 @@ fn cellular(canvas: &Canvas, (x, y): (f32, f32), lit: usize, mark: Color, faint:
     }
 }
 
+/// The battery as dots on the rail, centred on (`x`, `y`): a status dot over
+/// a 3×3 grid, a ninth of the charge to a grid dot. `fade` is the charging
+/// dot's opacity.
+fn battery_dots(
+    canvas: &Canvas,
+    (x, y): (f32, f32),
+    percent: f32,
+    charging: bool,
+    fade: f32,
+    theme: &sc_config::Theme,
+) {
+    const DOT: f32 = 3.0;
+    const PITCH: f32 = DOT + 2.0;
+    // Whole px, so the dots stay sharp.
+    let left = (x - (2.0 * PITCH + DOT) / 2.0).round();
+    let top = (y - (3.0 * PITCH + DOT) / 2.0).round();
+    let dot = |col: f32, row: f32, color: Color| {
+        let at = Rect::from_xywh(left + col * PITCH, top + row * PITCH, DOT, DOT);
+        canvas.draw_rect(at, &fill(color));
+    };
+    let lit = dots::lit(percent);
+    let level = rgba(
+        match dots::tone(lit) {
+            dots::Tone::Good => theme.positive,
+            dots::Tone::Low => theme.warning,
+            dots::Tone::Critical => theme.badge,
+        },
+        1.0,
+    );
+    let status = match dots::status(percent, charging) {
+        dots::Status::Charging => Some(rgba(theme.charging, fade)),
+        dots::Status::Critical => Some(rgba(theme.badge, 1.0)),
+        dots::Status::Low => Some(rgba(theme.warning, 1.0)),
+        dots::Status::Full => Some(level),
+        dots::Status::Off => None,
+    };
+    if let Some(color) = status {
+        dot(1.0, 0.0, color);
+    }
+    let off = rgba(theme.foreground, wash::FILL);
+    for cell in 0..9 {
+        let on = dots::FILL[..lit].contains(&cell);
+        let (col, row) = ((cell % 3) as f32, (cell / 3 + 1) as f32);
+        dot(col, row, if on { level } else { off });
+    }
+}
+
+/// Whether the rail's battery shows as charging: on the charger and not yet
+/// full, so a phone left docked doesn't fade for good.
+pub fn charging(system: &System) -> bool {
+    system
+        .battery
+        .is_some_and(|(percent, plugged_in)| plugged_in && percent.round() < 100.0)
+}
+
 /// The status row turned down a rail `w` wide: the clock at the top, the
 /// rest stacked up from the bottom. The middle third is left to the
-/// compositor's workspace dots.
-fn status_column(canvas: &Canvas, w: f32, h: f32, look: &mut Scene) {
+/// compositor's workspace dots. `fade`: the charging dot's opacity.
+fn status_column(canvas: &Canvas, w: f32, h: f32, fade: f32, look: &mut Scene) {
     const STEP: f32 = 18.0;
     let ink = rgba(look.theme.foreground, 1.0);
     let mark = rgba(look.theme.muted, 1.0);
@@ -319,16 +375,11 @@ fn status_column(canvas: &Canvas, w: f32, h: f32, look: &mut Scene) {
         y += 15.0;
     }
     let mut y = h - 16.0;
-    if let Some((percent, plugged_in)) = look.system.battery {
-        battery(canvas, (x - 2.0, y), percent, plugged_in, look.theme);
-        y -= 15.0;
-        let label = format!("{}", percent.round() as u32);
-        mono(&label, (x, y), 11.0);
-        y -= STEP;
-        if plugged_in {
-            Symbol::Zap.draw(canvas, (x, y), GAUGE, mark);
-            y -= STEP;
-        }
+    if let Some((percent, _)) = look.system.battery {
+        // 18 tall, its foot where the gauge's was.
+        let charging = charging(look.system);
+        battery_dots(canvas, (x, y - 4.0), percent, charging, fade, look.theme);
+        y -= 4.0 + 9.0 + 6.0 + STEP / 2.0;
     }
     if Toggle::Airplane.get(&look.system.controls) == Some(true) {
         Symbol::Plane.draw(canvas, (x, y), 14.0, mark);
@@ -377,12 +428,22 @@ fn canvas_over(pixels: &mut [u8], w: i32, h: i32, scale: f32, draw: impl FnOnce(
 }
 
 /// `pixels`: ARGB8888 (little-endian BGRA), `w`×`h` buffer px at `scale`.
-/// `vertical`: down the rail instead of along the top.
-pub fn bar(pixels: &mut [u8], w: i32, h: i32, scale: f32, vertical: bool, look: &mut Scene) {
+/// `vertical`: down the rail instead of along the top. `fade`: the rail's
+/// charging dot's opacity.
+#[allow(clippy::too_many_arguments)]
+pub fn bar(
+    pixels: &mut [u8],
+    w: i32,
+    h: i32,
+    scale: f32,
+    vertical: bool,
+    fade: f32,
+    look: &mut Scene,
+) {
     canvas_for(pixels, w, h, scale, |canvas| {
         let (w, h) = (w as f32 / scale, h as f32 / scale);
         if vertical {
-            status_column(canvas, w, h, look)
+            status_column(canvas, w, h, fade, look)
         } else {
             status_row(canvas, w, BAR_H / 2.0, PAD, look)
         }
@@ -1144,7 +1205,7 @@ mod tests {
             clock: "08:48",
             icons: &[],
         };
-        bar(&mut pixels, w, h, 1.0, false, &mut scene);
+        bar(&mut pixels, w, h, 1.0, false, 1.0, &mut scene);
         let inked = |from: i32, to: i32| {
             (0..h).any(|y| (from..to).any(|x| pixels[((y * w + x) * 4 + 3) as usize] != 0))
         };

@@ -6,6 +6,7 @@
 //! logind asks for one. Standalone: any other bar can replace it.
 
 mod center;
+mod dots;
 mod draw;
 mod fprint;
 mod lock;
@@ -245,6 +246,10 @@ struct App {
     banner: Option<BannerSurface>,
     /// When the banner showing goes back up by itself.
     banner_hide_at: Option<f64>,
+    /// When the rail's charging dot is next drawn at its new opacity.
+    fade_at: Option<f64>,
+    /// `[bar] reduce_motion`: the charging dot holds still.
+    reduce_motion: bool,
     banner_tick: f64,
     /// Notifications' icons, by [`draw::icon_key`].
     /// `None` while the icon thread looks.
@@ -371,6 +376,8 @@ fn main() {
         haptics: sc_haptics::Haptics::new("sc-bar").ok(),
         banner: None,
         banner_hide_at: None,
+        fade_at: None,
+        reduce_motion: config.bar.reduce_motion,
         banner_tick: 0.0,
         note_icons: HashMap::new(),
         icon_jobs,
@@ -436,6 +443,9 @@ fn main() {
             app.redraw(true);
             app.redraw_lock(true);
         }
+        if app.fade_at.is_some_and(|at| app.now() >= at) {
+            app.draw_bar();
+        }
         if app.banner_hide_at.is_some_and(|at| app.now() >= at) {
             app.banner_hide_at = None;
             app.center.dismiss_banner();
@@ -459,6 +469,7 @@ fn main() {
         let wait = [
             app.hold,
             app.banner_hide_at,
+            app.fade_at,
             leaving.filter(|&at| at > app.now()),
         ]
         .into_iter()
@@ -918,10 +929,18 @@ impl App {
             self.bar_w,
             self.bar_h,
         );
+        let covered = self.sheet.as_ref().is_some_and(|s| s.has_row);
+        // The rail's charging dot fades; a few steps a second do for one that
+        // slow.
+        let fading =
+            !covered && self.vertical && !self.reduce_motion && draw::charging(&self.system);
+        let now = self.now();
+        self.fade_at = fading.then_some(now + 1.0 / 15.0);
+        let fade = if fading { dots::fade(now) } else { 1.0 };
         let Some((buffer, pixels)) = buffer(&mut self.pool, &self.shm, w, h) else {
             return;
         };
-        if self.sheet.as_ref().is_some_and(|s| s.has_row) {
+        if covered {
             pixels.fill(0);
         } else {
             let mut scene = draw::Scene {
@@ -931,7 +950,7 @@ impl App {
                 clock: &self.clock,
                 icons: &self.icons,
             };
-            draw::bar(pixels, w, h, scale, self.vertical, &mut scene);
+            draw::bar(pixels, w, h, scale, self.vertical, fade, &mut scene);
         }
         let surface = self.bar.wl_surface();
         surface.damage_buffer(0, 0, w, h);

@@ -141,9 +141,11 @@ dictionaries = []   # e.g. ["nb", "en_US"]
 #
 # sc-bar. `lock`: answer logind's lock requests (`loginctl lock-session`,
 # lock_on_blank) with the bar's lock screen; false leaves them to another
-# locker. Read when the bar starts.
+# locker. `reduce_motion`: the rail's charging battery dot stays solid instead
+# of fading. Read when the bar starts.
 [bar]
 lock = true
+reduce_motion = false
 
 # A long press ([keybinds] long_press_ms) on a toggle runs its command with
 # `sh -c` and puts the sheet away. Toggles: airplane, cellular, wifi,
@@ -173,6 +175,7 @@ highlight = "#e07800"    # touch markers, screenshot glow
 accent = "#4a9f82"       # Wi-Fi, Bluetooth, torch, dark mode; the keyboard popup's choice
 positive = "#48a068"     # cellular, hotspot, a charging battery
 caution = "#c76a00"      # airplane mode, low power
+charging = "#6aa3f0"     # the rail's battery dot while charging
 
 # On-screen keyboard colours, "#rrggbb". A bad value keeps its default.
 [osk]

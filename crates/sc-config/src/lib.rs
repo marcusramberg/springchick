@@ -243,6 +243,8 @@ pub struct Bar {
     pub long_press: BTreeMap<String, String>,
     /// Answer logind's lock requests with the bar's own lock screen.
     pub lock: bool,
+    /// Hold still what would otherwise fade: the charging battery dot.
+    pub reduce_motion: bool,
 }
 
 impl Default for Bar {
@@ -259,6 +261,7 @@ impl Default for Bar {
         Bar {
             long_press: long_press.map(|(k, v)| (k.into(), v.into())).into(),
             lock: true,
+            reduce_motion: false,
         }
     }
 }
@@ -279,6 +282,8 @@ pub struct Theme {
     pub accent: u32,
     pub positive: u32,
     pub caution: u32,
+    /// The rail's battery dot while charging.
+    pub charging: u32,
 }
 
 impl Default for Theme {
@@ -295,6 +300,7 @@ impl Default for Theme {
             accent: 0x4a9f82,
             positive: 0x48a068,
             caution: 0xc76a00,
+            charging: 0x6aa3f0,
         }
     }
 }
@@ -355,6 +361,7 @@ fn parse_theme(raw: Option<RawTheme>) -> Theme {
         accent: parse_color("accent", t.accent.as_ref(), d.accent),
         positive: parse_color("positive", t.positive.as_ref(), d.positive),
         caution: parse_color("caution", t.caution.as_ref(), d.caution),
+        charging: parse_color("charging", t.charging.as_ref(), d.charging),
     }
 }
 
@@ -770,6 +777,7 @@ struct RawTheme {
     accent: Option<toml::Value>,
     positive: Option<toml::Value>,
     caution: Option<toml::Value>,
+    charging: Option<toml::Value>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -800,6 +808,7 @@ struct RawPredict {
 struct RawBar {
     long_press: Option<BTreeMap<String, String>>,
     lock: Option<bool>,
+    reduce_motion: Option<bool>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -985,6 +994,7 @@ impl Config {
             bar.long_press.extend(raw.long_press.unwrap_or_default());
             bar.long_press.retain(|_, command| !command.is_empty());
             bar.lock = raw.lock.unwrap_or(true);
+            bar.reduce_motion = raw.reduce_motion.unwrap_or(false);
         }
         let theme = parse_theme(file.theme);
         let osk_haptics = file.osk.as_ref().and_then(|o| o.haptics).unwrap_or(false);
@@ -1315,6 +1325,12 @@ mod tests {
     fn the_bars_lock_screen_can_be_turned_off() {
         assert!(Config::parse("").bar.lock);
         assert!(!Config::parse("[bar]\nlock = false").bar.lock);
+        assert!(!Config::parse("").bar.reduce_motion);
+        assert!(
+            Config::parse("[bar]\nreduce_motion = true")
+                .bar
+                .reduce_motion
+        );
     }
 
     #[test]
