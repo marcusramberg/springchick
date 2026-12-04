@@ -1605,7 +1605,15 @@ fn pass_rail(
     frame
         .clear(Color32F::new(r, g, b, 1.0), &[strip])
         .map_err(SwapBuffersError::from)?;
+    let scale = Scale::from(ctx.app_scale);
     for elements in &plan.below_elements {
+        // Only what is docked in the strip: a wallpaper client stays under the ground.
+        if elements
+            .iter()
+            .any(|e| e.geometry(scale).size.w > strip.size.w + 1)
+        {
+            continue;
+        }
         if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, elements, &[strip]) {
             warn!(?e, "failed to draw the rail's layer surface");
         }
