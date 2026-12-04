@@ -69,19 +69,35 @@ pub(crate) use state::{AppToplevel, FramePrep, State};
 
 use tracing::info;
 
+const USAGE: &str = "\
+usage: springchick                          start the compositor
+       springchick ipc <command> [args...]  drive a running compositor
+       springchick --version | --help
+
+SPRINGCHICK_BACKEND=drm selects the DRM backend; the default is a nested winit window.";
+
 fn main() -> std::process::ExitCode {
     // Handled before tracing so the ipc client's stdout stays clean.
     let args: Vec<String> = std::env::args().collect();
-    if matches!(args.get(1).map(String::as_str), Some("--version" | "-V")) {
-        println!("springchick {}", env!("CARGO_PKG_VERSION"));
-        return std::process::ExitCode::SUCCESS;
-    }
-    if args.get(1).map(String::as_str) == Some("ipc") {
-        return ipc::run_client(&args[2..]);
-    }
-    if args.get(1).map(String::as_str) == Some("complete") {
-        complete::run(&args[2..]);
-        return std::process::ExitCode::SUCCESS;
+    match args.get(1).map(String::as_str) {
+        None => {}
+        Some("--version" | "-V") => {
+            println!("springchick {}", env!("CARGO_PKG_VERSION"));
+            return std::process::ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        Some("ipc") => return ipc::run_client(&args[2..]),
+        Some("complete") => {
+            complete::run(&args[2..]);
+            return std::process::ExitCode::SUCCESS;
+        }
+        Some(other) => {
+            eprintln!("springchick: unknown argument '{other}'\n\n{USAGE}");
+            return std::process::ExitCode::from(2);
+        }
     }
 
     init_tracing();

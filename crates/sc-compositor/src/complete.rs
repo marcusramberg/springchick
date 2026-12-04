@@ -77,6 +77,7 @@ fn candidates(words: &[String]) -> Candidates {
         [] => described(&[
             ("ipc", "Drive a running compositor"),
             ("--version", "Print version"),
+            ("--help", "Print usage"),
         ]),
         ["ipc"] => described(VERBS),
         // The same scan the compositor's catalog comes from.
@@ -143,7 +144,7 @@ mod tests {
 
     #[test]
     fn positions() {
-        assert_eq!(words(""), ["ipc", "--version"]);
+        assert_eq!(words(""), ["ipc", "--version", "--help"]);
         assert!(words("ipc").contains(&"launch".to_string()));
         assert_eq!(words("ipc launch some.App"), ["new"]);
         assert_eq!(words("ipc rotation"), ["enable", "disable"]);
