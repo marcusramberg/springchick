@@ -132,11 +132,10 @@ impl State {
         })
     }
 
-    /// The rail, while it is shown: beside columns and over the overview.
+    /// The rail, while it is shown: beside columns, over the overview, and
+    /// on Home, which is what an empty workspace shows.
     pub(crate) fn rail_rect(&self) -> Option<Rect> {
-        let shown = self.columns_mode()
-            && !matches!(self.ui, UiState::Home { .. })
-            && !self.foreground_is_fullscreen();
+        let shown = self.columns_mode() && !self.foreground_is_fullscreen();
         let (_, h) = self.output_size_f();
         shown.then(|| Rect {
             x: 0.0,
