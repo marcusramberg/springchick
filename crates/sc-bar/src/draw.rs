@@ -18,6 +18,8 @@ use sc_config::style::{radius, wash};
 const TILE_ON: f32 = 0.92;
 /// From the screen's edge to the clock and the battery.
 const PAD: f32 = 20.0;
+/// fjordxy's `fontSize`.
+const SIZE: f32 = 13.0;
 
 fn rgba(rgb: u32, alpha: f32) -> Color {
     Color::from(((alpha.clamp(0.0, 1.0) * 255.0) as u32) << 24 | rgb)
@@ -34,19 +36,11 @@ fn skia(r: sc_layout::Rect) -> Rect {
     Rect::from_xywh(r.x, r.y, r.w, r.h)
 }
 
+/// Plex Mono everywhere, as on fjordxy.
 pub fn font() -> Font {
-    face(sc_fonts::INTER)
-}
-
-thread_local! {
-    /// The status row's face, as on fjordxy's rail.
-    static MONO: std::cell::RefCell<Font> = std::cell::RefCell::new(face(sc_fonts::PLEX_MONO));
-}
-
-fn face(bytes: &[u8]) -> Font {
     let mgr = FontMgr::default();
     let typeface = mgr
-        .new_from_bytes(bytes, None)
+        .new_from_bytes(sc_fonts::PLEX_MONO, None)
         .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
         .or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()))
         .expect("a font");
@@ -131,7 +125,7 @@ fn text(
 pub fn wrap(font: &mut Font, body: &str) -> Vec<String> {
     // The card less its icon and its edges, in points like the size.
     let max = center::CARD_WIDTH - 81.0;
-    font.set_size(15.0);
+    font.set_size(SIZE);
     let width = |s: &str| -> f32 {
         runs(font, s)
             .iter()
@@ -174,7 +168,7 @@ pub fn wrap(font: &mut Font, body: &str) -> Vec<String> {
     lines
 }
 
-/// `s` split where `font` runs out of glyphs: Inter has no emoji and no CJK,
+/// `s` split where `font` runs out of glyphs: Plex Mono has no emoji and no CJK,
 /// and notifications are other people's text. Each run comes with a font
 /// that can draw it, at `font`'s size.
 fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
@@ -233,8 +227,7 @@ fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
         .collect()
 }
 
-/// fjordxy's `fontSize` and `gaugeHeight`.
-const SIZE: f32 = 13.0;
+/// fjordxy's `gaugeHeight`.
 const GAUGE: f32 = 10.0;
 
 /// The clock on the left; signal, Wi-Fi and the battery on the right.
@@ -245,9 +238,8 @@ fn status_row(canvas: &Canvas, w: f32, y: f32, pad: f32, look: &mut Scene) {
     let ink = rgba(look.theme.foreground, 1.0);
     let mark = rgba(look.theme.muted, 1.0);
     let faint = rgba(look.theme.foreground, 0.35);
-    let mono = |s: &str, at: (f32, f32), end: bool| {
-        MONO.with_borrow_mut(|font| text(canvas, font, s, at, SIZE, ink, end, w))
-    };
+    let mut mono =
+        |s: &str, at: (f32, f32), end: bool| text(canvas, look.font, s, at, SIZE, ink, end, w);
     mono(look.clock, (pad, y), false);
     let mut right = w - pad;
     if let Some((percent, plugged_in)) = look.system.battery {
@@ -318,9 +310,8 @@ fn status_column(canvas: &Canvas, w: f32, h: f32, look: &mut Scene) {
     let ink = rgba(look.theme.foreground, 1.0);
     let mark = rgba(look.theme.muted, 1.0);
     let faint = rgba(look.theme.foreground, 0.35);
-    let mono = |s: &str, at: (f32, f32), size: f32| {
-        MONO.with_borrow_mut(|font| centred(canvas, font, s, at, size, ink))
-    };
+    let mut mono =
+        |s: &str, at: (f32, f32), size: f32| centred(canvas, look.font, s, at, size, ink);
     let x = w / 2.0;
     let mut y = 16.0;
     for part in look.clock.split(':') {
@@ -473,7 +464,9 @@ pub fn sheet(pixels: &mut [u8], w: i32, h: i32, scale: f32, panel: &Panel, look:
         canvas.draw_color(rgba(look.theme.background, 0.5), None);
 
         let grid = Grid::new(w, h, controls);
-        let radius = grid.cell * radius::CONTAINER;
+        // Boxes, as fjordxy's: modules and tiles, and the controls in them.
+        let radius = radius::PANEL;
+        let boxed = |r: sc_layout::Rect| RRect::new_rect_xy(skia(r), radius::KEY, radius::KEY);
         // One size everywhere, so the symbols' lines are one weight.
         let glyph = grid.cell * 0.42;
         let rounded = |r: sc_layout::Rect| RRect::new_rect_xy(skia(r), radius, radius);
@@ -488,28 +481,20 @@ pub fn sheet(pixels: &mut [u8], w: i32, h: i32, scale: f32, panel: &Panel, look:
                 Some(m) if !m.title.is_empty() => (m.title.as_str(), m.artist.as_str()),
                 _ => ("Not Playing", ""),
             };
-            let size = grid.cell * 0.19;
-            let at = |line: f32| (media.x + pad, media.y + pad + size * (0.5 + 1.4 * line));
-            text(
-                canvas,
-                look.font,
-                title,
-                at(0.0),
-                size,
-                white(1.0),
-                false,
-                media.w - 2.0 * pad,
-            );
-            text(
-                canvas,
-                look.font,
-                artist,
-                at(1.0),
-                size,
-                white(0.6),
-                false,
-                media.w - 2.0 * pad,
-            );
+            let at = |line: f32| (media.x + pad, media.y + pad + SIZE * (0.5 + 1.4 * line));
+            for (line, s, alpha) in [(0.0, title, 1.0), (1.0, artist, 0.6)] {
+                let max = media.w - 2.0 * pad;
+                text(
+                    canvas,
+                    look.font,
+                    s,
+                    at(line),
+                    SIZE,
+                    white(alpha),
+                    false,
+                    max,
+                );
+            }
         }
         for item in panel::items(w, h, controls, panel.page) {
             let r = item.rect;
@@ -521,7 +506,7 @@ pub fn sheet(pixels: &mut [u8], w: i32, h: i32, scale: f32, panel: &Panel, look:
                     let on = t.get(controls) == Some(true);
                     let alpha = if pressed { wash::HELD } else { wash::FILL };
                     let color = if on { rgba(color, 1.0) } else { white(alpha) };
-                    canvas.draw_circle(center, r.w / 2.0, &fill(color));
+                    canvas.draw_rrect(boxed(r), &fill(color));
                     symbol.draw(canvas, center, glyph, white(1.0));
                 }
                 (Look::Power, Control::Power(action)) => {
@@ -534,22 +519,10 @@ pub fn sheet(pixels: &mut [u8], w: i32, h: i32, scale: f32, panel: &Panel, look:
                     let alpha = if pressed { wash::HELD } else { wash::FILL };
                     let color =
                         color.map_or(white(alpha), |c| rgba(c, if pressed { 0.7 } else { 1.0 }));
-                    canvas.draw_circle(center, r.w / 2.0, &fill(color));
+                    canvas.draw_rrect(boxed(r), &fill(color));
                     symbol.draw(canvas, center, glyph, white(1.0));
-                    let size = grid.cell * 0.19;
-                    look.font.set_size(size);
-                    let width = look.font.measure_str(action.label(), None).0;
-                    let at = (center.0 - width / 2.0, r.y + r.h + size * 1.2);
-                    text(
-                        canvas,
-                        look.font,
-                        action.label(),
-                        at,
-                        size,
-                        white(1.0),
-                        false,
-                        w,
-                    );
+                    let at = (center.0, r.y + r.h + SIZE * 1.2);
+                    centred(canvas, look.font, action.label(), at, SIZE, white(1.0));
                 }
                 (Look::Tile, Control::Shortcut(i)) => {
                     canvas.draw_rrect(rounded(r), &module);
@@ -627,7 +600,7 @@ pub fn sheet(pixels: &mut [u8], w: i32, h: i32, scale: f32, panel: &Panel, look:
 /// What Notification Centre draws from besides the [`Scene`].
 pub struct Notes<'a> {
     pub center: &'a Center,
-    /// `Monday 16 November`.
+    /// `2026-11-16`.
     pub date: &'a str,
     /// Unix seconds.
     pub now: u64,
@@ -693,7 +666,7 @@ fn card(
     );
     let d = 38.0 * k;
     let icon = Rect::from_xywh(r.x + 13.5 * k, r.y + (center::HEIGHT * k - d) / 2.0, d, d);
-    let shape = RRect::new_rect_xy(icon, radius::PANEL * k, radius::PANEL * k);
+    let shape = RRect::new_rect_xy(icon, radius::KEY * k, radius::KEY * k);
     match notes.icons.get(icon_key(n)).and_then(Option::as_ref) {
         Some(image) => {
             canvas.save();
@@ -716,7 +689,7 @@ fn card(
         font,
         &when,
         (right, r.y + 21.0 * k),
-        13.0 * k,
+        SIZE * k,
         ink(0.6),
         true,
         r.w,
@@ -726,18 +699,16 @@ fn card(
     } else {
         &n.summary
     };
-    font_weighted(font, true);
     text(
         canvas,
         font,
         title,
         (x, r.y + 22.0 * k),
-        15.0 * k,
+        SIZE * k,
         ink(1.0),
         false,
         right - time_w - 10.0 * k - x,
     );
-    font_weighted(font, false);
     let first = [n.body.lines().next().unwrap_or_default().to_string()];
     let body = if n.lines.is_empty() {
         &first[..]
@@ -757,7 +728,7 @@ fn card(
             font,
             &line,
             (x, r.y + (43.0 + center::LINE * i as f32) * k),
-            15.0 * k,
+            SIZE * k,
             ink(0.85),
             false,
             right - x,
@@ -766,17 +737,17 @@ fn card(
     let rects = center::button_rects(r, lines, buttons);
     for (b, (_, label)) in rects.iter().zip(n.buttons()) {
         canvas.draw_rrect(
-            RRect::new_rect_xy(skia(*b), b.h / 2.0, b.h / 2.0),
+            RRect::new_rect_xy(skia(*b), radius::KEY * k, radius::KEY * k),
             &fill(ink(wash::FILL)),
         );
-        font.set_size(15.0 * k);
+        font.set_size(SIZE * k);
         let width = font.measure_str(label, None).0.min(b.w - 16.0 * k);
         text(
             canvas,
             font,
             label,
             (b.center_x() - width / 2.0, b.center_y()),
-            15.0 * k,
+            SIZE * k,
             ink(0.95),
             false,
             width,
@@ -822,7 +793,6 @@ fn heading(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, date: &str, ink: C
         20.0 * k,
         ink(0.85),
     );
-    font_weighted(look.font, true);
     centred(
         canvas,
         look.font,
@@ -831,7 +801,6 @@ fn heading(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, date: &str, ink: C
         78.0 * k,
         ink(1.0),
     );
-    font_weighted(look.font, false);
 }
 
 /// The list, over a frame [`reveal`] made: down to `edge` (logical px) of a
@@ -871,7 +840,7 @@ fn list(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, notes: &Notes) {
                 "Another notification daemon is running"
             },
             (w / 2.0, h * 0.5),
-            17.0 * k,
+            SIZE * k,
             ink(0.6),
         );
     }
@@ -886,21 +855,20 @@ fn list(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, notes: &Notes) {
         match row {
             Row::Header { rect } => {
                 let y = rect.center_y();
-                font_weighted(look.font, true);
                 text(
                     canvas,
                     look.font,
-                    "Notification Centre",
+                    "NOTIFICATION CENTRE",
                     (rect.x + 8.0 * k, y),
                     20.0 * k,
                     ink(1.0),
                     false,
                     rect.w,
                 );
-                font_weighted(look.font, false);
                 let b = center::clear_button(*rect, view);
                 let c = (b.center_x(), b.center_y());
-                canvas.draw_circle(c, b.w / 2.0, &fill(glass(1.0)));
+                let shape = RRect::new_rect_xy(skia(b), radius::KEY * k, radius::KEY * k);
+                canvas.draw_rrect(shape, &fill(glass(1.0)));
                 let mut stroke = fill(ink(0.9));
                 stroke.set_style(skia_safe::paint::Style::Stroke);
                 stroke.set_stroke_width(1.8 * k);
@@ -1023,7 +991,7 @@ pub fn lock(
                         look.font,
                         hint,
                         (w / 2.0 + lock.shake() * k, h - 40.0 * k),
-                        15.0 * k,
+                        SIZE * k,
                         ink_a(0.6),
                     );
                     let r = pill.height() / 2.0;
@@ -1062,7 +1030,10 @@ fn pad(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, lock: &Lock) {
         match key {
             Key::Digit(d) => {
                 let glass = rgba(0xffffff, if pressed { wash::HELD } else { wash::FILL });
-                canvas.draw_circle(c, lock::KEY_DIAMETER / 2.0 * k, &fill(glass));
+                let side = lock::KEY_DIAMETER * k;
+                let key = Rect::from_xywh(c.0 - side / 2.0, c.1 - side / 2.0, side, side);
+                let shape = RRect::new_rect_xy(key, radius::PANEL * k, radius::PANEL * k);
+                canvas.draw_rrect(shape, &fill(glass));
                 centred(canvas, look.font, &d.to_string(), c, 34.0 * k, ink(1.0));
             }
             Key::Back | Key::Submit => {
@@ -1076,20 +1047,9 @@ fn pad(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, lock: &Lock) {
                     (false, true) => 1.0,
                     (false, false) => 0.4,
                 };
-                centred(canvas, look.font, label, c, 17.0 * k, ink(alpha));
+                centred(canvas, look.font, label, c, SIZE * k, ink(alpha));
             }
         }
-    }
-}
-
-/// Regular, or SemiBold for the few titles.
-fn font_weighted(font: &mut Font, bold: bool) {
-    thread_local! {
-        static FACES: [Option<skia_safe::Typeface>; 2] = [sc_fonts::INTER, sc_fonts::INTER_SEMIBOLD]
-            .map(|data| FontMgr::default().new_from_bytes(data, None));
-    }
-    if let Some(face) = FACES.with(|faces| faces[bold as usize].clone()) {
-        font.set_typeface(face);
     }
 }
 

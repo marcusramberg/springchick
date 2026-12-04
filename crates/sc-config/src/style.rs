@@ -34,10 +34,8 @@ pub const RAIL: f32 = 32.0;
 pub mod radius {
     /// Keyboard keys.
     pub const KEY: f32 = 6.0;
-    /// Menus, popups, small icons and highlights.
+    /// Menus, popups, cards, small icons and highlights.
     pub const PANEL: f32 = 10.0;
-    /// Notification cards.
-    pub const CARD: f32 = 22.0;
     /// Folders, the dock and control modules: of their own size.
     pub const CONTAINER: f32 = 0.24;
 }

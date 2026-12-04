@@ -15,7 +15,7 @@ const REFERENCE_WIDTH: f32 = 402.0;
 const MAX_WIDTH: f32 = 430.0;
 const MARGIN: f32 = 14.5;
 pub const HEIGHT: f32 = 64.0;
-pub const RADIUS: f32 = sc_config::style::radius::CARD;
+pub const RADIUS: f32 = sc_config::style::radius::PANEL;
 const SPACING: f32 = 10.0;
 /// A card's width in points, on any screen.
 pub const CARD_WIDTH: f32 = REFERENCE_WIDTH - 2.0 * MARGIN;

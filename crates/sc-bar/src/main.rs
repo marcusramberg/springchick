@@ -233,7 +233,7 @@ struct App {
     system: System,
     worker: mpsc::Sender<Msg>,
     clock: String,
-    /// `Monday 16 November`, over Notification Centre's clock.
+    /// `2026-11-16`, over Notification Centre's clock.
     date: String,
     finger: Option<Finger>,
     epoch: Instant,
@@ -564,31 +564,7 @@ fn find_icons(jobs: mpsc::Receiver<Icons>, send: impl Fn(Update)) {
     }
 }
 
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-/// `HH:MM` and `Monday 16 November` in local time, and the seconds until the
+/// `HH:MM` and `2026-11-16` in local time, and the seconds until the
 /// first changes.
 fn clock() -> (String, String, i64) {
     // SAFETY: plain libc calls on a zeroed out-struct.
@@ -605,10 +581,10 @@ fn clock() -> (String, String, i64) {
     (
         format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
         format!(
-            "{} {} {}",
-            WEEKDAYS[tm.tm_wday.clamp(0, 6) as usize],
-            tm.tm_mday,
-            MONTHS[tm.tm_mon.clamp(0, 11) as usize]
+            "{:04}-{:02}-{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday
         ),
         60 - tm.tm_sec.min(59) as i64,
     )
