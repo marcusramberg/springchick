@@ -320,6 +320,16 @@ impl State {
         self.resize_if_stale(tid);
         self.needs_render = true;
     }
+
+    /// The front column one step wider or narrower.
+    pub(crate) fn step_column_width(&mut self, grow: bool) {
+        let Some(tid) = ui_state::desired_focus(&self.ui) else {
+            return;
+        };
+        self.workspaces.step_width(tid, grow);
+        self.resize_if_stale(tid);
+        self.needs_render = true;
+    }
 }
 
 #[cfg(test)]

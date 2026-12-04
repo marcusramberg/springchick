@@ -64,6 +64,10 @@ pub enum Action {
     WindowRight,
     /// Wide outputs: the front column's next preset width.
     CycleColumnWidth,
+    /// Wide outputs: the front column one step wider or narrower, through
+    /// quarters and thirds.
+    GrowColumnWidth,
+    ShrinkColumnWidth,
     /// Zoom out to every workspace, or back.
     Overview,
     /// PNG to the clipboard.
@@ -93,6 +97,8 @@ impl Action {
             "window-left" => Action::WindowLeft,
             "window-right" => Action::WindowRight,
             "cycle-column-width" => Action::CycleColumnWidth,
+            "grow-column-width" => Action::GrowColumnWidth,
+            "shrink-column-width" => Action::ShrinkColumnWidth,
             "overview" => Action::Overview,
             "workspace-1" => Action::Workspace(1),
             "workspace-2" => Action::Workspace(2),

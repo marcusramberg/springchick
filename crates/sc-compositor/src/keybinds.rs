@@ -332,6 +332,8 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::WindowLeft
         | Action::WindowRight
         | Action::CycleColumnWidth
+        | Action::GrowColumnWidth
+        | Action::ShrinkColumnWidth
         | Action::Overview
         | Action::Screenshot
         | Action::Logout => false,
@@ -372,6 +374,8 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::WindowLeft => state.window_step(-1),
         Action::WindowRight => state.window_step(1),
         Action::CycleColumnWidth => state.cycle_column_width(),
+        Action::GrowColumnWidth => state.step_column_width(true),
+        Action::ShrinkColumnWidth => state.step_column_width(false),
         Action::Overview => state.toggle_overview(),
         Action::Screenshot => {
             state.screenshot_pending = Some(true);
@@ -434,6 +438,8 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::WindowLeft => "window-left",
         Action::WindowRight => "window-right",
         Action::CycleColumnWidth => "cycle-column-width",
+        Action::GrowColumnWidth => "grow-column-width",
+        Action::ShrinkColumnWidth => "shrink-column-width",
         Action::Overview => "overview",
         Action::Screenshot => "screenshot",
         Action::Logout => "logout",

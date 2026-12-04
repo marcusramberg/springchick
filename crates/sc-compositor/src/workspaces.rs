@@ -7,7 +7,11 @@ use std::collections::HashMap;
 
 /// Column widths on a wide output, as fractions of the tiling area.
 pub const COLUMN_WIDTHS: [f32; 4] = [1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0];
-const DEFAULT_WIDTH: usize = 1;
+/// What growing and shrinking a column steps through: quarters and thirds.
+pub const STEP_WIDTHS: [f32; 6] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0];
+const DEFAULT_WIDTH: f32 = 0.5;
+/// Two widths closer than this are the same step.
+const WIDTH_EPS: f32 = 1e-3;
 
 #[derive(Clone, Debug, Default)]
 struct Row {
@@ -22,8 +26,8 @@ struct Row {
 pub struct Workspaces {
     rows: Vec<Row>,
     current: usize,
-    /// Index into [`COLUMN_WIDTHS`] for windows off the default.
-    widths: HashMap<ToplevelId, usize>,
+    /// Fraction of the tiling area, for windows off the default.
+    widths: HashMap<ToplevelId, f32>,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -49,13 +53,28 @@ impl Workspaces {
 
     /// Fraction of the tiling area the window's column takes.
     pub fn width(&self, id: ToplevelId) -> f32 {
-        COLUMN_WIDTHS[self.widths.get(&id).copied().unwrap_or(DEFAULT_WIDTH)]
+        self.widths.get(&id).copied().unwrap_or(DEFAULT_WIDTH)
     }
 
-    /// The next preset width, wrapping.
+    /// The next wider preset, wrapping to the narrowest.
     pub fn cycle_width(&mut self, id: ToplevelId) {
-        let w = self.widths.entry(id).or_insert(DEFAULT_WIDTH);
-        *w = (*w + 1) % COLUMN_WIDTHS.len();
+        let cur = self.width(id);
+        let mut wider = COLUMN_WIDTHS.iter().filter(|&&w| w > cur + WIDTH_EPS);
+        self.widths
+            .insert(id, *wider.next().unwrap_or(&COLUMN_WIDTHS[0]));
+    }
+
+    /// One step of [`STEP_WIDTHS`] wider or narrower, wrapping.
+    pub fn step_width(&mut self, id: ToplevelId, grow: bool) {
+        let cur = self.width(id);
+        let [first, .., last] = STEP_WIDTHS;
+        let next = if grow {
+            STEP_WIDTHS.iter().find(|&&w| w > cur + WIDTH_EPS)
+        } else {
+            STEP_WIDTHS.iter().rev().find(|&&w| w < cur - WIDTH_EPS)
+        };
+        let wrapped = if grow { first } else { last };
+        self.widths.insert(id, next.copied().unwrap_or(wrapped));
     }
 
     /// The current row's columns as `(window, left, width)` in area widths
@@ -556,6 +575,24 @@ mod tests {
         w.remove(1);
         assert_eq!(w.width(1), 0.5);
         assert_eq!(Workspaces::new().columns(false), (vec![], 0.0));
+    }
+
+    #[test]
+    fn column_width_steps_through_quarters_and_thirds_and_wraps() {
+        let mut w = with(&[1]);
+        w.step_width(1, true);
+        assert_eq!(w.width(1), 2.0 / 3.0);
+        w.step_width(1, true);
+        assert_eq!(w.width(1), 0.75);
+        w.step_width(1, true);
+        assert_eq!(w.width(1), 1.0);
+        w.step_width(1, true);
+        assert_eq!(w.width(1), 0.25, "past the widest is the narrowest");
+        w.step_width(1, false);
+        assert_eq!(w.width(1), 1.0, "and back");
+        w.step_width(1, true);
+        w.cycle_width(1);
+        assert_eq!(w.width(1), 1.0 / 3.0, "cycling leaves an off-preset width");
     }
 
     #[test]

@@ -98,6 +98,7 @@ command = "foot"
 | `workspace-1` … `workspace-9` | go to that workspace, counted from the top |
 | `window-left` / `window-right` | the neighbouring window in the workspace; stops at its ends |
 | `cycle-column-width` | wide outputs: the front column's next width (a third, half, two thirds, all) |
+| `grow-column-width` / `shrink-column-width` | wide outputs: the front column one step wider or narrower (a quarter, a third, half, two thirds, three quarters, all), wrapping |
 | `overview` | zoom out to every workspace, or back |
 | `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace |
 | `logout` | end the session, as sc-bar's Log out does |
