@@ -97,6 +97,57 @@ impl Workspaces {
         (cols, row.scroll)
     }
 
+    /// The view's left edge that puts each of the current row's columns in
+    /// its place: mid-view with `center`, else at the view's left edge.
+    fn anchors(&self, center: bool) -> Vec<f32> {
+        let mut left = 0.0;
+        self.row()
+            .windows
+            .iter()
+            .map(|&id| {
+                let w = self.width(id);
+                let anchor = if center { left + w / 2.0 - 0.5 } else { left };
+                left += w;
+                anchor
+            })
+            .collect()
+    }
+
+    /// How far right the current row's view can scroll, in area widths.
+    fn max_scroll(&self) -> f32 {
+        let total: f32 = self.row().windows.iter().map(|&id| self.width(id)).sum();
+        (total - 1.0).max(0.0)
+    }
+
+    /// A swiped view's left edge, as drawn: within the row.
+    pub fn clamp_scroll(&self, scroll: f32) -> f32 {
+        scroll.clamp(0.0, self.max_scroll())
+    }
+
+    /// How far a swipe can carry the view. Past the row's ends it reaches
+    /// the anchors of end columns the view can't scroll to.
+    pub fn swipe_range(&self, center: bool) -> (f32, f32) {
+        let anchors = self.anchors(center);
+        let first = anchors.first().copied().unwrap_or(0.0);
+        let last = anchors.last().copied().unwrap_or(0.0);
+        (first.min(0.0), last.max(self.max_scroll()))
+    }
+
+    /// A swipe let go with the view at `scroll`: the column whose anchor is
+    /// nearest takes the focus, and the view settles on that anchor.
+    pub fn settle_swipe(&mut self, scroll: f32, center: bool) -> Option<ToplevelId> {
+        let anchors = self.anchors(center);
+        let (i, &anchor) = anchors
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (*a - scroll).abs().total_cmp(&(*b - scroll).abs()))?;
+        let settled = self.clamp_scroll(anchor);
+        let row = &mut self.rows[self.current];
+        row.focus = i;
+        row.scroll = settled;
+        Some(row.windows[i])
+    }
+
     fn row(&self) -> &Row {
         &self.rows[self.current]
     }
@@ -561,6 +612,40 @@ mod tests {
         assert_eq!(w.columns(false).1, 0.5, "2 was visible already");
         w.focus(1);
         assert_eq!(w.columns(false).1, 0.0);
+    }
+
+    #[test]
+    fn a_swipe_settles_on_the_nearest_column_and_focuses_it() {
+        // Four half-width columns; the view can scroll 0..1.
+        let mut w = with(&[1, 2, 3, 4]);
+        assert_eq!(w.swipe_range(false), (0.0, 1.5), "past the end to 4");
+        assert_eq!(w.clamp_scroll(1.5), 1.0);
+        assert_eq!(w.clamp_scroll(-0.2), 0.0);
+        assert_eq!(w.settle_swipe(0.3, false), Some(2));
+        assert_eq!(w.focused(), Some(2));
+        assert_eq!(w.columns(false).1, 0.5, "on 2's left edge");
+        assert_eq!(w.settle_swipe(0.1, false), Some(1));
+        assert_eq!(w.columns(false).1, 0.0);
+        assert_eq!(w.settle_swipe(1.0, false), Some(3));
+        assert_eq!(w.settle_swipe(1.4, false), Some(4));
+        assert_eq!(w.columns(false).1, 1.0, "clamped to the row's end");
+    }
+
+    #[test]
+    fn a_centred_swipe_settles_with_the_column_mid_view() {
+        let mut w = with(&[1, 2, 3]);
+        assert_eq!(w.swipe_range(true), (-0.25, 0.75));
+        assert_eq!(w.settle_swipe(0.2, true), Some(2));
+        assert_eq!(w.columns(true).1, 0.25);
+        assert_eq!(w.settle_swipe(-0.2, true), Some(1));
+        assert_eq!(w.columns(true).1, 0.0);
+    }
+
+    #[test]
+    fn a_swipe_over_an_empty_row_settles_nowhere() {
+        let mut w = Workspaces::new();
+        assert_eq!(w.swipe_range(false), (0.0, 0.0));
+        assert_eq!(w.settle_swipe(0.0, false), None);
     }
 
     #[test]

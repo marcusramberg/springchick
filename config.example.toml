@@ -68,7 +68,8 @@ show_touches = false
 # dir (XDG_PICTURES_DIR, else ~/Pictures).
 save_screenshots = true
 
-# Touchpad content follows the fingers. Mouse wheels are unaffected.
+# Touchpad content follows the fingers, the columns too when three fingers
+# swipe sideways through them. Mouse wheels are unaffected.
 natural_scroll = true
 
 # The edge the switcher keeps its front card, close button and workspace dots

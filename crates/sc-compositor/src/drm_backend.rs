@@ -890,6 +890,18 @@ impl App {
                     event.time(),
                 );
             }
+            InputEvent::GestureSwipeBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent as _;
+                self.state.swipe_begin(event.fingers());
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                use smithay::backend::input::GestureSwipeUpdateEvent as _;
+                self.state.swipe_update(event.delta_x());
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                use smithay::backend::input::GestureEndEvent as _;
+                self.state.swipe_end(event.cancelled());
+            }
             InputEvent::DeviceAdded { device }
                 if device.has_capability(DeviceCapability::Touch) =>
             {
