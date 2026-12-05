@@ -8,7 +8,7 @@ use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
 use crate::State;
 use sc_layout::Rect;
 
-/// Around every column, logical px.
+/// Between columns and at the area's edges, logical px.
 const GAP_LOGICAL: f32 = 4.0;
 /// Scrim over the columns that don't have the focus.
 const UNFOCUSED_DIM: f32 = 0.25;
@@ -44,13 +44,18 @@ pub fn column_rects(
     area: Rect,
     gap: f32,
 ) -> Vec<(ToplevelId, Rect)> {
+    let gap = gap.round();
+    let pitch = area.w - gap;
+    let (top, bottom) = ((area.y + gap).round(), (area.y + area.h - gap).round());
     cols.iter()
         .map(|&(id, left, width)| {
+            let x = area.x + gap + (left - scroll) * pitch;
+            let (x0, x1) = (x.round(), (x + width * pitch - gap).round());
             let rect = Rect {
-                x: area.x + (left - scroll) * area.w + gap,
-                y: area.y + gap,
-                w: width * area.w - gap * 2.0,
-                h: area.h - gap * 2.0,
+                x: x0,
+                y: top,
+                w: x1 - x0,
+                h: bottom - top,
             };
             (id, rect)
         })
@@ -163,11 +168,11 @@ impl State {
             return self.maximized_logical(usable);
         }
         let area = self.columns_area(usable);
-        let gap = GAP_LOGICAL * self.dpi as f32 * 2.0;
+        let gap = (GAP_LOGICAL * self.dpi as f32).round();
         // A window not yet in a workspace gets the default width.
         let frac = tid.map_or(0.5, |t| self.workspaces.width(t));
         let px = |v: f32| (v as f64 / self.dpi).round() as i32;
-        (px(area.w * frac - gap), px(area.h - gap))
+        (px((area.w - gap) * frac - gap), px(area.h - gap * 2.0))
     }
 
     /// The focused column's rect, while columns are tiled.
@@ -395,7 +400,7 @@ mod tests {
     };
 
     #[test]
-    fn columns_tile_the_area_with_a_gap_around_each() {
+    fn columns_tile_the_area_with_one_gap_everywhere() {
         let cols = [(7, 0.0, 0.5), (8, 0.5, 0.5)];
         let rects = column_rects(&cols, 0.0, AREA, 4.0);
         assert_eq!(
@@ -406,21 +411,100 @@ mod tests {
                     Rect {
                         x: 36.0,
                         y: 4.0,
-                        w: 492.0,
+                        w: 494.0,
                         h: 792.0
                     }
                 ),
                 (
                     8,
                     Rect {
-                        x: 536.0,
+                        x: 534.0,
                         y: 4.0,
-                        w: 492.0,
+                        w: 494.0,
                         h: 792.0
                     }
                 ),
             ]
         );
+    }
+
+    fn edges(widths: &[f32], area: Rect, gap: f32) -> Vec<(f32, f32)> {
+        let mut left = 0.0;
+        let cols: Vec<_> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| {
+                left += w;
+                (i as ToplevelId, left - w, w)
+            })
+            .collect();
+        column_rects(&cols, 0.0, area, gap)
+            .into_iter()
+            .map(|(_, r)| (r.x, r.x + r.w))
+            .collect()
+    }
+
+    #[test]
+    fn every_split_has_the_same_gap_at_the_edges_and_between() {
+        for (area, gap) in [
+            (AREA, 4.0),
+            (Rect { w: 1887.0, ..AREA }, 6.0),
+            (Rect { w: 1333.0, ..AREA }, 5.0),
+        ] {
+            for split in [
+                &[0.5, 0.5][..],
+                &[0.25, 0.75],
+                &[0.75, 0.25],
+                &[1.0 / 3.0, 2.0 / 3.0],
+                &[0.25, 0.25, 0.25, 0.25],
+                &[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+                &[1.0],
+            ] {
+                let e = edges(split, area, gap);
+                assert_eq!(e[0].0 - area.x, gap, "{split:?} in {area:?}: left edge");
+                assert_eq!(
+                    area.x + area.w - e[e.len() - 1].1,
+                    gap,
+                    "{split:?}: right edge"
+                );
+                for pair in e.windows(2) {
+                    assert_eq!(pair[1].0 - pair[0].1, gap, "{split:?}: between");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quarters_halves_and_three_quarters_share_one_grid() {
+        let area = Rect { w: 1887.0, ..AREA };
+        let quarters = edges(&[0.25; 4], area, 4.0);
+        let halves = edges(&[0.5, 0.5], area, 4.0);
+        let quarter_three = edges(&[0.25, 0.75], area, 4.0);
+        let three_quarter = edges(&[0.75, 0.25], area, 4.0);
+        assert_eq!(halves[0].1, quarters[1].1);
+        assert_eq!(halves[1].0, quarters[2].0);
+        assert_eq!(quarter_three[0], quarters[0]);
+        assert_eq!(quarter_three[1].1, quarters[3].1);
+        assert_eq!(three_quarter[0].1, quarters[2].1);
+        let thirds = edges(&[1.0 / 3.0; 3], area, 4.0);
+        let third_two = edges(&[1.0 / 3.0, 2.0 / 3.0], area, 4.0);
+        assert_eq!(third_two[0], thirds[0]);
+        assert_eq!(third_two[1].1, thirds[2].1);
+    }
+
+    #[test]
+    fn a_column_scrolled_to_the_start_sits_one_gap_in() {
+        let cols = [(1, 0.0, 0.5), (2, 0.5, 0.25), (3, 0.75, 0.75)];
+        let at = |scroll, id| {
+            column_rects(&cols, scroll, AREA, 4.0)
+                .into_iter()
+                .find(|(t, _)| *t == id)
+                .map(|(_, r)| r)
+                .unwrap()
+        };
+        assert_eq!(at(0.5, 2).x, AREA.x + 4.0);
+        let r = at(0.5, 3);
+        assert_eq!(AREA.x + AREA.w - (r.x + r.w), 4.0);
     }
 
     #[test]
