@@ -187,6 +187,8 @@ pub struct Config {
     /// `[osk] haptics`: a feedbackd `button-pressed` on each key down.
     pub osk_haptics: bool,
     pub bindings: Vec<Binding>,
+    /// Why each dropped `[[keybinds.binding]]` was dropped, for the reload reply.
+    pub skipped: Vec<String>,
 }
 
 /// Which edge the switcher keeps its front card, title row and workspace
@@ -1037,7 +1039,17 @@ impl Config {
         };
         let raw = file.keybinds.unwrap_or_default();
 
-        let bindings = raw.binding.into_iter().filter_map(convert).collect();
+        let mut skipped = Vec::new();
+        let mut bindings = Vec::new();
+        for binding in raw.binding {
+            match convert(binding) {
+                Ok(binding) => bindings.push(binding),
+                Err(reason) => {
+                    warn!(%reason, "skipping keybinding");
+                    skipped.push(reason);
+                }
+            }
+        }
         Config {
             long_press_ms: raw.long_press_ms.unwrap_or(DEFAULT_LONG_PRESS_MS),
             dpi,
@@ -1069,21 +1081,26 @@ impl Config {
             osk,
             osk_haptics,
             bindings,
+            skipped,
         }
     }
 }
 
-fn convert(raw: RawBinding) -> Option<Binding> {
+/// `Err` is why the binding is dropped, naming its key.
+fn convert(raw: RawBinding) -> Result<Binding, String> {
+    let key = &raw.key;
     if !raw.with.is_empty() && raw.press.as_deref() == Some("long") {
-        warn!(key = %raw.key, "skipping keybinding: a chord (`with`) fires on press, it can't be long");
-        return None;
+        return Err(format!(
+            "binding {key:?}: a chord (`with`) fires on press, it can't be long"
+        ));
     }
     let press = match raw.press.as_deref().unwrap_or("short") {
         "short" => PressKind::Short,
         "long" => PressKind::Long,
         other => {
-            warn!(key = %raw.key, press = %other, "skipping keybinding: press must be short or long");
-            return None;
+            return Err(format!(
+                "binding {key:?}: press {other:?} must be short or long"
+            ))
         }
     };
 
@@ -1091,19 +1108,14 @@ fn convert(raw: RawBinding) -> Option<Binding> {
         (Some(cmd), None) => Action::Command(cmd),
         (None, Some(name)) => match Action::from_name(&name) {
             Some(action) => action,
-            None => {
-                warn!(key = %raw.key, action = %name, "skipping keybinding: unknown action");
-                return None;
-            }
+            None => return Err(format!("binding {key:?}: unknown action {name:?}")),
         },
         (Some(_), Some(_)) => {
-            warn!(key = %raw.key, "skipping keybinding: command and action are mutually exclusive");
-            return None;
+            return Err(format!(
+                "binding {key:?}: command and action are mutually exclusive"
+            ))
         }
-        (None, None) => {
-            warn!(key = %raw.key, "skipping keybinding: needs either command or action");
-            return None;
-        }
+        (None, None) => return Err(format!("binding {key:?}: needs either command or action")),
     };
 
     let mut mods = ModMask::NONE;
@@ -1113,14 +1125,11 @@ fn convert(raw: RawBinding) -> Option<Binding> {
             "Alt" => mods.alt = true,
             "Shift" => mods.shift = true,
             "Super" | "Logo" | "Mod" => mods.logo = true,
-            other => {
-                warn!(key = %raw.key, modifier = %other, "skipping keybinding: unknown modifier");
-                return None;
-            }
+            other => return Err(format!("binding {key:?}: unknown modifier {other:?}")),
         }
     }
 
-    Some(Binding {
+    Ok(Binding {
         key: raw.key,
         with: raw.with,
         mods,
@@ -1276,30 +1285,41 @@ fn read_include(path: &Path, chain: &mut Vec<PathBuf>, reads: &mut usize) -> Opt
         .ok()
 }
 
-/// An unparseable file keeps the defaults so hardware buttons still work, and
-/// so does one left with no usable binding; `binding = []` is how to clear them.
-fn parse_file(text: &str, path: &Path) -> Config {
+/// `Err` is the file rejected whole. One left with no usable binding keeps
+/// the default ones; `binding = []` is how to clear them.
+fn parse_strict(text: &str, path: &Path) -> Result<Config, toml::de::Error> {
     let mut chain = Vec::from_iter(std::fs::canonicalize(path));
-    let expanded = expand(text, path, &mut chain, &mut 0);
-    let cleared = expanded.as_ref().is_ok_and(|table| {
-        table
-            .get("keybinds")
-            .and_then(|keybinds| keybinds.get("binding"))
-            .and_then(toml::Value::as_array)
-            .is_some_and(Vec::is_empty)
-    });
-    match expanded.and_then(toml::Table::try_into) {
-        Ok(file) => {
-            let mut config = Config::from_raw(file);
-            if config.bindings.is_empty() && !cleared {
-                config.bindings = Config::defaults().bindings;
-            }
-            config
+    let table = expand(text, path, &mut chain, &mut 0)?;
+    let cleared = table
+        .get("keybinds")
+        .and_then(|keybinds| keybinds.get("binding"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let mut config = Config::from_raw(table.try_into()?);
+    if config.bindings.is_empty() && !cleared {
+        config.bindings = Config::defaults().bindings;
+    }
+    Ok(config)
+}
+
+/// An unparseable file keeps the defaults so hardware buttons still work.
+fn parse_file(text: &str, path: &Path) -> Config {
+    parse_strict(text, path).unwrap_or_else(|e| {
+        warn!(%e, path = %path.display(), "bad config; using defaults");
+        Config::defaults()
+    })
+}
+
+/// `e` on one line, as an ipc reply has to be.
+fn one_line(e: &toml::de::Error, text: &str) -> String {
+    let message = e.message().replace('\n', " ");
+    match e.span().and_then(|span| text.get(..span.start)) {
+        Some(before) => {
+            let line = before.matches('\n').count() + 1;
+            let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+            format!("line {line}, column {column}: {message}")
         }
-        Err(e) => {
-            warn!(%e, path = %path.display(), "bad config; using defaults");
-            Config::defaults()
-        }
+        None => message,
     }
 }
 
@@ -1331,6 +1351,32 @@ pub fn load() -> Config {
         }
     }
     Config::defaults()
+}
+
+/// [`load`] for a reload, where falling back to the defaults would throw away
+/// a working config: `Err` is the file `load` would use being unreadable or
+/// rejected whole, on one line.
+pub fn try_load() -> Result<Config, String> {
+    let real_env = |k: &str| std::env::var(k).ok();
+    match env_override(real_env) {
+        Some(path) => try_load_from(&[path]),
+        None => try_load_from(&candidate_paths(real_env)),
+    }
+}
+
+fn try_load_from(paths: &[PathBuf]) -> Result<Config, String> {
+    for path in paths {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                info!(path = %path.display(), "loading config");
+                return parse_strict(&text, path)
+                    .map_err(|e| format!("{}: {}", path.display(), one_line(&e, &text)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Ok(Config::defaults())
 }
 
 #[cfg(test)]
@@ -1458,6 +1504,11 @@ mod tests {
             "#,
         );
         assert_eq!(cfg.bindings.len(), 1);
+        assert_eq!(cfg.skipped.len(), 4);
+        assert_eq!(
+            cfg.skipped[3],
+            r#"binding "D": unknown action "not-a-real-action""#
+        );
         assert_eq!(cfg.bindings[0].key, "E");
     }
 
@@ -1496,6 +1547,26 @@ mod tests {
             Path::new("/nonexistent/config.toml"),
         );
         assert_eq!(cfg.bindings.len(), Config::defaults().bindings.len());
+    }
+
+    #[test]
+    fn a_reload_names_the_file_and_place_of_a_syntax_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.toml");
+        let bad = dir.path().join("config.toml");
+        std::fs::write(&bad, "[main]\ndpi = 2\nlayout = \"auto\";\n").unwrap();
+        let err = try_load_from(&[missing.clone(), bad.clone()]).unwrap_err();
+        assert!(
+            err.starts_with(&format!("{}: line 3, column 16: ", bad.display())),
+            "{err}"
+        );
+        assert!(!err.contains('\n'), "{err}");
+
+        std::fs::write(&bad, "[main]\ndpi = \"big\"\n").unwrap();
+        assert!(try_load_from(&[bad])
+            .unwrap_err()
+            .contains("line 2, column 7"));
+        assert!(try_load_from(&[missing]).is_ok());
     }
 
     const BIND: &str = "[[keybinds.binding]]\nkey = \"a\"\naction = \"home\"\n";
