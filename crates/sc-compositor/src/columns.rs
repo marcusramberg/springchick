@@ -41,12 +41,21 @@ impl Rail {
 struct Motion {
     left: Spring,
     width: Spring,
-    /// View heights below its slot.
-    rise: Spring,
+    /// View widths right of its slot.
+    enter: Spring,
+}
+
+/// Stiffer than the zoom: columns settle in about 0.3 s.
+fn quick(value: f32) -> Spring {
+    Spring {
+        stiffness: 900.0,
+        damping: 60.0,
+        ..Spring::new(value)
+    }
 }
 
 /// Where each column is drawn: it follows its place in the layout on a
-/// spring, and a newly mapped window slides up into its slot.
+/// spring, and a newly mapped window slides in from the right.
 #[derive(Clone, Debug, Default)]
 pub struct ColumnMotion {
     row: Option<usize>,
@@ -55,7 +64,7 @@ pub struct ColumnMotion {
 }
 
 impl ColumnMotion {
-    /// The window slides up into its slot when it is first tiled.
+    /// The window slides in from the right when it is first tiled.
     pub fn arrive(&mut self, id: ToplevelId) {
         self.arriving.push(id);
     }
@@ -72,7 +81,7 @@ impl ColumnMotion {
     }
 
     /// Steps toward `targets`, `(window, left, width)` in area widths, and
-    /// gives `(window, left, width, rise)`. Another row starts in place.
+    /// gives `(window, left, width, enter)`. Another row starts in place.
     pub fn step(
         &mut self,
         row: usize,
@@ -90,21 +99,21 @@ impl ColumnMotion {
             .iter()
             .map(|&(id, left, width)| {
                 let arriving = self.arriving.iter().position(|&a| a == id);
-                let rise = arriving
+                let enter = arriving
                     .map(|i| self.arriving.swap_remove(i))
                     .map_or(0.0, |_| 1.0);
                 let mut m = match old.iter().find(|(c, _)| *c == id) {
                     Some(&(_, m)) => m,
                     None => Motion {
-                        left: Spring::new(left).zoomed(),
-                        width: Spring::new(width).zoomed(),
-                        rise: Spring::new(rise).zoomed(),
+                        left: quick(left),
+                        width: quick(width),
+                        enter: quick(enter),
                     },
                 };
                 for (s, target) in [
                     (&mut m.left, left),
                     (&mut m.width, width),
-                    (&mut m.rise, 0.0),
+                    (&mut m.enter, 0.0),
                 ] {
                     s.retarget(target);
                     if !s.step(dt) {
@@ -112,7 +121,7 @@ impl ColumnMotion {
                         s.velocity = 0.0;
                     }
                 }
-                out.push((id, m.left.value, m.width.value, m.rise.value));
+                out.push((id, m.left.value, m.width.value, m.enter.value));
                 (id, m)
             })
             .collect();
@@ -122,7 +131,7 @@ impl ColumnMotion {
     pub fn is_settled(&self) -> bool {
         self.cols
             .iter()
-            .all(|(_, m)| m.left.is_settled() && m.width.is_settled() && m.rise.is_settled())
+            .all(|(_, m)| m.left.is_settled() && m.width.is_settled() && m.enter.is_settled())
     }
 }
 
@@ -308,11 +317,11 @@ impl State {
                 let placed: Vec<_> = moving.iter().map(|&(t, l, w, _)| (t, l, w)).collect();
                 let area = self.columns_area(self.layers.usable(self.dpi));
                 let gap = GAP_LOGICAL * self.dpi as f32;
-                let (_, h) = self.output_size_f();
+                let (w, _) = self.output_size_f();
                 let mut rects = column_rects(&placed, self.column_scroll.value, area, gap);
                 for (t, r) in &mut rects {
-                    let rise = moving.iter().find(|m| m.0 == *t).map_or(0.0, |m| m.3);
-                    r.y = (r.y + rise * h).round();
+                    let enter = moving.iter().find(|m| m.0 == *t).map_or(0.0, |m| m.3);
+                    r.x = (r.x + enter * w).round();
                 }
                 rects
             }
@@ -509,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn an_arriving_window_slides_up_and_its_neighbours_make_room() {
+    fn an_arriving_window_slides_in_and_its_neighbours_make_room() {
         let mut m = ColumnMotion::default();
         settle(&mut m, 0, &[(1, 0.0, 0.5), (2, 0.5, 0.5)]);
         m.arrive(3);
@@ -518,9 +527,9 @@ mod tests {
             &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)],
             1.0 / 60.0,
         );
-        let (_, left, _, rise) = first[1];
+        let (_, left, _, enter) = first[1];
         assert_eq!(left, 0.5, "in its slot from the start");
-        assert!(rise > 0.9, "from below the view");
+        assert!(enter > 0.8, "from right of the view");
         let (_, left, _, _) = first[2];
         assert!(left > 0.5 && left < 1.0, "the neighbour moves over");
         settle(&mut m, 0, &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)]);

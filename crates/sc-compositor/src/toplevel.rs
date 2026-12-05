@@ -364,7 +364,7 @@ impl State {
     }
 
     /// Wide outputs: a window joins its workspace with its first buffer,
-    /// sliding up into its column from wherever the view was, Home included.
+    /// sliding into its column from the right, from Home too.
     pub(crate) fn join_on_first_buffer(&mut self, surface: &WlSurface) {
         if self.awaiting_buffer.is_empty() || !crate::layer_shell::is_mapped(surface) {
             return;
