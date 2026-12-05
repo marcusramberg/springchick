@@ -12,8 +12,6 @@ pub const STEP_WIDTHS: [f32; 6] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0];
 const DEFAULT_WIDTH: f32 = 0.5;
 /// Two widths closer than this are the same step.
 const WIDTH_EPS: f32 = 1e-3;
-/// How far a swipe moves the view, in area widths, before it changes columns.
-pub const SWIPE_COMMIT: f32 = 0.03;
 
 #[derive(Clone, Debug, Default)]
 struct Row {
@@ -135,16 +133,21 @@ impl Workspaces {
         (first.min(0.0), last.max(self.max_scroll()))
     }
 
-    /// A swipe that `moved` the view to `scroll` was let go. Past
-    /// [`SWIPE_COMMIT`] the focus moves at least one column that way, to the
-    /// nearest anchor there, and the view settles on it; short of it nothing
-    /// changes.
-    pub fn settle_swipe(&mut self, scroll: f32, moved: f32, center: bool) -> Option<ToplevelId> {
+    /// A swipe that `moved` the view to `scroll` was let go. Past `commit`
+    /// the focus moves at least one column that way, to the nearest anchor
+    /// there, and the view settles on it; short of it nothing changes.
+    pub fn settle_swipe(
+        &mut self,
+        scroll: f32,
+        moved: f32,
+        commit: f32,
+        center: bool,
+    ) -> Option<ToplevelId> {
         let anchors = self.anchors(center);
         let focus = self.row().focus;
         let ahead = |i: &usize| if moved > 0.0 { *i > focus } else { *i < focus };
         let i = (0..anchors.len())
-            .filter(|i| moved.abs() > SWIPE_COMMIT && ahead(i))
+            .filter(|i| moved.abs() > commit && ahead(i))
             .min_by(|&a, &b| {
                 (anchors[a] - scroll)
                     .abs()
@@ -623,6 +626,8 @@ mod tests {
         assert_eq!(w.columns(false).1, 0.0);
     }
 
+    const C: f32 = 0.03;
+
     #[test]
     fn a_swipe_moves_at_least_one_column_its_way() {
         // Four half-width columns; the view can scroll 0..1.
@@ -632,24 +637,24 @@ mod tests {
         assert_eq!(w.swipe_range(false), (0.0, 1.5), "past the end to 4");
         assert_eq!(w.clamp_scroll(1.5), 1.0);
         assert_eq!(w.clamp_scroll(-0.2), 0.0);
-        assert_eq!(w.settle_swipe(0.02, 0.02, false), None, "too short");
+        assert_eq!(w.settle_swipe(0.02, 0.02, C, false), None, "too short");
         assert_eq!(w.focused(), Some(1));
-        assert_eq!(w.settle_swipe(0.05, 0.05, false), Some(2));
+        assert_eq!(w.settle_swipe(0.05, 0.05, C, false), Some(2));
         assert_eq!(w.columns(false).1, 0.5, "on 2's left edge");
-        assert_eq!(w.settle_swipe(1.4, 0.9, false), Some(4));
+        assert_eq!(w.settle_swipe(1.4, 0.9, C, false), Some(4));
         assert_eq!(w.columns(false).1, 1.0, "clamped to the row's end");
-        assert_eq!(w.settle_swipe(0.96, -0.04, false), Some(3));
-        assert_eq!(w.settle_swipe(0.0, -1.0, false), Some(1));
-        assert_eq!(w.settle_swipe(0.0, -0.1, false), None, "at the start");
+        assert_eq!(w.settle_swipe(0.96, -0.04, C, false), Some(3));
+        assert_eq!(w.settle_swipe(0.0, -1.0, C, false), Some(1));
+        assert_eq!(w.settle_swipe(0.0, -0.1, C, false), None, "at the start");
     }
 
     #[test]
     fn a_centred_swipe_settles_with_the_column_mid_view() {
         let mut w = with(&[1, 2, 3]);
         assert_eq!(w.swipe_range(true), (-0.25, 0.75));
-        assert_eq!(w.settle_swipe(0.5, -0.1, true), Some(2));
+        assert_eq!(w.settle_swipe(0.5, -0.1, C, true), Some(2));
         assert_eq!(w.columns(true).1, 0.25);
-        assert_eq!(w.settle_swipe(-0.2, -0.4, true), Some(1));
+        assert_eq!(w.settle_swipe(-0.2, -0.4, C, true), Some(1));
         assert_eq!(w.columns(true).1, 0.0);
     }
 
@@ -657,7 +662,7 @@ mod tests {
     fn a_swipe_over_an_empty_row_settles_nowhere() {
         let mut w = Workspaces::new();
         assert_eq!(w.swipe_range(false), (0.0, 0.0));
-        assert_eq!(w.settle_swipe(0.0, 0.5, false), None);
+        assert_eq!(w.settle_swipe(0.0, 0.5, C, false), None);
     }
 
     #[test]

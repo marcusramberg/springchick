@@ -363,6 +363,7 @@ pub(crate) struct State {
     /// Dialogs always keep CSD so their action buttons survive.
     pub prefer_no_csd: bool,
     pub natural_scroll: bool,
+    pub swipe: sc_config::Swipe,
     pub lock_on_blank: bool,
     /// Startup only.
     pub uclamp_min: sc_config::UclampMin,
@@ -528,6 +529,7 @@ impl State {
         let save_screenshots = config.save_screenshots;
         let prefer_no_csd = config.prefer_no_csd;
         let natural_scroll = config.natural_scroll;
+        let swipe = config.swipe;
         let deck_mirror = config.side == sc_config::Side::Left;
         let (layout, center_focused_column) = (config.layout, config.center_focused_column);
         let lock_on_blank = config.lock_on_blank;
@@ -756,6 +758,7 @@ impl State {
             panel,
             prefer_no_csd,
             natural_scroll,
+            swipe,
             lock_on_blank,
             uclamp_min,
             gpu_min_mhz,
@@ -895,6 +898,7 @@ impl State {
         self.card_radius = resolve_card_radius(config.card_radius, self.panel.as_ref());
         self.prefer_no_csd = config.prefer_no_csd;
         self.natural_scroll = config.natural_scroll;
+        self.swipe = config.swipe;
         self.deck_mirror = config.side == sc_config::Side::Left;
         self.layout = config.layout;
         self.center_focused_column = config.center_focused_column;

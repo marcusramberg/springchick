@@ -12,8 +12,6 @@ use sc_layout::Rect;
 const GAP_LOGICAL: f32 = 4.0;
 /// Scrim over the columns that don't have the focus.
 const UNFOCUSED_DIM: f32 = 0.25;
-/// Fingers on a touchpad swipe that scrolls the columns.
-const SWIPE_FINGERS: u32 = 3;
 
 /// The rail as drawn: its width in physical px, whether each workspace has
 /// windows, and the current one.
@@ -359,11 +357,11 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Three fingers down on a touchpad while columns are tiled: the view
+    /// `swipe_fingers` down on a touchpad while columns are tiled: the view
     /// follows them from where it is.
     pub(crate) fn swipe_begin(&mut self, fingers: u32) {
         let tiled = matches!(self.ui, UiState::App { .. }) && !self.columns.is_empty();
-        if fingers == SWIPE_FINGERS && tiled {
+        if fingers == self.swipe.fingers && tiled {
             let at = self.column_scroll.value;
             self.column_swipe = Some((at, at));
         }
@@ -380,7 +378,7 @@ impl State {
             return;
         }
         let dir = if self.natural_scroll { -1.0 } else { 1.0 };
-        let moved = dir * dx as f32 * self.dpi as f32 / area.w;
+        let moved = dir * (dx * self.swipe.speed * self.dpi) as f32 / area.w;
         let (lo, hi) = self.workspaces.swipe_range(self.center_focused_column);
         self.column_swipe = Some((start, (drag + moved).clamp(lo, hi)));
         self.needs_render = true;
@@ -396,10 +394,11 @@ impl State {
         if cancelled {
             return;
         }
-        let Some(tid) =
-            self.workspaces
-                .settle_swipe(drag, drag - start, self.center_focused_column)
-        else {
+        let area = self.columns_area(self.layers.usable(self.dpi));
+        let commit = (self.swipe.threshold * self.dpi) as f32 / area.w.max(1.0);
+        let moved = drag - start;
+        let center = self.center_focused_column;
+        let Some(tid) = self.workspaces.settle_swipe(drag, moved, commit, center) else {
             return;
         };
         if ui_state::desired_focus(&self.ui) != Some(tid) {

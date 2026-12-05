@@ -72,6 +72,15 @@ save_screenshots = true
 # swipe sideways through them. Mouse wheels are unaffected.
 natural_scroll = true
 
+# With columns, a sideways touchpad swipe with this many fingers (3 to 5)
+# drags the view through them. swipe_speed scales how far the view moves for
+# the fingers' travel. Letting go once the view has moved swipe_threshold
+# logical px moves the focus at least one column that way; short of it the
+# view springs back.
+swipe_fingers = 3
+swipe_speed = 1.0
+swipe_threshold = 40
+
 # The edge the switcher keeps its front card, close button and workspace dots
 # by: "right" or "left". "left" mirrors the whole deck for left-handed use.
 side = "right"
