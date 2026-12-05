@@ -274,7 +274,10 @@ pub(crate) fn row_at(
 }
 
 fn measure(font: &Font, s: &str) -> f32 {
-    font.measure_str(s, None).0
+    sc_fonts::runs(font, s)
+        .iter()
+        .map(|(t, f)| f.measure_str(t, None).0)
+        .sum()
 }
 
 /// Drawn on a line `line` tall whose top is `top`; returns the pen's new x.
@@ -284,8 +287,12 @@ fn text(canvas: &Canvas, font: &Font, s: &str, x: f32, top: f32, line: f32, rgb:
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_color(argb(255, rgb));
-    canvas.draw_str(s, (x, baseline), font, &paint);
-    x + measure(font, s)
+    let mut x = x;
+    for (run, font) in sc_fonts::runs(font, s) {
+        canvas.draw_str(&run, (x, baseline), &font, &paint);
+        x += font.measure_str(&run, None).0;
+    }
+    x
 }
 
 #[allow(clippy::too_many_arguments)]

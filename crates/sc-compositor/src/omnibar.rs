@@ -186,7 +186,7 @@ impl State {
             windows,
             workspaces: rows.len(),
             workspace: current,
-            focused: ui_state::desired_focus(&self.ui).map(|t| t as u64),
+            focused: self.workspaces.focused().map(|t| t as u64),
         }
     }
 

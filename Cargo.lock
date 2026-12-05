@@ -2786,6 +2786,9 @@ dependencies = [
 [[package]]
 name = "sc-fonts"
 version = "0.1.0"
+dependencies = [
+ "skia-safe",
+]
 
 [[package]]
 name = "sc-haptics"

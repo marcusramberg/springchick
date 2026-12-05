@@ -234,11 +234,16 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
 }
 
 fn everything(f: &Facts) -> Vec<Row> {
-    let title = |id: Option<u64>| {
-        id.and_then(|id| f.windows.iter().find(|w| w.id == id))
-            .map(|w| w.title.clone())
-    };
-    let here = title(f.focused).unwrap_or_else(|| "the focused column".into());
+    let here = f
+        .focused
+        .and_then(|id| f.windows.iter().find(|w| w.id == id))
+        .map(|w| {
+            f.apps
+                .iter()
+                .find(|a| a.id == w.app_id)
+                .map_or_else(|| w.title.clone(), |a| a.name.clone())
+        })
+        .unwrap_or_else(|| "the focused column".into());
     let mut rows = Vec::new();
     for a in &f.apps {
         let open = f.windows.iter().find(|w| w.app_id == a.id);
@@ -256,7 +261,7 @@ fn everything(f: &Facts) -> Vec<Row> {
         rows.push(row(
             Kind::App,
             &a.name,
-            &a.id,
+            "",
             verb,
             effect,
             Target::App(a.id.clone()),
@@ -418,7 +423,7 @@ mod tests {
         assert_eq!(rows[0].effect, "its open window, chat, on workspace 3");
         let rows = search(&facts(), "yazi");
         assert_eq!(rows[0].verb, "open");
-        assert_eq!(rows[0].effect, "a new column right of browser");
+        assert_eq!(rows[0].effect, "a new column right of LibreWolf");
     }
 
     #[test]

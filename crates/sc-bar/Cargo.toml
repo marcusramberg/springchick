@@ -8,7 +8,7 @@ license.workspace = true
 sc-anim = { path = "../sc-anim" }
 sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
-sc-fonts = { path = "../sc-fonts" }
+sc-fonts = { path = "../sc-fonts", features = ["skia"] }
 sc-haptics = { path = "../sc-haptics" }
 sc-icons = { path = "../sc-icons" }
 sc-layout = { path = "../sc-layout" }

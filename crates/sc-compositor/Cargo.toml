@@ -17,7 +17,7 @@ sc-catalog = { path = "../sc-catalog" }
 sc-omnibar = { path = "../sc-omnibar" }
 sc-layout = { path = "../sc-layout" }
 sc-panel = { path = "../sc-panel" }
-sc-fonts = { path = "../sc-fonts" }
+sc-fonts = { path = "../sc-fonts", features = ["skia"] }
 sc-icons = { path = "../sc-icons" }
 sc-keys = { path = "../sc-keys" }
 sc-haptics = { path = "../sc-haptics" }

@@ -6,6 +6,11 @@
 //! `IBMPlexMono-LICENSE.txt`) is nixpkgs' `ibm-plex` file as it comes.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "skia")]
+mod runs;
+#[cfg(feature = "skia")]
+pub use runs::runs;
+
 pub const INTER: &[u8] = include_bytes!("../Inter-Regular.ttf");
 pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../Inter-SemiBold.ttf");
 pub const PLEX_MONO: &[u8] = include_bytes!("../IBMPlexMono-Regular.ttf");
