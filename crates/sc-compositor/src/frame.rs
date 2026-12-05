@@ -413,7 +413,9 @@ impl State {
             (self.minimap.is_active(now), "minimap"),
             (
                 !self.columns.is_empty()
-                    && !(self.column_scroll.is_settled() && self.column_motion.is_settled()),
+                    && !(self.column_scroll.is_settled()
+                        && self.column_motion.is_settled()
+                        && self.row_slide.is_settled()),
                 "columns",
             ),
             (
@@ -805,6 +807,16 @@ impl State {
         // mutably.
         let (ox, oy) = self.app_origin();
         let app_origin = (ox.round() as i32, oy.round() as i32);
+        let app_clip = (!self.column_motion.is_settled())
+            .then(|| self.focused_column())
+            .flatten()
+            .map(|r| {
+                let (x, y) = (r.x.round() as i32, r.y.round() as i32);
+                Rectangle::new(
+                    (x, y).into(),
+                    (r.w.round() as i32, r.h.round() as i32).into(),
+                )
+            });
         let rotation = self.view_rotation();
         let dock_zone = self.arrange.as_ref().map(|_| {
             let (w, h) = self.output_size_f();
@@ -849,6 +861,7 @@ impl State {
             toplevels: &self.toplevels,
             app_scale: self.dpi,
             app_origin,
+            app_clip,
             transform,
             rotation,
             skia_flip_y,

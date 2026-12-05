@@ -456,6 +456,7 @@ pub(crate) struct State {
     pub column_scroll: sc_anim::Spring,
     pub column_row: usize,
     pub column_motion: crate::columns::ColumnMotion,
+    pub row_slide: crate::columns::RowSlide,
     /// Wide outputs: windows that join their workspace with their first
     /// buffer, so the slide-in has something to show.
     pub awaiting_buffer: Vec<usize>,
@@ -820,6 +821,7 @@ impl State {
             column_scroll: sc_anim::Spring::new(0.0),
             column_row: 0,
             column_motion: Default::default(),
+            row_slide: Default::default(),
             awaiting_buffer: Vec::new(),
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),

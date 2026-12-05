@@ -217,6 +217,8 @@ pub struct DrawCtx<'a> {
     pub app_scale: f64,
     /// Usable-area origin: below/right of top/left exclusive zones.
     pub app_origin: (i32, i32),
+    /// Physical rect the app is cut to while its column opens out.
+    pub app_clip: Option<Rectangle<i32, Physical>>,
     /// winit = Flipped180; DRM = connector transform.
     pub transform: Transform,
     /// Composed on `transform` for every pass; Skia gets it via
@@ -925,8 +927,11 @@ fn pass_background(
     }
 
     if app_covers {
-        if let Err(e) =
-            draw_render_elements(&mut frame, ctx.app_scale, &plan.app_elements, &[damage])
+        let clip = ctx
+            .app_clip
+            .and_then(|c| c.intersection(damage))
+            .unwrap_or(damage);
+        if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &plan.app_elements, &[clip])
         {
             warn!(?e, "failed to draw app elements");
         }
