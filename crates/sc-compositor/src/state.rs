@@ -455,9 +455,9 @@ pub(crate) struct State {
     /// The wide view's left edge, in area widths, and the workspace it is over.
     pub column_scroll: sc_anim::Spring,
     pub column_row: usize,
-    /// While three fingers swipe the columns: the view's left edge they
-    /// have dragged it to, in area widths, before clamping to the row.
-    pub column_swipe: Option<f32>,
+    /// While three fingers swipe the columns: the view's left edge where they
+    /// started and where they have dragged it, in area widths, unclamped.
+    pub column_swipe: Option<(f32, f32)>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,

@@ -212,7 +212,7 @@ impl State {
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
                 self.column_scroll.retarget(scroll);
-                if let Some(drag) = self.column_swipe {
+                if let Some((_, drag)) = self.column_swipe {
                     // Under the fingers; the spring takes over on release.
                     self.column_scroll = sc_anim::Spring::new(self.workspaces.clamp_scroll(drag));
                 } else if !self.column_scroll.step(dt) {
@@ -364,14 +364,15 @@ impl State {
     pub(crate) fn swipe_begin(&mut self, fingers: u32) {
         let tiled = matches!(self.ui, UiState::App { .. }) && !self.columns.is_empty();
         if fingers == SWIPE_FINGERS && tiled {
-            self.column_swipe = Some(self.column_scroll.value);
+            let at = self.column_scroll.value;
+            self.column_swipe = Some((at, at));
         }
     }
 
     /// The fingers moved `dx` logical px. With natural scrolling the columns
     /// move with them; without, the view does.
     pub(crate) fn swipe_update(&mut self, dx: f64) {
-        let Some(drag) = self.column_swipe else {
+        let Some((start, drag)) = self.column_swipe else {
             return;
         };
         let area = self.columns_area(self.layers.usable(self.dpi));
@@ -381,23 +382,23 @@ impl State {
         let dir = if self.natural_scroll { -1.0 } else { 1.0 };
         let moved = dir * dx as f32 * self.dpi as f32 / area.w;
         let (lo, hi) = self.workspaces.swipe_range(self.center_focused_column);
-        self.column_swipe = Some((drag + moved).clamp(lo, hi));
+        self.column_swipe = Some((start, (drag + moved).clamp(lo, hi)));
         self.needs_render = true;
     }
 
-    /// The fingers lifted: the nearest column takes the focus and the view
-    /// settles on it. A cancelled swipe springs back.
+    /// The fingers lifted: the focus moves the swipe's way and the view
+    /// settles on it. A short or cancelled swipe springs back.
     pub(crate) fn swipe_end(&mut self, cancelled: bool) {
-        let Some(drag) = self.column_swipe.take() else {
+        let Some((start, drag)) = self.column_swipe.take() else {
             return;
         };
         self.needs_render = true;
         if cancelled {
             return;
         }
-        let Some(tid) = self
-            .workspaces
-            .settle_swipe(drag, self.center_focused_column)
+        let Some(tid) =
+            self.workspaces
+                .settle_swipe(drag, drag - start, self.center_focused_column)
         else {
             return;
         };
