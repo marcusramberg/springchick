@@ -971,17 +971,17 @@ impl SkiaGl {
             return;
         }
         let (theme, scale) = (self.theme, self.scale);
+        let Some(layout) = map.layout(width as f32, height as f32, scale) else {
+            return;
+        };
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
-            draw_minimap(
-                canvas,
-                width as f32,
-                height as f32,
-                map,
-                alpha,
-                theme,
-                scale,
-            );
+            draw_minimap(canvas, &layout, alpha, theme, scale);
         });
+    }
+
+    /// What the overlays' logical px are scaled by.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// All cards' decor in one pass, back-to-front, after the cards were
@@ -1253,56 +1253,60 @@ fn draw_touch_marks(
     }
 }
 
-/// A small panel above the bottom edge: a row of marks per workspace, the
-/// current row brighter and the window in front solid.
+/// A glass panel above the bottom edge, over the blur `render` put there: a
+/// strip of marks per workspace, and a bracket around what is in view.
 fn draw_minimap(
     canvas: &skia_safe::Canvas,
-    width: f32,
-    height: f32,
-    map: &crate::minimap::Minimap,
+    layout: &crate::minimap::Layout,
     alpha: f32,
     theme: Theme,
     scale: f32,
 ) {
-    let (mark_w, mark_h) = (8.0 * scale, 13.0 * scale);
-    let (gap, row_gap, pad) = (4.0 * scale, 5.0 * scale, 12.0 * scale);
-    let cols = map.rows.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let rows = map.rows.len().max(1) as f32;
-    let panel_w = pad * 2.0 + cols * mark_w + (cols - 1.0) * gap;
-    let panel_h = pad * 2.0 + rows * mark_h + (rows - 1.0) * row_gap;
-    let x = (width - panel_w) / 2.0;
-    let y = height * 0.91 - panel_h;
-
-    let mut panel = Paint::default();
-    panel.set_anti_alias(true);
-    panel.set_color(argb(245, theme.surface));
-    panel.set_alpha_f(panel.alpha_f() * alpha);
-    let r = sc_config::style::radius::PANEL * scale;
-    canvas.draw_rrect(
-        RRect::new_rect_xy(Rect::from_xywh(x, y, panel_w, panel_h), r, r),
-        &panel,
-    );
-    for (j, &n) in map.rows.iter().enumerate() {
-        for i in 0..n {
-            let on = (j, i) == map.current;
-            let wash = if on {
-                1.0
-            } else if j == map.current.0 {
-                0.5
-            } else {
-                0.35
-            };
-            let mut mark = Paint::default();
-            mark.set_anti_alias(true);
-            mark.set_color(washed(theme.foreground, wash * alpha));
-            let rect = Rect::from_xywh(
-                x + pad + i as f32 * (mark_w + gap),
-                y + pad + j as f32 * (mark_h + row_gap),
-                mark_w,
-                mark_h,
-            );
-            canvas.draw_rrect(RRect::new_rect_xy(rect, 2.5 * scale, 2.5 * scale), &mark);
+    use crate::minimap::{
+        BRACKET_RADIUS, BRACKET_STROKE, MARK_RADIUS, PANEL_FILL, PANEL_HAIRLINE, PANEL_RADIUS,
+    };
+    // `r` is the outer corner; a stroke `stroke` wide is drawn inside it.
+    let rounded = |rect: sc_layout::Rect, r: f32, stroke: f32| {
+        let (inset, r) = (stroke / 2.0, (r - stroke / 2.0) * scale);
+        let rect = Rect::from_xywh(
+            rect.x + inset,
+            rect.y + inset,
+            rect.w - stroke,
+            rect.h - stroke,
+        );
+        RRect::new_rect_xy(rect, r, r)
+    };
+    let paint = |colour: Color, stroke: f32| {
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_color(colour);
+        if stroke > 0.0 {
+            paint.set_stroke(true);
+            paint.set_stroke_width(stroke);
         }
+        paint
+    };
+
+    canvas.draw_rrect(
+        rounded(layout.panel, PANEL_RADIUS, 0.0),
+        &paint(washed(theme.surface, PANEL_FILL * alpha), 0.0),
+    );
+    canvas.draw_rrect(
+        rounded(layout.panel, PANEL_RADIUS, scale),
+        &paint(washed(theme.foreground, PANEL_HAIRLINE * alpha), scale),
+    );
+    for mark in &layout.marks {
+        canvas.draw_rrect(
+            rounded(mark.rect, MARK_RADIUS, 0.0),
+            &paint(washed(theme.foreground, mark.wash * alpha), 0.0),
+        );
+    }
+    if let Some(bracket) = layout.bracket {
+        let stroke = BRACKET_STROKE * scale;
+        canvas.draw_rrect(
+            rounded(bracket, BRACKET_RADIUS, stroke),
+            &paint(washed(theme.foreground, alpha), stroke),
+        );
     }
 }
 

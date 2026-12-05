@@ -825,6 +825,7 @@ fn flip_damage(
     let full_damage = Rectangle::from_size(size);
     let any_blur = plan.app_blurred
         || ctx.scene.backdrop_blur > 0.0
+        || ctx.minimap.is_some()
         || ctx
             .layers_above
             .iter()
@@ -1628,6 +1629,33 @@ fn pass_rail(
     Ok(())
 }
 
+/// The blur behind the minimap's glass; [`pass_chrome`] draws the panel over
+/// it. Ramps out with the panel.
+fn pass_minimap_frost(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+) {
+    let Some((map, alpha)) = ctx.minimap else {
+        return;
+    };
+    let (view, scale) = (ctx.view(size), ctx.skia.scale());
+    let Some(layout) = map.layout(view.w as f32, view.h as f32, scale) else {
+        return;
+    };
+    let r = layout.frost(scale);
+    let rect = BlurRect {
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        add: true,
+    };
+    let sigma = crate::minimap::BLUR_SIGMA * scale * alpha;
+    frost_live(renderer, framebuffer, size, ctx, &[rect], sigma);
+}
+
 fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
     let size = ctx.view(size);
     // Always on top: it's the only way out of a fullscreen app.
@@ -1737,6 +1765,7 @@ pub fn draw_scene(
     pass_dialog(renderer, &mut *framebuffer, size, ctx)?;
     pass_rail(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_overlays(renderer, &mut *framebuffer, size, ctx)?;
+    pass_minimap_frost(renderer, &mut *framebuffer, size, ctx);
     pass_chrome(size, ctx);
     let v = ctx.view(size);
     ctx.skia.draw_screen_dim(v.w, v.h, ctx.dim, ctx.skia_flip_y);

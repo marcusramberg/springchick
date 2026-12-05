@@ -280,6 +280,31 @@ impl Workspaces {
         )
     }
 
+    /// What the minimap draws: the column widths of each workspace that has
+    /// windows, the focused window as `(row, column)` among those, and the
+    /// view's left edge over its row once [`Self::columns`] has moved it to
+    /// show that window. `None` on the empty workspace.
+    #[allow(clippy::type_complexity)]
+    pub fn strips(&self, center: bool) -> Option<(Vec<Vec<f32>>, (usize, usize), f32)> {
+        let cur = self.row();
+        if cur.windows.is_empty() {
+            return None;
+        }
+        let occupied = |r: &&Row| !r.windows.is_empty();
+        let rows = self
+            .rows
+            .iter()
+            .filter(occupied)
+            .map(|r| r.windows.iter().map(|&w| self.width(w)).collect())
+            .collect();
+        let row = self.rows[..self.current].iter().filter(occupied).count();
+        let widths: Vec<f32> = cur.windows.iter().map(|&w| self.width(w)).collect();
+        let left: f32 = widths[..cur.focus].iter().sum();
+        let total: f32 = widths.iter().sum();
+        let scroll = scroll_to_show(cur.scroll, left, widths[cur.focus], total, center);
+        Some((rows, (row, cur.focus), scroll))
+    }
+
     /// One workspace per ` / `, the current one starred and each focused
     /// window bracketed: `0 [1] / *[2] 3 / `.
     pub fn describe(&self) -> String {
@@ -561,6 +586,28 @@ mod tests {
         assert_eq!(w.columns(false).1, 0.5, "2 was visible already");
         w.focus(1);
         assert_eq!(w.columns(false).1, 0.0);
+    }
+
+    #[test]
+    fn the_minimaps_strips_skip_the_empty_workspace_and_follow_the_view() {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.move_focused(1);
+        assert_eq!(
+            w.strips(false),
+            Some((vec![vec![0.5; 3], vec![0.5]], (1, 0), 0.0))
+        );
+        w.step_row(-1);
+        w.step_width(3, true);
+        w.step_width(3, true);
+        assert_eq!(
+            w.strips(false),
+            Some((vec![vec![0.5, 0.5, 0.75], vec![0.5]], (0, 2), 0.75)),
+            "where the view will be, before `columns` moves it"
+        );
+        w.focus(2);
+        assert_eq!(w.strips(true).map(|s| (s.1, s.2)), Some(((0, 1), 0.25)));
+        w.go_to(9);
+        assert_eq!(w.strips(false), None);
     }
 
     #[test]

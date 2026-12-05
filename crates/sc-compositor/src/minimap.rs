@@ -1,23 +1,102 @@
-//! The workspace minimap: one row of marks per workspace, shown briefly when
-//! a step changes the window or workspace under an app. Timed like the
-//! volume OSD.
+//! The workspace minimap: one strip of marks per workspace that has windows,
+//! shown briefly when a step changes the window or workspace under an app.
+//! Each mark is as wide as its window's column, and the strips get thinner
+//! and fainter the further they are from the current workspace. Timed like
+//! the volume OSD.
 
+use sc_layout::Rect;
 use std::time::Instant;
+
+/// A strip's height by its distance from the current workspace, logical px;
+/// the last is for everything further.
+const HEIGHTS: [f32; 4] = [16.0, 10.0, 7.0, 5.0];
+/// `foreground` on a strip's marks, by the same distance. The window in
+/// front is solid.
+const WASHES: [f32; 4] = [0.5, 0.4, 0.25, 0.16];
+/// A column as wide as the screen, logical px.
+const UNIT: f32 = 66.0;
+const GAP: f32 = 2.0;
+const ROW_GAP: f32 = 5.0;
+const PAD: f32 = 10.0;
+/// The bracket's reach past the marks it frames.
+const BRACKET_OUT: f32 = 3.0;
+/// The least kept clear between the panel and the screen's sides.
+const MARGIN: f32 = 16.0;
+/// The panel's bottom, as a fraction of the screen height.
+const BOTTOM: f32 = 0.91;
+
+pub const MARK_RADIUS: f32 = 2.0;
+pub const BRACKET_RADIUS: f32 = 4.0;
+pub const BRACKET_STROKE: f32 = 1.5;
+pub const PANEL_RADIUS: f32 = 8.0;
+/// The panel's glass: `surface` at this over the blur, a `foreground`
+/// hairline around it.
+pub const PANEL_FILL: f32 = 0.72;
+pub const PANEL_HAIRLINE: f32 = 0.08;
+/// Sigma of the blur behind the panel, logical px.
+pub const BLUR_SIGMA: f32 = 18.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Minimap {
-    /// Windows per workspace.
-    pub rows: Vec<usize>,
+    /// Column widths per workspace that has windows, in screen widths.
+    pub rows: Vec<Vec<f32>>,
     /// `(row, column)` of the window in front.
     pub current: (usize, usize),
+    /// Left edge of the view over the current row, in screen widths.
+    pub scroll: f32,
     shown_at: Option<Instant>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub rect: Rect,
+    /// `foreground` at this alpha.
+    pub wash: f32,
+}
+
+/// Where everything goes, in physical px.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub panel: Rect,
+    pub marks: Vec<Mark>,
+    /// What the screen shows of the current row, when that isn't all of it.
+    pub bracket: Option<Rect>,
+}
+
+impl Layout {
+    /// The part of the panel to blur behind: pulled in until its square
+    /// corners sit on the panel's round ones.
+    pub fn frost(&self, scale: f32) -> Rect {
+        let inset = PANEL_RADIUS * scale * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+        Rect {
+            x: self.panel.x + inset,
+            y: self.panel.y + inset,
+            w: self.panel.w - inset * 2.0,
+            h: self.panel.h - inset * 2.0,
+        }
+    }
+}
+
+fn by_distance(steps: [f32; 4], d: usize) -> f32 {
+    steps[d.min(steps.len() - 1)]
+}
+
 impl Minimap {
-    pub fn show(&mut self, rows: Vec<usize>, current: (usize, usize), now: Instant) {
+    pub fn show(
+        &mut self,
+        rows: Vec<Vec<f32>>,
+        current: (usize, usize),
+        scroll: f32,
+        now: Instant,
+    ) {
         self.rows = rows;
         self.current = current;
+        self.scroll = scroll;
         self.shown_at = Some(now);
+    }
+
+    pub fn hide(&mut self) {
+        self.shown_at = None;
     }
 
     pub fn alpha(&self, now: Instant) -> f32 {
@@ -27,6 +106,72 @@ impl Minimap {
     pub fn is_active(&self, now: Instant) -> bool {
         self.alpha(now) > 0.0
     }
+
+    /// On a `width` by `height` screen: centred, its bottom at [`BOTTOM`].
+    /// `None` with no windows anywhere.
+    pub fn layout(&self, width: f32, height: f32, scale: f32) -> Option<Layout> {
+        let total = |row: &Vec<f32>| row.iter().sum::<f32>();
+        let widest = self.rows.iter().map(total).fold(0.0, f32::max);
+        if widest <= 0.0 {
+            return None;
+        }
+        let (gap, pad) = (GAP * scale, PAD * scale);
+        // Narrower marks before a panel wider than the screen.
+        let room = width - (MARGIN + PAD) * 2.0 * scale + gap;
+        let unit = (UNIT * scale).min(room / widest);
+        let distance = |j: usize| j.abs_diff(self.current.0);
+        let strips: f32 = (0..self.rows.len())
+            .map(|j| by_distance(HEIGHTS, distance(j)) * scale)
+            .sum();
+        let panel_w = widest * unit - gap + pad * 2.0;
+        let panel_h = strips + (self.rows.len() - 1) as f32 * ROW_GAP * scale + pad * 2.0;
+        let panel = Rect {
+            x: (width - panel_w) / 2.0,
+            y: height * BOTTOM - panel_h,
+            w: panel_w,
+            h: panel_h,
+        };
+
+        let mut marks = Vec::new();
+        let mut bracket = None;
+        let (x, mut y) = (panel.x + pad, panel.y + pad);
+        for (j, row) in self.rows.iter().enumerate() {
+            let d = distance(j);
+            let h = by_distance(HEIGHTS, d) * scale;
+            let mut left = 0.0;
+            for (i, &w) in row.iter().enumerate() {
+                marks.push(Mark {
+                    rect: Rect {
+                        x: x + left * unit,
+                        y,
+                        w: w * unit - gap,
+                        h,
+                    },
+                    wash: if (j, i) == self.current {
+                        1.0
+                    } else {
+                        by_distance(WASHES, d)
+                    },
+                });
+                left += w;
+            }
+            if d == 0 && left > 1.0 + 1e-3 {
+                let out = BRACKET_OUT * scale;
+                bracket = Some(Rect {
+                    x: x + self.scroll * unit - out,
+                    y: y - out,
+                    w: unit - gap + out * 2.0,
+                    h: h + out * 2.0,
+                });
+            }
+            y += h + ROW_GAP * scale;
+        }
+        Some(Layout {
+            panel,
+            marks,
+            bracket,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -34,15 +179,104 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn map(rows: &[&[f32]], current: (usize, usize), scroll: f32) -> Minimap {
+        let mut m = Minimap::default();
+        let rows = rows.iter().map(|r| r.to_vec()).collect();
+        m.show(rows, current, scroll, Instant::now());
+        m
+    }
+
     #[test]
     fn shows_holds_and_fades_like_the_volume_osd() {
         let mut m = Minimap::default();
         let t0 = Instant::now();
         assert!(!m.is_active(t0));
-        m.show(vec![2, 1, 0], (1, 0), t0);
+        m.show(vec![vec![0.5, 0.5], vec![0.5]], (1, 0), 0.0, t0);
         assert_eq!(m.alpha(t0 + Duration::from_millis(1500)), 1.0);
         let mid = m.alpha(t0 + Duration::from_millis(1650));
         assert!((0.4..=0.6).contains(&mid), "{mid}");
         assert!(!m.is_active(t0 + Duration::from_millis(1800)));
+        m.show(vec![vec![0.5]], (0, 0), 0.0, t0);
+        m.hide();
+        assert!(!m.is_active(t0));
+    }
+
+    #[test]
+    fn strips_taper_and_fade_with_distance_from_the_current_workspace() {
+        let one: &[f32] = &[1.0];
+        let m = map(&[one; 6], (1, 0), 0.0);
+        let l = m.layout(1280.0, 800.0, 1.0).unwrap();
+        let heights: Vec<f32> = l.marks.iter().map(|m| m.rect.h).collect();
+        assert_eq!(heights, vec![10.0, 16.0, 10.0, 7.0, 5.0, 5.0]);
+        let washes: Vec<f32> = l.marks.iter().map(|m| m.wash).collect();
+        assert_eq!(washes, vec![0.4, 1.0, 0.4, 0.25, 0.16, 0.16]);
+        let tops: Vec<f32> = l.marks.iter().map(|m| m.rect.y - l.panel.y).collect();
+        assert_eq!(tops, vec![10.0, 25.0, 46.0, 61.0, 73.0, 83.0]);
+        assert_eq!(l.panel.h, 98.0);
+    }
+
+    #[test]
+    fn a_mark_is_as_wide_as_its_column_and_only_the_front_one_is_solid() {
+        let m = map(&[&[0.5, 0.5, 1.0 / 3.0], &[1.0]], (0, 1), 0.0);
+        let l = m.layout(1280.0, 800.0, 1.0).unwrap();
+        let spans: Vec<(f32, f32)> = l
+            .marks
+            .iter()
+            .map(|m| (m.rect.x - l.panel.x - 10.0, m.rect.w))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![(0.0, 31.0), (33.0, 31.0), (66.0, 20.0), (0.0, 64.0)]
+        );
+        let washes: Vec<f32> = l.marks.iter().map(|m| m.wash).collect();
+        assert_eq!(washes, vec![0.5, 1.0, 0.5, 0.4]);
+    }
+
+    #[test]
+    fn the_panel_is_centred_with_its_bottom_at_91_percent() {
+        let m = map(&[&[0.5, 0.5, 1.0 / 3.0], &[0.5]], (1, 0), 0.0);
+        let l = m.layout(1280.0, 800.0, 2.0).unwrap();
+        // Widest row 4/3 of 132, less a gap, in 20 of padding.
+        assert_eq!(l.panel.w, 176.0 - 4.0 + 40.0);
+        assert_eq!(l.panel.h, 40.0 + 20.0 + 10.0 + 32.0);
+        assert_eq!(l.panel.x, (1280.0 - l.panel.w) / 2.0);
+        assert_eq!(l.panel.y + l.panel.h, 728.0);
+        assert_eq!(Minimap::default().layout(1280.0, 800.0, 1.0), None);
+    }
+
+    #[test]
+    fn the_bracket_frames_the_view_only_over_a_row_wider_than_the_screen() {
+        let fits = map(&[&[0.5, 0.5], &[1.0, 1.0]], (0, 0), 0.0);
+        assert_eq!(fits.layout(1280.0, 800.0, 1.0).unwrap().bracket, None);
+
+        let m = map(&[&[0.5, 0.5, 0.5]], (0, 2), 0.5);
+        let l = m.layout(1280.0, 800.0, 1.0).unwrap();
+        let b = l.bracket.unwrap();
+        let (second, third) = (l.marks[1].rect, l.marks[2].rect);
+        assert_eq!(b.x, second.x - 3.0);
+        assert_eq!(b.x + b.w, third.x + third.w + 3.0);
+        assert_eq!((b.y, b.h), (second.y - 3.0, 22.0));
+    }
+
+    #[test]
+    fn a_long_row_gets_narrower_marks_before_it_leaves_the_screen() {
+        let m = map(&[&[1.0; 10]], (0, 9), 9.0);
+        let l = m.layout(360.0, 720.0, 1.0).unwrap();
+        assert!((l.panel.x - 16.0).abs() < 1e-3, "{:?}", l.panel);
+        assert!((l.panel.w - 328.0).abs() < 1e-3);
+        let b = l.bracket.unwrap();
+        let last = l.marks[9].rect;
+        assert!((b.x + b.w - (last.x + last.w + 3.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_frost_stays_inside_the_panels_round_corners() {
+        let m = map(&[&[1.0]], (0, 0), 0.0);
+        let l = m.layout(1280.0, 800.0, 1.0).unwrap();
+        let f = l.frost(1.0);
+        // The frost's corner, from the centre of the panel's corner arc.
+        let d = PANEL_RADIUS - (f.x - l.panel.x);
+        assert!((d.hypot(d) - PANEL_RADIUS).abs() < 1e-3);
+        assert_eq!(f.x + f.w / 2.0, l.panel.x + l.panel.w / 2.0);
     }
 }
