@@ -266,7 +266,7 @@ long_press_ms = 800
 # volume-mute, toggle-fullscreen, search, switcher-next, switcher-prev,
 # workspace-up, workspace-down, workspace-1 to workspace-9,
 # window-left, window-right, move-window-left, move-window-right,
-# cycle-column-width, overview, omnibar,
+# cycle-column-width, overview, omnibar, omnibar-overview,
 # grow-column-width, shrink-column-width,
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), logout (end the session).
@@ -352,6 +352,11 @@ action = "toggle-fullscreen"
 key = "space"
 mods = ["Super"]
 action = "omnibar"
+
+[[keybinds.binding]]
+key = "o"
+mods = ["Super"]
+action = "omnibar-overview"
 
 [[keybinds.binding]]
 key = "Print"
