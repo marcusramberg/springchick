@@ -3,12 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use sc_omnibar::{Act, App, Facts, Key, Omnibar, Outcome, Target, Window};
+use sc_omnibar::{Act, App, Diagram, Facts, Key, Omnibar, Outcome, Target, Window};
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
 use crate::state::State;
-use crate::ui_state::{self, ZoomOrigin};
+use crate::ui_state::ZoomOrigin;
 
 /// How long the sheet takes to drop in or lift away.
 const SLIDE: Duration = Duration::from_millis(180);
@@ -79,10 +79,8 @@ pub(crate) struct ViewRow {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Ledger {
-    pub kind: String,
-    pub verb: &'static str,
-    pub name: String,
-    pub effect: String,
+    pub diagram: Diagram,
+    pub hints: Vec<(&'static str, String)>,
 }
 
 impl State {
@@ -179,19 +177,20 @@ impl State {
                     app_id: tl.app_id.clone(),
                     workspace,
                     column,
+                    width: self.workspaces.width(tid),
                 });
             }
         }
-        // As `instances` orders them, so an app's row names the window
-        // `launch_or_raise` will focus.
-        let front = self.workspaces.windows();
-        windows.sort_by_key(|w| front.iter().position(|&t| t as u64 == w.id));
+        let focused = self.workspaces.focused();
         Facts {
             apps,
             windows,
             workspaces: rows.len(),
             workspace: current,
-            focused: self.workspaces.focused().map(|t| t as u64),
+            focused: focused.map(|t| t as u64),
+            row_focus: self.workspaces.focuses(),
+            new_width: crate::workspaces::DEFAULT_WIDTH,
+            next_width: focused.map(|t| self.workspaces.next_width(t)),
         }
     }
 
@@ -213,8 +212,10 @@ impl State {
             (true, ks::KEY_p | ks::KEY_k) => return self.omnibar_nav(Key::Up),
             (_, ks::KEY_Escape) => return self.omnibar_nav(Key::Escape),
             (_, ks::KEY_Return | ks::KEY_KP_Enter) => return self.omnibar_nav(Key::Enter),
-            (_, ks::KEY_Down | ks::KEY_Tab) => return self.omnibar_nav(Key::Down),
-            (_, ks::KEY_Up | ks::KEY_ISO_Left_Tab) => return self.omnibar_nav(Key::Up),
+            (_, ks::KEY_Tab) => return self.omnibar_nav(Key::Tab),
+            (_, ks::KEY_ISO_Left_Tab) => return self.omnibar_nav(Key::BackTab),
+            (_, ks::KEY_Down) => return self.omnibar_nav(Key::Down),
+            (_, ks::KEY_Up) => return self.omnibar_nav(Key::Up),
             (_, ks::KEY_BackSpace) => field.backspace(),
             (_, ks::KEY_Delete) => field.delete(),
             (_, ks::KEY_Left) => {
@@ -264,7 +265,7 @@ impl State {
         match target {
             Target::App(id) => {
                 let (w, h) = self.output_size_f();
-                self.launch_or_raise(&id, ZoomOrigin::icon((w / 2.0, h / 2.0)));
+                self.spawn_instance(&id, ZoomOrigin::icon((w / 2.0, h / 2.0)));
             }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
@@ -292,15 +293,9 @@ impl State {
                 on: i == sel,
             })
             .collect();
-        let ledger = m.current().map(|r| Ledger {
-            kind: if r.meta.is_empty() {
-                r.kind.word().to_string()
-            } else {
-                format!("{} · {}", r.kind.word(), r.meta)
-            },
-            verb: r.verb,
-            name: r.name.clone(),
-            effect: r.effect.clone(),
+        let ledger = m.plan().map(|p| Ledger {
+            diagram: p.diagram,
+            hints: p.hints,
         });
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
