@@ -362,7 +362,14 @@ impl State {
     }
 
     /// ~0.13s fade. Multiplied with [`crate::bar_hint`]'s visibility policy.
+    /// Never on a wide output: the pill is a phone affordance. The gesture zone
+    /// stays live.
     fn tick_bar_alpha(&mut self, now: std::time::Instant) -> f32 {
+        if self.columns_mode() {
+            self.bar_hint.set_mode(crate::bar_hint::BarMode::Off, now);
+            self.bar_alpha = 0.0;
+            return 0.0;
+        }
         self.bar_hint.set_mode(bar_mode(&self.ui), now);
         let target = self.bar_alpha_target();
         let step = 0.15;
@@ -387,6 +394,9 @@ impl State {
 
     /// Also keeps the partial-damage fast path off.
     pub(crate) fn bar_fading(&self) -> bool {
+        if self.columns_mode() {
+            return false;
+        }
         (self.bar_alpha - self.bar_alpha_target()).abs() > f32::EPSILON
             || self.bar_hint.is_animating(std::time::Instant::now())
     }
