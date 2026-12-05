@@ -48,6 +48,8 @@ pub struct SkiaGl {
     font: Option<Font>,
     /// SemiBold, for "Done".
     bold: Option<Font>,
+    /// IBM Plex Mono at 13 logical px, for the omnibar.
+    mono: Option<Font>,
     draws: u64,
     /// Every draw takes view-space sizes; set per frame by [`Self::set_view`].
     view: Rotation,
@@ -125,7 +127,7 @@ const LAUNCH_DIM: f32 = 0.45;
 const HOME_RECEDE_ZOOM: f32 = 0.15;
 const HOME_RECEDE_DIM: f32 = 0.6;
 
-fn argb(alpha: u8, rgb: u32) -> Color {
+pub(crate) fn argb(alpha: u8, rgb: u32) -> Color {
     Color::from_argb(alpha, (rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
@@ -389,6 +391,7 @@ impl SkiaGl {
             icon_gen: 0,
             font: None,
             bold: None,
+            mono: None,
             draws: 0,
             view: Rotation::None,
         }
@@ -934,6 +937,36 @@ impl SkiaGl {
                 alpha,
                 theme,
             );
+        });
+    }
+
+    pub fn draw_omnibar_overlay(
+        &mut self,
+        width: i32,
+        height: i32,
+        view: &crate::omnibar::OmnibarView,
+        flip_y: bool,
+    ) {
+        if view.shown <= 0.0 {
+            return;
+        }
+        if self.mono.is_none() {
+            let mgr = FontMgr::default();
+            let face = mgr
+                .new_from_bytes(sc_fonts::PLEX_MONO, None)
+                .or_else(|| mgr.match_family_style("monospace", FontStyle::normal()));
+            self.mono = face.map(|face| {
+                let mut font = Font::from_typeface(face, crate::omnibar_draw::TEXT * self.scale);
+                font.set_subpixel(true);
+                font
+            });
+        }
+        let Some(font) = self.mono.clone() else {
+            return;
+        };
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            crate::omnibar_draw::draw(canvas, width as f32, view, &font, theme, scale);
         });
     }
 

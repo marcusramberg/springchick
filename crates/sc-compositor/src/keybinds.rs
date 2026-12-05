@@ -240,6 +240,12 @@ fn key_input(
                 },
                 if pressed { "down" } else { "up" },
             );
+            // Super still reaches the bindings, so Super+Space closes it again.
+            if pressed && state.omnibar.open && !mods.logo && !state.session_lock.is_locked() {
+                state.omnibar_key(handle.modified_sym(), mods);
+                state.keys.swallowed.insert(keysym);
+                return FilterResult::Intercept(());
+            }
             let outcome = if pressed {
                 let wake_key = state.keys.tracker.bindings().binds_action(
                     keysym,
@@ -338,6 +344,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::GrowColumnWidth
         | Action::ShrinkColumnWidth
         | Action::Overview
+        | Action::Omnibar
         | Action::Screenshot
         | Action::Logout => false,
     }
@@ -380,6 +387,7 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::GrowColumnWidth => state.step_column_width(true),
         Action::ShrinkColumnWidth => state.step_column_width(false),
         Action::Overview => state.toggle_overview(),
+        Action::Omnibar => state.toggle_omnibar(),
         Action::Screenshot => {
             state.screenshot_pending = Some(true);
             state.needs_render = true;
@@ -444,6 +452,7 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::GrowColumnWidth => "grow-column-width",
         Action::ShrinkColumnWidth => "shrink-column-width",
         Action::Overview => "overview",
+        Action::Omnibar => "omnibar",
         Action::Screenshot => "screenshot",
         Action::Logout => "logout",
     }

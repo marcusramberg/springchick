@@ -114,6 +114,7 @@ pub(crate) struct FramePrep {
     pub dialog: Option<(WlSurface, (i32, i32), f64, f32)>,
     pub frame_time: u32,
     pub osd_view: Option<(f32, bool, f32)>,
+    pub omnibar_view: Option<crate::omnibar::OmnibarView>,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     /// With its alpha.
@@ -268,6 +269,7 @@ pub(crate) struct State {
     /// See [`crate::render::DrawCtx::last_present`].
     pub last_present: Option<(WlSurface, smithay::backend::renderer::utils::CommitCounter)>,
     pub osd: osd::Osd,
+    pub omnibar: crate::omnibar::OmnibarState,
     pub minimap: crate::minimap::Minimap,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     /// Held to keep the globals advertised.
@@ -703,6 +705,7 @@ impl State {
             screenshot_flash: None,
             last_present: None,
             osd: osd::Osd::new(),
+            omnibar: Default::default(),
             minimap: crate::minimap::Minimap::default(),
             layer_shell_state,
             fractional_scale_manager_state,

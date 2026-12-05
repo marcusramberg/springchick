@@ -272,6 +272,12 @@ impl Workspaces {
         self.current = row.min(self.rows.len() - 1);
     }
 
+    /// Each workspace's windows left to right, and the current workspace.
+    pub fn layout(&self) -> (Vec<&[ToplevelId]>, usize) {
+        let rows = self.rows.iter().map(|r| r.windows.as_slice()).collect();
+        (rows, self.current)
+    }
+
     /// Windows per workspace, and the focused one as `(row, column)`.
     pub fn marks(&self) -> (Vec<usize>, (usize, usize)) {
         (

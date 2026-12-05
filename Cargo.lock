@@ -2761,6 +2761,7 @@ dependencies = [
  "sc-input",
  "sc-keys",
  "sc-layout",
+ "sc-omnibar",
  "sc-panel",
  "sc-shell-model",
  "sd-notify",
@@ -2819,6 +2820,10 @@ version = "0.1.0"
 dependencies = [
  "sc-shell-model",
 ]
+
+[[package]]
+name = "sc-omnibar"
+version = "0.1.0"
 
 [[package]]
 name = "sc-osk"

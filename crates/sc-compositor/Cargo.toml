@@ -14,6 +14,7 @@ sc-input = { path = "../sc-input" }
 sc-config = { path = "../sc-config" }
 sc-shell-model = { path = "../sc-shell-model" }
 sc-catalog = { path = "../sc-catalog" }
+sc-omnibar = { path = "../sc-omnibar" }
 sc-layout = { path = "../sc-layout" }
 sc-panel = { path = "../sc-panel" }
 sc-fonts = { path = "../sc-fonts" }

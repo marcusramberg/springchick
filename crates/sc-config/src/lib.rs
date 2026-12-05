@@ -70,6 +70,8 @@ pub enum Action {
     ShrinkColumnWidth,
     /// Zoom out to every workspace, or back.
     Overview,
+    /// The launcher bar across the top, or away again.
+    Omnibar,
     /// PNG to the clipboard.
     Screenshot,
     /// End the session, as `ipc quit`.
@@ -100,6 +102,7 @@ impl Action {
             "grow-column-width" => Action::GrowColumnWidth,
             "shrink-column-width" => Action::ShrinkColumnWidth,
             "overview" => Action::Overview,
+            "omnibar" => Action::Omnibar,
             "workspace-1" => Action::Workspace(1),
             "workspace-2" => Action::Workspace(2),
             "workspace-3" => Action::Workspace(3),
@@ -732,7 +735,7 @@ action = "toggle-fullscreen"
 [[keybinds.binding]]
 key = "space"
 mods = ["Super"]
-action = "search"
+action = "omnibar"
 
 [[keybinds.binding]]
 key = "Print"
@@ -2082,7 +2085,7 @@ mod tests {
         );
         assert_eq!(
             find("space", PressKind::Short).unwrap().action,
-            Action::Search
+            Action::Omnibar
         );
         assert_eq!(
             find("Tab", PressKind::Short).unwrap().action,

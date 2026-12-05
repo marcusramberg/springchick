@@ -1,0 +1,286 @@
+//! The omnibar: [`sc_omnibar`]'s model, fed this session's facts and run
+//! against it. Drawn by `skia_gl::draw_omnibar_overlay`.
+
+use std::time::{Duration, Instant};
+
+use sc_omnibar::{Act, App, Facts, Key, Omnibar, Outcome, Target, Window};
+use sc_shell_model::{eff, unix_now};
+use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
+
+use crate::state::State;
+use crate::ui_state::{self, ZoomOrigin};
+
+/// How long the sheet takes to drop in or lift away.
+const SLIDE: Duration = Duration::from_millis(180);
+
+#[derive(Debug, Default)]
+pub(crate) struct OmnibarState {
+    pub model: Omnibar,
+    pub open: bool,
+    changed: Option<Instant>,
+}
+
+impl OmnibarState {
+    /// 0 is hidden above the screen, 1 is fully down.
+    pub fn shown(&self, now: Instant) -> f32 {
+        let t = self.changed.map_or(1.0, |at| {
+            (now.saturating_duration_since(at).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0)
+        });
+        let eased = 1.0 - (1.0 - t).powi(3);
+        if self.open {
+            eased
+        } else {
+            1.0 - eased
+        }
+    }
+
+    pub fn is_active(&self, now: Instant) -> bool {
+        self.open || self.shown(now) > 0.0
+    }
+
+    pub fn is_moving(&self, now: Instant) -> bool {
+        self.changed
+            .is_some_and(|at| now.saturating_duration_since(at) < SLIDE)
+    }
+}
+
+/// What the renderer needs for one frame; owned, so the draw borrows nothing.
+#[derive(Clone, Debug)]
+pub(crate) struct OmnibarView {
+    pub shown: f32,
+    pub session: String,
+    pub mode: &'static str,
+    pub field: String,
+    pub caret: usize,
+    pub rows: Vec<ViewRow>,
+    pub ledger: Option<Ledger>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ViewRow {
+    pub group: Option<&'static str>,
+    pub name: String,
+    pub hits: Vec<usize>,
+    pub meta: String,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Ledger {
+    pub kind: String,
+    pub verb: &'static str,
+    pub name: String,
+    pub effect: String,
+}
+
+impl State {
+    pub(crate) fn toggle_omnibar(&mut self) {
+        if self.omnibar.open {
+            self.close_omnibar();
+        } else {
+            let facts = self.omnibar_facts();
+            self.omnibar.model.open(facts);
+            self.omnibar.open = true;
+            self.omnibar.changed = Some(Instant::now());
+        }
+        self.needs_render = true;
+    }
+
+    pub(crate) fn close_omnibar(&mut self) {
+        if self.omnibar.open {
+            self.omnibar.open = false;
+            self.omnibar.changed = Some(Instant::now());
+            self.needs_render = true;
+        }
+    }
+
+    fn omnibar_facts(&self) -> Facts {
+        let now = unix_now();
+        let apps = self
+            .app_catalog
+            .values()
+            .map(|e| App {
+                id: e.id.clone(),
+                name: e.name.clone(),
+                frecency: self
+                    .model
+                    .frecency
+                    .apps
+                    .get(&e.id)
+                    .map_or(0.0, |s| eff(s, now)),
+            })
+            .collect();
+        let (rows, current) = self.workspaces.layout();
+        let mut windows = Vec::new();
+        for (workspace, row) in rows.iter().enumerate() {
+            for (column, &tid) in row.iter().enumerate() {
+                let Some(Some(tl)) = self.toplevels.get(tid) else {
+                    continue;
+                };
+                let mut title = self.toplevel_title(tid);
+                if title.is_empty() {
+                    title = self
+                        .app_catalog
+                        .get(&tl.app_id)
+                        .map_or_else(|| tl.app_id.clone(), |e| e.name.clone());
+                }
+                windows.push(Window {
+                    id: tid as u64,
+                    title,
+                    app_id: tl.app_id.clone(),
+                    workspace,
+                    column,
+                });
+            }
+        }
+        Facts {
+            apps,
+            windows,
+            workspaces: rows.len(),
+            workspace: current,
+            focused: ui_state::desired_focus(&self.ui).map(|t| t as u64),
+        }
+    }
+
+    /// Every key while the omnibar is open lands here instead of a client.
+    pub(crate) fn omnibar_key(&mut self, sym: Keysym, mods: &ModifiersState) {
+        let field = &mut self.omnibar.model.field;
+        let edited = match (mods.ctrl, sym.raw()) {
+            (true, ks::KEY_w) => field.delete_word(),
+            (true, ks::KEY_u) => field.clear(),
+            (true, ks::KEY_a) => {
+                field.home();
+                false
+            }
+            (true, ks::KEY_e) => {
+                field.end();
+                false
+            }
+            (true, ks::KEY_n | ks::KEY_j) => return self.omnibar_nav(Key::Down),
+            (true, ks::KEY_p | ks::KEY_k) => return self.omnibar_nav(Key::Up),
+            (_, ks::KEY_Escape) => return self.omnibar_nav(Key::Escape),
+            (_, ks::KEY_Return | ks::KEY_KP_Enter) => return self.omnibar_nav(Key::Enter),
+            (_, ks::KEY_Down | ks::KEY_Tab) => return self.omnibar_nav(Key::Down),
+            (_, ks::KEY_Up | ks::KEY_ISO_Left_Tab) => return self.omnibar_nav(Key::Up),
+            (_, ks::KEY_BackSpace) => field.backspace(),
+            (_, ks::KEY_Delete) => field.delete(),
+            (_, ks::KEY_Left) => {
+                field.left();
+                false
+            }
+            (_, ks::KEY_Right) => {
+                field.right();
+                false
+            }
+            (_, ks::KEY_Home) => {
+                field.home();
+                false
+            }
+            (_, ks::KEY_End) => {
+                field.end();
+                false
+            }
+            (false, _) if !mods.alt => match sym.key_char() {
+                Some(c) => {
+                    field.insert(c.encode_utf8(&mut [0; 4]));
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if edited {
+            self.omnibar.model.edited();
+        }
+        self.needs_render = true;
+    }
+
+    fn omnibar_nav(&mut self, key: Key) {
+        self.needs_render = true;
+        match self.omnibar.model.key(key) {
+            None => {}
+            Some(Outcome::Close) => self.close_omnibar(),
+            Some(Outcome::Run(target)) => {
+                self.close_omnibar();
+                self.run_omnibar(target);
+            }
+        }
+    }
+
+    fn run_omnibar(&mut self, target: Target) {
+        match target {
+            Target::App(id) => {
+                let (w, h) = self.output_size_f();
+                self.launch_or_raise(&id, ZoomOrigin::icon((w / 2.0, h / 2.0)));
+            }
+            Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
+            Target::Workspace(row) => self.workspace_go(row),
+            Target::Act(Act::Overview) => self.toggle_overview(),
+            Target::Act(Act::CycleWidth) => self.cycle_column_width(),
+        }
+    }
+
+    pub(crate) fn omnibar_view(&self, now: Instant) -> Option<OmnibarView> {
+        if !self.omnibar.is_active(now) {
+            return None;
+        }
+        let m = &self.omnibar.model;
+        let sel = m.selected();
+        let rows = m.rows();
+        let view_rows = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| ViewRow {
+                group: r
+                    .is_first_of_group(i.checked_sub(1).map(|p| &rows[p]))
+                    .then_some(r.group),
+                name: r.name.clone(),
+                hits: r.hits.clone(),
+                meta: r.meta.clone(),
+                on: i == sel,
+            })
+            .collect();
+        let ledger = m.current().map(|r| Ledger {
+            kind: if r.meta.is_empty() {
+                r.kind.word().to_string()
+            } else {
+                format!("{} · {}", r.kind.word(), r.meta)
+            },
+            verb: r.verb,
+            name: r.name.clone(),
+            effect: r.effect.clone(),
+        });
+        Some(OmnibarView {
+            shown: self.omnibar.shown(now),
+            session: m.session(),
+            mode: "launch",
+            field: m.field.text().to_string(),
+            caret: m.field.caret(),
+            rows: view_rows,
+            ledger,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sheet_drops_in_and_lifts_away() {
+        let t0 = Instant::now();
+        let mut s = OmnibarState {
+            open: true,
+            changed: Some(t0),
+            ..Default::default()
+        };
+        assert_eq!(s.shown(t0), 0.0);
+        assert!(s.is_moving(t0));
+        assert_eq!(s.shown(t0 + SLIDE), 1.0);
+        assert!(!s.is_moving(t0 + SLIDE));
+        s.open = false;
+        s.changed = Some(t0 + SLIDE);
+        assert!(s.is_active(t0 + SLIDE));
+        assert!(!s.is_active(t0 + SLIDE * 2));
+    }
+}

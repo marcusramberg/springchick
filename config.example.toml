@@ -265,7 +265,7 @@ long_press_ms = 800
 # Actions: close-app, home, toggle-display, volume-up, volume-down,
 # volume-mute, toggle-fullscreen, search, switcher-next, switcher-prev,
 # workspace-up, workspace-down, workspace-1 to workspace-9,
-# window-left, window-right, cycle-column-width, overview,
+# window-left, window-right, cycle-column-width, overview, omnibar,
 # grow-column-width, shrink-column-width,
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), logout (end the session).
@@ -313,7 +313,7 @@ action = "toggle-fullscreen"
 [[keybinds.binding]]
 key = "space"
 mods = ["Super"]
-action = "search"
+action = "omnibar"
 
 [[keybinds.binding]]
 key = "Print"

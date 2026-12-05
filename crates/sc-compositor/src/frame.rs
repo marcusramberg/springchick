@@ -410,6 +410,7 @@ impl State {
             (self.ui.needs_animation(), "ui"),
             (!self.launching.is_empty(), "launching"),
             (self.osd.is_active(now), "osd"),
+            (self.omnibar.is_moving(now), "omnibar"),
             (self.minimap.is_active(now), "minimap"),
             (
                 !self.columns.is_empty() && !self.column_scroll.is_settled(),
@@ -759,6 +760,7 @@ impl State {
             dialog,
             frame_time,
             osd_view,
+            omnibar_view: self.omnibar_view(osd_now),
             rail: self.rail(),
             // Only under an app: the switcher shows the workspaces itself.
             minimap_view: (self.minimap.is_active(osd_now)
@@ -853,6 +855,7 @@ impl State {
             skia_flip_y,
             frame_time: prep.frame_time,
             osd: prep.osd_view,
+            omnibar: prep.omnibar_view.as_ref(),
             minimap: prep.minimap_view.as_ref(),
             rail: prep.rail.as_ref(),
             screenshot_flash: prep.screenshot_flash,
