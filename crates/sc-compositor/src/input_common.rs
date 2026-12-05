@@ -396,6 +396,10 @@ pub fn on_press(state: &mut State) {
     let Some((x, y)) = state.last_pointer_pos else {
         return;
     };
+    // A wide output draws no Home, so nothing on it can be pressed.
+    if state.columns_mode() && matches!(state.ui, crate::ui_state::UiState::Home { .. }) {
+        return;
+    }
     state.pointer_down = true;
     // Time the first motion from the press, not a stale instant.
     state.last_motion = Some(std::time::Instant::now());

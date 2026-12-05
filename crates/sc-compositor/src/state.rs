@@ -115,6 +115,9 @@ pub(crate) struct FramePrep {
     pub frame_time: u32,
     pub osd_view: Option<(f32, bool, f32)>,
     pub omnibar_view: Option<crate::omnibar::OmnibarView>,
+    /// A wide output has no Home: an empty workspace is the wallpaper,
+    /// and the omnibar opens on it.
+    pub bare_home: bool,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     /// With its alpha.

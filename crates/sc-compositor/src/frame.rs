@@ -762,6 +762,7 @@ impl State {
             frame_time,
             osd_view,
             omnibar_view: self.omnibar_view(osd_now),
+            bare_home: self.columns_mode(),
             rail: self.rail(),
             // Only under an app: the switcher shows the workspaces itself.
             minimap_view: (self.minimap.is_active(osd_now)
@@ -857,6 +858,7 @@ impl State {
             frame_time: prep.frame_time,
             osd: prep.osd_view,
             omnibar: prep.omnibar_view.as_ref(),
+            bare_home: prep.bare_home,
             minimap: prep.minimap_view.as_ref(),
             rail: prep.rail.as_ref(),
             screenshot_flash: prep.screenshot_flash,
