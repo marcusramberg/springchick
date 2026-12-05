@@ -334,6 +334,8 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Workspace(_)
         | Action::WindowLeft
         | Action::WindowRight
+        | Action::MoveWindowLeft
+        | Action::MoveWindowRight
         | Action::CycleColumnWidth
         | Action::GrowColumnWidth
         | Action::ShrinkColumnWidth
@@ -376,6 +378,8 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::Workspace(n) => state.workspace_go((n as usize).saturating_sub(1)),
         Action::WindowLeft => state.window_step(-1),
         Action::WindowRight => state.window_step(1),
+        Action::MoveWindowLeft => state.move_window_in_row(-1),
+        Action::MoveWindowRight => state.move_window_in_row(1),
         Action::CycleColumnWidth => state.cycle_column_width(),
         Action::GrowColumnWidth => state.step_column_width(true),
         Action::ShrinkColumnWidth => state.step_column_width(false),
@@ -440,6 +444,8 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::Workspace(_) => "workspace",
         Action::WindowLeft => "window-left",
         Action::WindowRight => "window-right",
+        Action::MoveWindowLeft => "move-window-left",
+        Action::MoveWindowRight => "move-window-right",
         Action::CycleColumnWidth => "cycle-column-width",
         Action::GrowColumnWidth => "grow-column-width",
         Action::ShrinkColumnWidth => "shrink-column-width",
@@ -466,7 +472,7 @@ mod tests {
 
     #[test]
     fn every_default_binding_resolves() {
-        assert_eq!(resolve(Config::defaults()).len(), 10);
+        assert_eq!(resolve(Config::defaults()).len(), 17);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 use crate::switcher::CardRect;
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
 use crate::State;
+use sc_anim::Spring;
 use sc_layout::Rect;
 
 /// Between columns and at the area's edges, logical px.
@@ -36,6 +37,158 @@ impl Rail {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Motion {
+    left: Spring,
+    width: Spring,
+}
+
+/// Stiffer than the zoom: columns settle in about 0.3 s.
+fn quick(value: f32) -> Spring {
+    Spring {
+        stiffness: 900.0,
+        damping: 60.0,
+        ..Spring::new(value)
+    }
+}
+
+/// Where each column is drawn: it follows its place in the layout on a
+/// spring, and a newly mapped window opens out from nothing at its slot.
+#[derive(Clone, Debug, Default)]
+pub struct ColumnMotion {
+    row: Option<usize>,
+    cols: Vec<(ToplevelId, Motion)>,
+    arriving: Vec<ToplevelId>,
+}
+
+impl ColumnMotion {
+    /// The window opens out at its slot when it is first tiled.
+    pub fn arrive(&mut self, id: ToplevelId) {
+        self.arriving.push(id);
+    }
+
+    pub fn forget(&mut self, id: ToplevelId) {
+        self.arriving.retain(|&a| a != id);
+        self.cols.retain(|(c, _)| *c != id);
+    }
+
+    /// Nothing tiled: the next layout starts where it is.
+    pub fn clear(&mut self) {
+        self.row = None;
+        self.cols.clear();
+    }
+
+    /// Steps toward `targets`, `(window, left, width)` in area widths, and
+    /// gives where each is now. Another row starts in place.
+    pub fn step(
+        &mut self,
+        row: usize,
+        targets: &[(ToplevelId, f32, f32)],
+        dt: f32,
+    ) -> Vec<(ToplevelId, f32, f32)> {
+        let old = if self.row == Some(row) {
+            std::mem::take(&mut self.cols)
+        } else {
+            Vec::new()
+        };
+        self.row = Some(row);
+        let mut out = Vec::with_capacity(targets.len());
+        self.cols = targets
+            .iter()
+            .map(|&(id, left, width)| {
+                let arriving = self.arriving.iter().position(|&a| a == id);
+                let from = arriving
+                    .map(|i| self.arriving.swap_remove(i))
+                    .map_or(width, |_| 0.0);
+                let mut m = match old.iter().find(|(c, _)| *c == id) {
+                    Some(&(_, m)) => m,
+                    None => Motion {
+                        left: quick(left),
+                        width: quick(from),
+                    },
+                };
+                for (s, target) in [(&mut m.left, left), (&mut m.width, width)] {
+                    s.retarget(target);
+                    if !s.step(dt) {
+                        s.value = target;
+                        s.velocity = 0.0;
+                    }
+                }
+                out.push((id, m.left.value, m.width.value));
+                (id, m)
+            })
+            .collect();
+        out
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.cols
+            .iter()
+            .all(|(_, m)| m.left.is_settled() && m.width.is_settled())
+    }
+}
+
+/// A change of workspace under the columns: the new row comes in from
+/// below (going down) or above, and the old one leaves the other way.
+#[derive(Clone, Debug)]
+pub struct RowSlide {
+    leaving: Vec<(ToplevelId, Rect)>,
+    dir: f32,
+    /// View heights the incoming row is from its place.
+    offset: Spring,
+}
+
+impl Default for RowSlide {
+    fn default() -> Self {
+        Self {
+            leaving: Vec::new(),
+            dir: 0.0,
+            offset: Spring::new(0.0),
+        }
+    }
+}
+
+impl RowSlide {
+    /// `dir` is +1 going down a workspace, -1 going up.
+    pub fn start(&mut self, leaving: Vec<(ToplevelId, Rect)>, dir: f32) {
+        self.leaving = leaving;
+        self.dir = dir;
+        self.offset = Spring {
+            stiffness: 1600.0,
+            damping: 80.0,
+            ..Spring::new(dir)
+        };
+        self.offset.retarget(0.0);
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        if !self.offset.step(dt) {
+            self.offset = Spring::new(0.0);
+            self.leaving.clear();
+        }
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.leaving.is_empty()
+    }
+
+    /// Px the incoming row is drawn below its place, for a view `h` high.
+    pub fn incoming(&self, h: f32) -> f32 {
+        (self.offset.value * h).round()
+    }
+
+    /// The old row's columns where they are drawn now, but for any that
+    /// came along to the new row.
+    pub fn leaving(&self, h: f32, staying: &[(ToplevelId, Rect)]) -> Vec<(ToplevelId, Rect)> {
+        let dy = ((self.offset.value - self.dir) * h).round();
+        self.leaving
+            .iter()
+            .filter(|(t, _)| !staying.iter().any(|(s, _)| s == t))
+            .map(|&(t, r)| (t, Rect { y: r.y + dy, ..r }))
+            .collect()
+    }
+}
+
 /// Rects of the columns at least partly inside `area`. `cols` are
 /// `(window, left, width)` in area widths and `scroll` the view's left edge.
 pub fn column_rects(
@@ -50,7 +203,8 @@ pub fn column_rects(
     cols.iter()
         .map(|&(id, left, width)| {
             let x = area.x + gap + (left - scroll) * pitch;
-            let (x0, x1) = (x.round(), (x + width * pitch - gap).round());
+            // A column opening from nothing is narrower than its gap.
+            let (x0, x1) = (x.round(), (x + width * pitch - gap).round().max(x.round()));
             let rect = Rect {
                 x: x0,
                 y: top,
@@ -206,6 +360,10 @@ impl State {
                 let (_, (row, _)) = self.workspaces.marks();
                 if self.column_row != row || self.columns.is_empty() {
                     // Another workspace: no scroll to animate from.
+                    if self.column_row != row && !self.columns.is_empty() {
+                        let dir = if row > self.column_row { 1.0 } else { -1.0 };
+                        self.row_slide.start(std::mem::take(&mut self.columns), dir);
+                    }
                     self.column_row = row;
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
@@ -214,13 +372,21 @@ impl State {
                     // Settled is within a pixel or so; land on it.
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
+                let placed = self.column_motion.step(row, &cols, dt);
                 let area = self.columns_area(self.layers.usable(self.dpi));
                 let gap = GAP_LOGICAL * self.dpi as f32;
-                column_rects(&cols, self.column_scroll.value, area, gap)
+                self.row_slide.step(dt);
+                let (_, h) = self.output_size_f();
+                let dy = self.row_slide.incoming(h);
+                let mut rects = column_rects(&placed, self.column_scroll.value, area, gap);
+                rects.iter_mut().for_each(|(_, r)| r.y += dy);
+                rects
             }
             None => {
                 // Nothing tiled: no scroll left to wait for.
                 self.column_scroll = sc_anim::Spring::new(self.column_scroll.target);
+                self.column_motion.clear();
+                self.row_slide = RowSlide::default();
                 Vec::new()
             }
         };
@@ -248,8 +414,10 @@ impl State {
             return Vec::new();
         };
         let (w, h) = self.output_size_f();
+        let leaving = self.row_slide.leaving(h, &self.columns);
         self.columns
             .iter()
+            .chain(&leaving)
             .filter(|(t, _)| *t != front)
             .map(|&(toplevel, r)| CardRect {
                 toplevel,
@@ -343,7 +511,7 @@ impl State {
                 transition(&mut self.ui, UiEvent::SwitcherStep { delta: -dx });
             }
             UiState::App { .. } => {
-                if let Some(tid) = self.workspaces.step(dx) {
+                if let Some(tid) = self.workspaces.step_in_row(dx) {
                     self.raise_toplevel_centered(tid, false);
                 }
                 self.show_minimap();
@@ -351,6 +519,16 @@ impl State {
             _ => {}
         }
         self.needs_render = true;
+    }
+
+    /// Swaps the front window with its neighbour in the row, stopping at its
+    /// ends.
+    pub(crate) fn move_window_in_row(&mut self, dx: i32) {
+        if !matches!(self.ui, UiState::App { .. }) {
+            return;
+        }
+        self.workspaces.move_focused_in_row(dx);
+        self.show_minimap();
     }
 
     /// The front column's next preset width.
@@ -390,6 +568,98 @@ mod tests {
         assert_eq!(rail.dot_colour(1, &theme), theme.accent);
         assert_eq!(rail.dot_colour(2, &theme), theme.dim);
         assert_eq!(rail.dot_colour(3, &theme), theme.dim);
+    }
+
+    fn settle(m: &mut ColumnMotion, row: usize, cols: &[(ToplevelId, f32, f32)]) {
+        for _ in 0..200 {
+            m.step(row, cols, 1.0 / 60.0);
+        }
+        assert!(m.is_settled());
+    }
+
+    #[test]
+    fn an_arriving_window_opens_out_at_its_slot_and_its_neighbours_make_room() {
+        let mut m = ColumnMotion::default();
+        settle(&mut m, 0, &[(1, 0.0, 0.5), (2, 0.5, 0.5)]);
+        m.arrive(3);
+        let first = m.step(
+            0,
+            &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)],
+            1.0 / 60.0,
+        );
+        let (_, left, width) = first[1];
+        assert_eq!(left, 0.5, "in its slot from the start");
+        assert!(width > 0.0 && width < 0.1, "from nothing");
+        let (_, left, _) = first[2];
+        assert!(
+            (left - (0.5 + width)).abs() < 1e-4,
+            "the neighbour keeps to its edge"
+        );
+        settle(&mut m, 0, &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)]);
+        let last = m.step(0, &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)], 0.0);
+        assert_eq!(last, vec![(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)]);
+    }
+
+    #[test]
+    fn a_window_that_was_already_there_does_not_open_out() {
+        let mut m = ColumnMotion::default();
+        let out = m.step(0, &[(1, 0.0, 0.5)], 1.0 / 60.0);
+        assert_eq!(out, vec![(1, 0.0, 0.5)]);
+    }
+
+    #[test]
+    fn another_workspace_starts_in_place() {
+        let mut m = ColumnMotion::default();
+        settle(&mut m, 0, &[(1, 0.0, 0.5), (2, 0.5, 0.5)]);
+        let out = m.step(1, &[(2, 0.0, 0.5)], 1.0 / 60.0);
+        assert_eq!(out, vec![(2, 0.0, 0.5)]);
+    }
+
+    #[test]
+    fn a_forgotten_window_does_not_open_out_later() {
+        let mut m = ColumnMotion::default();
+        m.arrive(4);
+        m.forget(4);
+        assert_eq!(m.step(0, &[(4, 0.0, 0.5)], 1.0 / 60.0)[0].2, 0.5);
+    }
+
+    #[test]
+    fn a_row_change_brings_the_new_row_in_and_takes_the_old_one_out() {
+        let r = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 800.0,
+        };
+        let mut slide = RowSlide::default();
+        slide.start(vec![(1, r), (2, r)], 1.0);
+        assert_eq!(slide.incoming(800.0), 800.0, "from below going down");
+        let staying = [(2, r)];
+        assert_eq!(
+            slide.leaving(800.0, &staying),
+            vec![(1, r)],
+            "carried along"
+        );
+        slide.step(1.0 / 60.0);
+        let dy = slide.incoming(800.0);
+        assert!(dy > 0.0 && dy < 800.0);
+        assert_eq!(
+            slide.leaving(800.0, &[])[0].1.y,
+            dy - 800.0,
+            "one view above"
+        );
+        for _ in 0..60 {
+            slide.step(1.0 / 60.0);
+        }
+        assert!(slide.is_settled() && slide.leaving(800.0, &[]).is_empty());
+        assert_eq!(slide.incoming(800.0), 0.0);
+    }
+
+    #[test]
+    fn going_up_comes_in_from_above() {
+        let mut slide = RowSlide::default();
+        slide.start(Vec::new(), -1.0);
+        assert_eq!(slide.incoming(800.0), -800.0);
     }
 
     const AREA: Rect = Rect {

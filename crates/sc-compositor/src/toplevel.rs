@@ -338,6 +338,10 @@ impl State {
             shown_at: None,
         }));
 
+        if !is_search && self.columns_mode() {
+            self.awaiting_buffer.push(id);
+            return id;
+        }
         if !is_search {
             self.workspaces.focus(id);
         }
@@ -357,6 +361,24 @@ impl State {
         );
 
         id
+    }
+
+    /// Wide outputs: a window joins its workspace with its first buffer,
+    /// sliding into its column from the right, from Home too.
+    pub(crate) fn join_on_first_buffer(&mut self, surface: &WlSurface) {
+        if self.awaiting_buffer.is_empty() || !crate::layer_shell::is_mapped(surface) {
+            return;
+        }
+        let Some(id) = self.toplevel_id(surface) else {
+            return;
+        };
+        let Some(i) = self.awaiting_buffer.iter().position(|&a| a == id) else {
+            return;
+        };
+        self.awaiting_buffer.swap_remove(i);
+        self.column_motion.arrive(id);
+        self.raise_toplevel_centered(id, true);
+        self.needs_render = true;
     }
 
     /// A backgrounded app's commits can't change the frame. waydroid keeps
@@ -421,6 +443,8 @@ impl State {
         if let Some(Some(tl)) = self.toplevels.get(id) {
             tl.surface.send_close();
         }
+        self.awaiting_buffer.retain(|&a| a != id);
+        self.column_motion.forget(id);
         self.pull_switcher_view();
         self.workspaces.remove(id);
         self.sync_switcher();
