@@ -496,6 +496,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         clock: Clock::new(),
         touch_devices: Vec::new(),
         keyboards: Vec::new(),
+        waking_button: None,
     };
 
     // calloop sources
@@ -769,6 +770,7 @@ struct App {
     clock: Clock<Monotonic>,
     touch_devices: Vec<Device>,
     keyboards: Vec<Device>,
+    waking_button: Option<u32>,
 }
 
 /// Bluetooth, or USB on a port firmware doesn't call `fixed` (the Deck's
@@ -821,6 +823,9 @@ impl App {
             });
         let (w, h) = (mode.w, mode.h);
         self.track_keyboards(&event);
+        if self.pointer_woke_panel(&event) {
+            return;
+        }
         match event {
             InputEvent::TouchDown { event } => {
                 use smithay::backend::input::{Event as _, TouchEvent as _};
@@ -905,6 +910,34 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Like `Blank::on_key_press`, for touchpads; the waking event is dropped.
+    fn pointer_woke_panel(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
+        if let InputEvent::PointerButton { event } = event {
+            if event.state() == ButtonState::Released
+                && self.waking_button == Some(event.button_code())
+            {
+                self.waking_button = None;
+                return true;
+            }
+        }
+        if !self.state.blank.is_blanked() || !self.state.hw_keyboard || self.state.external_display
+        {
+            return false;
+        }
+        match event {
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+                self.waking_button = Some(event.button_code());
+            }
+            InputEvent::PointerMotion { .. }
+            | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerAxis { .. } => {}
+            _ => return false,
+        }
+        info!("pointer woke the panel");
+        self.state.blank.set(false);
+        true
     }
 
     /// Built-in controllers and virtual devices (Steam Deck: i8042, lizard

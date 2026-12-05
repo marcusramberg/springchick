@@ -246,7 +246,10 @@ fn key_input(
                     mask,
                     &Action::ToggleDisplay,
                 );
-                match state.blank.on_key_press(wake_key, state.external_display) {
+                match state
+                    .blank
+                    .on_key_press(wake_key, state.external_display, state.hw_keyboard)
+                {
                     crate::blank::KeyWhileBlanked::Woke
                     | crate::blank::KeyWhileBlanked::Swallow => {
                         // A client that gets a release without a press repeats the key forever.

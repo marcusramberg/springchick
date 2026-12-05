@@ -47,14 +47,18 @@ impl Blank {
         })
     }
 
-    /// Only `wake_key` (the `toggle-display` key) wakes the panel; typing at an
-    /// external display must not. Other keys are swallowed unless an external
-    /// display is attached.
-    pub fn on_key_press(&mut self, wake_key: bool, external_display: bool) -> KeyWhileBlanked {
+    /// `wake_key` wakes the panel; with a physical keyboard, any key does, since
+    /// logind may own the power key. Other keys are swallowed as pocket presses.
+    pub fn on_key_press(
+        &mut self,
+        wake_key: bool,
+        external_display: bool,
+        hw_keyboard: bool,
+    ) -> KeyWhileBlanked {
         if !self.blanked {
             return KeyWhileBlanked::Normal;
         }
-        if wake_key {
+        if wake_key || (hw_keyboard && !external_display) {
             self.blanked = false;
             self.dirty = true;
             return KeyWhileBlanked::Woke;
@@ -108,9 +112,9 @@ mod tests {
         assert!(!b.is_blanked());
         b.toggle();
         assert!(b.is_blanked());
-        assert_eq!(b.on_key_press(true, false), KeyWhileBlanked::Woke);
+        assert_eq!(b.on_key_press(true, false, false), KeyWhileBlanked::Woke);
         assert!(!b.is_blanked());
-        assert_eq!(b.on_key_press(true, false), KeyWhileBlanked::Normal);
+        assert_eq!(b.on_key_press(true, false, false), KeyWhileBlanked::Normal);
     }
 
     #[test]
@@ -118,10 +122,31 @@ mod tests {
         let mut b = Blank::new();
         b.set(true);
         assert_eq!(b.take_change(), Some(true));
-        assert_eq!(b.on_key_press(false, false), KeyWhileBlanked::Swallow);
-        assert_eq!(b.on_key_press(false, true), KeyWhileBlanked::Normal);
+        assert_eq!(
+            b.on_key_press(false, false, false),
+            KeyWhileBlanked::Swallow
+        );
+        assert_eq!(b.on_key_press(false, true, false), KeyWhileBlanked::Normal);
         assert!(b.is_blanked());
         assert_eq!(b.take_change(), None);
+    }
+
+    #[test]
+    fn a_physical_keyboard_wakes_the_panel_with_any_key() {
+        let mut b = Blank::new();
+        b.set(true);
+        assert_eq!(b.take_change(), Some(true));
+        assert_eq!(b.on_key_press(false, false, true), KeyWhileBlanked::Woke);
+        assert!(!b.is_blanked());
+        assert_eq!(b.take_change(), Some(false));
+    }
+
+    #[test]
+    fn typing_at_an_external_display_leaves_the_panel_dark() {
+        let mut b = Blank::new();
+        b.set(true);
+        assert_eq!(b.on_key_press(false, true, true), KeyWhileBlanked::Normal);
+        assert!(b.is_blanked());
     }
 
     #[test]
@@ -135,7 +160,7 @@ mod tests {
         assert!(b.is_blanked());
         assert_eq!(b.take_change(), None);
 
-        assert_eq!(b.on_key_press(true, false), KeyWhileBlanked::Woke);
+        assert_eq!(b.on_key_press(true, false, false), KeyWhileBlanked::Woke);
         assert!(!b.is_blanked());
     }
 
@@ -146,7 +171,7 @@ mod tests {
         b.toggle();
         assert_eq!(b.take_change(), Some(true));
         assert_eq!(b.take_change(), None);
-        b.on_key_press(true, false);
+        b.on_key_press(true, false, false);
         assert_eq!(b.take_change(), Some(false));
         assert_eq!(b.take_change(), None);
     }
