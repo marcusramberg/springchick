@@ -73,10 +73,12 @@ save_screenshots = true
 natural_scroll = true
 
 # With columns, a sideways touchpad swipe with this many fingers (3 to 5)
-# drags the view through them. swipe_speed scales how far the view moves for
-# the fingers' travel. Letting go once the view has moved swipe_threshold
-# logical px moves the focus at least one column that way; short of it the
-# view springs back.
+# drags the view through them, past the row's ends only a little and against
+# resistance. swipe_speed scales how far the view moves for the fingers'
+# travel; the same travel moves it the same distance however fast. Letting go
+# once the view has moved swipe_threshold logical px, or while the fingers
+# are still moving quickly, moves the focus at least one column that way;
+# otherwise the view springs back.
 swipe_fingers = 3
 swipe_speed = 1.0
 swipe_threshold = 40

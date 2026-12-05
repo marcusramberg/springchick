@@ -494,7 +494,7 @@ pub const DEFAULT_NATURAL_SCROLL: bool = true;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Swipe {
     pub fingers: u32,
-    /// View movement per unit of finger movement.
+    /// View movement per unit of finger movement, unaccelerated.
     pub speed: f64,
     /// Logical px the view moves before letting go changes columns.
     pub threshold: f64,
