@@ -310,6 +310,23 @@ impl XdgActivationHandler for State {
         &mut self.xdg_activation_state
     }
 
+    /// Only the app the user is in may raise a window. An app in the
+    /// background asking for itself (a new message) stays where it is. Not
+    /// judged by the token's serial: GTK sends none for a touch already lifted.
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        let focused = self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .and_then(|s| s.client())
+            .map(|c| c.id());
+        let ok = focused.is_some() && focused == data.client_id;
+        if !ok {
+            debug!(target: "springchick::debug", "activation token refused: not the focused app");
+        }
+        ok
+    }
+
     fn request_activation(
         &mut self,
         token: XdgActivationToken,
