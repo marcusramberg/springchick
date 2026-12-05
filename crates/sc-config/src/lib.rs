@@ -76,6 +76,8 @@ pub enum Action {
     Overview,
     /// The launcher bar across the top, or away again.
     Omnibar,
+    /// The same bar listing every window by workspace.
+    OmnibarOverview,
     /// PNG to the clipboard.
     Screenshot,
     /// End the session, as `ipc quit`.
@@ -109,6 +111,7 @@ impl Action {
             "shrink-column-width" => Action::ShrinkColumnWidth,
             "overview" => Action::Overview,
             "omnibar" => Action::Omnibar,
+            "omnibar-overview" => Action::OmnibarOverview,
             "workspace-1" => Action::Workspace(1),
             "workspace-2" => Action::Workspace(2),
             "workspace-3" => Action::Workspace(3),
@@ -778,6 +781,11 @@ action = "toggle-fullscreen"
 key = "space"
 mods = ["Super"]
 action = "omnibar"
+
+[[keybinds.binding]]
+key = "o"
+mods = ["Super"]
+action = "omnibar-overview"
 
 [[keybinds.binding]]
 key = "Print"
@@ -2131,6 +2139,10 @@ mod tests {
         assert_eq!(
             find("space", PressKind::Short).unwrap().action,
             Action::Omnibar
+        );
+        assert_eq!(
+            find("o", PressKind::Short).unwrap().action,
+            Action::OmnibarOverview
         );
         assert_eq!(
             find("Tab", PressKind::Short).unwrap().action,
