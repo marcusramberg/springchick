@@ -265,13 +265,16 @@ long_press_ms = 800
 # Actions: close-app, home, toggle-display, volume-up, volume-down,
 # volume-mute, toggle-fullscreen, search, switcher-next, switcher-prev,
 # workspace-up, workspace-down, workspace-1 to workspace-9,
-# window-left, window-right, cycle-column-width, overview,
+# window-left, window-right, move-window-left, move-window-right,
+# cycle-column-width, overview,
 # grow-column-width, shrink-column-width,
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), logout (end the session).
 #
 # Bind switcher-next/prev with Super: each press steps the deck, releasing
 # Super opens the focused card.
+#
+# Shift turns h into H, so bindings with Shift name the capital.
 
 [[keybinds.binding]]
 key = "XF86AudioRaiseVolume"
@@ -303,7 +306,42 @@ command = "systemctl poweroff"
 [[keybinds.binding]]
 key = "h"
 mods = ["Super"]
-action = "home"
+action = "window-left"
+
+[[keybinds.binding]]
+key = "l"
+mods = ["Super"]
+action = "window-right"
+
+[[keybinds.binding]]
+key = "k"
+mods = ["Super"]
+action = "workspace-up"
+
+[[keybinds.binding]]
+key = "j"
+mods = ["Super"]
+action = "workspace-down"
+
+[[keybinds.binding]]
+key = "H"
+mods = ["Super", "Shift"]
+action = "move-window-left"
+
+[[keybinds.binding]]
+key = "L"
+mods = ["Super", "Shift"]
+action = "move-window-right"
+
+[[keybinds.binding]]
+key = "K"
+mods = ["Super", "Shift"]
+action = "move-window-up"
+
+[[keybinds.binding]]
+key = "J"
+mods = ["Super", "Shift"]
+action = "move-window-down"
 
 [[keybinds.binding]]
 key = "f"

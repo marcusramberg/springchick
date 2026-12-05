@@ -202,6 +202,30 @@ impl Workspaces {
         Some(id)
     }
 
+    /// Like [`Self::step`], but stops at the row's ends.
+    pub fn step_in_row(&mut self, dx: i32) -> Option<ToplevelId> {
+        let row = &mut self.rows[self.current];
+        let i = row.focus.checked_add_signed(dx as isize)?;
+        let &id = row.windows.get(i)?;
+        row.focus = i;
+        Some(id)
+    }
+
+    /// Swaps the focused window with its neighbour `dx` along the row; the
+    /// focus moves with it. False at the row's ends.
+    pub fn move_focused_in_row(&mut self, dx: i32) -> bool {
+        let row = &mut self.rows[self.current];
+        let Some(i) = row.focus.checked_add_signed(dx.signum() as isize) else {
+            return false;
+        };
+        if i >= row.windows.len() {
+            return false;
+        }
+        row.windows.swap(row.focus, i);
+        row.focus = i;
+        true
+    }
+
     /// `dy` workspaces down, stopping at the ends. False if it didn't move.
     pub fn step_row(&mut self, dy: i32) -> bool {
         let Some(r) = self.step_from_current(dy) else {
@@ -399,6 +423,37 @@ mod tests {
         w.focus(9);
         assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![]]);
         assert_eq!(w.focused(), Some(9));
+    }
+
+    #[test]
+    fn stepping_in_a_row_stops_at_its_ends() {
+        let mut w = with(&[1, 2, 3]);
+        w.move_focused(1);
+        w.step_row(-1);
+        assert_eq!(w.focused(), Some(2));
+        assert_eq!(w.step_in_row(1), None, "not onto the next workspace");
+        assert_eq!(w.step_in_row(-1), Some(1));
+        assert_eq!(w.step_in_row(-1), None);
+        assert_eq!(w.focused(), Some(1));
+        w.go_to(9);
+        assert_eq!(w.step_in_row(1), None);
+        assert_eq!(w.step_in_row(-1), None);
+    }
+
+    #[test]
+    fn moving_in_a_row_swaps_with_the_neighbour_and_stops_at_its_ends() {
+        let mut w = with(&[1, 2, 3]);
+        w.focus(2);
+        assert!(w.move_focused_in_row(1));
+        assert_eq!(layout(&w), vec![vec![1, 3, 2], vec![]]);
+        assert_eq!(w.focused(), Some(2));
+        assert!(!w.move_focused_in_row(1));
+        assert!(w.move_focused_in_row(-1));
+        assert!(w.move_focused_in_row(-1));
+        assert_eq!(layout(&w), vec![vec![2, 1, 3], vec![]]);
+        assert!(!w.move_focused_in_row(-1));
+        let mut one = with(&[1]);
+        assert!(!one.move_focused_in_row(1) && !one.move_focused_in_row(-1));
     }
 
     #[test]

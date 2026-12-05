@@ -455,6 +455,10 @@ pub(crate) struct State {
     /// The wide view's left edge, in area widths, and the workspace it is over.
     pub column_scroll: sc_anim::Spring,
     pub column_row: usize,
+    pub column_motion: crate::columns::ColumnMotion,
+    /// Wide outputs: windows that join their workspace with their first
+    /// buffer, so the slide-in has something to show.
+    pub awaiting_buffer: Vec<usize>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -815,6 +819,8 @@ impl State {
             columns: Vec::new(),
             column_scroll: sc_anim::Spring::new(0.0),
             column_row: 0,
+            column_motion: Default::default(),
+            awaiting_buffer: Vec::new(),
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,

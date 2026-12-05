@@ -62,6 +62,10 @@ pub enum Action {
     /// The neighbouring window in the workspace. Stops at its ends.
     WindowLeft,
     WindowRight,
+    /// Swaps the front window with its neighbour in the workspace. Stops at
+    /// its ends.
+    MoveWindowLeft,
+    MoveWindowRight,
     /// Wide outputs: the front column's next preset width.
     CycleColumnWidth,
     /// Wide outputs: the front column one step wider or narrower, through
@@ -96,6 +100,8 @@ impl Action {
             "move-window-down" => Action::MoveWindowDown,
             "window-left" => Action::WindowLeft,
             "window-right" => Action::WindowRight,
+            "move-window-left" => Action::MoveWindowLeft,
+            "move-window-right" => Action::MoveWindowRight,
             "cycle-column-width" => Action::CycleColumnWidth,
             "grow-column-width" => Action::GrowColumnWidth,
             "shrink-column-width" => Action::ShrinkColumnWidth,
@@ -722,7 +728,43 @@ command = "systemctl poweroff"
 [[keybinds.binding]]
 key = "h"
 mods = ["Super"]
-action = "home"
+action = "window-left"
+
+[[keybinds.binding]]
+key = "l"
+mods = ["Super"]
+action = "window-right"
+
+[[keybinds.binding]]
+key = "k"
+mods = ["Super"]
+action = "workspace-up"
+
+[[keybinds.binding]]
+key = "j"
+mods = ["Super"]
+action = "workspace-down"
+
+# Shift turns h into H, so these bind the capitals.
+[[keybinds.binding]]
+key = "H"
+mods = ["Super", "Shift"]
+action = "move-window-left"
+
+[[keybinds.binding]]
+key = "L"
+mods = ["Super", "Shift"]
+action = "move-window-right"
+
+[[keybinds.binding]]
+key = "K"
+mods = ["Super", "Shift"]
+action = "move-window-up"
+
+[[keybinds.binding]]
+key = "J"
+mods = ["Super", "Shift"]
+action = "move-window-down"
 
 [[keybinds.binding]]
 key = "f"
@@ -2073,9 +2115,12 @@ mod tests {
             find("XF86PowerOff", PressKind::Long).unwrap().action,
             Action::Command(ref c) if c.contains("poweroff")
         ));
-        let home = find("h", PressKind::Short).unwrap();
-        assert_eq!(home.action, Action::Home);
-        assert!(home.mods.logo, "Home is Super+h, not a bare h");
+        let left = find("h", PressKind::Short).unwrap();
+        assert_eq!(left.action, Action::WindowLeft);
+        assert!(left.mods.logo && !left.mods.shift, "Super+h, not a bare h");
+        let carry = find("J", PressKind::Short).unwrap();
+        assert_eq!(carry.action, Action::MoveWindowDown);
+        assert!(carry.mods.logo && carry.mods.shift);
         assert_eq!(
             find("f", PressKind::Short).unwrap().action,
             Action::ToggleFullscreen

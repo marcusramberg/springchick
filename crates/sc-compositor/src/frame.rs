@@ -412,7 +412,8 @@ impl State {
             (self.osd.is_active(now), "osd"),
             (self.minimap.is_active(now), "minimap"),
             (
-                !self.columns.is_empty() && !self.column_scroll.is_settled(),
+                !self.columns.is_empty()
+                    && !(self.column_scroll.is_settled() && self.column_motion.is_settled()),
                 "columns",
             ),
             (

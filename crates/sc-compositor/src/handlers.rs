@@ -64,6 +64,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.join_on_first_buffer(surface);
 
         // Frame callbacks are only sent during a render, so an idle screen must be
         // woken or the client stalls.
@@ -94,8 +95,9 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Registered first, so the configure knows the window's column.
+        self.register_toplevel(surface.clone());
         self.configure_maximized(&surface);
-        self.register_toplevel(surface);
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
