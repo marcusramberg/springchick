@@ -108,16 +108,28 @@ impl State {
         }
     }
 
-    /// While open every press is the omnibar's: on the sheet it stays, and
-    /// anywhere else (the rail included) closes it without reaching beneath.
+    /// While open every press is the omnibar's: a row runs, the rest of the
+    /// sheet stays, and anywhere else (the rail included) closes it without
+    /// reaching beneath.
     pub(crate) fn omnibar_press(&mut self, x: f32, y: f32) -> bool {
         if !self.omnibar.open {
             return false;
         }
+        let scale = self.dpi as f32;
         let left = self.rail_rect().map_or(0.0, |r| r.w);
-        let on_sheet = x >= left && y < crate::omnibar_draw::height(self.dpi as f32);
-        if !on_sheet {
+        if x < left || y >= crate::omnibar_draw::height(scale) {
             self.close_omnibar();
+            return true;
+        }
+        let rows = self.omnibar.model.rows();
+        let firsts = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| r.is_first_of_group(i.checked_sub(1).map(|p| &rows[p])));
+        let width = self.output_size_f().0 - left;
+        if let Some(i) = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale) {
+            self.omnibar.model.select(i);
+            self.omnibar_nav(Key::Enter);
         }
         true
     }

@@ -214,6 +214,7 @@ impl SessionLockHandler for State {
         }
         info!("session lock requested");
         self.session_lock.engage(confirmation, exe);
+        self.close_omnibar();
         // A half-finished gesture must not resume after unlock.
         self.cancel_gestures();
         self.needs_render = true;

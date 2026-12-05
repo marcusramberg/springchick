@@ -277,6 +277,7 @@ impl State {
     }
 
     pub(crate) fn register_toplevel(&mut self, surface: ToplevelSurface) -> ToplevelId {
+        self.close_omnibar();
         let wl_app_id = smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
             states
                 .data_map

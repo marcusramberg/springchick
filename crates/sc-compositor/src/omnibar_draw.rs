@@ -113,15 +113,26 @@ pub(crate) fn draw(
     rule(canvas, Rect::from_xywh(list_w, body, s(1.0), s(BODY)), &ink);
     let ch = measure(font, "0");
     let name_x = s(MARK) + LABEL_CHARS * ch + s(8.0);
-    let mut y = body + s(8.0);
     if view.rows.is_empty() {
-        text(canvas, font, "no match", name_x, y, s(LINE), ink.dim);
+        text(
+            canvas,
+            font,
+            "no match",
+            name_x,
+            body + s(8.0),
+            s(LINE),
+            ink.dim,
+        );
     }
-    for (i, row) in view.rows.iter().enumerate() {
+    let tops = row_tops(view.rows.iter().map(|r| r.group.is_some()), scale);
+    for (i, (row, top)) in view.rows.iter().zip(tops).enumerate() {
+        let y = body + top;
         if i > 0 && row.group.is_some() {
-            y += s(4.0);
-            rule(canvas, Rect::from_xywh(0.0, y, list_w, s(1.0)), &ink);
-            y += s(4.0);
+            rule(
+                canvas,
+                Rect::from_xywh(0.0, y - s(4.0), list_w, s(1.0)),
+                &ink,
+            );
         }
         if row.on {
             fill(
@@ -158,7 +169,6 @@ pub(crate) fn draw(
             ink.accent,
         );
         canvas.restore();
-        y += s(LINE);
     }
 
     // ---- ledger: what Enter does
@@ -230,6 +240,39 @@ pub(crate) fn height(scale: f32) -> f32 {
     (BAR + 1.0 + BODY) * scale
 }
 
+/// Each row's top below the bar; a new group opens with a ruled gap.
+fn row_tops(first_of_group: impl Iterator<Item = bool>, scale: f32) -> Vec<f32> {
+    let mut y = 8.0;
+    first_of_group
+        .enumerate()
+        .map(|(i, first)| {
+            if i > 0 && first {
+                y += 8.0;
+            }
+            let top = y * scale;
+            y += LINE;
+            top
+        })
+        .collect()
+}
+
+/// The list row under a point on the sheet, `x` measured from its left edge.
+pub(crate) fn row_at(
+    first_of_group: impl Iterator<Item = bool>,
+    x: f32,
+    y: f32,
+    width: f32,
+    scale: f32,
+) -> Option<usize> {
+    let y = y - (BAR + 1.0) * scale;
+    if x < 0.0 || x >= (width * 5.0 / 11.0).round() || y < 0.0 {
+        return None;
+    }
+    row_tops(first_of_group, scale)
+        .iter()
+        .position(|&top| y >= top && y < top + LINE * scale)
+}
+
 fn measure(font: &Font, s: &str) -> f32 {
     font.measure_str(s, None).0
 }
@@ -277,4 +320,25 @@ fn fill(canvas: &Canvas, r: Rect, rgb: u32, alpha: u8) {
 /// A hairline: `dim` halfway into the ground, as fjordxy's rule colour.
 fn rule(canvas: &Canvas, r: Rect, ink: &Ink) {
     fill(canvas, r, ink.dim, 128);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_lands_on_the_row_drawn_there() {
+        let groups = || [true, false, true].into_iter();
+        let body = BAR + 1.0;
+        assert_eq!(row_at(groups(), 10.0, body + 9.0, 1100.0, 1.0), Some(0));
+        assert_eq!(row_at(groups(), 10.0, body + 29.0, 1100.0, 1.0), Some(1));
+        assert_eq!(row_at(groups(), 10.0, body + 50.0, 1100.0, 1.0), None);
+        assert_eq!(row_at(groups(), 10.0, body + 57.0, 1100.0, 1.0), Some(2));
+        assert_eq!(
+            row_at(groups(), 2.0 * 9.0, 2.0 * (body + 57.0), 2200.0, 2.0),
+            Some(2)
+        );
+        assert_eq!(row_at(groups(), 600.0, body + 9.0, 1100.0, 1.0), None);
+        assert_eq!(row_at(groups(), 10.0, 10.0, 1100.0, 1.0), None);
+    }
 }

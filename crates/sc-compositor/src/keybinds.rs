@@ -352,6 +352,19 @@ pub fn allowed_while_locked(action: &Action) -> bool {
     }
 }
 
+/// Volume and the display leave it open; every other binding, a launch
+/// included, takes over the screen and closes it.
+fn keeps_omnibar(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Omnibar
+            | Action::VolumeUp
+            | Action::VolumeDown
+            | Action::VolumeMute
+            | Action::ToggleDisplay
+    )
+}
+
 pub fn run_action(state: &mut State, action: Action) {
     if state.session_lock.is_locked() && !allowed_while_locked(&action) {
         info!(
@@ -361,6 +374,9 @@ pub fn run_action(state: &mut State, action: Action) {
         return;
     }
     info!(action = action_name(&action), "keybinding fired");
+    if !keeps_omnibar(&action) {
+        state.close_omnibar();
+    }
     match action {
         Action::Command(cmd) => {
             let mut children = std::mem::take(&mut state.keys.children);
