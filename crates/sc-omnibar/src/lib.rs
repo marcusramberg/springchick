@@ -5,10 +5,8 @@
 #![forbid(unsafe_code)]
 
 mod field;
-mod matcher;
 
 pub use field::Field;
-pub use matcher::matches;
 
 /// Rows an empty field lists: the most used apps.
 pub const RECENT: usize = 6;
@@ -35,6 +33,7 @@ pub struct Window {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     pub apps: Vec<App>,
+    /// Front-most first: an app's row names the first of its windows.
     pub windows: Vec<Window>,
     pub workspaces: usize,
     pub workspace: usize,
@@ -101,12 +100,6 @@ pub struct Row {
     score: f64,
 }
 
-impl Row {
-    pub fn is_first_of_group(&self, prev: Option<&Row>) -> bool {
-        prev.is_none_or(|p| p.group != self.group)
-    }
-}
-
 /// `Some` when the omnibar wants something done.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -154,13 +147,15 @@ impl Omnibar {
         self.rows.get(self.selected())
     }
 
-    /// "01/03": the focused workspace and how many there are.
-    pub fn session(&self) -> String {
-        format!(
-            "{:02}/{:02}",
-            self.facts.workspace + 1,
-            self.facts.workspaces.max(1)
-        )
+    /// For each row, whether it is the first of its group.
+    pub fn firsts(&self) -> impl Iterator<Item = bool> + '_ {
+        let rows = &self.rows;
+        (0..rows.len()).map(move |i| i == 0 || rows[i - 1].group != rows[i].group)
+    }
+
+    /// The focused workspace, counted from 1, and how many there are.
+    pub fn session(&self) -> (usize, usize) {
+        (self.facts.workspace + 1, self.facts.workspaces.max(1))
     }
 
     /// The field changed: search again from the top.
@@ -195,11 +190,7 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
     let all = everything(facts);
     if q.is_empty() {
         let mut apps: Vec<Row> = all.into_iter().filter(|r| r.kind == Kind::App).collect();
-        apps.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        best_first(&mut apps);
         apps.truncate(RECENT);
         for r in &mut apps {
             r.group = "recent";
@@ -209,17 +200,13 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
     let mut found: Vec<Row> = all
         .into_iter()
         .filter_map(|mut r| {
-            let m = matches(&q, &r.name)?;
-            r.score = m.score + r.score.ln_1p();
+            let m = sc_catalog::scored(&q, &r.name, r.score)?;
+            r.score = m.score;
             r.hits = m.hits;
             Some(r)
         })
         .collect();
-    found.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    best_first(&mut found);
     found.truncate(ROWS);
     let mut order: Vec<Kind> = Vec::new();
     for r in &found {
@@ -231,6 +218,14 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
         .into_iter()
         .flat_map(|k| found.iter().filter(move |r| r.kind == k).cloned())
         .collect()
+}
+
+fn best_first(rows: &mut [Row]) {
+    rows.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 }
 
 fn everything(f: &Facts) -> Vec<Row> {
@@ -456,7 +451,7 @@ mod tests {
         o.field.insert("w");
         o.edited();
         assert_eq!(o.selected(), 0);
-        assert_eq!(o.session(), "01/03");
+        assert_eq!(o.session(), (1, 3));
     }
 
     #[test]

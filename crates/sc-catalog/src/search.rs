@@ -1,13 +1,14 @@
-//! App search ranking for the pull-down search app.
+//! App search ranking for the pull-down search app; the omnibar ranks its
+//! rows with the same [`scored`].
 
 use std::collections::HashMap;
 
-use crate::AppEntry;
+use crate::{scored, AppEntry};
 use sc_shell_model::{eff, AppStat, FrecencyStore};
 
-/// Empty `query`: top `limit` apps by decayed frecency. Otherwise apps whose
-/// name contains `query` (case-insensitive). Ties break on name; never-launched
-/// apps rank last.
+/// The top `limit` apps whose name has `query`'s letters in order, best
+/// [`scored`] first. An empty `query` matches every app alike, which leaves
+/// decayed frecency to order them. Ties break on name.
 pub fn rank(
     catalog: &HashMap<String, AppEntry>,
     frecency: &FrecencyStore,
@@ -15,14 +16,12 @@ pub fn rank(
     query: &str,
     limit: usize,
 ) -> Vec<String> {
-    let q = query.trim().to_lowercase();
     let zero = AppStat::default();
     let mut matches: Vec<(&String, &AppEntry, f64)> = catalog
         .iter()
-        .filter(|(_, e)| q.is_empty() || e.name.to_lowercase().contains(&q))
-        .map(|(id, e)| {
+        .filter_map(|(id, e)| {
             let stat = frecency.apps.get(id).unwrap_or(&zero);
-            (id, e, eff(stat, now))
+            Some((id, e, scored(query, &e.name, eff(stat, now))?.score))
         })
         .collect();
 
@@ -72,13 +71,22 @@ mod tests {
     }
 
     #[test]
-    fn query_filters_by_name_substring_case_insensitive() {
+    fn a_query_keeps_names_with_its_letters_in_order_best_match_first() {
         let cat = catalog(&[("fx", "Firefox"), ("ff", "Foot"), ("gm", "GNOME Maps")]);
         let fr = FrecencyStore::default();
-        let out = rank(&cat, &fr, 0, "fo", 8);
-        assert_eq!(out.len(), 2);
-        assert!(out.contains(&"fx".to_string()));
-        assert!(out.contains(&"ff".to_string()));
+        assert_eq!(rank(&cat, &fr, 0, "FO", 8), vec!["ff", "fx"]);
+        assert_eq!(rank(&cat, &fr, 0, "gm", 8), vec!["gm"]);
+    }
+
+    #[test]
+    fn use_lifts_a_match_but_not_past_a_far_better_one() {
+        let cat = catalog(&[("fx", "Firefox"), ("ff", "Foot"), ("pf", "Profiler")]);
+        let mut fr = FrecencyStore::default();
+        for _ in 0..3 {
+            fr.record_launch("fx", 1000);
+            fr.record_launch("pf", 1000);
+        }
+        assert_eq!(rank(&cat, &fr, 1000, "f", 8), vec!["fx", "ff", "pf"]);
     }
 
     #[test]

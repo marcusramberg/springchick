@@ -25,9 +25,9 @@ impl OmnibarState {
     /// 0 is hidden above the screen, 1 is fully down.
     pub fn shown(&self, now: Instant) -> f32 {
         let t = self.changed.map_or(1.0, |at| {
-            (now.saturating_duration_since(at).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0)
+            now.saturating_duration_since(at).as_secs_f32() / SLIDE.as_secs_f32()
         });
-        let eased = 1.0 - (1.0 - t).powi(3);
+        let eased = sc_anim::ease_out_cubic(t);
         if self.open {
             eased
         } else {
@@ -59,7 +59,8 @@ pub(crate) struct OmnibarView {
     pub shown: f32,
     /// Where the sheet starts: right of the rail when it is shown.
     pub left: f32,
-    pub session: String,
+    /// The focused workspace, counted from 1, and how many there are.
+    pub session: (usize, usize),
     pub mode: &'static str,
     pub field: String,
     pub caret: usize,
@@ -99,8 +100,7 @@ impl State {
 
     /// An empty workspace on a wide output is a blank screen: open on it.
     pub(crate) fn omnibar_on_blank(&mut self) {
-        let blank = self.columns_mode()
-            && matches!(self.ui, ui_state::UiState::Home { .. })
+        let blank = self.on_bare_home()
             && self.workspaces.focused().is_none()
             && !self.session_lock.is_locked();
         if self.omnibar.turned_blank(blank) && !self.omnibar.open {
@@ -116,22 +116,23 @@ impl State {
             return false;
         }
         let scale = self.dpi as f32;
-        let left = self.rail_rect().map_or(0.0, |r| r.w);
+        let left = self.omnibar_left();
         if x < left || y >= crate::omnibar_draw::height(scale) {
             self.close_omnibar();
             return true;
         }
-        let rows = self.omnibar.model.rows();
-        let firsts = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| r.is_first_of_group(i.checked_sub(1).map(|p| &rows[p])));
+        let firsts = self.omnibar.model.firsts();
         let width = self.output_size_f().0 - left;
         if let Some(i) = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale) {
             self.omnibar.model.select(i);
             self.omnibar_nav(Key::Enter);
         }
         true
+    }
+
+    /// Where the sheet starts: right of the rail when it is shown.
+    fn omnibar_left(&self) -> f32 {
+        self.rail_rect().map_or(0.0, |r| r.w)
     }
 
     pub(crate) fn close_omnibar(&mut self) {
@@ -181,6 +182,10 @@ impl State {
                 });
             }
         }
+        // As `instances` orders them, so an app's row names the window
+        // `launch_or_raise` will focus.
+        let front = self.workspaces.windows();
+        windows.sort_by_key(|w| front.iter().position(|&t| t as u64 == w.id));
         Facts {
             apps,
             windows,
@@ -274,14 +279,13 @@ impl State {
         }
         let m = &self.omnibar.model;
         let sel = m.selected();
-        let rows = m.rows();
-        let view_rows = rows
+        let view_rows = m
+            .rows()
             .iter()
+            .zip(m.firsts())
             .enumerate()
-            .map(|(i, r)| ViewRow {
-                group: r
-                    .is_first_of_group(i.checked_sub(1).map(|p| &rows[p]))
-                    .then_some(r.group),
+            .map(|(i, (r, first))| ViewRow {
+                group: first.then_some(r.group),
                 name: r.name.clone(),
                 hits: r.hits.clone(),
                 meta: r.meta.clone(),
@@ -300,7 +304,7 @@ impl State {
         });
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
-            left: self.rail_rect().map_or(0.0, |r| r.w),
+            left: self.omnibar_left(),
             session: m.session(),
             mode: "launch",
             field: m.field.text().to_string(),

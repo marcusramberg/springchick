@@ -44,6 +44,14 @@ pub fn matches(query: &str, text: &str) -> Option<Match> {
     Some(Match { score, hits })
 }
 
+/// [`matches`] with use counted in: `frecency` lifts the score on a log
+/// scale, so a much-used app can't outrank a far better match.
+pub fn scored(query: &str, name: &str, frecency: f64) -> Option<Match> {
+    let mut m = matches(query, name)?;
+    m.score += frecency.ln_1p();
+    Some(m)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -223,6 +223,11 @@ impl State {
         self.layout.columns(w as f32, h as f32)
     }
 
+    /// A wide output draws no Home, so on Home it shows only the wallpaper.
+    pub(crate) fn on_bare_home(&self) -> bool {
+        self.columns_mode() && matches!(self.ui, UiState::Home { .. })
+    }
+
     /// Before each scene: how wide the switcher draws each card. Columns
     /// are narrower than the view, and the overview packs them.
     pub(crate) fn sync_card_spans(&mut self) {

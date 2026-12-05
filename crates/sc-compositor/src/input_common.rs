@@ -396,8 +396,8 @@ pub fn on_press(state: &mut State) {
     let Some((x, y)) = state.last_pointer_pos else {
         return;
     };
-    // A wide output draws no Home, so nothing on it can be pressed.
-    if state.columns_mode() && matches!(state.ui, crate::ui_state::UiState::Home { .. }) {
+    // Nothing is drawn there to press.
+    if state.on_bare_home() {
         return;
     }
     state.pointer_down = true;
