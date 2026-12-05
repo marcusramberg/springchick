@@ -33,6 +33,8 @@ mod layer_shell;
 mod library;
 mod minimap;
 mod mirror;
+mod omnibar;
+mod omnibar_draw;
 mod osd;
 mod output_power;
 mod pacing;

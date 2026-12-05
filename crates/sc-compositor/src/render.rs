@@ -229,6 +229,7 @@ pub struct DrawCtx<'a> {
     pub frame_time: u32,
     /// `(level, muted, alpha)`.
     pub osd: Option<(f32, bool, f32)>,
+    pub omnibar: Option<&'a crate::omnibar::OmnibarView>,
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
     pub rail: Option<&'a crate::columns::Rail>,
     pub screenshot_flash: Option<f32>,
@@ -1671,6 +1672,10 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
         ctx.skia_flip_y,
         ctx.pill_anchor,
     );
+    if let Some(view) = ctx.omnibar {
+        ctx.skia
+            .draw_omnibar_overlay(size.w, size.h, view, ctx.skia_flip_y);
+    }
 
     if let Some((level, muted, alpha)) = ctx.osd {
         ctx.skia
