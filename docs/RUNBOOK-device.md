@@ -122,7 +122,7 @@ Defaults, mirroring the niri bindings this replaced:
 | `XF86PowerOff` | action `toggle-display` | `systemctl poweroff` |
 | `Super`+`h` | action `home` | — |
 | `Super`+`f` | action `toggle-fullscreen` | — |
-| `Super`+`s` | action `search` | — |
+| `Super`+`space` | action `search` | — |
 | `Super`+`Tab` | action `switcher-next` | — |
 | `Super`+`Shift`+`Tab` (`ISO_Left_Tab`) | action `switcher-prev` | — |
 

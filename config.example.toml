@@ -311,7 +311,7 @@ mods = ["Super"]
 action = "toggle-fullscreen"
 
 [[keybinds.binding]]
-key = "s"
+key = "space"
 mods = ["Super"]
 action = "search"
 

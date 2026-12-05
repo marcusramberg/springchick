@@ -728,7 +728,7 @@ mods = ["Super"]
 action = "toggle-fullscreen"
 
 [[keybinds.binding]]
-key = "s"
+key = "space"
 mods = ["Super"]
 action = "search"
 
@@ -2009,7 +2009,10 @@ mod tests {
             find("f", PressKind::Short).unwrap().action,
             Action::ToggleFullscreen
         );
-        assert_eq!(find("s", PressKind::Short).unwrap().action, Action::Search);
+        assert_eq!(
+            find("space", PressKind::Short).unwrap().action,
+            Action::Search
+        );
         assert_eq!(
             find("Tab", PressKind::Short).unwrap().action,
             Action::SwitcherNext
