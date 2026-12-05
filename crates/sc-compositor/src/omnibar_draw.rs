@@ -15,7 +15,7 @@ const BAR: f32 = 32.0;
 const PAD: f32 = 16.0;
 const MARK: f32 = 24.0;
 const LABEL_CHARS: f32 = 9.0;
-const BODY: f32 = sc_omnibar::ROWS as f32 * LINE + 2.0 * 8.0 + 6.0 * 4.0;
+const BODY: f32 = sc_omnibar::ROWS as f32 * LINE + 2.0 * 8.0 + sc_omnibar::BREAKS as f32 * 8.0;
 
 pub(crate) fn draw(
     canvas: &Canvas,
@@ -80,15 +80,7 @@ pub(crate) fn draw(
     x = text(canvas, font, view.mode, x, top, s(BAR), theme.muted);
     x = text(canvas, font, " › ", x, top, s(BAR), theme.dim);
     if view.field.is_empty() {
-        text(
-            canvas,
-            font,
-            "apps, windows, workspaces, actions",
-            x,
-            top,
-            s(BAR),
-            theme.dim,
-        );
+        text(canvas, font, view.placeholder, x, top, s(BAR), theme.dim);
     } else {
         text(canvas, font, &view.field, x, top, s(BAR), theme.foreground);
     }
@@ -145,7 +137,7 @@ pub(crate) fn draw(
             );
             text(canvas, font, "›", s(10.0), y, s(LINE), theme.accent);
         }
-        if let Some(group) = row.group {
+        if let Some(group) = &row.group {
             text(canvas, font, group, s(MARK), y, s(LINE), theme.muted);
         }
         let meta_w = measure(font, &row.meta);

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use sc_omnibar::{Act, App, Diagram, Facts, Key, Omnibar, Outcome, Target, Window};
+use sc_omnibar::{Act, App, Diagram, Facts, Key, Mode, Omnibar, Outcome, Target, Window};
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
@@ -62,6 +62,7 @@ pub(crate) struct OmnibarView {
     /// The focused workspace, counted from 1, and how many there are.
     pub session: (usize, usize),
     pub mode: &'static str,
+    pub placeholder: &'static str,
     pub field: String,
     pub caret: usize,
     pub rows: Vec<ViewRow>,
@@ -70,7 +71,7 @@ pub(crate) struct OmnibarView {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ViewRow {
-    pub group: Option<&'static str>,
+    pub group: Option<String>,
     pub name: String,
     pub hits: Vec<usize>,
     pub meta: String,
@@ -85,13 +86,21 @@ pub(crate) struct Ledger {
 
 impl State {
     pub(crate) fn toggle_omnibar(&mut self) {
-        if self.omnibar.open {
-            self.close_omnibar();
-        } else {
+        self.toggle_omnibar_in(Mode::Launch);
+    }
+
+    /// Opens the sheet in `mode`, switches an open one to it, or closes it
+    /// when it is already there.
+    pub(crate) fn toggle_omnibar_in(&mut self, mode: Mode) {
+        if !self.omnibar.open {
             let facts = self.omnibar_facts();
-            self.omnibar.model.open(facts);
+            self.omnibar.model.open(facts, mode);
             self.omnibar.open = true;
             self.omnibar.changed = Some(Instant::now());
+        } else if self.omnibar.model.mode() == mode {
+            self.close_omnibar();
+        } else {
+            self.omnibar.model.switch(mode);
         }
         self.needs_render = true;
     }
@@ -119,10 +128,12 @@ impl State {
             self.close_omnibar();
             return true;
         }
-        let firsts = self.omnibar.model.firsts();
+        let m = &self.omnibar.model;
+        let shown = m.visible();
+        let firsts = m.firsts().skip(shown.start).take(shown.len());
         let width = self.output_size_f().0 - left;
         if let Some(i) = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale) {
-            self.omnibar.model.select(i);
+            self.omnibar.model.select(shown.start + i);
             self.omnibar_nav(Key::Enter);
         }
         true
@@ -269,7 +280,7 @@ impl State {
             }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
-            Target::Act(Act::Overview) => self.toggle_overview(),
+            Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
         }
     }
@@ -280,13 +291,16 @@ impl State {
         }
         let m = &self.omnibar.model;
         let sel = m.selected();
+        let shown = m.visible();
         let view_rows = m
             .rows()
             .iter()
             .zip(m.firsts())
             .enumerate()
+            .skip(shown.start)
+            .take(shown.len())
             .map(|(i, (r, first))| ViewRow {
-                group: first.then_some(r.group),
+                group: (first || i == shown.start).then(|| r.group.clone()),
                 name: r.name.clone(),
                 hits: r.hits.clone(),
                 meta: r.meta.clone(),
@@ -301,7 +315,8 @@ impl State {
             shown: self.omnibar.shown(now),
             left: self.omnibar_left(),
             session: m.session(),
-            mode: "launch",
+            mode: m.mode().word(),
+            placeholder: m.mode().placeholder(),
             field: m.field.text().to_string(),
             caret: m.field.caret(),
             rows: view_rows,

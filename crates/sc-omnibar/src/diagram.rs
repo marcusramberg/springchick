@@ -72,7 +72,10 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
                 cells,
             }
         }
-        Target::Window(id) => stack(f, Some(*id), None),
+        Target::Window(id) => {
+            let ws = f.windows.iter().find(|w| w.id == *id).map(|w| w.workspace);
+            stack(f, Some(*id), ws)
+        }
         Target::Workspace(ws) => {
             let col = f.row_focus.get(*ws).copied().unwrap_or(0);
             let lit = f
@@ -82,7 +85,7 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
                 .map(|w| w.id);
             stack(f, lit, Some(*ws))
         }
-        Target::Act(Act::Overview) => stack(f, None, None),
+        Target::Mode(_) => stack(f, None, None),
         Target::Act(Act::CycleWidth) => {
             let mut cells = row(f, f.workspace, None);
             if let (Some(c), Some(to)) = (

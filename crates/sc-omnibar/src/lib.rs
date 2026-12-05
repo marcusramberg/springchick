@@ -14,6 +14,33 @@ pub use field::Field;
 pub const RECENT: usize = 6;
 /// Rows a query lists, which is also the sheet's height.
 pub const ROWS: usize = 9;
+/// Group breaks the sheet has room for beside its rows.
+pub const BREAKS: usize = 3;
+
+/// What the sheet is for; the bar names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Launch,
+    /// Every window, by workspace.
+    Overview,
+}
+
+impl Mode {
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Launch => "launch",
+            Mode::Overview => "overview",
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Mode::Launch => "apps, windows, workspaces, modes",
+            Mode::Overview => "filter windows and workspaces",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
@@ -51,7 +78,6 @@ pub struct Facts {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    Overview,
     CycleWidth,
 }
 
@@ -62,6 +88,8 @@ pub enum Target {
     Window(u64),
     Workspace(usize),
     Act(Act),
+    /// Switches the sheet in place.
+    Mode(Mode),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +97,7 @@ pub enum Kind {
     App,
     Window,
     Workspace,
+    Mode,
     Action,
 }
 
@@ -78,6 +107,7 @@ impl Kind {
             Kind::App => "apps",
             Kind::Window => "windows",
             Kind::Workspace => "spaces",
+            Kind::Mode => "modes",
             Kind::Action => "actions",
         }
     }
@@ -87,7 +117,7 @@ impl Kind {
 pub struct Row {
     pub kind: Kind,
     /// Shown on a group's first row only.
-    pub group: &'static str,
+    pub group: String,
     pub name: String,
     pub meta: String,
     /// Char indices of `name` the query matched.
@@ -127,20 +157,31 @@ pub struct Plan {
 #[derive(Debug, Default)]
 pub struct Omnibar {
     pub field: Field,
+    mode: Mode,
     facts: Facts,
     rows: Vec<Row>,
     cursor: usize,
+    /// The first row on the sheet.
+    top: usize,
     /// On an app row, which of its windows Tab has picked; `None` opens a new one.
     instance: Option<usize>,
 }
 
 impl Omnibar {
-    pub fn open(&mut self, facts: Facts) {
-        self.field = Field::default();
+    pub fn open(&mut self, facts: Facts, mode: Mode) {
         self.facts = facts;
-        self.cursor = 0;
-        self.instance = None;
-        self.refresh();
+        self.switch(mode);
+    }
+
+    /// Into `mode` with an empty field, keeping the facts.
+    pub fn switch(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.field = Field::default();
+        self.edited();
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
     pub fn facts(&self) -> &Facts {
@@ -181,6 +222,10 @@ impl Omnibar {
             diagram: diagram::diagram(f, &r.target),
             hints: vec![("enter", r.verb.to_string())],
         };
+        if r.target == Target::Window(f.focused.unwrap_or(u64::MAX)) && self.mode == Mode::Overview
+        {
+            plan.hints[0].1 = "stay".into();
+        }
         let windows = self.instances();
         if let Some(w) = self.instance.and_then(|i| windows.get(i)) {
             plan.target = Target::Window(w.id);
@@ -211,21 +256,57 @@ impl Omnibar {
         (0..rows.len()).map(move |i| i == 0 || rows[i - 1].group != rows[i].group)
     }
 
+    /// The rows on the sheet: as many as fit from the top one, which moves
+    /// only as far as it must to keep the cursor in view.
+    pub fn visible(&self) -> std::ops::Range<usize> {
+        let mut end = self.top;
+        while end < self.rows.len() && self.fits(self.top..end + 1) {
+            end += 1;
+        }
+        self.top..end
+    }
+
+    /// Each row costs five units and a group break two, as 20px lines and
+    /// 8px gaps do on the sheet.
+    fn fits(&self, rows: std::ops::Range<usize>) -> bool {
+        let breaks = (rows.start + 1..rows.end)
+            .filter(|&i| self.rows[i - 1].group != self.rows[i].group)
+            .count();
+        rows.len() * 5 + breaks * 2 <= ROWS * 5 + BREAKS * 2
+    }
+
     /// The focused workspace, counted from 1, and how many there are.
     pub fn session(&self) -> (usize, usize) {
         (self.facts.workspace + 1, self.facts.workspaces.max(1))
     }
 
-    /// The field changed: search again from the top.
+    /// The field changed: search again from the top. An empty overview
+    /// starts on your window.
     pub fn edited(&mut self) {
-        self.cursor = 0;
-        self.instance = None;
-        self.refresh();
+        self.rows = match self.mode {
+            Mode::Launch => search(&self.facts, self.field.text()),
+            Mode::Overview => overview(&self.facts, self.field.text()),
+        };
+        self.top = 0;
+        let mine = self.facts.focused.map(Target::Window);
+        let start = match self.mode {
+            Mode::Overview if self.field.text().is_empty() => self
+                .rows
+                .iter()
+                .position(|r| Some(&r.target) == mine.as_ref())
+                .unwrap_or(0),
+            _ => 0,
+        };
+        self.select(start);
     }
 
     pub fn select(&mut self, i: usize) {
         self.cursor = i.min(self.rows.len().saturating_sub(1));
         self.instance = None;
+        self.top = self.top.min(self.cursor);
+        while !self.fits(self.top..self.cursor + 1) {
+            self.top += 1;
+        }
     }
 
     pub fn key(&mut self, key: Key) -> Option<Outcome> {
@@ -238,7 +319,10 @@ impl Omnibar {
             Key::Tab => self.select(self.selected() + 1),
             Key::BackTab => self.select(self.selected().saturating_sub(1)),
             Key::Escape => return Some(Outcome::Close),
-            Key::Enter => return self.plan().map(|p| Outcome::Run(p.target)),
+            Key::Enter => match self.plan()?.target {
+                Target::Mode(m) => self.switch(m),
+                target => return Some(Outcome::Run(target)),
+            },
         }
         None
     }
@@ -254,10 +338,6 @@ impl Omnibar {
         let next = (at + by).rem_euclid(slots);
         self.instance = (next > 0).then(|| next as usize - 1);
     }
-
-    fn refresh(&mut self) {
-        self.rows = search(&self.facts, self.field.text());
-    }
 }
 
 /// Grouped by kind, groups in the order of their best row, so the top hit
@@ -270,7 +350,7 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
         best_first(&mut apps);
         apps.truncate(RECENT);
         for r in &mut apps {
-            r.group = "recent";
+            r.group = "recent".into();
         }
         return apps;
     }
@@ -347,11 +427,11 @@ fn everything(f: &Facts) -> Vec<Row> {
         ));
     }
     rows.push(row(
-        Kind::Action,
+        Kind::Mode,
         "overview",
         "",
-        "open",
-        Target::Act(Act::Overview),
+        "switch to",
+        Target::Mode(Mode::Overview),
         0.0,
     ));
     rows.push(row(
@@ -373,10 +453,43 @@ pub fn plural(n: usize, word: &str) -> String {
     }
 }
 
+/// Every window, a group per workspace, in the stack's order. A query keeps
+/// a whole workspace when it matches the workspace's name, and otherwise the
+/// windows whose title or app matches.
+pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
+    let q = query.trim().to_lowercase();
+    let mut windows: Vec<&Window> = f.windows.iter().collect();
+    windows.sort_by_key(|w| (w.workspace, w.column));
+    windows
+        .into_iter()
+        .filter_map(|w| {
+            let label = (w.workspace + 1).to_string();
+            let mut r = row(
+                Kind::Window,
+                &w.title,
+                &fraction(w.width),
+                "go to",
+                Target::Window(w.id),
+                0.0,
+            );
+            r.group = label.clone();
+            if q.is_empty() || sc_catalog::scored(&q, &label, 0.0).is_some() {
+                return Some(r);
+            }
+            if let Some(m) = sc_catalog::scored(&q, &w.title, 0.0) {
+                r.hits = m.hits;
+                return Some(r);
+            }
+            let app = f.apps.iter().find(|a| a.id == w.app_id)?;
+            sc_catalog::scored(&q, &app.name, 0.0).map(|_| r)
+        })
+        .collect()
+}
+
 fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, score: f64) -> Row {
     Row {
         kind,
-        group: kind.group(),
+        group: kind.group().into(),
         name: name.to_string(),
         meta: meta.to_string(),
         hits: Vec::new(),
@@ -515,7 +628,7 @@ mod tests {
     fn a_query_groups_by_kind_with_the_top_hit_first() {
         let rows = search(&facts(), "e");
         assert_eq!(rows[0].kind, Kind::App);
-        let mut runs: Vec<&str> = rows.iter().map(|r| r.group).collect();
+        let mut runs: Vec<&str> = rows.iter().map(|r| r.group.as_str()).collect();
         runs.dedup();
         let mut groups = runs.clone();
         groups.sort();
@@ -531,7 +644,7 @@ mod tests {
         assert_eq!(rows[0].verb, "open");
         assert_eq!(rows[0].meta, "1 window");
         let mut o = Omnibar::default();
-        o.open(facts());
+        o.open(facts(), Mode::Launch);
         o.field.insert("telegram");
         o.edited();
         assert_eq!(
@@ -553,7 +666,7 @@ mod tests {
             width: 0.5,
         });
         let mut o = Omnibar::default();
-        o.open(f);
+        o.open(f, Mode::Launch);
         o.field.insert("librewolf");
         o.edited();
         let hints = |o: &Omnibar| o.plan().unwrap().hints[1].1.clone();
@@ -575,7 +688,7 @@ mod tests {
     #[test]
     fn tab_off_an_app_moves_down_and_resets_the_pick() {
         let mut o = Omnibar::default();
-        o.open(facts());
+        o.open(facts(), Mode::Launch);
         o.field.insert("o");
         o.edited();
         let first_non_app = o.rows().iter().position(|r| r.kind != Kind::App).unwrap();
@@ -583,7 +696,7 @@ mod tests {
         o.key(Key::Tab);
         assert_eq!(o.selected(), first_non_app + 1);
         let mut o = Omnibar::default();
-        o.open(facts());
+        o.open(facts(), Mode::Launch);
         o.key(Key::Down);
         assert_eq!(o.current().unwrap().name, "LibreWolf");
         o.key(Key::Tab);
@@ -601,7 +714,7 @@ mod tests {
     #[test]
     fn keys_move_the_cursor_within_the_rows_and_enter_runs_it() {
         let mut o = Omnibar::default();
-        o.open(facts());
+        o.open(facts(), Mode::Launch);
         assert_eq!(o.key(Key::Up), None);
         assert_eq!(o.selected(), 0);
         for _ in 0..20 {
@@ -618,12 +731,92 @@ mod tests {
     #[test]
     fn typing_starts_from_the_top_again() {
         let mut o = Omnibar::default();
-        o.open(facts());
+        o.open(facts(), Mode::Launch);
         o.key(Key::Down);
         o.field.insert("w");
         o.edited();
         assert_eq!(o.selected(), 0);
         assert_eq!(o.session(), (1, 3));
+    }
+
+    #[test]
+    fn the_overview_row_switches_in_place() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch);
+        o.field.insert("overv");
+        o.edited();
+        assert_eq!(o.current().unwrap().group, "modes");
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(o.mode(), Mode::Overview);
+        assert_eq!(o.field.text(), "");
+    }
+
+    #[test]
+    fn the_overview_lists_every_window_by_workspace_from_yours() {
+        let mut f = facts();
+        f.focused = Some(2);
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Overview);
+        let rows: Vec<(&str, &str)> = o
+            .rows()
+            .iter()
+            .map(|r| (r.group.as_str(), r.name.as_str()))
+            .collect();
+        assert_eq!(rows, [("1", "browser"), ("1", "notes"), ("3", "chat")]);
+        assert_eq!(o.current().unwrap().meta, "1/2");
+        assert_eq!(o.selected(), 1);
+        assert_eq!(o.plan().unwrap().hints[0].1, "stay");
+        o.key(Key::Down);
+        let plan = o.plan().unwrap();
+        assert_eq!(plan.hints[0].1, "go to");
+        let Diagram::Stack(stack) = plan.diagram else {
+            panic!("not a stack");
+        };
+        assert!(stack.iter().any(|r| r.workspace == 2 && r.selected));
+        assert_eq!(o.key(Key::Enter), Some(Outcome::Run(Target::Window(3))));
+    }
+
+    #[test]
+    fn the_overview_filters_by_workspace_title_or_app() {
+        let f = facts();
+        let names = |q| {
+            overview(&f, q)
+                .into_iter()
+                .map(|r| r.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("1"), ["browser", "notes"]);
+        assert_eq!(names("note"), ["notes"]);
+        assert_eq!(names("telegram"), ["chat"]);
+    }
+
+    #[test]
+    fn a_long_list_scrolls_only_as_far_as_the_cursor() {
+        let mut f = facts();
+        f.windows = (0..20)
+            .map(|i| Window {
+                id: i,
+                title: format!("w{i}"),
+                app_id: "yazi".into(),
+                workspace: i as usize / 5,
+                column: i as usize % 5,
+                width: 0.5,
+            })
+            .collect();
+        f.focused = None;
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Overview);
+        assert_eq!(o.visible(), 0..9);
+        for _ in 0..9 {
+            o.key(Key::Down);
+        }
+        assert_eq!(o.visible().end, 10);
+        o.key(Key::Up);
+        assert_eq!(o.visible().end, 10);
+        for _ in 0..9 {
+            o.key(Key::Up);
+        }
+        assert_eq!(o.visible().start, 0);
     }
 
     #[test]
