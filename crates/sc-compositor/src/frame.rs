@@ -481,6 +481,7 @@ impl State {
         self.tick_rotation(std::time::Instant::now());
 
         self.maybe_engage_arrange_hold();
+        self.omnibar_on_blank();
         self.maybe_open_icon_menu();
         if let Some(menu) = &mut self.icon_menu {
             menu.open.step(dt);
