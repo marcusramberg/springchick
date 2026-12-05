@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use sc_omnibar::{Act, App, Diagram, Facts, Key, Mode, Omnibar, Outcome, Target, Window};
+use sc_omnibar::{Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Target, Window};
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
@@ -19,7 +19,12 @@ pub(crate) struct OmnibarState {
     pub open: bool,
     changed: Option<Instant>,
     blank: bool,
+    /// Names given to workspaces, the latest first.
+    used: Vec<String>,
 }
+
+/// How many names given before rename suggests.
+const USED: usize = 8;
 
 impl OmnibarState {
     /// 0 is hidden above the screen, 1 is fully down.
@@ -61,10 +66,14 @@ pub(crate) struct OmnibarView {
     pub left: f32,
     /// The focused workspace, counted from 1, and how many there are.
     pub session: (usize, usize),
+    /// The focused workspace's name; empty when it has none.
+    pub name: String,
     pub mode: &'static str,
     pub placeholder: &'static str,
     pub field: String,
     pub caret: usize,
+    /// All of the field is selected.
+    pub selected: bool,
     pub rows: Vec<ViewRow>,
     pub ledger: Option<Ledger>,
 }
@@ -81,6 +90,7 @@ pub(crate) struct ViewRow {
 #[derive(Clone, Debug)]
 pub(crate) struct Ledger {
     pub diagram: Diagram,
+    pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
 }
 
@@ -202,6 +212,8 @@ impl State {
             row_focus: self.workspaces.focuses(),
             new_width: crate::workspaces::DEFAULT_WIDTH,
             next_width: focused.map(|t| self.workspaces.next_width(t)),
+            names: self.workspaces.names(),
+            used: self.omnibar.used.clone(),
         }
     }
 
@@ -282,6 +294,18 @@ impl State {
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
+            Target::Rename(name) => self.rename_workspace(&name),
+        }
+    }
+
+    fn rename_workspace(&mut self, name: &str) {
+        self.workspaces.rename(name);
+        let name = name.trim();
+        if !name.is_empty() {
+            let used = &mut self.omnibar.used;
+            used.retain(|n| !n.eq_ignore_ascii_case(name));
+            used.insert(0, name.to_string());
+            used.truncate(USED);
         }
     }
 
@@ -309,16 +333,19 @@ impl State {
             .collect();
         let ledger = m.plan().map(|p| Ledger {
             diagram: p.diagram,
+            note: p.note,
             hints: p.hints,
         });
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
             left: self.omnibar_left(),
             session: m.session(),
+            name: m.facts().name(m.facts().workspace).to_string(),
             mode: m.mode().word(),
             placeholder: m.mode().placeholder(),
             field: m.field.text().to_string(),
             caret: m.field.caret(),
+            selected: m.field.is_selected(),
             rows: view_rows,
             ledger,
         })

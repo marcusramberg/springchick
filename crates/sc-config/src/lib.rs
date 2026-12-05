@@ -78,6 +78,8 @@ pub enum Action {
     Omnibar,
     /// The same bar listing every window by workspace.
     OmnibarOverview,
+    /// The same bar naming the focused workspace.
+    OmnibarRename,
     /// PNG to the clipboard.
     Screenshot,
     /// End the session, as `ipc quit`.
@@ -112,6 +114,7 @@ impl Action {
             "overview" => Action::Overview,
             "omnibar" => Action::Omnibar,
             "omnibar-overview" => Action::OmnibarOverview,
+            "omnibar-rename" => Action::OmnibarRename,
             "workspace-1" => Action::Workspace(1),
             "workspace-2" => Action::Workspace(2),
             "workspace-3" => Action::Workspace(3),
@@ -786,6 +789,11 @@ action = "omnibar"
 key = "o"
 mods = ["Super"]
 action = "omnibar-overview"
+
+[[keybinds.binding]]
+key = "n"
+mods = ["Super"]
+action = "omnibar-rename"
 
 [[keybinds.binding]]
 key = "Print"
@@ -2143,6 +2151,10 @@ mod tests {
         assert_eq!(
             find("o", PressKind::Short).unwrap().action,
             Action::OmnibarOverview
+        );
+        assert_eq!(
+            find("n", PressKind::Short).unwrap().action,
+            Action::OmnibarRename
         );
         assert_eq!(
             find("Tab", PressKind::Short).unwrap().action,

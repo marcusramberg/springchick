@@ -57,24 +57,22 @@ pub(crate) fn draw(
     // ---- bar: session │ mode › field
     let mut x = s(12.0);
     let (here, of) = view.session;
-    x = text(
-        canvas,
-        font,
-        &format!("{here:02}"),
-        x,
-        top,
-        s(BAR),
-        theme.accent,
-    );
-    x = text(
-        canvas,
-        font,
-        &format!("/{of:02}"),
-        x,
-        top,
-        s(BAR),
-        theme.dim,
-    ) + s(12.0);
+    let place = if view.name.is_empty() {
+        x = text(
+            canvas,
+            font,
+            &format!("{here:02}"),
+            x,
+            top,
+            s(BAR),
+            theme.accent,
+        );
+        format!("/{of:02}")
+    } else {
+        x = text(canvas, font, &view.name, x, top, s(BAR), theme.accent);
+        format!(" {here:02}/{of:02}")
+    };
+    x = text(canvas, font, &place, x, top, s(BAR), theme.dim) + s(12.0);
     rule(canvas, Rect::from_xywh(x, top, s(1.0), s(BAR)), theme);
     x += s(12.0);
     x = text(canvas, font, view.mode, x, top, s(BAR), theme.muted);
@@ -82,6 +80,14 @@ pub(crate) fn draw(
     if view.field.is_empty() {
         text(canvas, font, view.placeholder, x, top, s(BAR), theme.dim);
     } else {
+        if view.selected {
+            fill(
+                canvas,
+                Rect::from_xywh(x, top + s(6.0), measure(font, &view.field), s(BAR - 12.0)),
+                theme.accent,
+                64,
+            );
+        }
         text(canvas, font, &view.field, x, top, s(BAR), theme.foreground);
     }
     let caret_x = x + measure(font, &view.field[..view.caret.min(view.field.len())]);
@@ -138,7 +144,14 @@ pub(crate) fn draw(
             text(canvas, font, "›", s(10.0), y, s(LINE), theme.accent);
         }
         if let Some(group) = &row.group {
+            canvas.save();
+            canvas.clip_rect(
+                Rect::from_ltrb(s(MARK), y, name_x - s(8.0), y + s(LINE)),
+                None,
+                Some(true),
+            );
             text(canvas, font, group, s(MARK), y, s(LINE), theme.muted);
+            canvas.restore();
         }
         let meta_w = measure(font, &row.meta);
         let meta_x = list_w - s(PAD) - meta_w;
@@ -185,7 +198,16 @@ pub(crate) fn draw(
     match &view.ledger {
         Some(l) => {
             let keys = body + s(BODY - 8.0 - LINE);
-            let area = Rect::from_ltrb(lx, ly, width - s(PAD), keys - s(6.0));
+            let below = match &l.note {
+                Some(note) => {
+                    let y = keys - s(LINE + 4.0);
+                    let ink = if note.warn { theme.warning } else { theme.dim };
+                    text(canvas, font, &note.text, lx, y, s(LINE), ink);
+                    y
+                }
+                None => keys,
+            };
+            let area = Rect::from_ltrb(lx, ly, width - s(PAD), below - s(6.0));
             draw_diagram(canvas, font, &l.diagram, area, &theme, scale);
             let mut hx = lx;
             for (n, (key, what)) in l.hints.iter().enumerate() {
@@ -280,11 +302,27 @@ const INSET: f32 = 8.0;
 fn draw_diagram(canvas: &Canvas, font: &Font, d: &Diagram, area: Rect, theme: &Theme, scale: f32) {
     let s = |v: f32| v * scale;
     let (left, right) = match d {
-        Diagram::Strip { workspace, cells } => (
-            format!("workspace {}", workspace + 1),
+        Diagram::Strip {
+            workspace,
+            label,
+            cells,
+        } => (
+            if *label == (workspace + 1).to_string() {
+                format!("workspace {label}")
+            } else {
+                label.clone()
+            },
             plural(cells.len(), "column"),
         ),
-        Diagram::Stack(rows) => ("the stack".to_string(), plural(rows.len(), "workspace")),
+        Diagram::Stack(rows) => (
+            if rows.iter().any(|r| r.renamed) {
+                "the stack, renamed"
+            } else {
+                "the stack"
+            }
+            .to_string(),
+            plural(rows.len(), "workspace"),
+        ),
     };
     text(
         canvas,
@@ -336,18 +374,27 @@ fn draw_diagram(canvas: &Canvas, font: &Font, d: &Diagram, area: Rect, theme: &T
             let n = rows.len().max(1) as f32;
             let pitch = s(SHORT + 4.0).min((area.bottom - top) / n);
             let h = pitch - s(4.0).min(pitch / 4.0);
-            let cols_x = area.left + 3.0 * measure(font, "0") + s(8.0);
+            let widest = rows
+                .iter()
+                .map(|r| measure(font, &r.label))
+                .fold(2.0 * measure(font, "0"), f32::max);
+            let name_w = widest.min(LABEL_CHARS * measure(font, "0"));
+            let cols_x = area.left + name_w + s(8.0);
             for (i, row) in rows.iter().enumerate() {
                 let y = top + i as f32 * pitch;
-                let name_ink = if row.selected {
+                let name_ink = if row.renamed {
+                    theme.accent
+                } else if row.selected {
                     theme.foreground
                 } else if row.current {
                     theme.muted
                 } else {
                     theme.dim
                 };
-                let name = (row.workspace + 1).to_string();
-                text(canvas, font, &name, area.left, y, h, name_ink);
+                canvas.save();
+                canvas.clip_rect(Rect::from_xywh(area.left, y, name_w, h), None, Some(true));
+                text(canvas, font, &row.label, area.left, y, h, name_ink);
+                canvas.restore();
                 for (cell, r) in row
                     .cells
                     .iter()

@@ -24,6 +24,8 @@ pub enum Mode {
     Launch,
     /// Every window, by workspace.
     Overview,
+    /// Names the focused workspace.
+    Rename,
 }
 
 impl Mode {
@@ -31,6 +33,7 @@ impl Mode {
         match self {
             Mode::Launch => "launch",
             Mode::Overview => "overview",
+            Mode::Rename => "rename",
         }
     }
 
@@ -38,6 +41,7 @@ impl Mode {
         match self {
             Mode::Launch => "apps, windows, workspaces, modes",
             Mode::Overview => "filter windows and workspaces",
+            Mode::Rename => "a name, or empty for its number",
         }
     }
 }
@@ -74,6 +78,35 @@ pub struct Facts {
     pub new_width: f32,
     /// The focused column's next preset width.
     pub next_width: Option<f32>,
+    /// Each workspace's name; empty when it has none.
+    pub names: Vec<String>,
+    /// Names given before, the latest first.
+    pub used: Vec<String>,
+}
+
+impl Facts {
+    pub fn name(&self, ws: usize) -> &str {
+        self.names.get(ws).map_or("", String::as_str)
+    }
+
+    /// A workspace's name, or its number when it has none.
+    pub fn label(&self, ws: usize) -> String {
+        match self.name(ws) {
+            "" => (ws + 1).to_string(),
+            name => name.to_string(),
+        }
+    }
+
+    /// The other workspace already called `name`, if one is.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        let name = name.to_lowercase();
+        (!name.is_empty())
+            .then(|| {
+                (0..self.workspaces)
+                    .find(|&ws| ws != self.workspace && self.name(ws).to_lowercase() == name)
+            })
+            .flatten()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +123,8 @@ pub enum Target {
     Act(Act),
     /// Switches the sheet in place.
     Mode(Mode),
+    /// Names the focused workspace; empty takes its name away.
+    Rename(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +134,7 @@ pub enum Kind {
     Workspace,
     Mode,
     Action,
+    Name,
 }
 
 impl Kind {
@@ -109,6 +145,7 @@ impl Kind {
             Kind::Workspace => "spaces",
             Kind::Mode => "modes",
             Kind::Action => "actions",
+            Kind::Name => "names",
         }
     }
 }
@@ -151,7 +188,15 @@ pub enum Key {
 pub struct Plan {
     pub target: Target,
     pub diagram: Diagram,
+    /// A line under the map; a warning means Enter does nothing.
+    pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub warn: bool,
 }
 
 #[derive(Debug, Default)]
@@ -173,10 +218,14 @@ impl Omnibar {
         self.switch(mode);
     }
 
-    /// Into `mode` with an empty field, keeping the facts.
+    /// Into `mode` with an empty field, keeping the facts. Rename starts
+    /// with the current name, selected.
     pub fn switch(&mut self, mode: Mode) {
         self.mode = mode;
         self.field = Field::default();
+        if mode == Mode::Rename {
+            self.field.fill(self.facts.name(self.facts.workspace));
+        }
         self.edited();
     }
 
@@ -220,8 +269,19 @@ impl Omnibar {
         let mut plan = Plan {
             target: r.target.clone(),
             diagram: diagram::diagram(f, &r.target),
+            note: None,
             hints: vec![("enter", r.verb.to_string())],
         };
+        if let Target::Rename(to) = &r.target {
+            let note = rename_note(f, to);
+            if note.warn {
+                plan.hints.clear();
+            }
+            plan.note = Some(note);
+            plan.hints
+                .push(("esc", format!("keep {}", f.label(f.workspace))));
+            return Some(plan);
+        }
         if r.target == Target::Window(f.focused.unwrap_or(u64::MAX)) && self.mode == Mode::Overview
         {
             plan.hints[0].1 = "stay".into();
@@ -286,6 +346,7 @@ impl Omnibar {
         self.rows = match self.mode {
             Mode::Launch => search(&self.facts, self.field.text()),
             Mode::Overview => overview(&self.facts, self.field.text()),
+            Mode::Rename => names(&self.facts, self.field.text(), self.field.is_selected()),
         };
         self.top = 0;
         let mine = self.facts.focused.map(Target::Window);
@@ -319,9 +380,16 @@ impl Omnibar {
             Key::Tab => self.select(self.selected() + 1),
             Key::BackTab => self.select(self.selected().saturating_sub(1)),
             Key::Escape => return Some(Outcome::Close),
-            Key::Enter => match self.plan()?.target {
-                Target::Mode(m) => self.switch(m),
-                target => return Some(Outcome::Run(target)),
+            Key::Enter => match self.plan()? {
+                Plan {
+                    note: Some(Note { warn: true, .. }),
+                    ..
+                } => {}
+                Plan {
+                    target: Target::Mode(m),
+                    ..
+                } => self.switch(m),
+                plan => return Some(Outcome::Run(plan.target)),
             },
         }
         None
@@ -365,15 +433,20 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
         .collect();
     best_first(&mut found);
     found.truncate(ROWS);
-    let mut order: Vec<Kind> = Vec::new();
-    for r in &found {
-        if !order.contains(&r.kind) {
-            order.push(r.kind);
+    grouped(found)
+}
+
+/// Each group together, in the order of its first row.
+fn grouped(rows: Vec<Row>) -> Vec<Row> {
+    let mut order: Vec<String> = Vec::new();
+    for r in &rows {
+        if !order.contains(&r.group) {
+            order.push(r.group.clone());
         }
     }
     order
-        .into_iter()
-        .flat_map(|k| found.iter().filter(move |r| r.kind == k).cloned())
+        .iter()
+        .flat_map(|g| rows.iter().filter(move |r| &r.group == g).cloned())
         .collect()
 }
 
@@ -404,7 +477,7 @@ fn everything(f: &Facts) -> Vec<Row> {
         ));
     }
     for w in &f.windows {
-        let meta = format!("on {}", w.workspace + 1);
+        let meta = format!("on {}", f.label(w.workspace));
         rows.push(row(
             Kind::Window,
             &w.title,
@@ -416,7 +489,10 @@ fn everything(f: &Facts) -> Vec<Row> {
     }
     for ws in 0..f.workspaces {
         let n = f.windows.iter().filter(|w| w.workspace == ws).count();
-        let name = format!("workspace {}", ws + 1);
+        let name = match f.name(ws) {
+            "" => format!("workspace {}", ws + 1),
+            name => name.to_string(),
+        };
         rows.push(row(
             Kind::Workspace,
             &name,
@@ -432,6 +508,14 @@ fn everything(f: &Facts) -> Vec<Row> {
         "",
         "switch to",
         Target::Mode(Mode::Overview),
+        0.0,
+    ));
+    rows.push(row(
+        Kind::Mode,
+        "rename workspace",
+        "",
+        "switch to",
+        Target::Mode(Mode::Rename),
         0.0,
     ));
     rows.push(row(
@@ -463,7 +547,7 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
     windows
         .into_iter()
         .filter_map(|w| {
-            let label = (w.workspace + 1).to_string();
+            let label = f.label(w.workspace);
             let mut r = row(
                 Kind::Window,
                 &w.title,
@@ -484,6 +568,101 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
             sc_catalog::scored(&q, &app.name, 0.0).map(|_| r)
         })
         .collect()
+}
+
+/// What to call the focused workspace: what you typed, then the apps in it
+/// and names used before, then no name. While the field still holds the
+/// current name, every suggestion shows.
+pub fn names(f: &Facts, text: &str, untouched: bool) -> Vec<Row> {
+    let typed = text.trim();
+    let named = |group: &str, name: &str, meta: &str| {
+        let mut r = row(
+            Kind::Name,
+            name,
+            meta,
+            "rename",
+            Target::Rename(name.to_string()),
+            0.0,
+        );
+        r.group = group.into();
+        r
+    };
+    let mut rows = Vec::new();
+    if !typed.is_empty() {
+        rows.push(named("typed", typed, "as typed"));
+    }
+    let mut windows: Vec<&Window> = f
+        .windows
+        .iter()
+        .filter(|w| w.workspace == f.workspace)
+        .collect();
+    windows.sort_by_key(|w| w.column);
+    let apps = windows.iter().map(|w| {
+        f.apps
+            .iter()
+            .find(|a| a.id == w.app_id)
+            .map_or(w.title.as_str(), |a| a.name.as_str())
+    });
+    let mut seen = vec![typed.to_lowercase()];
+    let mut pool = Vec::new();
+    for (group, meta, name) in apps
+        .map(|n| ("windows", "from window", n))
+        .chain(f.used.iter().map(|n| ("recent", "used before", n.as_str())))
+    {
+        let key = name.to_lowercase();
+        if !seen.contains(&key) {
+            seen.push(key);
+            pool.push(named(group, name, meta));
+        }
+    }
+    let q = typed.to_lowercase();
+    if !untouched && !q.is_empty() {
+        pool.retain_mut(|r| match sc_catalog::scored(&q, &r.name, 0.0) {
+            Some(m) => {
+                r.hits = m.hits;
+                r.score = m.score;
+                true
+            }
+            None => false,
+        });
+        best_first(&mut pool);
+    }
+    pool.truncate(ROWS - 2);
+    rows.extend(grouped(pool));
+    if !f.name(f.workspace).is_empty() {
+        let shows = format!("shows {}", f.workspace + 1);
+        let mut r = named("clear", "no name", &shows);
+        r.target = Target::Rename(String::new());
+        rows.push(r);
+    }
+    rows
+}
+
+fn rename_note(f: &Facts, to: &str) -> Note {
+    let ws = f.workspace;
+    let (text, warn) = if let Some(other) = f.named(to) {
+        (
+            format!(
+                "{to} already names workspace {}. Pick another name.",
+                other + 1
+            ),
+            true,
+        )
+    } else if to == f.name(ws) {
+        ("No change.".to_string(), false)
+    } else if to.is_empty() {
+        (
+            format!("Workspace {} goes back to its number.", ws + 1),
+            false,
+        )
+    } else {
+        (
+            "The name lasts while the workspace has windows, and goes with the last one."
+                .to_string(),
+            false,
+        )
+    };
+    Note { text, warn }
 }
 
 fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, score: f64) -> Row {
@@ -536,6 +715,16 @@ mod tests {
             row_focus: vec![0, 0, 0],
             new_width: 0.5,
             next_width: Some(2.0 / 3.0),
+            names: Vec::new(),
+            used: Vec::new(),
+        }
+    }
+
+    fn named() -> Facts {
+        Facts {
+            names: vec!["web".into(), String::new(), "chat".into()],
+            used: vec!["mail".into(), "web".into()],
+            ..facts()
         }
     }
 
@@ -545,8 +734,9 @@ mod tests {
 
     #[test]
     fn opening_an_app_draws_its_new_column_right_of_yours() {
-        let Diagram::Strip { workspace, cells } =
-            diagram::diagram(&facts(), &Target::App("yazi".into()))
+        let Diagram::Strip {
+            workspace, cells, ..
+        } = diagram::diagram(&facts(), &Target::App("yazi".into()))
         else {
             panic!("not a strip");
         };
@@ -823,5 +1013,89 @@ mod tests {
     fn a_window_row_focuses_that_window() {
         let rows = search(&facts(), "notes");
         assert_eq!(rows[0].target, Target::Window(2));
+    }
+
+    fn renaming(f: Facts) -> Omnibar {
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Rename);
+        o
+    }
+
+    #[test]
+    fn rename_starts_on_the_name_and_suggests_apps_then_used_names() {
+        let o = renaming(named());
+        assert_eq!(o.field.text(), "web");
+        assert!(o.field.is_selected());
+        assert_eq!(
+            names(o.rows()),
+            ["web", "LibreWolf", "notes", "mail", "no name"]
+        );
+        let groups: Vec<&str> = o.rows().iter().map(|r| r.group.as_str()).collect();
+        assert_eq!(groups, ["typed", "windows", "windows", "recent", "clear"]);
+        assert_eq!(o.plan().unwrap().note.unwrap().text, "No change.");
+    }
+
+    #[test]
+    fn typing_replaces_the_name_and_enter_renames() {
+        let mut o = renaming(named());
+        o.field.insert("Mail");
+        o.edited();
+        assert_eq!(names(o.rows()), ["Mail", "no name"]);
+        let Diagram::Stack(rows) = o.plan().unwrap().diagram else {
+            panic!("not a stack");
+        };
+        let labels: Vec<(&str, bool)> =
+            rows.iter().map(|r| (r.label.as_str(), r.renamed)).collect();
+        assert_eq!(labels, [("Mail", true), ("chat", false)]);
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Rename("Mail".into())))
+        );
+    }
+
+    #[test]
+    fn a_name_another_workspace_has_is_refused() {
+        let mut o = renaming(named());
+        o.field.insert("Chat");
+        o.edited();
+        let note = o.plan().unwrap().note.unwrap();
+        assert!(note.warn);
+        assert_eq!(
+            note.text,
+            "Chat already names workspace 3. Pick another name."
+        );
+        assert_eq!(o.plan().unwrap().hints[0].0, "esc");
+        assert_eq!(o.key(Key::Enter), None);
+    }
+
+    #[test]
+    fn no_name_gives_the_workspace_its_number_back() {
+        let mut o = renaming(named());
+        let last = o.rows().len() - 1;
+        o.select(last);
+        assert_eq!(o.rows()[last].meta, "shows 1");
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Rename(String::new())))
+        );
+        let mut f = named();
+        f.workspace = 1;
+        let o = renaming(f);
+        assert_eq!(o.field.text(), "");
+        assert!(o.rows().iter().all(|r| r.name != "no name"));
+    }
+
+    #[test]
+    fn names_show_in_the_launcher_and_the_overview() {
+        let rows = search(&named(), "chat");
+        assert!(rows
+            .iter()
+            .any(|r| r.kind == Kind::Workspace && r.name == "chat"));
+        let groups: Vec<String> = overview(&named(), "")
+            .into_iter()
+            .map(|r| r.group)
+            .collect();
+        assert_eq!(groups, ["web", "web", "chat"]);
+        assert_eq!(overview(&named(), "web").len(), 2);
     }
 }

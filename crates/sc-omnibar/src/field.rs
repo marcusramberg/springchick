@@ -4,6 +4,8 @@ pub struct Field {
     text: String,
     /// Byte offset, always on a char boundary.
     caret: usize,
+    /// All of the text is selected, so typing replaces it.
+    selected: bool,
 }
 
 impl Field {
@@ -15,13 +17,38 @@ impl Field {
         self.caret
     }
 
+    pub fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    /// `text`, all of it selected.
+    pub fn fill(&mut self, text: &str) {
+        self.text = text.to_string();
+        self.caret = self.text.len();
+        self.selected = !self.text.is_empty();
+    }
+
+    /// Takes the selection, if there is one; true if that removed text.
+    fn take_selection(&mut self) -> bool {
+        if !std::mem::take(&mut self.selected) {
+            return false;
+        }
+        self.text.clear();
+        self.caret = 0;
+        true
+    }
+
     pub fn insert(&mut self, s: &str) {
+        self.take_selection();
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
         self.text.insert_str(self.caret, &s);
         self.caret += s.len();
     }
 
     pub fn backspace(&mut self) -> bool {
+        if self.take_selection() {
+            return true;
+        }
         let Some(prev) = self.prev(self.caret) else {
             return false;
         };
@@ -31,6 +58,9 @@ impl Field {
     }
 
     pub fn delete(&mut self) -> bool {
+        if self.take_selection() {
+            return true;
+        }
         let Some(next) = self.next(self.caret) else {
             return false;
         };
@@ -40,6 +70,9 @@ impl Field {
 
     /// Ctrl+W: back over spaces, then over the word before them.
     pub fn delete_word(&mut self) -> bool {
+        if self.take_selection() {
+            return true;
+        }
         let before = &self.text[..self.caret];
         let trimmed = before.trim_end();
         let start = trimmed
@@ -56,6 +89,9 @@ impl Field {
 
     /// Ctrl+U: everything before the caret.
     pub fn clear(&mut self) -> bool {
+        if self.take_selection() {
+            return true;
+        }
         if self.caret == 0 {
             return false;
         }
@@ -65,18 +101,22 @@ impl Field {
     }
 
     pub fn left(&mut self) {
+        self.selected = false;
         self.caret = self.prev(self.caret).unwrap_or(0);
     }
 
     pub fn right(&mut self) {
+        self.selected = false;
         self.caret = self.next(self.caret).unwrap_or(self.text.len());
     }
 
     pub fn home(&mut self) {
+        self.selected = false;
         self.caret = 0;
     }
 
     pub fn end(&mut self) {
+        self.selected = false;
         self.caret = self.text.len();
     }
 
@@ -125,6 +165,24 @@ mod tests {
         assert!(f.delete_word());
         assert_eq!(f.text(), "");
         assert!(!f.delete_word());
+    }
+
+    #[test]
+    fn a_filled_field_is_replaced_by_typing_and_kept_by_moving() {
+        let mut f = Field::default();
+        f.fill("web");
+        assert!(f.is_selected());
+        f.insert("m");
+        assert_eq!(f.text(), "m");
+        f.fill("web");
+        assert!(f.backspace());
+        assert_eq!(f.text(), "");
+        f.fill("web");
+        f.end();
+        f.insert("s");
+        assert_eq!(f.text(), "webs");
+        f.fill("");
+        assert!(!f.is_selected());
     }
 
     #[test]

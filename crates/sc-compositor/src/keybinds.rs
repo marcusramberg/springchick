@@ -348,6 +348,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Overview
         | Action::Omnibar
         | Action::OmnibarOverview
+        | Action::OmnibarRename
         | Action::Screenshot
         | Action::Logout => false,
     }
@@ -360,6 +361,7 @@ fn keeps_omnibar(action: &Action) -> bool {
         action,
         Action::Omnibar
             | Action::OmnibarOverview
+            | Action::OmnibarRename
             | Action::VolumeUp
             | Action::VolumeDown
             | Action::VolumeMute
@@ -411,6 +413,7 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::Overview => state.toggle_overview(),
         Action::Omnibar => state.toggle_omnibar(),
         Action::OmnibarOverview => state.toggle_omnibar_in(sc_omnibar::Mode::Overview),
+        Action::OmnibarRename => state.toggle_omnibar_in(sc_omnibar::Mode::Rename),
         Action::Screenshot => {
             state.screenshot_pending = Some(true);
             state.needs_render = true;
@@ -479,6 +482,7 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::Overview => "overview",
         Action::Omnibar => "omnibar",
         Action::OmnibarOverview => "omnibar-overview",
+        Action::OmnibarRename => "omnibar-rename",
         Action::Screenshot => "screenshot",
         Action::Logout => "logout",
     }
@@ -501,7 +505,7 @@ mod tests {
 
     #[test]
     fn every_default_binding_resolves() {
-        assert_eq!(resolve(Config::defaults()).len(), 18);
+        assert_eq!(resolve(Config::defaults()).len(), 19);
     }
 
     #[test]

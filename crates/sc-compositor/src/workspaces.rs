@@ -20,6 +20,8 @@ struct Row {
     focus: usize,
     /// Left edge of the wide view over this row's columns, in area widths.
     scroll: f32,
+    /// Empty when it has none; goes with the row.
+    name: String,
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +155,24 @@ impl Workspaces {
         if self.rows.last().is_some_and(|r| !r.windows.is_empty()) {
             self.rows.push(Row::default());
         }
+        self.forget_left_name();
+    }
+
+    /// The empty last workspace keeps a name only while you're on it.
+    fn forget_left_name(&mut self) {
+        let last = self.rows.len() - 1;
+        if last != self.current && self.rows[last].windows.is_empty() {
+            self.rows[last].name.clear();
+        }
+    }
+
+    /// Names the current workspace; empty takes the name away.
+    pub fn rename(&mut self, name: &str) {
+        self.rows[self.current].name = name.trim().to_string();
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.rows.iter().map(|r| r.name.clone()).collect()
     }
 
     /// Switches to the window's row. A new window opens directly after the
@@ -162,6 +182,7 @@ impl Workspaces {
             Some((r, i)) => {
                 self.current = r;
                 self.rows[r].focus = i;
+                self.forget_left_name();
             }
             None => {
                 self.put(self.current, id);
@@ -237,6 +258,7 @@ impl Workspaces {
             return false;
         };
         self.current = r;
+        self.forget_left_name();
         true
     }
 
@@ -245,6 +267,7 @@ impl Workspaces {
         let row = row.min(self.rows.len() - 1);
         let moved = row != self.current;
         self.current = row;
+        self.forget_left_name();
         moved
     }
 
@@ -429,6 +452,21 @@ mod tests {
 
     fn layout(w: &Workspaces) -> Vec<Vec<ToplevelId>> {
         w.rows.iter().map(|r| r.windows.clone()).collect()
+    }
+
+    #[test]
+    fn a_name_lasts_while_its_workspace_has_windows() {
+        let mut w = with(&[1, 2]);
+        w.rename(" web ");
+        w.move_focused(1);
+        w.rename("mail");
+        assert_eq!(w.names(), ["web", "mail", ""]);
+        w.remove(2);
+        assert_eq!(w.names(), ["web", ""]);
+        w.go_to(1);
+        w.rename("draft");
+        w.step_row(-1);
+        assert_eq!(w.names(), ["web", ""]);
     }
 
     #[test]

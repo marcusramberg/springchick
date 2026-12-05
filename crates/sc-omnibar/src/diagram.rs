@@ -6,7 +6,11 @@ use crate::{Act, Facts, Target};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Diagram {
     /// One workspace's columns at their widths.
-    Strip { workspace: usize, cells: Vec<Cell> },
+    Strip {
+        workspace: usize,
+        label: String,
+        cells: Vec<Cell>,
+    },
     /// Every workspace with windows, top to bottom.
     Stack(Vec<StackRow>),
 }
@@ -14,6 +18,10 @@ pub enum Diagram {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackRow {
     pub workspace: usize,
+    /// Its name, or its number.
+    pub label: String,
+    /// The label is the one Enter gives it.
+    pub renamed: bool,
     pub current: bool,
     pub selected: bool,
     pub cells: Vec<Cell>,
@@ -69,6 +77,7 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
             );
             Diagram::Strip {
                 workspace: f.workspace,
+                label: f.label(f.workspace),
                 cells,
             }
         }
@@ -86,6 +95,20 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
             stack(f, lit, Some(*ws))
         }
         Target::Mode(_) => stack(f, None, None),
+        Target::Rename(to) => {
+            let mut d = stack(f, None, Some(f.workspace));
+            if let Diagram::Stack(rows) = &mut d {
+                for r in rows.iter_mut().filter(|r| r.current) {
+                    r.label = if to.is_empty() {
+                        (r.workspace + 1).to_string()
+                    } else {
+                        to.clone()
+                    };
+                    r.renamed = true;
+                }
+            }
+            d
+        }
         Target::Act(Act::CycleWidth) => {
             let mut cells = row(f, f.workspace, None);
             if let (Some(c), Some(to)) = (
@@ -98,6 +121,7 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
             }
             Diagram::Strip {
                 workspace: f.workspace,
+                label: f.label(f.workspace),
                 cells,
             }
         }
@@ -133,6 +157,8 @@ fn stack(f: &Facts, lit: Option<u64>, selected: Option<usize>) -> Diagram {
         (0..f.workspaces)
             .map(|ws| StackRow {
                 workspace: ws,
+                label: f.label(ws),
+                renamed: false,
                 current: ws == f.workspace,
                 selected: selected == Some(ws),
                 cells: row(f, ws, lit),
