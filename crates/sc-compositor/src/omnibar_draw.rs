@@ -3,7 +3,8 @@
 
 use sc_config::style::wash;
 use sc_config::Theme;
-use skia_safe::{Canvas, Font, Paint, Rect};
+use sc_omnibar::{fraction, plural, Cell, Diagram, Look};
+use skia_safe::{paint::Style, Canvas, Font, Paint, PathEffect, RRect, Rect};
 
 use crate::omnibar::OmnibarView;
 use crate::skia_gl::argb;
@@ -14,8 +15,6 @@ const BAR: f32 = 32.0;
 const PAD: f32 = 16.0;
 const MARK: f32 = 24.0;
 const LABEL_CHARS: f32 = 9.0;
-const VERB: f32 = 20.0;
-const VERB_LINE: f32 = 28.0;
 const BODY: f32 = sc_omnibar::ROWS as f32 * LINE + 2.0 * 8.0 + 6.0 * 4.0;
 
 pub(crate) fn draw(
@@ -184,7 +183,7 @@ pub(crate) fn draw(
 
     // ---- ledger: what Enter does
     let lx = list_w + s(PAD);
-    let mut ly = body + s(12.0);
+    let ly = body + s(12.0);
     canvas.save();
     canvas.clip_rect(
         Rect::from_ltrb(lx, body, width - s(PAD), body + s(BODY)),
@@ -193,46 +192,35 @@ pub(crate) fn draw(
     );
     match &view.ledger {
         Some(l) => {
-            text(canvas, font, &l.kind, lx, ly, s(LINE), theme.muted);
-            ly += s(LINE + 4.0);
-            let mut big = font.clone();
-            big.set_size(s(VERB));
-            let vx = text(canvas, &big, l.verb, lx, ly, s(VERB_LINE), theme.muted);
-            text(
-                canvas,
-                &big,
-                &format!(" {}", l.name),
-                vx,
-                ly,
-                s(VERB_LINE),
-                theme.foreground,
-            );
-            ly += s(VERB_LINE + 4.0);
-            text(canvas, font, &l.effect, lx, ly, s(LINE), theme.foreground);
-            ly += s(LINE + 12.0);
-            let hx = text(canvas, font, "enter", lx, ly, s(LINE), theme.accent);
-            let hx = text(
-                canvas,
-                font,
-                &format!(" {}  ·  ", l.verb),
-                hx,
-                ly,
-                s(LINE),
-                theme.dim,
-            );
-            let hx = text(canvas, font, "esc", hx, ly, s(LINE), theme.accent);
-            text(canvas, font, " close", hx, ly, s(LINE), theme.dim);
+            let keys = body + s(BODY - 8.0 - LINE);
+            let area = Rect::from_ltrb(lx, ly, width - s(PAD), keys - s(6.0));
+            draw_diagram(canvas, font, &l.diagram, area, &theme, scale);
+            let mut hx = lx;
+            for (n, (key, what)) in l.hints.iter().enumerate() {
+                if n > 0 {
+                    hx = text(canvas, font, "  ·  ", hx, keys, s(LINE), theme.dim);
+                }
+                hx = text(canvas, font, key, hx, keys, s(LINE), theme.accent);
+                hx = text(
+                    canvas,
+                    font,
+                    &format!(" {what}"),
+                    hx,
+                    keys,
+                    s(LINE),
+                    theme.dim,
+                );
+            }
         }
         None => {
-            text(canvas, font, "nothing to do", lx, ly, s(LINE), theme.muted);
             text(
                 canvas,
                 font,
                 "Nothing has those letters in that order.",
                 lx,
-                ly + s(LINE + 4.0),
+                ly,
                 s(LINE),
-                theme.foreground,
+                theme.dim,
             );
         }
     }
@@ -287,6 +275,181 @@ pub(crate) fn row_at(
     row_tops(first_of_group, scale)
         .iter()
         .position(|&top| y >= top && y < top + LINE * scale)
+}
+
+const CAPTION: f32 = 20.0;
+const GAP: f32 = 3.0;
+const TALL: f32 = 84.0;
+const SHORT: f32 = 30.0;
+/// A cell's text line, inset this far from its edges.
+const CELL_LINE: f32 = 18.0;
+const INSET: f32 = 8.0;
+
+fn draw_diagram(canvas: &Canvas, font: &Font, d: &Diagram, area: Rect, theme: &Theme, scale: f32) {
+    let s = |v: f32| v * scale;
+    let (left, right) = match d {
+        Diagram::Strip { workspace, cells } => (
+            format!("workspace {}", workspace + 1),
+            plural(cells.len(), "column"),
+        ),
+        Diagram::Stack(rows) => ("the stack".to_string(), plural(rows.len(), "workspace")),
+    };
+    text(
+        canvas,
+        font,
+        &left,
+        area.left,
+        area.top,
+        s(CAPTION),
+        theme.dim,
+    );
+    let rw = measure(font, &right);
+    text(
+        canvas,
+        font,
+        &right,
+        area.right - rw,
+        area.top,
+        s(CAPTION),
+        theme.dim,
+    );
+    let top = area.top + s(CAPTION + 4.0);
+    match d {
+        Diagram::Strip { cells, .. } => {
+            let h = s(TALL).min(area.bottom - top);
+            for (cell, r) in cells
+                .iter()
+                .zip(spread(cells, area.left, area.right, scale))
+            {
+                let r = Rect::from_xywh(r.0, top, r.1, h);
+                draw_cell(canvas, cell, r, theme, scale);
+                let width = match cell.from {
+                    Some(from) => format!("{} → {}", fraction(from), fraction(cell.width)),
+                    None => fraction(cell.width),
+                };
+                let colour = cell_colour(cell, theme);
+                label(canvas, font, &cell.title, r, s(INSET), colour, scale);
+                label(
+                    canvas,
+                    font,
+                    &width,
+                    r,
+                    s(INSET + CELL_LINE),
+                    theme.muted,
+                    scale,
+                );
+            }
+        }
+        Diagram::Stack(rows) => {
+            let n = rows.len().max(1) as f32;
+            let pitch = s(SHORT + 4.0).min((area.bottom - top) / n);
+            let h = pitch - s(4.0).min(pitch / 4.0);
+            let cols_x = area.left + 3.0 * measure(font, "0") + s(8.0);
+            for (i, row) in rows.iter().enumerate() {
+                let y = top + i as f32 * pitch;
+                let name_ink = if row.selected {
+                    theme.foreground
+                } else if row.current {
+                    theme.muted
+                } else {
+                    theme.dim
+                };
+                let name = (row.workspace + 1).to_string();
+                text(canvas, font, &name, area.left, y, h, name_ink);
+                for (cell, r) in row
+                    .cells
+                    .iter()
+                    .zip(spread(&row.cells, cols_x, area.right, scale))
+                {
+                    let r = Rect::from_xywh(r.0, y, r.1, h);
+                    draw_cell(canvas, cell, r, theme, scale);
+                    if h >= s(CELL_LINE) {
+                        let dy = (h - s(CELL_LINE)) / 2.0;
+                        label(
+                            canvas,
+                            font,
+                            &cell.title,
+                            r,
+                            dy,
+                            cell_colour(cell, theme),
+                            scale,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Each column's `(x, width)`: widths as on screen, squeezed when the row is
+/// wider than the output.
+fn spread(cells: &[Cell], left: f32, right: f32, scale: f32) -> Vec<(f32, f32)> {
+    let gaps = GAP * scale * cells.len().saturating_sub(1) as f32;
+    let total: f32 = cells.iter().map(|c| c.width).sum();
+    let per = (right - left - gaps).max(0.0) / total.max(1.0);
+    let mut x = left;
+    cells
+        .iter()
+        .map(|c| {
+            let w = c.width * per;
+            let at = (x, w);
+            x += w + GAP * scale;
+            at
+        })
+        .collect()
+}
+
+fn cell_colour(cell: &Cell, theme: &Theme) -> u32 {
+    match cell.look {
+        Look::Lit | Look::New => theme.foreground,
+        Look::Here => theme.muted,
+        Look::Plain => theme.dim,
+    }
+}
+
+fn draw_cell(canvas: &Canvas, cell: &Cell, r: Rect, theme: &Theme, scale: f32) {
+    let rr = RRect::new_rect_xy(r, 3.0 * scale, 3.0 * scale);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(argb(255, theme.surface));
+    canvas.draw_rrect(rr, &paint);
+    let lit = matches!(cell.look, Look::Lit | Look::New);
+    if lit {
+        paint.set_color(argb(41, theme.accent));
+        canvas.draw_rrect(rr, &paint);
+    }
+    let (rgb, alpha) = match cell.look {
+        Look::Lit | Look::New => (theme.accent, 255),
+        Look::Here => (theme.muted, 255),
+        Look::Plain => (theme.dim, 128),
+    };
+    paint.set_style(Style::Stroke);
+    paint.set_stroke_width(scale);
+    paint.set_color(argb(alpha, rgb));
+    if cell.look == Look::New {
+        paint.set_path_effect(PathEffect::dash(&[4.0 * scale, 3.0 * scale], 0.0));
+    }
+    canvas.draw_rrect(rr.with_inset((scale / 2.0, scale / 2.0)), &paint);
+}
+
+/// One line of small text inside a cell, clipped to it.
+fn label(canvas: &Canvas, font: &Font, s: &str, r: Rect, dy: f32, rgb: u32, scale: f32) {
+    let pad = INSET * scale;
+    if r.width() <= 2.0 * pad {
+        return;
+    }
+    canvas.save();
+    canvas.clip_rect(r.with_inset((pad, 0.0)), None, Some(true));
+    text(
+        canvas,
+        font,
+        s,
+        r.left + pad,
+        r.top + dy,
+        CELL_LINE * scale,
+        rgb,
+    );
+    canvas.restore();
 }
 
 fn measure(font: &Font, s: &str) -> f32 {

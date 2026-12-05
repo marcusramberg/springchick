@@ -9,7 +9,7 @@ use std::collections::HashMap;
 pub const COLUMN_WIDTHS: [f32; 4] = [1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0];
 /// What growing and shrinking a column steps through: quarters and thirds.
 pub const STEP_WIDTHS: [f32; 6] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0];
-const DEFAULT_WIDTH: f32 = 0.5;
+pub const DEFAULT_WIDTH: f32 = 0.5;
 /// Two widths closer than this are the same step.
 const WIDTH_EPS: f32 = 1e-3;
 
@@ -57,11 +57,16 @@ impl Workspaces {
     }
 
     /// The next wider preset, wrapping to the narrowest.
-    pub fn cycle_width(&mut self, id: ToplevelId) {
+    pub fn next_width(&self, id: ToplevelId) -> f32 {
         let cur = self.width(id);
-        let mut wider = COLUMN_WIDTHS.iter().filter(|&&w| w > cur + WIDTH_EPS);
-        self.widths
-            .insert(id, *wider.next().unwrap_or(&COLUMN_WIDTHS[0]));
+        COLUMN_WIDTHS
+            .into_iter()
+            .find(|&w| w > cur + WIDTH_EPS)
+            .unwrap_or(COLUMN_WIDTHS[0])
+    }
+
+    pub fn cycle_width(&mut self, id: ToplevelId) {
+        self.widths.insert(id, self.next_width(id));
     }
 
     /// One step of [`STEP_WIDTHS`] wider or narrower, wrapping.
@@ -300,6 +305,11 @@ impl Workspaces {
     pub fn layout(&self) -> (Vec<&[ToplevelId]>, usize) {
         let rows = self.rows.iter().map(|r| r.windows.as_slice()).collect();
         (rows, self.current)
+    }
+
+    /// Each workspace's focused column.
+    pub fn focuses(&self) -> Vec<usize> {
+        self.rows.iter().map(|r| r.focus).collect()
     }
 
     /// Windows per workspace, and the focused one as `(row, column)`.
