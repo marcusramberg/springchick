@@ -18,6 +18,7 @@ pub(crate) struct OmnibarState {
     pub model: Omnibar,
     pub open: bool,
     changed: Option<Instant>,
+    blank: bool,
 }
 
 impl OmnibarState {
@@ -36,6 +37,14 @@ impl OmnibarState {
 
     pub fn is_active(&self, now: Instant) -> bool {
         self.open || self.shown(now) > 0.0
+    }
+
+    /// True the moment the screen turns blank, not while it stays blank,
+    /// so the omnibar opens once and Escape keeps it closed.
+    pub fn turned_blank(&mut self, blank: bool) -> bool {
+        let turned = blank && !self.blank;
+        self.blank = blank;
+        turned
     }
 
     pub fn is_moving(&self, now: Instant) -> bool {
@@ -84,6 +93,17 @@ impl State {
             self.omnibar.changed = Some(Instant::now());
         }
         self.needs_render = true;
+    }
+
+    /// An empty workspace on a wide output is a blank screen: open on it.
+    pub(crate) fn omnibar_on_blank(&mut self) {
+        let blank = self.columns_mode()
+            && matches!(self.ui, ui_state::UiState::Home { .. })
+            && self.workspaces.focused().is_none()
+            && !self.session_lock.is_locked();
+        if self.omnibar.turned_blank(blank) && !self.omnibar.open {
+            self.toggle_omnibar();
+        }
     }
 
     pub(crate) fn close_omnibar(&mut self) {
@@ -265,6 +285,15 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_screen_opens_it_once() {
+        let mut s = OmnibarState::default();
+        assert!(s.turned_blank(true));
+        assert!(!s.turned_blank(true));
+        assert!(!s.turned_blank(false));
+        assert!(s.turned_blank(true));
+    }
 
     #[test]
     fn the_sheet_drops_in_and_lifts_away() {
