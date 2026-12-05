@@ -230,6 +230,7 @@ pub struct DrawCtx<'a> {
     /// `(level, muted, alpha)`.
     pub osd: Option<(f32, bool, f32)>,
     pub omnibar: Option<&'a crate::omnibar::OmnibarView>,
+    pub bare_home: bool,
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
     pub rail: Option<&'a crate::columns::Rail>,
     pub screenshot_flash: Option<f32>,
@@ -947,7 +948,7 @@ fn pass_background(
 /// before its first frame. A blurred app needs Home even in `App`.
 fn pass_home(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
     let scene = ctx.scene;
-    if !(plan.app_blurred || (scene.show_home && !plan.app_fills_screen)) {
+    if ctx.bare_home || !(plan.app_blurred || (scene.show_home && !plan.app_fills_screen)) {
         return;
     }
     if backdrop_key(size, ctx, plan).is_some_and(|k| ctx.fx.backdrop_cached(k)) {
@@ -979,7 +980,7 @@ fn pass_icon_menu(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &Scene
     let Some(menu) = ctx.icon_menu else {
         return;
     };
-    if !ctx.scene.show_home || plan.app_fills_screen {
+    if ctx.bare_home || !ctx.scene.show_home || plan.app_fills_screen {
         return;
     }
     let v = ctx.view(size);
@@ -990,7 +991,7 @@ fn pass_folder(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePla
     let Some(folder) = ctx.folder else {
         return;
     };
-    if !ctx.scene.show_home || plan.app_fills_screen {
+    if ctx.bare_home || !ctx.scene.show_home || plan.app_fills_screen {
         return;
     }
     let (icon_cache, app_catalog) = (ctx.icon_cache, ctx.app_catalog);

@@ -1,6 +1,7 @@
 //! The omnibar's sheet: the bar, the list, and the ledger beside it. Sizes are
 //! logical px; `scale` makes them physical.
 
+use sc_config::style::wash;
 use sc_config::Theme;
 use skia_safe::{Canvas, Font, Paint, Rect};
 
@@ -43,15 +44,28 @@ pub(crate) fn draw(
         dim: theme.dim,
         accent: theme.accent,
     };
+    canvas.save();
+    canvas.translate((view.left, 0.0));
+    canvas.clip_rect(Rect::from_wh(width - view.left, f32::MAX), None, Some(true));
+    let width = width - view.left;
     let height = s(BAR + 1.0 + BODY);
     let top = -(height + s(1.0)) * (1.0 - view.shown);
 
+    // Everything beside the rail dims: the keys are the omnibar's now.
+    let scrim = (wash::SCRIM * view.shown * 255.0).round() as u8;
+    fill(
+        canvas,
+        Rect::from_xywh(0.0, 0.0, width, f32::MAX / 4.0),
+        ink.bg,
+        scrim,
+    );
     fill(
         canvas,
         Rect::from_xywh(0.0, top, width, height),
         ink.bg,
         255,
     );
+    // A hairline along its bottom; the one by the rail comes last.
     rule(
         canvas,
         Rect::from_xywh(0.0, top + height, width, s(1.0)),
@@ -202,6 +216,18 @@ pub(crate) fn draw(
         }
     }
     canvas.restore();
+    // Over the rows, so a highlight or a group's rule never breaks it.
+    rule(
+        canvas,
+        Rect::from_xywh(0.0, top, s(1.0), height + s(1.0)),
+        &ink,
+    );
+    canvas.restore();
+}
+
+/// The sheet's height in physical px, fully down.
+pub(crate) fn height(scale: f32) -> f32 {
+    (BAR + 1.0 + BODY) * scale
 }
 
 fn measure(font: &Font, s: &str) -> f32 {

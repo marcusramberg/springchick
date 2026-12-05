@@ -301,6 +301,9 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         state.needs_render = true;
     }
     if pressed {
+        if state.omnibar_press(x, y) {
+            return;
+        }
         let target = match popup_press(state, x, y) {
             PopupPress::Consumed => return,
             PopupPress::Route(target) => Some(target),
@@ -468,6 +471,9 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
             .touch_viz
             .contact(slot_id(slot), x, y, std::time::Instant::now());
         state.needs_render = true;
+    }
+    if state.omnibar_press(x, y) {
+        return;
     }
     let target = match popup_press(state, x, y) {
         PopupPress::Consumed => return,

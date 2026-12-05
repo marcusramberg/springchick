@@ -57,6 +57,8 @@ impl OmnibarState {
 #[derive(Clone, Debug)]
 pub(crate) struct OmnibarView {
     pub shown: f32,
+    /// Where the sheet starts: right of the rail when it is shown.
+    pub left: f32,
     pub session: String,
     pub mode: &'static str,
     pub field: String,
@@ -104,6 +106,20 @@ impl State {
         if self.omnibar.turned_blank(blank) && !self.omnibar.open {
             self.toggle_omnibar();
         }
+    }
+
+    /// While open every press is the omnibar's: on the sheet it stays, and
+    /// anywhere else (the rail included) closes it without reaching beneath.
+    pub(crate) fn omnibar_press(&mut self, x: f32, y: f32) -> bool {
+        if !self.omnibar.open {
+            return false;
+        }
+        let left = self.rail_rect().map_or(0.0, |r| r.w);
+        let on_sheet = x >= left && y < crate::omnibar_draw::height(self.dpi as f32);
+        if !on_sheet {
+            self.close_omnibar();
+        }
+        true
     }
 
     pub(crate) fn close_omnibar(&mut self) {
@@ -272,6 +288,7 @@ impl State {
         });
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
+            left: self.rail_rect().map_or(0.0, |r| r.w),
             session: m.session(),
             mode: "launch",
             field: m.field.text().to_string(),
