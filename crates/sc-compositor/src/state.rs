@@ -886,8 +886,11 @@ impl State {
 
     /// `dpi` isn't re-applied: it's baked into committed buffer sizes.
     /// `prefer_no_csd` applies to the next window that negotiates.
-    pub(crate) fn reload_config(&mut self) {
-        let config = sc_config::load();
+    /// `Err` is a file that doesn't load; the running config stays. `Ok` is
+    /// the bindings the file had dropped.
+    pub(crate) fn reload_config(&mut self) -> Result<Vec<String>, String> {
+        let config = sc_config::try_load().inspect_err(|e| warn!(%e, "config not reloaded"))?;
+        let skipped = config.skipped.clone();
         self.card_radius = resolve_card_radius(config.card_radius, self.panel.as_ref());
         self.prefer_no_csd = config.prefer_no_csd;
         self.natural_scroll = config.natural_scroll;
@@ -917,6 +920,7 @@ impl State {
         // Re-apply to the focused app now.
         self.tiered = None;
         self.apply_resource_tiers();
+        Ok(skipped)
     }
 
     /// Only resting states: `App` promotes, `Home` demotes. Transitions are left

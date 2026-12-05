@@ -595,9 +595,19 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             let _ = reply.send(format!("ok {flag} {:?}\n", state.view_rotation()));
         }
         DebugCmd::Reload => {
-            state.reload_config();
+            let config = state.reload_config();
             state.reload_catalog();
-            let _ = reply.send("ok\n".into());
+            // One reply line; the client breaks it at each " | ".
+            let _ = reply.send(match config {
+                Ok(skipped) => {
+                    skipped
+                        .iter()
+                        .fold("ok".to_string(), |r, s| format!("{r} | skipped {s}"))
+                        .replace('\n', " ")
+                        + "\n"
+                }
+                Err(e) => format!("err config: {e}\n"),
+            });
         }
         DebugCmd::Haptic(event) => {
             let _ = reply.send(match &state.haptics {
