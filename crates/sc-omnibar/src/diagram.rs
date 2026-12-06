@@ -102,6 +102,7 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
         | Target::Notices(_)
         | Target::Attach(_)
         | Target::Act(Act::ClearNotices) => stack(f, None, None),
+        Target::Act(Act::Detach) => stack(f, None, Some(f.workspace)),
         Target::Rename(to) => {
             let mut d = stack(f, None, Some(f.workspace));
             if let Diagram::Stack(rows) = &mut d {

@@ -3,25 +3,34 @@
 //!
 //! The host terminal emulates a second time what the server's emulator
 //! already has, so what the host can't draw (Kitty graphics, say) is lost.
+//!
+//! A server that stops answering doesn't end this: the terminal keeps its
+//! last screen, and the connection is tried again until it is back. Keys
+//! typed meanwhile are dropped, never sent late.
 
 #![forbid(unsafe_code)]
 
 use std::error::Error;
 use std::io::Write;
 use std::process::ExitCode;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-use calloop::channel::{channel, Event};
+use calloop::channel::{channel, Event, Sender};
 use calloop::generic::Generic;
 use calloop::signals::{Signal, Signals};
-use calloop::{EventLoop, Interest, Mode, PostAction};
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use sc_rex::input::Input;
 use sc_rex::proto::Incoming;
 use sc_rex::term::{Item, Splitter};
-use sc_rex::{Control, Link};
+use sc_rex::{Control, Data, Hangup, Link};
 use serde_json::{json, Value};
 
 const USAGE: &str = "usage: sc-rex-attach [--server ENDPOINT] SESSION_ID BLOCK_ID";
+/// What the server's client list calls this program.
+const NAME: &str = "sc-rex-attach";
 
 /// Text per write call. JSON escaping can grow it sixfold, and every server
 /// takes a 64 KiB message.
@@ -29,10 +38,71 @@ const WRITE_CHUNK: usize = 8 * 1024;
 /// The most the server returns per reply.
 const BLOB_CHUNK: usize = 960 * 1024;
 
-struct State {
+/// How often the server is pinged, and tried again while it is away.
+const TICK: Duration = Duration::from_secs(2);
+/// A server silent this long, pings unanswered, is away.
+const SILENCE: Duration = Duration::from_secs(6);
+/// For each read and write while connecting.
+const HANDSHAKE: Duration = Duration::from_secs(3);
+
+/// Why the server could not be joined.
+enum Fail {
+    /// It answered, and the session or the block is not there.
+    Gone(String),
+    /// It did not answer; it may yet.
+    Away(String),
+}
+
+impl From<sc_rex::Error> for Fail {
+    fn from(e: sc_rex::Error) -> Self {
+        match e {
+            sc_rex::Error::Rpc(e) => Fail::Gone(format!("{}: {}", e.code, e.message)),
+            e => Fail::Away(e.to_string()),
+        }
+    }
+}
+
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self {
+        Fail::Away(e.to_string())
+    }
+}
+
+/// What the thread that reads the block's stream sends, with the number of
+/// the stream or of the reader it is from.
+enum Piece {
+    Chunk(u64, Vec<u8>),
+    /// The stream is over for good: the block closed.
+    End(u64),
+    /// The connection failed; the stream waits on the server for a resume.
+    Broke(u64),
+}
+
+/// The connections, while the server answers.
+struct Live {
     control: Control<Link>,
+    source: RegistrationToken,
+    /// Ends the data connection under the reader.
+    hangup: Hangup,
+    /// Gives the stream back when its connection fails, for a resume.
+    reader: JoinHandle<Option<Data<Link>>>,
+}
+
+struct State {
+    server: String,
     session: String,
     block: String,
+    handle: LoopHandle<'static, State>,
+    pieces: Sender<Piece>,
+    /// `None` while the server is away.
+    live: Option<Live>,
+    /// Continues this client on a new connection, for a minute after a drop.
+    token: Option<String>,
+    /// The stream of a connection that failed.
+    parked: Option<Data<Link>>,
+    /// Counts the streams opened, and the readers started.
+    stream: u64,
+    reader: u64,
     splitter: Splitter,
     input: Input,
     /// Typed, not yet sent.
@@ -43,9 +113,12 @@ struct State {
 }
 
 impl State {
-    fn send(&mut self, method: &str, args: Value) -> Result<String, sc_rex::Error> {
+    fn send(&mut self, method: &str, args: Value) -> Result<Option<String>, sc_rex::Error> {
         let payload = block_payload(&self.session, &self.block, args);
-        self.control.send(method, payload)
+        match &mut self.live {
+            Some(live) => live.control.send(method, payload).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// The server runs block methods side by side, so typing only stays in
@@ -54,32 +127,51 @@ impl State {
         if self.writing.is_none() && !self.typed.is_empty() {
             let n = self.typed.floor_char_boundary(WRITE_CHUNK);
             let text: String = self.typed.drain(..n).collect();
-            self.writing = Some(self.send(WRITE, json!({"data": text}))?);
+            self.writing = self.send(WRITE, json!({"data": text}))?;
         }
         Ok(())
     }
 
-    fn on_stdin(&mut self) -> Result<(), Box<dyn Error>> {
+    fn on_stdin(&mut self) {
         let mut buf = [0; 16 * 1024];
-        let n = rustix::io::read(std::io::stdin(), &mut buf)?;
-        if n == 0 {
-            self.exit.get_or_insert(Ok(0));
+        let n = match rustix::io::read(std::io::stdin(), &mut buf) {
+            Ok(0) => {
+                self.exit.get_or_insert(Ok(0));
+                return;
+            }
+            Ok(n) => n,
+            Err(e) => {
+                self.exit.get_or_insert(Err(e.to_string()));
+                return;
+            }
+        };
+        let text = self.input.push(&buf[..n]);
+        // Typed at a screen that is no longer the block's: sent late it
+        // would land somewhere else.
+        if self.live.is_none() {
+            return;
         }
-        self.typed.push_str(&self.input.push(&buf[..n]));
-        Ok(self.type_more()?)
+        self.typed.push_str(&text);
+        let result = self.type_more();
+        self.check(result);
     }
 
-    fn on_control(&mut self) -> Result<(), Box<dyn Error>> {
-        while let Some(msg) = self.control.poll()? {
+    fn on_control(&mut self) -> Result<(), sc_rex::Error> {
+        loop {
+            let Some(live) = &mut self.live else {
+                return Ok(());
+            };
+            let Some(msg) = live.control.poll()? else {
+                return Ok(());
+            };
             if matches!(&msg, Incoming::Response { id, .. } if Some(id) == self.writing.as_ref()) {
                 self.writing = None;
                 self.type_more()?;
             }
         }
-        Ok(())
     }
 
-    fn on_data(&mut self, chunk: &[u8]) -> Result<(), Box<dyn Error>> {
+    fn on_data(&mut self, chunk: &[u8]) -> std::io::Result<()> {
         let mut out = std::io::stdout().lock();
         for item in self.splitter.push(chunk) {
             match item {
@@ -93,19 +185,174 @@ impl State {
                 Item::Message(_) => {}
             }
         }
-        Ok(out.flush()?)
+        out.flush()
     }
 
-    fn resize(&mut self) -> Result<(), Box<dyn Error>> {
-        self.send(RESIZE, size()?)?;
+    fn on_piece(&mut self, piece: Piece) {
+        match piece {
+            Piece::Chunk(stream, chunk) if stream == self.stream => {
+                if let Err(e) = self.on_data(&chunk) {
+                    self.exit.get_or_insert(Err(e.to_string()));
+                }
+            }
+            Piece::End(reader) if reader == self.reader => {
+                self.exit.get_or_insert(Ok(0));
+            }
+            Piece::Broke(reader) if reader == self.reader => self.down(),
+            // From a stream or a reader since replaced.
+            _ => {}
+        }
+    }
+
+    fn resize(&mut self) -> Result<(), sc_rex::Error> {
+        match size() {
+            Ok(size) => self.send(RESIZE, size).map(drop),
+            Err(e) => {
+                self.exit.get_or_insert(Err(e.to_string()));
+                Ok(())
+            }
+        }
+    }
+
+    /// A connection that failed is a server away, not the end.
+    fn check(&mut self, result: Result<(), sc_rex::Error>) {
+        if result.is_err() {
+            self.down();
+        }
+    }
+
+    /// Lets the connections go and keeps the stream for a resume. Nothing
+    /// typed and unsent survives.
+    fn down(&mut self) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        self.handle.remove(live.source);
+        live.hangup.hang_up();
+        self.parked = live.reader.join().ok().flatten();
+        self.typed.clear();
+        self.writing = None;
+        self.input = Input::default();
+        // The control connection is only dropped: closed properly, the
+        // server would end this client and its claim on the block at once.
+    }
+
+    /// Joins the server: continues the client and its stream when the server
+    /// still has them, else attaches anew and draws the block's screen again.
+    fn up(&mut self) -> Result<(), Fail> {
+        let link = sc_rex::connect(&self.server)?;
+        link.set_timeout(Some(HANDSHAKE))?;
+        let socket = link.fd()?;
+        let mut control = Control::open(link, NAME, self.token.as_deref())?;
+        let client = &control.welcome["client"];
+        let resumed = client["resumed"] == true;
+        self.token = client["reconnect_token"].as_str().map(str::to_owned);
+
+        let (session, block) = (self.session.clone(), self.block.clone());
+        let mut resumable = self.parked.take().filter(|_| resumed);
+        let mut hangup = None;
+        if let Some(parked) = &mut resumable {
+            let link = sc_rex::connect(&self.server)?;
+            hangup = Some(link.hangup()?);
+            match parked.resume(link) {
+                Ok(()) => {}
+                // The server no longer has the stream.
+                Err(sc_rex::Error::Rejected(_)) => resumable = None,
+                Err(e) => {
+                    self.parked = resumable;
+                    return Err(e.into());
+                }
+            }
+        }
+        if !resumed {
+            control.call("session.attach", json!({"session_id": session}))?;
+            // The block takes its size from its owner.
+            control.call(
+                "session.own_block",
+                json!({"session_id": session, "block_ids": [block]}),
+            )?;
+        }
+        control.call(RESIZE, block_payload(&session, &block, size()?))?;
+        let (data, hangup) = match (resumable, hangup) {
+            (Some(data), Some(hangup)) => (data, hangup),
+            _ => {
+                let seed = seed(&mut control, &session, &block)?;
+                let mut out = std::io::stdout().lock();
+                // Full reset, so the seed lands on a blank default terminal.
+                out.write_all(b"\x1bc")?;
+                out.write_all(seed.as_bytes())?;
+                out.flush()?;
+                let link = sc_rex::connect(&self.server)?;
+                let hangup = link.hangup()?;
+                let data = control.terminal(link, &session, &block)?;
+                self.splitter = Splitter::new(data.nonce());
+                self.stream += 1;
+                (data, hangup)
+            }
+        };
+
+        control.get_ref().set_timeout(None)?;
+        control.get_ref().set_nonblocking(true)?;
+        let source = self
+            .handle
+            .insert_source(
+                Generic::new(socket, Interest::READ, Mode::Level),
+                |_, _, state: &mut State| {
+                    let result = state.on_control();
+                    state.check(result);
+                    Ok(PostAction::Continue)
+                },
+            )
+            .map_err(|e| Fail::Away(e.error.to_string()))?;
+        self.reader += 1;
+        let reader = read(data, self.stream, self.reader, self.pieces.clone());
+        self.live = Some(Live {
+            control,
+            source,
+            hangup,
+            reader,
+        });
         Ok(())
     }
 
-    fn check(&mut self, result: Result<(), Box<dyn Error>>) {
-        if let Err(e) = result {
-            self.exit.get_or_insert(Err(e.to_string()));
+    /// Every [`TICK`]: is the server still there, or is it back.
+    fn tick(&mut self) {
+        let Some(live) = &mut self.live else {
+            if let Err(Fail::Gone(why)) = self.up() {
+                self.exit.get_or_insert(Err(why));
+            }
+            return;
+        };
+        if live.control.heard().elapsed() > SILENCE || live.control.ping().is_err() {
+            self.down();
         }
     }
+}
+
+/// The stream only receives, so a thread can sit in recv().
+fn read(
+    mut data: Data<Link>,
+    stream: u64,
+    reader: u64,
+    pieces: Sender<Piece>,
+) -> JoinHandle<Option<Data<Link>>> {
+    std::thread::spawn(move || loop {
+        match data.recv() {
+            Ok(Some(chunk)) => {
+                if pieces.send(Piece::Chunk(stream, chunk)).is_err() {
+                    return None;
+                }
+            }
+            Ok(None) => {
+                let _ = pieces.send(Piece::End(reader));
+                return None;
+            }
+            Err(_) => {
+                let _ = pieces.send(Piece::Broke(reader));
+                return Some(data);
+            }
+        }
+    })
 }
 
 const WRITE: &str = "com.superlogical.terminal.write";
@@ -224,82 +471,44 @@ fn run() -> Result<u8, Box<dyn Error>> {
     // then as on any other way out, the session running.
     let signals = Signals::new(&[Signal::SIGWINCH, Signal::SIGHUP, Signal::SIGTERM])?;
 
-    let link = sc_rex::connect(&server)?;
-    let socket = link.fd()?;
-    let mut control = Control::open(link, "sc-rex-attach", None)?;
-    control.call("session.attach", json!({"session_id": session}))?;
-    // The block takes its size from its owner.
-    control.call(
-        "session.own_block",
-        json!({"session_id": session, "block_ids": [block]}),
-    )?;
-    control.call(RESIZE, block_payload(&session, &block, size()?))?;
-
-    let _raw = Raw::enter()?;
-    {
-        let mut out = std::io::stdout().lock();
-        // Full reset, so the seed lands on a blank default terminal.
-        out.write_all(b"\x1bc")?;
-        out.write_all(seed(&mut control, &session, &block)?.as_bytes())?;
-        out.flush()?;
-    }
-    let mut data = control.terminal(sc_rex::connect(&server)?, &session, &block)?;
-
+    let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
+    let handle = event_loop.handle();
+    let (pieces, rx) = channel();
     let mut state = State {
-        control,
-        splitter: Splitter::new(data.nonce()),
+        server,
         session,
         block,
+        handle: handle.clone(),
+        pieces,
+        live: None,
+        token: None,
+        parked: None,
+        stream: 0,
+        reader: 0,
+        splitter: Splitter::new(0),
         input: Input::default(),
         typed: String::new(),
         writing: None,
         exit: None,
     };
-    let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
-    let handle = event_loop.handle();
 
-    // The stream only receives, so a thread can sit in recv().
-    // shortcut: a dropped connection ends the program; resume the stream and
-    // reconnect the control connection once a transport that can drop exists.
-    let (tx, rx) = channel();
-    std::thread::spawn(move || loop {
-        let chunk = data.recv().map_err(|e| e.to_string()).transpose();
-        let last = !matches!(chunk, Some(Ok(_)));
-        if tx.send(chunk).is_err() || last {
-            break;
-        }
-    });
+    let _raw = Raw::enter()?;
+    // The first time, a server that doesn't answer is an error to report.
+    if let Err(Fail::Gone(why) | Fail::Away(why)) = state.up() {
+        return Err(why.into());
+    }
+
     handle
         .insert_source(rx, |event, _, state: &mut State| match event {
-            Event::Msg(Some(Ok(chunk))) => {
-                let result = state.on_data(&chunk);
-                state.check(result);
-            }
-            Event::Msg(Some(Err(e))) => state.check(Err(e.into())),
-            // The stream ended: the block closed.
-            Event::Msg(None) | Event::Closed => {
-                state.exit.get_or_insert(Ok(0));
-            }
+            Event::Msg(piece) => state.on_piece(piece),
+            Event::Closed => {}
         })
-        .map_err(|e| e.error)?;
-
-    state.control.get_ref().set_nonblocking(true)?;
-    handle
-        .insert_source(
-            Generic::new(socket, Interest::READ, Mode::Level),
-            |_, _, state: &mut State| {
-                let result = state.on_control();
-                state.check(result);
-                Ok(PostAction::Continue)
-            },
-        )
         .map_err(|e| e.error)?;
     handle
         .insert_source(
             Generic::new(std::io::stdin(), Interest::READ, Mode::Level),
             |_, _, state: &mut State| {
-                let result = state.on_stdin();
-                state.check(result);
+                state.on_stdin();
                 Ok(PostAction::Continue)
             },
         )
@@ -314,6 +523,12 @@ fn run() -> Result<u8, Box<dyn Error>> {
             }
         })
         .map_err(|e| e.error)?;
+    handle
+        .insert_source(Timer::from_duration(TICK), |_, _, state: &mut State| {
+            state.tick();
+            TimeoutAction::ToDuration(TICK)
+        })
+        .map_err(|e| e.error)?;
 
     let exit = loop {
         if let Some(exit) = state.exit.take() {
@@ -323,7 +538,10 @@ fn run() -> Result<u8, Box<dyn Error>> {
     };
     // Dropped instead, the server would keep this client, and its claim on
     // the block's size, for a minute.
-    state.control.close();
+    if let Some(live) = state.live.take() {
+        live.hangup.hang_up();
+        live.control.close();
+    }
     Ok(exit?)
 }
 

@@ -146,7 +146,13 @@ pub(crate) fn draw(
         }
         let meta_w = measure(font, &row.meta);
         let meta_x = list_w - s(PAD) - meta_w;
-        let meta_ink = if row.on { theme.muted } else { theme.dim };
+        let meta_ink = match row.tone {
+            Some(sc_omnibar::Tone::Progress) => theme.charging,
+            Some(sc_omnibar::Tone::Asks) => theme.warning,
+            Some(sc_omnibar::Tone::Failed) => theme.danger,
+            None if row.on => theme.muted,
+            None => theme.dim,
+        };
         text(canvas, font, &row.meta, meta_x, y, s(LINE), meta_ink);
         canvas.save();
         canvas.clip_rect(
@@ -665,7 +671,7 @@ fn label(canvas: &Canvas, font: &Font, s: &str, r: Rect, dy: f32, rgb: u32, scal
     canvas.restore();
 }
 
-fn measure(font: &Font, s: &str) -> f32 {
+pub(crate) fn measure(font: &Font, s: &str) -> f32 {
     sc_fonts::runs(font, s)
         .iter()
         .map(|(t, f)| f.measure_str(t, None).0)
@@ -673,7 +679,15 @@ fn measure(font: &Font, s: &str) -> f32 {
 }
 
 /// Drawn on a line `line` tall whose top is `top`; returns the pen's new x.
-fn text(canvas: &Canvas, font: &Font, s: &str, x: f32, top: f32, line: f32, rgb: u32) -> f32 {
+pub(crate) fn text(
+    canvas: &Canvas,
+    font: &Font,
+    s: &str,
+    x: f32,
+    top: f32,
+    line: f32,
+    rgb: u32,
+) -> f32 {
     let (_, m) = font.metrics();
     let baseline = top + (line - (m.descent - m.ascent)) / 2.0 - m.ascent;
     let mut paint = Paint::default();

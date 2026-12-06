@@ -14,25 +14,73 @@ use sc_layout::Rect;
 const UNFOCUSED_DIM: f32 = 0.25;
 
 /// The rail as drawn: its width in physical px, whether each workspace has
-/// windows, and the current one.
+/// windows, the current one, and what the ones that are Rex sessions show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rail {
     pub width: f32,
     pub occupied: Vec<bool>,
     pub current: usize,
+    pub marks: Vec<Option<Mark>>,
+    /// How opaque a breathing dot is this frame.
+    pub breath: f32,
+}
+
+/// What a workspace that is a Rex session shows on the rail. Shape says
+/// where it runs: round is this machine, square another one, and a hollow
+/// square one whose link is down. Colour says how it is doing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub remote: bool,
+    pub cut: bool,
+    pub tone: Option<sc_rex::link::Tone>,
+}
+
+impl Mark {
+    /// In progress, or coming back: not settled either way yet.
+    pub fn breathes(&self) -> bool {
+        use sc_rex::link::Tone;
+        match self.tone {
+            Some(Tone::Progress) => true,
+            Some(Tone::Asks) => self.cut,
+            Some(Tone::Failed) | None => false,
+        }
+    }
+}
+
+/// A state's colour, on the rail and wherever else it is named.
+pub fn tone_colour(tone: sc_rex::link::Tone, theme: &sc_config::Theme) -> u32 {
+    use sc_rex::link::Tone;
+    match tone {
+        Tone::Progress => theme.charging,
+        Tone::Asks => theme.warning,
+        Tone::Failed => theme.danger,
+    }
 }
 
 impl Rail {
     /// Workspace `i`'s dot, after fjordxy's rail: `accent` for the current
-    /// one, `muted` if it has windows, `dim` if not.
+    /// one, `muted` if it has windows, `dim` if not. A session that is not
+    /// simply attached takes its state's colour instead.
     pub fn dot_colour(&self, i: usize, theme: &sc_config::Theme) -> u32 {
-        if i == self.current {
+        if let Some(tone) = self.mark(i).and_then(|m| m.tone) {
+            tone_colour(tone, theme)
+        } else if i == self.current {
             theme.accent
         } else if self.occupied.get(i).copied().unwrap_or(false) {
             theme.muted
         } else {
             theme.dim
         }
+    }
+
+    pub fn mark(&self, i: usize) -> Option<Mark> {
+        self.marks.get(i).copied().flatten()
+    }
+
+    /// The current workspace's dot is ringed when its colour is its
+    /// state's, and no longer says which one you are on.
+    pub fn ringed(&self, i: usize) -> bool {
+        i == self.current && self.mark(i).is_some_and(|m| m.tone.is_some())
     }
 }
 
@@ -288,10 +336,15 @@ impl State {
     pub(crate) fn rail(&self) -> Option<Rail> {
         let r = self.rail_rect()?;
         let (rows, (current, _)) = self.workspaces.marks();
+        let now = std::time::Instant::now();
+        let marks = self.rex_marks(now);
+        let breathing = marks.iter().flatten().any(Mark::breathes);
         Some(Rail {
             width: r.w,
             occupied: rows.iter().map(|&n| n > 0).collect(),
             current,
+            breath: if breathing { self.rex_breath(now) } else { 1.0 },
+            marks,
         })
     }
 
@@ -330,7 +383,12 @@ impl State {
         // A window not yet in a workspace gets the default width.
         let frac = tid.map_or(0.5, |t| self.workspaces.width(t));
         let px = |v: f32| (v as f64 / self.dpi).round() as i32;
-        (px((area.w - gap) * frac - gap), px(area.h - gap * 2.0))
+        // A remote Rex block's band takes the top of its column.
+        let band = tid.map_or(0.0, |t| self.rex_band(t));
+        (
+            px((area.w - gap) * frac - gap),
+            px(area.h - gap * 2.0 - band),
+        )
     }
 
     /// The focused column's rect, while columns are tiled.
@@ -383,7 +441,14 @@ impl State {
                 let (_, h) = self.output_size_f();
                 let dy = self.row_slide.incoming(h);
                 let mut rects = column_rects(&placed, self.column_scroll.value, area, gap);
-                rects.iter_mut().for_each(|(_, r)| r.y += dy);
+                let now = std::time::Instant::now();
+                for (t, r) in &mut rects {
+                    // The window sits under its band, if it has one.
+                    let band = self.rex_band(*t);
+                    r.y += dy + band;
+                    r.h -= band;
+                    r.x += self.rex_shake(*t, now).round();
+                }
                 rects
             }
             None => {
@@ -595,11 +660,51 @@ mod tests {
             width: 64.0,
             occupied: vec![true, true, false],
             current: 1,
+            marks: Vec::new(),
+            breath: 1.0,
         };
         assert_eq!(rail.dot_colour(0, &theme), theme.muted);
         assert_eq!(rail.dot_colour(1, &theme), theme.accent);
         assert_eq!(rail.dot_colour(2, &theme), theme.dim);
         assert_eq!(rail.dot_colour(3, &theme), theme.dim);
+    }
+
+    #[test]
+    fn a_session_s_dot_takes_its_state_s_colour_and_a_ring_when_current() {
+        use sc_rex::link::Tone;
+        let theme = sc_config::Theme::default();
+        let mark = |cut, tone| {
+            Some(Mark {
+                remote: true,
+                cut,
+                tone,
+            })
+        };
+        let rail = Rail {
+            width: 64.0,
+            occupied: vec![true; 5],
+            current: 2,
+            marks: vec![
+                mark(false, None),
+                mark(false, Some(Tone::Progress)),
+                mark(true, Some(Tone::Asks)),
+                mark(true, Some(Tone::Failed)),
+                None,
+            ],
+            breath: 1.0,
+        };
+        // Attached: a square in the colours every workspace has.
+        assert_eq!(rail.dot_colour(0, &theme), theme.muted);
+        assert!(!rail.ringed(0));
+        assert_eq!(rail.dot_colour(1, &theme), theme.charging);
+        assert_eq!(rail.dot_colour(2, &theme), theme.warning);
+        assert!(rail.ringed(2));
+        assert_eq!(rail.dot_colour(3, &theme), theme.danger);
+        assert!(!rail.ringed(3));
+        // What is in progress or coming back breathes; what failed is still.
+        let breathes: Vec<bool> = rail.marks.iter().flatten().map(Mark::breathes).collect();
+        assert_eq!(breathes, [false, true, true, false]);
+        assert!(!mark(false, Some(Tone::Asks)).unwrap().breathes());
     }
 
     fn settle(m: &mut ColumnMotion, row: usize, cols: &[(ToplevelId, f32, f32)]) {

@@ -102,6 +102,8 @@ pub(crate) struct ViewRow {
     pub name: String,
     pub hits: Vec<usize>,
     pub meta: String,
+    /// Colours `meta`: a session's state.
+    pub tone: Option<sc_omnibar::Tone>,
     pub on: bool,
     pub unread: bool,
 }
@@ -357,6 +359,11 @@ impl State {
             Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
             Target::Act(Act::ClearNotices) => self.clear_notices(),
+            Target::Act(Act::Detach) => {
+                if let Some(session) = self.session_in_view() {
+                    self.detach_session(&session);
+                }
+            }
             Target::Rename(name) => {
                 // By its windows: its number may have changed under the sheet.
                 let windows = self.omnibar.model.renaming_windows();
@@ -416,6 +423,7 @@ impl State {
                 name: r.name.clone(),
                 hits: r.hits.clone(),
                 meta: r.meta.clone(),
+                tone: r.tone,
                 on: i == sel,
                 unread: r.unread,
             })

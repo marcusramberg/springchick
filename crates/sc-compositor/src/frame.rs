@@ -435,6 +435,7 @@ impl State {
             (self.banner_moving(), "banner"),
             (self.minimap.is_active(now), "minimap"),
             (self.pips_moving(), "pip"),
+            (self.rex_animating(now), "rex"),
             (
                 !self.row_slide.is_settled()
                     || !self.columns.is_empty()
@@ -799,6 +800,7 @@ impl State {
             omnibar_view: self.omnibar_view(osd_now),
             bare_home: self.columns_mode(),
             rail: self.rail(),
+            rex_view: self.rex_view(osd_now),
             // Only under an app: the switcher shows the workspaces itself.
             minimap_view: (self.minimap.is_active(osd_now)
                 && matches!(self.ui, UiState::App { .. }))
@@ -922,6 +924,7 @@ impl State {
             bare_home: prep.bare_home,
             minimap: prep.minimap_view.as_ref(),
             rail: prep.rail.as_ref(),
+            rex: prep.rex_view.as_ref(),
             screenshot_flash: prep.screenshot_flash,
             region_select: prep.region_select,
             home_arrival: prep.home_arrival,

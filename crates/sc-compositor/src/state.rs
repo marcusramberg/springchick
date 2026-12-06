@@ -131,6 +131,7 @@ pub(crate) struct FramePrep {
     pub bare_home: bool,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
+    pub rex_view: Option<crate::rex::RexView>,
     /// With its alpha.
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
     /// Post-screenshot scan flash, with the captured rect.

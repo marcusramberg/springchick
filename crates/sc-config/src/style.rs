@@ -16,6 +16,8 @@ pub mod wash {
     pub const PILL: f32 = 0.7;
     /// `background` over the wallpaper, under the lock screen.
     pub const SCRIM: f32 = 0.3;
+    /// `background` over a screen that is kept but no longer live.
+    pub const STALE: f32 = 0.5;
     /// `background` as the hard shadow of text straight on the wallpaper.
     pub const SHADOW: f32 = 0.43;
 }

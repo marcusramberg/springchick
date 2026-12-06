@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::time::Instant;
 
 use serde_json::{json, Value};
 use tungstenite::client::IntoClientRequest;
@@ -91,6 +92,7 @@ pub struct Control<S> {
     ws: WebSocket<S>,
     next_id: u64,
     events: VecDeque<(u64, Value)>,
+    heard: Instant,
     /// The server's welcome: `client.id`, `client.reconnect_token`,
     /// `api_revision`, `limits`, `features`.
     pub welcome: Value,
@@ -107,6 +109,7 @@ impl<S: Transport> Control<S> {
             ws,
             next_id: 0,
             events: VecDeque::new(),
+            heard: Instant::now(),
             welcome: Value::Null,
         };
         match control.read()? {
@@ -122,7 +125,9 @@ impl<S: Transport> Control<S> {
 
     fn read(&mut self) -> Result<Incoming, Error> {
         loop {
-            match self.ws.read()? {
+            let msg = self.ws.read()?;
+            self.heard = Instant::now();
+            match msg {
                 Message::Text(text) => {
                     return proto::parse(&text).map_err(|e| Error::Protocol(e.to_string()))
                 }
@@ -130,6 +135,18 @@ impl<S: Transport> Control<S> {
                 _ => {}
             }
         }
+    }
+
+    /// Asks the server for a pong, which [`Self::heard`] will show. A server
+    /// that is gone doesn't close a connection; it only stops answering.
+    pub fn ping(&mut self) -> Result<(), Error> {
+        would_block(self.ws.send(Message::Ping(Vec::new().into())))?;
+        Ok(())
+    }
+
+    /// When anything last came from the server, pongs included.
+    pub fn heard(&self) -> Instant {
+        self.heard
     }
 
     /// Send a call without waiting. Its answer comes out of [`Self::poll`]
@@ -195,6 +212,11 @@ impl<S: Transport> Control<S> {
                 _ => {}
             }
         }
+    }
+
+    /// Drops the events [`Self::call`] kept, for a caller that only calls.
+    pub fn forget_events(&mut self) {
+        self.events.clear();
     }
 
     /// The stream this runs over, to change its mode or timeouts.

@@ -237,6 +237,7 @@ pub struct DrawCtx<'a> {
     pub bare_home: bool,
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
     pub rail: Option<&'a crate::columns::Rail>,
+    pub rex: Option<&'a crate::rex::RexView>,
     pub screenshot_flash: Option<crate::screenshot::FlashView>,
     pub region_select: Option<crate::region_select::Overlay>,
     pub home_arrival: Option<(f32, f32)>,
@@ -1877,6 +1878,11 @@ pub fn draw_scene(
     pass_app_card(renderer, &mut *framebuffer, size, ctx, &mut plan)?;
     pass_switcher_cards(renderer, &mut *framebuffer, size, ctx)?;
     pass_dialog(renderer, &mut *framebuffer, size, ctx)?;
+    // Under the rail, as the columns a band belongs to are.
+    if let Some(rex) = ctx.rex {
+        let v = ctx.view(size);
+        ctx.skia.draw_rex_overlay(v.w, v.h, rex, ctx.skia_flip_y);
+    }
     pass_rail(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_pips(renderer, &mut *framebuffer, size, ctx)?;
     pass_overlays(renderer, &mut *framebuffer, size, ctx)?;

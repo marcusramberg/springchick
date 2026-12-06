@@ -1053,7 +1053,8 @@ impl SkiaGl {
     }
 
     /// The rail down the left of a wide output: one dot per workspace,
-    /// top-anchored under sc-bar's clock.
+    /// top-anchored under sc-bar's clock. A Rex session on another machine
+    /// is a square, hollow while its link is down.
     pub fn draw_rail_overlay(
         &mut self,
         width: i32,
@@ -1066,11 +1067,61 @@ impl SkiaGl {
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
             let x = rail.width / 2.0;
             for i in 0..rail.occupied.len() {
+                let mark = rail.mark(i);
+                let (square, hollow) = mark.map_or((false, false), |m| (m.remote, m.cut));
+                let breath = if mark.is_some_and(|m| m.breathes()) {
+                    rail.breath
+                } else {
+                    1.0
+                };
                 let mut paint = Paint::default();
                 paint.set_anti_alias(true);
-                paint.set_color(argb(255, rail.dot_colour(i, &theme)));
-                canvas.draw_circle((x, dot_y(i) * scale), DOT / 2.0 * scale, &paint);
+                let alpha = (breath * 255.0).round().clamp(0.0, 255.0) as u8;
+                paint.set_color(argb(alpha, rail.dot_colour(i, &theme)));
+                // A stroke is centred on its outline: inset, it stays the
+                // dot's size.
+                let line = 1.5 * scale;
+                if hollow {
+                    paint.set_style(skia_safe::paint::Style::Stroke);
+                    paint.set_stroke_width(line);
+                }
+                let half = DOT / 2.0 * scale - if hollow { line / 2.0 } else { 0.0 };
+                let shape = |canvas: &skia_safe::Canvas, half: f32, paint: &Paint| {
+                    let y = dot_y(i) * scale;
+                    if square {
+                        let r = Rect::new(x - half, y - half, x + half, y + half);
+                        canvas.draw_rrect(RRect::new_rect_xy(r, scale, scale), paint);
+                    } else {
+                        canvas.draw_circle((x, y), half, paint);
+                    }
+                };
+                shape(canvas, half, &paint);
+                if rail.ringed(i) {
+                    let mut ring = Paint::default();
+                    ring.set_anti_alias(true);
+                    ring.set_style(skia_safe::paint::Style::Stroke);
+                    ring.set_stroke_width(scale);
+                    ring.set_color(argb((wash::LIT * 255.0) as u8, theme.foreground));
+                    shape(canvas, (DOT / 2.0 + 2.5) * scale, &ring);
+                }
             }
+        });
+    }
+
+    /// What Rex sessions draw over their workspace; see [`crate::rex_draw`].
+    pub fn draw_rex_overlay(
+        &mut self,
+        width: i32,
+        height: i32,
+        view: &crate::rex::RexView,
+        flip_y: bool,
+    ) {
+        let Some(font) = self.mono_font() else {
+            return;
+        };
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            crate::rex_draw::draw(canvas, view, &font, theme, scale);
         });
     }
 

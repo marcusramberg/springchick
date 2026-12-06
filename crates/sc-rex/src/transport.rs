@@ -2,7 +2,7 @@
 //! the address it has on a tailnet.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, OnceLock};
@@ -88,7 +88,27 @@ fn tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+/// Ends a [`Link`] from outside the thread that reads it.
+pub struct Hangup(Socket);
+
+impl Hangup {
+    /// A read waiting on the link fails now, and every one after.
+    pub fn hang_up(&self) {
+        let _ = match &self.0 {
+            Socket::Unix(s) => s.shutdown(Shutdown::Both),
+            Socket::Tcp(s) => s.shutdown(Shutdown::Both),
+        };
+    }
+}
+
 impl Link {
+    pub fn hangup(&self) -> io::Result<Hangup> {
+        Ok(Hangup(match &self.socket {
+            Socket::Unix(s) => Socket::Unix(s.try_clone()?),
+            Socket::Tcp(s) => Socket::Tcp(s.try_clone()?),
+        }))
+    }
+
     /// For both reading and writing; `None` waits forever.
     pub fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match &self.socket {

@@ -351,6 +351,10 @@ impl State {
 
         let id = self.toplevels.len();
         if let Some(block) = rex {
+            // Before its first configure, which is sized to its column.
+            if let Some(share) = self.block_share(&block.0) {
+                self.workspaces.set_width(id, share);
+            }
             self.rex_windows.insert(id, block);
         }
         self.toplevels.push(Some(AppToplevel {
@@ -374,6 +378,7 @@ impl State {
             self.go_to_session(id);
             self.workspaces.open(id, left_of);
             self.before_map = Some((id, self.ui.clone()));
+            self.place_block(id);
         }
         let open_mode = if is_search {
             self.search_open_mode()
@@ -411,6 +416,7 @@ impl State {
         self.go_to_session(id);
         self.workspaces.open(id, left_of);
         self.raise_toplevel_centered(id, false);
+        self.place_block(id);
         self.needs_render = true;
     }
 

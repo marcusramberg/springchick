@@ -1,29 +1,62 @@
 //! Rex sessions as workspaces. A session's terminal blocks open as windows,
-//! each a terminal running `sc-rex-attach`. The server keeps the session:
-//! closing the windows detaches from it and ends nothing.
+//! each a terminal running `sc-rex-attach`, on a workspace of the session's
+//! own. The server keeps the session: closing the windows detaches from it
+//! and ends nothing.
 //!
 //! Servers are found, not configured: the one on this machine, and every
 //! tailnet device named like one ([`sc_rex::tailnet`]). Asking them happens
 //! on a thread, since a machine that is away answers slowly or never; the
 //! compositor only ever reads the last answer.
+//!
+//! A session attached here is asked about on a beat, by a thread per server
+//! ([`watch_server`]). How long a server has been silent is the session's
+//! state ([`sc_rex::link`]): its rail dot, its blocks' bands, the notice
+//! over a workspace whose machine went away.
 
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use sc_catalog::{quote_exec, AppEntry};
+use sc_layout::Rect;
 use sc_omnibar::Session;
+use sc_rex::link::{self, Link, Tone};
 use sc_rex::Control;
 use serde_json::{json, Value};
 use tracing::{debug, warn};
 
+use crate::columns::Mark;
 use crate::state::State;
-use crate::ui_state::ToplevelId;
+use crate::ui_state::{self, ToplevelId};
 
 /// What every Rex block's window is a window of.
 const REX_APP_ID: &str = "rex";
+
+/// The program in each block's terminal, and what a server's client list
+/// calls it.
+const ATTACH: &str = "sc-rex-attach";
+
+/// The host of a session on this machine.
+const HERE: &str = "here";
+
+/// The band across a remote block's top, logical px.
+pub(crate) const BAND: f32 = 28.0;
+
+/// How long a toast stays.
+const TOAST: Duration = Duration::from_millis(2600);
+
+/// How long a block that refused a key shakes, and how far, logical px.
+const SHAKE: Duration = Duration::from_millis(260);
+const SHAKE_REACH: f32 = 3.0;
+
+/// One breath of a dot that is in progress.
+const BREATH: Duration = Duration::from_millis(1600);
+
+/// For each call a watch makes.
+const WATCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// For each call to a server, on the search thread.
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -41,11 +74,88 @@ struct Found {
     blocks: Vec<sc_rex::view::Block>,
 }
 
+/// A session with blocks open here, or on their way.
+struct Attached {
+    name: String,
+    host: String,
+    endpoint: String,
+    /// Its terminal blocks, in the session's order.
+    blocks: Vec<String>,
+    /// The other clients attached to it, as the last beat told.
+    others: Vec<String>,
+    /// Its blocks were still on their way when last looked at.
+    attaching: bool,
+    /// The server said it is gone; its blocks are closing.
+    ended: bool,
+}
+
+/// What a server answered on one beat: how fast, and for each session asked
+/// about the other clients on it, or `None` once it is gone.
+struct Beat {
+    rtt: Duration,
+    sessions: Vec<(String, Option<Vec<String>>)>,
+}
+
+/// The thread asking one server about the sessions attached from here.
+struct Watch {
+    /// The sessions to ask about. Dropped, the thread ends.
+    ask: Sender<Vec<String>>,
+    asked: Vec<String>,
+    beats: Receiver<Beat>,
+    /// When the server last answered, and what the clock said then.
+    heard: Instant,
+    clock: String,
+    rtt: Duration,
+    /// It was not answering when last looked at.
+    cut: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Rex {
     found: Vec<Found>,
     /// The search in flight, and when it went out.
     search: Option<(Receiver<Vec<Found>>, Instant)>,
+    /// By session id.
+    attached: HashMap<String, Attached>,
+    /// By endpoint.
+    watches: HashMap<String, Watch>,
+    toast: Option<(String, Instant)>,
+    /// The block that refused a key, and when.
+    shake: Option<(ToplevelId, Instant)>,
+    /// What the last frame was told to draw.
+    drawn: Option<RexView>,
+    marked: Vec<Option<Mark>>,
+}
+
+/// What a frame draws of the sessions in view, physical px.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RexView {
+    pub bands: Vec<Band>,
+    /// The blocks of a workspace whose machine is not answering: they keep
+    /// their last screen, dimmed.
+    pub stale: Vec<Rect>,
+    pub notice: Option<Notice>,
+    pub toast: Option<String>,
+    /// What the notice and the toast are centred in.
+    pub area: Rect,
+}
+
+/// The band across a remote block's top: the machine, and how the link is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Band {
+    pub rect: Rect,
+    pub host: String,
+    pub title: String,
+    pub corner: String,
+    pub tone: Option<Tone>,
+    pub focused: bool,
+}
+
+/// Over a workspace whose machine is not answering.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Notice {
+    Reconnecting { host: String, secs: u64 },
+    Offline { host: String, since: String },
 }
 
 type Failure = Box<dyn Error + Send + Sync>;
@@ -88,6 +198,9 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, Failure> {
                 host: host.to_owned(),
                 blocks: blocks.len(),
                 attached: false,
+                workspace: None,
+                says: String::new(),
+                tone: None,
             },
             endpoint: endpoint.to_owned(),
             blocks,
@@ -131,7 +244,7 @@ fn tailnet_servers() -> Vec<sc_rex::tailnet::Peer> {
 fn search() -> Vec<Found> {
     let mut servers = Vec::new();
     if let Some(socket) = sc_rex::local_socket() {
-        servers.push(("here".to_owned(), socket.to_string_lossy().into_owned()));
+        servers.push((HERE.to_owned(), socket.to_string_lossy().into_owned()));
     }
     servers.extend(tailnet_servers().into_iter().map(|p| (p.label, p.endpoint)));
     let mut found: Vec<Found> = Vec::new();
@@ -153,12 +266,150 @@ fn search() -> Vec<Found> {
 /// Beside our own binary when it is there (a build tree, a package), else
 /// from PATH.
 fn attach_program() -> String {
-    const NAME: &str = "sc-rex-attach";
     std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.join(NAME)))
+        .and_then(|exe| Some(exe.parent()?.join(ATTACH)))
         .filter(|beside| beside.exists())
-        .map_or(NAME.to_owned(), |p| p.to_string_lossy().into_owned())
+        .map_or(ATTACH.to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
+/// A connection that can ask about every session, and how the server knows
+/// us: what tells our clients from another machine's.
+fn join(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), Failure> {
+    let link = sc_rex::connect(endpoint)?;
+    link.set_timeout(Some(WATCH_TIMEOUT))?;
+    let mut control = Control::open(link, "springchick", None)?;
+    control.call("session.attach_all", json!({"event_scope": "session"}))?;
+    let (me, _) = control.call("server.whoami", json!({}))?;
+    Ok((control, me))
+}
+
+fn beat(
+    control: &mut Control<sc_rex::Link>,
+    me: &Value,
+    sessions: &[String],
+) -> Result<Beat, sc_rex::Error> {
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    for id in sessions {
+        let others = match control.call("session.list_clients", json!({"session_id": id})) {
+            Ok((clients, _)) => Some(link::others(&clients, me, ATTACH)),
+            Err(sc_rex::Error::Rpc(e)) if e.code == "session_not_found" => None,
+            // The server answered, which is what the beat is for.
+            Err(sc_rex::Error::Rpc(_)) => Some(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        seen.push((id.clone(), others));
+    }
+    if sessions.is_empty() {
+        control.call("server.whoami", json!({}))?;
+    }
+    // The connection is only called on: what it was sent meanwhile piles up.
+    control.forget_events();
+    Ok(Beat {
+        rtt: start.elapsed() / sessions.len().max(1) as u32,
+        sessions: seen,
+    })
+}
+
+/// Asks the server at `endpoint` about `asked`'s latest sessions every
+/// [`link::BEAT`], until `asked` is dropped. A server that doesn't answer
+/// sends no beat, and is joined again on the next.
+fn watch_server(endpoint: &str, asked: Receiver<Vec<String>>, beats: Sender<Beat>) {
+    let mut sessions = Vec::new();
+    let mut server = None;
+    let mut wait = Duration::ZERO;
+    loop {
+        match asked.recv_timeout(wait) {
+            Ok(latest) => sessions = latest,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        wait = link::BEAT;
+        if server.is_none() {
+            server = join(endpoint)
+                .map_err(|e| debug!(%e, endpoint, "the Rex server is not answering"))
+                .ok();
+        }
+        let Some((control, me)) = &mut server else {
+            continue;
+        };
+        match beat(control, me, &sessions) {
+            Ok(beat) => {
+                if beats.send(beat).is_err() {
+                    break;
+                }
+            }
+            Err(e) => {
+                debug!(%e, endpoint, "the Rex server stopped answering");
+                server = None;
+            }
+        }
+    }
+    if let Some((control, _)) = server {
+        control.close();
+    }
+}
+
+fn watch(endpoint: &str) -> Option<Watch> {
+    let (ask, asked) = channel();
+    let (beat, beats) = channel();
+    let server = endpoint.to_owned();
+    std::thread::Builder::new()
+        .name("rex-watch".into())
+        .spawn(move || watch_server(&server, asked, beat))
+        .map_err(|e| warn!(%e, endpoint, "cannot start the Rex watch"))
+        .ok()?;
+    Some(Watch {
+        ask,
+        asked: Vec::new(),
+        beats,
+        heard: Instant::now(),
+        clock: clock(),
+        rtt: Duration::ZERO,
+        cut: false,
+    })
+}
+
+/// `14:02`, local time.
+fn clock() -> String {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&now, &mut tm) };
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+/// A column's share of the tiling area for a session of `blocks`: together
+/// they fill the workspace, until they would be too narrow to read.
+fn block_width(blocks: usize) -> f32 {
+    1.0 / blocks.clamp(1, 4) as f32
+}
+
+/// Where the block `mine` goes among its session's blocks already in the
+/// row, `(column, block)` left to right, so the row reads in the session's
+/// `order`: before the first one that comes after it, else past the last.
+/// `None` with no sibling to go by.
+fn block_slot(order: &[String], mine: &str, siblings: &[(usize, &str)]) -> Option<usize> {
+    let at = |block: &str| order.iter().position(|b| b == block);
+    let me = at(mine)?;
+    let after = siblings.iter().find(|(_, b)| at(b).is_some_and(|i| i > me));
+    match after {
+        Some(&(column, _)) => Some(column),
+        None => siblings.last().map(|&(column, _)| column + 1),
+    }
+}
+
+/// How far a block that refused a key is from its place, in units of the
+/// shake's reach; `None` once it is still.
+fn shake_offset(since: Duration) -> Option<f32> {
+    let t = since.as_secs_f32() / SHAKE.as_secs_f32();
+    (t < 1.0).then(|| -(t * std::f32::consts::TAU).sin())
+}
+
+/// A breathing dot's opacity: full, down to 0.4, and back.
+fn breath(since: Duration) -> f32 {
+    let t = since.as_secs_f32() / BREATH.as_secs_f32();
+    0.7 + 0.3 * (t * std::f32::consts::TAU).cos()
 }
 
 impl State {
@@ -180,8 +431,31 @@ impl State {
         }
     }
 
-    /// Takes a finished search's answer; an open omnibar shows it at once.
+    /// Once per loop turn: takes what the threads have answered, and asks
+    /// for a frame when what the sessions show has changed. An open omnibar
+    /// follows too.
     pub(crate) fn poll_rex(&mut self) {
+        self.poll_rex_search();
+        let now = Instant::now();
+        self.poll_rex_watches(now);
+        let view = self.rex_view(now);
+        let marks = self.rex_marks(now);
+        if view != self.rex.drawn || marks != self.rex.marked {
+            self.rex.drawn = view;
+            self.rex.marked = marks;
+            self.needs_render = true;
+        }
+        if self.omnibar.open {
+            let sessions = self.rex_sessions();
+            if sessions != self.omnibar.model.facts().sessions {
+                self.omnibar.model.set_sessions(sessions);
+                self.needs_render = true;
+            }
+        }
+    }
+
+    /// Takes a finished search's answer.
+    fn poll_rex_search(&mut self) {
         let Some((search, _)) = &self.rex.search else {
             return;
         };
@@ -191,11 +465,241 @@ impl State {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
         self.rex.search = None;
-        if self.omnibar.open {
-            let sessions = self.rex_sessions();
-            self.omnibar.model.set_sessions(sessions);
+    }
+
+    /// Takes the watches' beats, forgets the sessions whose last block
+    /// closed, and says what changed in a toast.
+    fn poll_rex_watches(&mut self, now: Instant) {
+        if self.rex.attached.is_empty() {
+            return;
+        }
+        let open: HashSet<String> = self.rex_open().map(|(s, _)| s.clone()).collect();
+        let launching: HashSet<String> = self
+            .launching
+            .iter()
+            .filter_map(|l| Some(l.rex.as_ref()?.0.clone()))
+            .collect();
+        let Rex {
+            attached,
+            watches,
+            toast,
+            ..
+        } = &mut self.rex;
+        let mut say = |text: String| *toast = Some((text, now));
+
+        for watch in watches.values_mut() {
+            while let Ok(beat) = watch.beats.try_recv() {
+                (watch.heard, watch.rtt) = (now, beat.rtt);
+                watch.clock = clock();
+                for (id, others) in beat.sessions {
+                    let Some(session) = attached.get_mut(&id) else {
+                        continue;
+                    };
+                    match others {
+                        Some(others) => session.others = others,
+                        None if !session.ended => {
+                            session.ended = true;
+                            say(format!("{} was ended on {}", session.name, session.host));
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        attached.retain(|id, _| open.contains(id));
+        for (id, session) in attached.iter_mut() {
+            let attaching = launching.contains(id);
+            if session.attaching && !attaching && !session.ended {
+                say(format!("attached {} on {}", session.name, session.host));
+            }
+            session.attaching = attaching;
+        }
+
+        watches.retain(|endpoint, watch| {
+            let mine = |s: &&Attached| s.endpoint == *endpoint;
+            let mut ask: Vec<String> = attached
+                .iter()
+                .filter(|(_, s)| s.endpoint == *endpoint && !s.ended)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ask.sort();
+            if ask != watch.asked {
+                let _ = watch.ask.send(ask.clone());
+                watch.asked = ask;
+            }
+            let cut =
+                !Link::after(now.saturating_duration_since(watch.heard), watch.rtt).accepts_input();
+            if let (true, false, Some(session)) = (watch.cut, cut, attached.values().find(mine)) {
+                say(format!("back on {} · nothing was lost", session.host));
+            }
+            watch.cut = cut;
+            attached.values().any(|s| mine(&s))
+        });
+    }
+
+    /// The session behind a window, while it is attached.
+    fn rex_session(&self, id: ToplevelId) -> Option<(&str, &Attached)> {
+        let (session, _) = self.rex_windows.get(&id)?;
+        Some((session, self.rex.attached.get(session)?))
+    }
+
+    fn rex_state(&self, id: &str, session: &Attached, now: Instant) -> link::State {
+        let attaching = self
+            .launching
+            .iter()
+            .any(|l| l.rex.as_ref().is_some_and(|(s, _)| s == id));
+        let link = match self.rex.watches.get(&session.endpoint) {
+            Some(w) => Link::after(now.saturating_duration_since(w.heard), w.rtt),
+            None => Link::Ok {
+                rtt: Duration::ZERO,
+            },
+        };
+        link::State::of(attaching, link, &session.others)
+    }
+
+    /// When the session's machine last answered, by the clock.
+    fn rex_heard(&self, session: &Attached) -> &str {
+        let watch = self.rex.watches.get(&session.endpoint);
+        watch.map_or("", |w| w.clock.as_str())
+    }
+
+    /// The workspace each attached session is: the row its blocks are in.
+    fn rex_rows(&self) -> HashMap<&str, usize> {
+        let (rows, _) = self.workspaces.layout();
+        let mut found = HashMap::new();
+        for (row, windows) in rows.iter().enumerate() {
+            for (session, _) in windows.iter().filter_map(|w| self.rex_session(*w)) {
+                found.entry(session).or_insert(row);
+            }
+        }
+        found
+    }
+
+    /// Each workspace's mark on the rail, for the ones that are sessions. A
+    /// session whose first block is still on its way marks the empty
+    /// workspace it will land on.
+    pub(crate) fn rex_marks(&self, now: Instant) -> Vec<Option<Mark>> {
+        let (rows, _) = self.workspaces.layout();
+        let mut marks = vec![None; rows.len()];
+        if self.rex.attached.is_empty() {
+            return marks;
+        }
+        let places = self.rex_rows();
+        for (id, session) in &self.rex.attached {
+            let state = self.rex_state(id, session, now);
+            let row = places.get(id.as_str()).copied().unwrap_or(rows.len() - 1);
+            marks[row] = Some(Mark {
+                remote: session.host != HERE,
+                cut: state.cut(),
+                tone: state.tone(),
+            });
+        }
+        marks
+    }
+
+    /// How opaque a breathing dot is now.
+    pub(crate) fn rex_breath(&self, now: Instant) -> f32 {
+        static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        breath(now.saturating_duration_since(*EPOCH.get_or_init(|| now)))
+    }
+
+    /// Something of a session is moving on its own: a dot breathes, a block
+    /// shakes.
+    pub(crate) fn rex_animating(&self, now: Instant) -> bool {
+        let shaking = |(_, at): &(ToplevelId, Instant)| now.saturating_duration_since(*at) < SHAKE;
+        self.rex.shake.as_ref().is_some_and(shaking)
+            || self.rex.marked.iter().flatten().any(Mark::breathes)
+    }
+
+    /// How far right of its place a block that refused a key is drawn,
+    /// physical px.
+    pub(crate) fn rex_shake(&self, id: ToplevelId, now: Instant) -> f32 {
+        let since = |(_, at): &(ToplevelId, Instant)| now.saturating_duration_since(*at);
+        let shaking = self.rex.shake.as_ref().filter(|(t, _)| *t == id);
+        shaking
+            .and_then(|s| shake_offset(since(s)))
+            .map_or(0.0, |reach| reach * SHAKE_REACH * self.dpi as f32)
+    }
+
+    /// The height of the band over a window, physical px: a remote block's
+    /// has one, and the window is that much shorter.
+    pub(crate) fn rex_band(&self, id: ToplevelId) -> f32 {
+        match self.rex_session(id) {
+            Some((_, session)) if session.host != HERE => (BAND * self.dpi as f32).round(),
+            _ => 0.0,
+        }
+    }
+
+    /// True for a key the focused block must not get: its machine is not
+    /// answering, and a key sent late lands on a screen nobody saw. The
+    /// block shakes instead.
+    pub(crate) fn rex_refuses_key(&mut self) -> bool {
+        let now = Instant::now();
+        let Some(id) = ui_state::keyboard_focus(&self.ui) else {
+            return false;
+        };
+        let cut = self
+            .rex_session(id)
+            .is_some_and(|(session, about)| self.rex_state(session, about, now).cut());
+        if cut {
+            self.rex.shake = Some((id, now));
             self.needs_render = true;
         }
+        cut
+    }
+
+    /// What this frame draws of the sessions in view; `None` with nothing.
+    pub(crate) fn rex_view(&self, now: Instant) -> Option<RexView> {
+        let toast = self.rex.toast.as_ref();
+        let toast = toast.filter(|(_, at)| now.saturating_duration_since(*at) < TOAST);
+        if self.rex.attached.is_empty() && toast.is_none() {
+            return None;
+        }
+        let mut view = RexView {
+            bands: Vec::new(),
+            stale: Vec::new(),
+            notice: None,
+            toast: toast.map(|(text, _)| text.clone()),
+            area: self.columns_area(self.layers.usable(self.dpi)),
+        };
+        let front = ui_state::desired_focus(&self.ui);
+        for &(id, rect) in &self.columns {
+            let Some((session, about)) = self.rex_session(id) else {
+                continue;
+            };
+            let state = self.rex_state(session, about, now);
+            if state.cut() {
+                view.stale.push(rect);
+                view.notice = Some(match state {
+                    link::State::Reconnecting { secs } => Notice::Reconnecting {
+                        host: about.host.clone(),
+                        secs,
+                    },
+                    _ => Notice::Offline {
+                        host: about.host.clone(),
+                        since: self.rex_heard(about).to_owned(),
+                    },
+                });
+            }
+            let band = self.rex_band(id);
+            if band > 0.0 {
+                view.bands.push(Band {
+                    rect: Rect {
+                        y: rect.y - band,
+                        h: band,
+                        ..rect
+                    },
+                    host: about.host.clone(),
+                    title: self.toplevel_title(id),
+                    corner: state.corner(),
+                    tone: state.tone(),
+                    focused: front == Some(id),
+                });
+            }
+        }
+        let nothing = view.bands.is_empty() && view.toast.is_none();
+        (!nothing).then_some(view)
     }
 
     /// The session and block of every Rex window here and every one on its
@@ -205,15 +709,43 @@ impl State {
         self.rex_windows.values().chain(launching)
     }
 
-    /// The sessions the last search found.
+    /// The sessions the last search found, and the ones attached here
+    /// whatever it found: a machine that went away since is still in the
+    /// stack. Each attached one with its workspace and how it is doing.
     pub(crate) fn rex_sessions(&self) -> Vec<Session> {
-        let found = self.rex.found.iter();
-        found
-            .map(|f| Session {
-                attached: self.rex_open().any(|(session, _)| *session == f.session.id),
-                ..f.session.clone()
-            })
-            .collect()
+        let now = Instant::now();
+        let places = self.rex_rows();
+        let found = self.rex.found.iter().map(|f| f.session.clone());
+        let unfound = self.rex.attached.iter().filter(|(id, _)| {
+            let known = |f: &Found| f.session.id == **id;
+            !self.rex.found.iter().any(known)
+        });
+        let unfound = unfound.map(|(id, session)| Session {
+            id: id.clone(),
+            name: session.name.clone(),
+            host: session.host.clone(),
+            blocks: session.blocks.len(),
+            attached: true,
+            workspace: None,
+            says: String::new(),
+            tone: None,
+        });
+        let mut sessions: Vec<Session> = found.chain(unfound).collect();
+        for s in &mut sessions {
+            s.attached = self.rex_open().any(|(session, _)| *session == s.id);
+            let Some(about) = self.rex.attached.get(&s.id) else {
+                continue;
+            };
+            let state = self.rex_state(&s.id, about, now);
+            s.workspace = places.get(s.id.as_str()).copied();
+            s.says = state.says(about.host != HERE, self.rex_heard(about));
+            s.tone = state.tone().map(|tone| match tone {
+                Tone::Progress => sc_omnibar::Tone::Progress,
+                Tone::Asks => sc_omnibar::Tone::Asks,
+                Tone::Failed => sc_omnibar::Tone::Failed,
+            });
+        }
+        sessions
     }
 
     /// Moves to the workspace a Rex block's new window belongs on, right
@@ -235,18 +767,76 @@ impl State {
             return;
         }
         self.workspaces.go_to(usize::MAX);
-        if let Some(found) = self.rex.found.iter().find(|f| f.session.id == *session) {
+        if let Some(about) = self.rex.attached.get(session) {
             if let Some(ws) = self.workspaces.row_of_any(&[]) {
-                self.workspaces.rename_at(ws, &found.session.name);
+                self.workspaces.rename_at(ws, &about.name);
             }
         }
     }
 
+    /// A Rex block's window, once it is in its row: moved to where the
+    /// session's order has it among the blocks already there. Windows map
+    /// in any order.
+    pub(crate) fn place_block(&mut self, id: ToplevelId) {
+        let Some((session, block)) = self.rex_windows.get(&id) else {
+            return;
+        };
+        let Some(about) = self.rex.attached.get(session) else {
+            return;
+        };
+        let (rows, row) = self.workspaces.layout();
+        let siblings: Vec<(usize, &str)> = rows[row]
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w != id)
+            .filter_map(|(column, w)| {
+                let (s, b) = self.rex_windows.get(w)?;
+                (s == session).then_some((column, b.as_str()))
+            })
+            .collect();
+        if let Some(at) = block_slot(&about.blocks, block, &siblings) {
+            // The siblings were counted without this window in the row.
+            let from = rows[row].iter().position(|w| *w == id);
+            let at = at - usize::from(from.is_some_and(|from| from < at));
+            self.workspaces.slot(id, at);
+        }
+    }
+
+    /// The share of the tiling area a Rex block's window opens at.
+    pub(crate) fn block_share(&self, session: &str) -> Option<f32> {
+        let about = self.rex.attached.get(session)?;
+        Some(block_width(about.blocks.len()))
+    }
+
+    /// Takes the session out of the stack: its windows close, and the
+    /// programs in them leave the server. The session keeps running there.
+    pub(crate) fn detach_session(&mut self, session: &str) {
+        let Some(about) = self.rex.attached.get(session) else {
+            return;
+        };
+        let place = match about.host.as_str() {
+            HERE => "this machine",
+            host => host,
+        };
+        let text = format!("detached {} · still running on {place}", about.name);
+        for (id, _) in self.rex_windows.iter().filter(|(_, (s, _))| s == session) {
+            if let Some(Some(tl)) = self.toplevels.get(*id) {
+                tl.surface.send_close();
+            }
+        }
+        self.rex.toast = Some((text, Instant::now()));
+        self.needs_render = true;
+    }
+
+    /// The session the workspace in view is, if it is one.
+    pub(crate) fn session_in_view(&self) -> Option<String> {
+        let (rows, row) = self.workspaces.layout();
+        let session = rows[row].iter().find_map(|w| self.rex_session(*w));
+        session.map(|(id, _)| id.to_owned())
+    }
+
     /// Opens the session's terminal blocks that aren't open yet, on a
     /// workspace of their own ([`Self::go_to_session`]).
-    // shortcut: every block is launched at once, so they tile in the order
-    // their windows map, not the session's. Launch one per mapped window if
-    // the order matters in use.
     pub(crate) fn attach_session(&mut self, id: &str) {
         let Some(found) = self.rex.found.iter().find(|f| f.session.id == id) else {
             warn!(id, "the Rex session to attach is not one the search found");
@@ -256,6 +846,21 @@ impl State {
         if blocks.is_empty() {
             warn!(id, "the Rex session has no terminal blocks");
             return;
+        }
+        let about = Attached {
+            name: found.session.name.clone(),
+            host: found.session.host.clone(),
+            endpoint: endpoint.clone(),
+            blocks: blocks.iter().map(|b| b.id.clone()).collect(),
+            others: Vec::new(),
+            attaching: true,
+            ended: false,
+        };
+        self.rex.attached.entry(id.to_owned()).or_insert(about);
+        if !self.rex.watches.contains_key(&endpoint) {
+            if let Some(watch) = watch(&endpoint) {
+                self.rex.watches.insert(endpoint.clone(), watch);
+            }
         }
         // Where the windows will land, when the screen can go there now.
         self.workspace_go(usize::MAX);
@@ -283,5 +888,49 @@ impl State {
             );
         }
         self.needs_render = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_lands_where_the_session_has_it() {
+        let order: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
+        // Alone, it stays where it opened.
+        assert_eq!(block_slot(&order, "b", &[]), None);
+        // `c` is in column 2: `b` goes before it, `d` after it.
+        assert_eq!(block_slot(&order, "b", &[(2, "c")]), Some(2));
+        assert_eq!(block_slot(&order, "d", &[(2, "c")]), Some(3));
+        // Between two, behind a window that is no block of the session.
+        assert_eq!(block_slot(&order, "b", &[(0, "a"), (2, "d")]), Some(2));
+        assert_eq!(block_slot(&order, "zzz", &[(0, "a")]), None);
+    }
+
+    #[test]
+    fn a_session_s_blocks_share_the_workspace() {
+        assert_eq!(block_width(1), 1.0);
+        assert_eq!(block_width(2), 0.5);
+        assert_eq!(block_width(4), 0.25);
+        // More than four scroll.
+        assert_eq!(block_width(9), 0.25);
+    }
+
+    #[test]
+    fn a_refused_key_shakes_the_block_and_leaves_it_in_place() {
+        assert_eq!(shake_offset(Duration::ZERO), Some(-0.0));
+        let quarter = shake_offset(SHAKE / 4).unwrap();
+        assert!((quarter + 1.0).abs() < 1e-3, "left first: {quarter}");
+        let three = shake_offset(SHAKE * 3 / 4).unwrap();
+        assert!((three - 1.0).abs() < 1e-3, "then right: {three}");
+        assert_eq!(shake_offset(SHAKE), None);
+    }
+
+    #[test]
+    fn a_breath_goes_down_to_less_than_half_and_back() {
+        assert!((breath(Duration::ZERO) - 1.0).abs() < 1e-3);
+        assert!((breath(BREATH / 2) - 0.4).abs() < 1e-3);
+        assert!((breath(BREATH) - 1.0).abs() < 1e-3);
     }
 }

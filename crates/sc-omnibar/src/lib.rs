@@ -84,6 +84,29 @@ pub struct Session {
     pub blocks: usize,
     /// Its blocks are windows here already.
     pub attached: bool,
+    /// Its workspace, once a block of it is a window here.
+    pub workspace: Option<usize>,
+    /// How an attached one is doing: `14 ms`, `reconnecting 3s`.
+    pub says: String,
+    pub tone: Option<Tone>,
+}
+
+/// The rail's colours for a state: in progress, needs you, failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Progress,
+    Asks,
+    Failed,
+}
+
+impl Session {
+    /// Where it runs, as a sentence says it.
+    pub fn machine(&self) -> &str {
+        match self.host.as_str() {
+            "here" => "this machine",
+            host => host,
+        }
+    }
 }
 
 /// What the omnibar can know about the session, taken when it opens.
@@ -124,6 +147,13 @@ impl Facts {
         }
     }
 
+    /// The session the focused workspace is.
+    pub fn session(&self) -> Option<&Session> {
+        self.sessions
+            .iter()
+            .find(|s| s.workspace == Some(self.workspace))
+    }
+
     /// The other workspace already called `name`, if one is.
     pub fn named(&self, name: &str) -> Option<usize> {
         let name = name.to_lowercase();
@@ -141,6 +171,9 @@ pub enum Act {
     CycleWidth,
     /// Every notice, screenshot and copy goes.
     ClearNotices,
+    /// Takes the focused workspace's session out of the stack; it keeps
+    /// running where it lives.
+    Detach,
 }
 
 pub use sc_layout::Side;
@@ -206,6 +239,8 @@ pub struct Row {
     pub meta: String,
     /// Char indices of `name` the query matched.
     pub hits: Vec<usize>,
+    /// Colours `meta`, for a session that is not simply attached.
+    pub tone: Option<Tone>,
     /// What Enter does, as a verb: "open", "focus", "go to", "run".
     pub verb: &'static str,
     pub target: Target,
@@ -896,6 +931,16 @@ fn everything(f: &Facts) -> Vec<Row> {
             0.0,
         ));
     }
+    if let Some(s) = f.session() {
+        rows.push(row(
+            Kind::Action,
+            "detach session",
+            &format!("{} keeps running on {}", s.name, s.machine()),
+            "run",
+            Target::Act(Act::Detach),
+            0.0,
+        ));
+    }
     rows.push(row(
         Kind::Action,
         "cycle column width",
@@ -945,6 +990,29 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
         r.group = "rex".into();
         r
     });
+    // The sessions in the stack, each with how it is doing.
+    let attached = f.sessions.iter().filter_map(|s| {
+        let mut r = row(
+            Kind::Session,
+            &s.name,
+            &[s.host.as_str(), s.says.as_str()]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" · "),
+            "go to",
+            Target::Workspace(s.workspace?),
+            0.0,
+        );
+        r.group = "rex".into();
+        r.tone = s.tone;
+        if !q.is_empty() {
+            r.hits = sc_catalog::scored(&q, &s.name, 0.0)?.hits;
+        }
+        Some(r)
+    });
+    let attached: Vec<Row> = attached.collect();
     windows
         .into_iter()
         .filter_map(|w| {
@@ -968,6 +1036,7 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
             let app = f.apps.iter().find(|a| a.id == w.app_id)?;
             sc_catalog::scored(&q, &app.name, 0.0).map(|_| r)
         })
+        .chain(attached)
         .chain(attach)
         .collect()
 }
@@ -1011,15 +1080,13 @@ pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
 
 fn attach_note(f: &Facts, id: &str) -> Note {
     match f.sessions.iter().find(|s| s.id == id) {
-        Some(s) => {
-            Note {
-                text: format!(
+        Some(s) => Note {
+            text: format!(
                 "Running on {} with no client here. Attaching puts it at the bottom of your stack.",
-                if s.host == "here" { "this machine" } else { &s.host }
+                s.machine()
             ),
-                warn: false,
-            }
-        }
+            warn: false,
+        },
         None => Note {
             text: "No session is waiting to be attached.".to_string(),
             warn: true,
@@ -1129,6 +1196,7 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
         name: name.to_string(),
         meta: meta.to_string(),
         hits: Vec::new(),
+        tone: None,
         verb,
         target,
         unread: false,
@@ -1794,6 +1862,9 @@ mod tests {
             host: "here".into(),
             blocks: 2,
             attached,
+            workspace: None,
+            says: String::new(),
+            tone: None,
         };
         Facts {
             sessions: vec![session("s1", "build", true), session("s2", "bench", false)],
@@ -2012,5 +2083,50 @@ mod tests {
         );
         o.set_sessions(more);
         assert_eq!(o.current().unwrap().target, Target::Attach("s2".into()));
+    }
+
+    /// `build` is the focused workspace, on fox, its link stalled.
+    fn in_the_stack() -> Facts {
+        let mut f = with_sessions();
+        f.sessions[0] = Session {
+            host: "fox".into(),
+            workspace: Some(f.workspace),
+            says: "reconnecting 3s".into(),
+            tone: Some(Tone::Asks),
+            ..f.sessions[0].clone()
+        };
+        f
+    }
+
+    #[test]
+    fn the_overview_says_how_each_session_in_the_stack_is_doing() {
+        let f = in_the_stack();
+        let rows = overview(&f, "");
+        let build = rows.iter().find(|r| r.kind == Kind::Session).unwrap();
+        assert_eq!(build.name, "build");
+        assert_eq!(build.meta, "fox · reconnecting 3s");
+        assert_eq!(build.tone, Some(Tone::Asks));
+        assert_eq!(build.target, Target::Workspace(f.workspace));
+        // Before the way to more of them.
+        assert_eq!(rows.last().unwrap().name, "attach…");
+        assert!(overview(&f, "bui").iter().any(|r| r.name == "build"));
+        assert!(!overview(&f, "zzz").iter().any(|r| r.kind == Kind::Session));
+        // One that is only attached has nothing more to say than its host.
+        let mut quiet = in_the_stack();
+        quiet.sessions[0].says.clear();
+        let rows = overview(&quiet, "");
+        assert_eq!(
+            rows.iter().find(|r| r.kind == Kind::Session).unwrap().meta,
+            "fox"
+        );
+    }
+
+    #[test]
+    fn detach_is_offered_on_a_session_s_workspace_only() {
+        let detach = |r: &Row| r.target == Target::Act(Act::Detach);
+        let rows = search(&in_the_stack(), "detach");
+        let row = rows.iter().find(|r| detach(r)).unwrap();
+        assert_eq!(row.meta, "build keeps running on fox");
+        assert!(!search(&with_sessions(), "detach").iter().any(detach));
     }
 }

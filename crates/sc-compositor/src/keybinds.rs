@@ -309,6 +309,16 @@ fn key_input(
                 }
             };
             match outcome {
+                // Lone modifiers go through: they type nothing, and their
+                // release must match.
+                PressOutcome::Forward
+                    if pressed
+                        && !handle.modified_sym().is_modifier_key()
+                        && state.rex_refuses_key() =>
+                {
+                    state.keys.swallowed.insert(keysym);
+                    FilterResult::Intercept(())
+                }
                 PressOutcome::Forward => FilterResult::Forward,
                 PressOutcome::Swallow => FilterResult::Intercept(()),
                 PressOutcome::Fire(action) => {
