@@ -223,13 +223,6 @@ impl State {
         self.layout.columns(w as f32, h as f32)
     }
 
-    /// The phone's swipe-up zone. A wide output has none: there the band is
-    /// the app's.
-    pub(crate) fn on_gesture_bar(&self, x: f32, y: f32) -> bool {
-        let (w, h) = self.output_size_f();
-        !self.columns_mode() && sc_layout::bar_rect(w, h).contains(x, y)
-    }
-
     /// A wide output draws no Home, so on Home it shows only the wallpaper.
     pub(crate) fn on_bare_home(&self) -> bool {
         self.columns_mode() && matches!(self.ui, UiState::Home { .. })

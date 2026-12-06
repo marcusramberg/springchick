@@ -69,7 +69,8 @@ fn root_under(state: &State, x: f32, y: f32) -> Option<Target> {
     // band is the app's too: a touch there is handed over to the shell only
     // once it moves (`down`/`motion`), so the pill never eats a tap.
     if let crate::ui_state::UiState::App { toplevel, .. } = &state.ui {
-        let bar = state.on_gesture_bar(x, y);
+        let (w, h) = state.output_size_f();
+        let bar = !state.columns_mode() && sc_layout::bar_rect(w, h).contains(x, y);
         // A floating dialog is modal: outside it, nothing.
         if let Some((rect, origin, scale)) = state.floating_dialog(*toplevel) {
             return rect.contains(x, y).then(|| {
