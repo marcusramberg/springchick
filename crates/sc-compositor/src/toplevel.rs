@@ -418,7 +418,7 @@ impl State {
 
     /// A window the client closes hands the screen back to the app behind it
     /// (a dialog, or a portal's unparented GTK3 dialog in its own process).
-    /// Only [`Self::close_front_app`] goes Home.
+    /// Only [`Self::close_front_app`] goes Home, and only off a wide output.
     pub(crate) fn close_toplevel(&mut self, id: ToplevelId) {
         self.detach_toplevel(id);
         let next = self.next_app();
@@ -455,6 +455,11 @@ impl State {
         let Some(id) = ui_state::desired_focus(&self.ui) else {
             return;
         };
+        // Columns hand the focus to the neighbour, as a client's own close does.
+        if self.columns_mode() {
+            self.close_toplevel(id);
+            return;
+        }
         // Quitting the front app goes Home, even for a dialog.
         self.detach_toplevel(id);
         transition(
