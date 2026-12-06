@@ -1,187 +1,187 @@
-# springchick config. Every option is set to its built-in default, so this
-# file changes nothing until you edit it.
+# springchick config. Every option is shown at its built-in default.
 #
-# Lookup (first found wins): $SPRINGCHICK_CONFIG, then
-# $XDG_CONFIG_HOME/springchick/config.toml (or ~/.config/...), then
+# Lookup, first found wins: $SPRINGCHICK_CONFIG,
+# $XDG_CONFIG_HOME/springchick/config.toml (or ~/.config/...),
 # /etc/springchick/config.toml.
 #
-# Unknown keys are ignored; a bad entry is dropped with a warning and the rest
-# still applies. `springchick ipc reload` applies changes live, except `dpi`,
-# `uclamp_min`, `gpu_min_mhz` and `vrr` (restart needed) and `prefer_no_csd` (new windows only).
+# Unknown keys are ignored. A bad entry is dropped with a warning and the rest
+# applies. `springchick ipc reload` applies changes live, except `dpi`,
+# `uclamp_min`, `gpu_min_mhz`, `vrr` (restart) and `prefer_no_csd` (new
+# windows only).
 #
-# Other TOML files to merge in, for example a theme. Must come before the first
-# [section]. Relative paths start from the file naming them, and included files
-# can include others. Later files override earlier ones and this file overrides
-# them all; [[keybinds.binding]] entries add up instead, the last for the same
-# key, mods and press winning, and for a chord the most keys, then the last. A
-# missing or broken include is skipped with a warning, as is any past the 256th.
+# include: other TOML files to merge, e.g. a theme. Must precede the first
+# [section]. Relative paths resolve against the including file; includes nest.
+# Later files override earlier ones, and this file overrides them all.
+# [[keybinds.binding]] entries accumulate instead: for the same key, mods and
+# press the last wins; for a chord, the most keys, then the last. A missing or
+# broken include is skipped with a warning, as is any past the 256th.
 # include = ["themes/nord.toml", "keybinds.toml"]
 
 [main]
-# Shell commands run via `sh -c` once the Wayland socket exists.
+# Shell commands, run via `sh -c` once the Wayland socket exists.
 # startup = [
 #   "wvkbd-mobintl --hidden",
 #   "mako",
 # ]
 
-# Output scale advertised to clients. Fractional values (e.g. 2.5) work.
+# Output scale advertised to clients. May be fractional (e.g. 2.5).
 dpi = 3
 
-# Seconds without input before the panel blanks. 0 disables.
+# Idle seconds before the panel blanks. 0 disables.
 idle_blank_secs = 600
 
 # Corner radius (physical px) of shrunken app cards; other radii scale from
-# it. "auto" uses the panel's own corner radius from gmobile's device database
+# it. "auto": the panel's corner radius from gmobile's device database
 # (see `GMOBILE_DT_COMPATIBLES`), else 120.
 card_radius = "auto"
 
-# How long (ms) the accelerometer must hold an orientation before a fullscreen
-# app turns, so a wobble past the diagonal doesn't flip it. 0 turns at once.
+# Time (ms) the accelerometer must hold an orientation before a fullscreen
+# app turns. Debounces a wobble past the diagonal. 0 turns at once.
 rotation_settle_ms = 400
 
 # Half-duration (ms) of the fade to black around a rotation. 0 swaps instantly.
 rotation_fade_ms = 130
 
-# Turn Home and ordinary windows with the device too, not just fullscreen apps.
-# Costs an accelerometer claim whenever the screen is lit, not just in
-# fullscreen apps. `springchick ipc rotation enable|disable` overrides this
+# Rotate Home and ordinary windows with the device, as fullscreen apps do.
+# Holds an accelerometer claim whenever the screen is lit (otherwise only in
+# fullscreen apps). `springchick ipc rotation enable|disable` overrides this
 # until the next reload.
 rotate_ui = false
 
-# A PNG, JPEG or WebP behind Home and the lock screen, scaled to cover the
-# screen (absolute path or ~/...). Unset: the [theme] background colour.
+# PNG, JPEG or WebP behind Home and the lock screen, scaled to cover the
+# screen. Absolute path or ~/... Unset: the [theme] background colour.
 # wallpaper = "~/Pictures/wallpaper.jpg"
 
-# Shown in place of `wallpaper` in light mode: whenever the GNOME colour scheme
+# Replaces `wallpaper` in light mode: whenever the GNOME colour scheme
 # (sc-bar's dark-mode toggle, `gsettings`) is not prefer-dark.
 # wallpaper_light = "~/Pictures/wallpaper-light.jpg"
 
-# Wide outputs: also show the wallpaper behind the columns of windows, in the
-# gaps around and between them, instead of the [theme] background colour.
-# Fullscreen apps and phone-width layouts are unaffected.
+# Wide outputs: draw the wallpaper in the gaps around and between the window
+# columns, instead of the [theme] background colour. No effect on fullscreen
+# apps or phone-width layouts.
 wallpaper_behind_windows = false
 
 # Draw a marker under each touch/pointer contact, for demo recordings.
 show_touches = false
 
-# Besides the clipboard, save each screenshot to Screenshots/ in your pictures
-# dir (XDG_PICTURES_DIR, else ~/Pictures).
+# Save each screenshot to Screenshots/ in XDG_PICTURES_DIR (else ~/Pictures),
+# in addition to the clipboard.
 save_screenshots = true
 
 # Touchpad content follows the fingers. Mouse wheels are unaffected.
 natural_scroll = true
 
-# The edge the switcher keeps its front card, close button and workspace dots
-# by: "right" or "left". "left" mirrors the whole deck for left-handed use.
+# Edge holding the switcher's front card, close button and workspace dots:
+# "right" or "left". "left" mirrors the whole deck for left-handed use.
 side = "right"
 
-# How an app level shows a workspace. "deck": one window at a time, as on a
-# phone. "columns": its windows tiled side by side, a third, half, two thirds
-# or all of the width each, beside a rail with the workspace dots. "auto":
-# columns on a panel whose height is at most 70% of its width as it is
-# mounted, so not on a phone turned on its side. sc-bar docks down the left
-# edge instead of along the top whenever the view is that wide.
+# How an app level shows a workspace.
+#   "deck"     one window at a time, as on a phone
+#   "columns"  windows tiled side by side, each a third, half, two thirds or
+#              all of the width, beside a rail with the workspace dots
+#   "auto"     columns on a panel whose height is at most 70% of its width as
+#              mounted, so not on a phone turned on its side
+# Whenever the view is that wide, sc-bar docks down the left edge instead of
+# along the top.
 layout = "auto"
 
-# With columns, keep the focused one in the middle of the view. Off, the
-# view scrolls only as far as it takes to show it.
+# Columns: keep the focused column centred in the view. Off: scroll only far
+# enough to show it.
 center_focused_column = false
 
 # Lock the session whenever the screen goes dark (power key, idle, suspend),
-# by asking logind as `loginctl lock-session` does. sc-bar answers with its
-# lock screen (`[bar] lock`), whose pad types digits only: leave this off
-# unless your password is a PIN. `loginctl unlock-session` over ssh is the way back in.
+# via logind, as `loginctl lock-session` does. sc-bar answers with its lock
+# screen (`[bar] lock`), whose pad types digits only, so leave this off unless
+# your password is a PIN. Recover with `loginctl unlock-session` over ssh.
 lock_on_blank = false
 
-# Ask top-level windows to drop their titlebars. Dialogs always keep theirs,
-# so GTK file choosers still show Open/Cancel.
+# Ask toplevels to drop their titlebars. Dialogs keep theirs, so GTK file
+# choosers still show Open/Cancel.
 prefer_no_csd = true
 
 # Scheduler util_min floor (0..=1024) on the render thread while drawing.
-# Without it, idle decays the thread onto the little cores and short
+# Without it the thread decays onto the little cores when idle, and short
 # interactions finish before the governor ramps up.
 #   "auto"  just above the little cluster's cpu_capacity, raised while frames
-#           miss the refresh interval; off on symmetric CPUs. Raises the big
-#           clusters' cpufreq scaling_min_freq with it when that is writable
+#           miss the refresh interval; off on symmetric CPUs. Also raises the
+#           big clusters' cpufreq scaling_min_freq when that is writable
 #           (the NixOS module makes it so for the video group)
 #   "off"   no floor (same as 0)
 #   <n>     explicit, e.g. 450 on the FP5 (little cluster is 382)
 uclamp_min = "auto"
 
 # GPU devfreq min_freq while drawing, so a gesture's first frames don't wait
-# for the governor. Thermal limits still cap it. min_freq must be writable
+# for the governor. Thermal limits still cap it. Requires a writable min_freq
 # (the NixOS module adds a udev rule for the video group).
 #   "auto"  the lowest clock at or above half the top one
 #   "off"   no floor (same as 0)
 #   <n>     MHz
 gpu_min_mhz = "auto"
 
-# Variable refresh rate, so a static screen lets the panel slow down. Only
+# Variable refresh rate: a static screen lets the panel slow down. Only
 # applies when the log shows "connector supports VRR" at startup.
 vrr = true
 
 # Seat keymap, applied live on reload. Empty fields fall back to the
 # XKB_DEFAULT_* environment, then "us". Several layouts switch with a grp:
-# option, and the on-screen keyboard grows a "lang" key that cycles the same
-# groups; its labels and long-press accents come from the active one.
-# xkb drops anything past the fourth layout.
+# option; the on-screen keyboard then gains a "lang" key cycling the same
+# groups, with labels and long-press accents from the active one. xkb drops
+# layouts past the fourth.
 [xkb]
 model = ""
-layout = ""      # e.g. "no,us"
+layout = ""  # e.g. "no,us"
 variant = ""
-options = ""     # e.g. "grp:win_space_toggle"
+options = "" # e.g. "grp:win_space_toggle"
 
-# Word completion on the on-screen keyboard. It always completes words you
-# have typed before, learning them and the pairs they come in as you go. Word
-# lists rank everything else by frequency: `springchick/predict/NAME.txt` in
-# the XDG data dirs (the package ships every AOSP LatinIME list, "nb",
-# "en_US", "de", "fr", "sv", ... via scripts/predict-lists.sh; a list of your own in
-# ~/.local/share wins). Several make the keyboard bilingual, which is one
-# layout completing either language, as a phone does.
+# On-screen keyboard word completion. Words you have typed, and the pairs they
+# come in, are learned and always completed. Word lists rank everything else
+# by frequency: `springchick/predict/NAME.txt` in the XDG data dirs. The
+# package ships every AOSP LatinIME list ("nb", "en_US", "de", "fr", "sv", ...)
+# via scripts/predict-lists.sh; a list of your own in ~/.local/share wins.
+# With several lists, one layout completes either language, as a phone does.
 [predict]
-dictionaries = []   # e.g. ["nb", "en_US"]
+dictionaries = [] # e.g. ["nb", "en_US"]
 
-# sc-bar's control sheet. Read when the bar starts. Its app shortcuts are not
+# sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
 # set here: a long press on a Home icon adds or removes one.
-#
-# sc-bar. `lock`: answer logind's lock requests (`loginctl lock-session`,
-# lock_on_blank) with the bar's lock screen; false leaves them to another
-# locker. `reduce_motion`: the rail's charging battery dot stays solid instead
-# of fading. Read when the bar starts.
+#   lock           answer logind's lock requests (`loginctl lock-session`,
+#                  lock_on_blank) with the bar's lock screen; false leaves
+#                  them to another locker
+#   reduce_motion  the rail's charging battery dot stays solid instead of
+#                  fading
 [bar]
 lock = true
 reduce_motion = false
 
-# A long press ([keybinds] long_press_ms) on a toggle runs its command with
-# `sh -c` and puts the sheet away. Toggles: airplane, cellular, wifi,
-# bluetooth, rotation_lock, silent, dark_mode, low_power, torch, hotspot.
-# "" clears one.
+# A long press ([keybinds] long_press_ms) on a toggle runs its command via
+# `sh -c` and closes the sheet. Toggles: airplane, cellular, wifi, bluetooth,
+# rotation_lock, silent, dark_mode, low_power, torch, hotspot. "" clears one.
 [bar.long_press]
-# Through sh: started by foot itself, NixOS's nmtui only prints its usage.
+# Via sh: started by foot itself, NixOS's nmtui only prints its usage.
 wifi = "foot sh -c nmtui"
 bluetooth = "foot bluetui"
-# The shared network's name, password and a QR code of both.
+# Shows the shared network's name, password and a QR code of both.
 hotspot = "foot sh -c 'nmcli device wifi show-password; read _'"
 
-# Shell colours, "#rrggbb". Shadows, dims, the pointer and the camera-flash pop
-# and stars stay fixed. The search app rereads these each time it opens; the
-# keyboard has its own [osk] colours, which only apply when it starts.
+# Shell colours, "#rrggbb". Fixed: shadows, dims, the pointer, and the
+# camera-flash pop and stars. The search app rereads these each time it opens.
+# The keyboard uses [osk] instead, read only when it starts.
 [theme]
-background = "#141210"   # behind Home and windows, tints the search backdrop
-surface = "#1a1815"      # icon menu, folders, volume indicator
-foreground = "#ede8de"   # labels, dots, pill, and faint highlights and tiles
-muted = "#857e75"        # secondary search text, muted volume, missing icons, the rail's minutes and busy workspaces
-dim = "#4a4640"          # the rail's empty workspaces
-danger = "#d95050"       # destructive menu rows, the mute slash
-badge = "#d95050"        # the remove badge, Power Off, a low battery, rotation lock and silent
-warning = "#e07800"      # volume above 100%
-highlight = "#e07800"    # touch markers, screenshot glow
-# What a control is filled with when on, under a foreground symbol: keep
-# them dark enough for one (3:1).
-accent = "#4a9f82"       # Wi-Fi, Bluetooth, torch, dark mode; the keyboard popup's choice
-positive = "#48a068"     # cellular, hotspot, a charging battery
-caution = "#c76a00"      # airplane mode, low power
-charging = "#6aa3f0"     # the rail's battery dot while charging
+background = "#141210" # behind Home and windows, tints the search backdrop
+surface = "#1a1815"    # icon menu, folders, volume indicator
+foreground = "#ede8de" # labels, dots, pill, and faint highlights and tiles
+muted = "#857e75"      # secondary search text, muted volume, missing icons, the rail's minutes and busy workspaces
+dim = "#4a4640"        # the rail's empty workspaces
+danger = "#d95050"     # destructive menu rows, the mute slash
+badge = "#d95050"      # the remove badge, Power Off, a low battery, rotation lock and silent
+warning = "#e07800"    # volume above 100%
+highlight = "#e07800"  # touch markers, screenshot glow
+# Fill of a control that is on, drawn under a foreground symbol: keep each
+# dark enough for one (3:1).
+accent = "#4a9f82"   # Wi-Fi, Bluetooth, torch, dark mode; the keyboard popup's choice
+positive = "#48a068" # cellular, hotspot, a charging battery
+caution = "#c76a00"  # airplane mode, low power
+charging = "#6aa3f0" # the rail's battery dot while charging
 
 # On-screen keyboard colours, "#rrggbb". A bad value keeps its default.
 [osk]
@@ -196,41 +196,40 @@ ink_on_latched = "#000000"
 haptics = false            # vibrate on key down, via feedbackd
 
 # Per-app resource limits, set on each app's systemd scope on focus change.
-# Needs the cpu (and memory) controllers delegated to user@.service:
+# Requires the cpu (and memory) controllers delegated to user@.service:
 #   cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers
 [resources]
 enable = true
 
 # CPUWeight for the focused app and for the rest. Only matters under
-# contention; the compositor itself runs at 200.
+# contention. The compositor itself runs at 200.
 fg_cpu_weight = 100
 bg_cpu_weight = 20
 
-# CPUQuota for background apps, as a percentage of one core (over 100% is
-# allowed). This is what saves battery: a weight does nothing for an app
-# spinning alone. Shared by all of an app's processes, so too low slows real
-# background work (audio, downloads, sync).
+# CPUQuota for background apps, in percent of one core (may exceed 100%).
+# This is what saves battery: a weight does nothing for an app spinning alone.
+# The quota is shared by all of an app's processes, so too low a value slows
+# real background work (audio, downloads, sync).
 bg_cpu_quota = "30%"
 
 # AllowedCPUs for background apps.
 #   "auto"  the lowest-capacity CPUs, detected per device; off on symmetric CPUs
 #   "off"   leave placement to the scheduler
 #   "0-3"   an explicit list
-# Needs cpuset delegated (the NixOS module does this); otherwise the log says
-# "cpuset not delegated" and only pinning is skipped.
+# Requires cpuset delegated (the NixOS module does this). Without it the log
+# says "cpuset not delegated" and only pinning is skipped.
 bg_allowed_cpus = "auto"
 
-# MemoryHigh for background apps: throttle and reclaim, never kill. Set below
-# real usage it reclaims constantly and costs power, so measure first
+# MemoryHigh for background apps: throttles and reclaims, never kills. Set
+# below real usage it reclaims constantly and costs power, so measure first
 # (`systemctl --user show <scope> -p MemoryCurrent`). "512M" is a reasonable
 # start on a 6-8GB phone.
 bg_memory_high = "infinity"
 
 # Freeze background apps (cgroup.freeze: no CPU at all, state kept in RAM)
-# once they have been in the background this long. Thawed the moment they
-# come back, are asked to close, or are re-launched. An app with a running
-# PipeWire stream (audio, mic, camera) is not frozen; it is rechecked after
-# another delay.
+# after this long in the background. Thawed when they come back, are asked to
+# close, or are re-launched. An app with a running PipeWire stream (audio,
+# mic, camera) is not frozen; it is rechecked after another delay.
 freeze = true
 freeze_delay_secs = 60
 
@@ -243,30 +242,31 @@ freeze_wake_for_secs = 3
 # .desktop Categories decide: InstantMessaging/Chat/Email are "messenger";
 # AudioVideo/Audio/Video/Player/Music, TerminalEmulator and WebBrowser are
 # "throttle"; everything else is "freeze". Apps with no catalog entry are
-# only throttled. "ignore" turns off throttling too.
+# only throttled. "ignore" also disables throttling.
 [resources.apps]
 # "org.gnome.Maps" = "throttle"
 # "Waydroid" = "ignore"
 
 [keybinds]
-# Hold time (ms) before a "long" binding fires instead of "short".
+# Hold time (ms) after which a "long" binding fires instead of "short".
 long_press_ms = 800
 
 # The bindings below are built in. Yours layer over them: one on the same
 # trigger (key, mods and press; a chord's keys in any order) replaces the
 # built-in, `action = "none"` frees it, and every other built-in stays.
 #
-# Each binding: `key` (xkb keysym), `press` ("short", the default, or "long"), and either
-# `action` or `command` (run via `sh -c`). Optional `mods`: any of
+# Binding fields: `key` (xkb keysym); `press`, "short" (default) or "long";
+# one of `action` or `command` (run via `sh -c`); optional `mods`, any of
 # "Ctrl", "Alt", "Shift", "Super".
 #
-# Chords: `with` lists keys that must be held together with `key` (any order).
-# A chord fires as soon as the last key goes down, and suppresses the short
-# and long actions of every key in it. Its keys are always kept from clients.
+# Chords: `with` lists keys held together with `key`, in any order. A chord
+# fires when its last key goes down and suppresses the short and long actions
+# of every key in it. Its keys are always kept from clients.
 #
 # Actions: close-app, home, toggle-display, volume-up, volume-down,
 # volume-mute, brightness-up, brightness-down, media-play-pause,
-# media-next, media-previous, toggle-fullscreen, search, switcher-next, switcher-prev,
+# media-next, media-previous, toggle-fullscreen, search,
+# switcher-next, switcher-prev,
 # workspace-up, workspace-down, workspace-1 to workspace-9,
 # window-left, window-right, move-window-left, move-window-right,
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
@@ -275,10 +275,10 @@ long_press_ms = 800
 # screenshot (PNG to the clipboard), logout (end the session),
 # none (frees a built-in trigger).
 #
-# Bind switcher-next/prev with Super: each press steps the deck, releasing
-# Super opens the focused card.
+# Bind switcher-next/prev with Super: each press steps the deck, and
+# releasing Super opens the focused card.
 #
-# Shift turns h into H, so bindings with Shift name the capital.
+# Shift turns h into H, so a binding with Shift names the capital.
 
 [[keybinds.binding]]
 key = "XF86AudioRaiseVolume"
@@ -377,8 +377,8 @@ mods = ["Super", "Shift"]
 action = "move-window-down"
 
 [[keybinds.binding]]
-key = "f"
 mods = ["Super"]
+key = "f"
 action = "toggle-fullscreen"
 
 [[keybinds.binding]]
