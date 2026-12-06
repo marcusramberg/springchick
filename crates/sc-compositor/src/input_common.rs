@@ -501,6 +501,10 @@ fn lift(app_id: String, source: input_dispatch::IconSource, at: (f32, f32)) -> D
 
 /// Arms whatever the gesture might become; the release decides.
 fn press_arm_gesture(state: &mut State, x: f32, y: f32) {
+    let (w, h) = state.output_size_f();
+    if state.columns_mode() && sc_layout::bar_rect(w, h).contains(x, y) {
+        return;
+    }
     match input_dispatch::on_press(&state.ui, x, y, &state.model, state.output_size()) {
         DownAction::Event(ev) => {
             transition(&mut state.ui, ev);

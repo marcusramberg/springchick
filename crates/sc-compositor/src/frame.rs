@@ -362,8 +362,8 @@ impl State {
     }
 
     /// ~0.13s fade. Multiplied with [`crate::bar_hint`]'s visibility policy.
-    /// Never on a wide output: the pill is a phone affordance. The gesture zone
-    /// stays live.
+    /// Never on a wide output: the pill, and its gesture zone, are a phone
+    /// affordance.
     fn tick_bar_alpha(&mut self, now: std::time::Instant) -> f32 {
         if self.columns_mode() {
             self.bar_hint.set_mode(crate::bar_hint::BarMode::Off, now);
