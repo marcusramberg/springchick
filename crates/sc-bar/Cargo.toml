@@ -13,6 +13,7 @@ sc-haptics = { path = "../sc-haptics" }
 sc-light = { path = "../sc-light" }
 sc-icons = { path = "../sc-icons" }
 sc-layout = { path = "../sc-layout" }
+sc-notices = { path = "../sc-notices", default-features = false }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"
 libc = "0.2"

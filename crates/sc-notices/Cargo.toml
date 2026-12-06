@@ -1,0 +1,21 @@
+[package]
+name = "sc-notices"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["daemon"]
+# The store and the D-Bus server; clients need only the protocol.
+daemon = ["dep:dbus", "dep:rusqlite"]
+
+[dependencies]
+dbus = { version = "0.9", optional = true }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+rustix = { version = "1", features = ["event", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "sc-notices"
+required-features = ["daemon"]

@@ -1,8 +1,8 @@
 //! Notification Centre, like iOS 18's: what apps sent, newest first, an app's
 //! notifications stacked until its stack is tapped. A tap on a card opens it,
 //! a swipe aside clears it, and the header's button clears them all. A new
-//! one drops in as a banner while the sheet is up. Pure: `notify` receives
-//! them, `main` tells the apps what became of them.
+//! one drops in as a banner while the sheet is up. Pure: sc-notices sends
+//! them, and `main` tells it what became of them.
 
 use std::collections::HashMap;
 
@@ -93,6 +93,8 @@ pub struct Notification {
     pub actions: Vec<(String, String)>,
     /// Shown as a banner without staying in the list.
     pub transient: bool,
+    /// Its app can still hear it opened: not one from an earlier session.
+    pub live: bool,
     /// Unix seconds.
     pub received: u64,
 }
@@ -287,6 +289,27 @@ impl Center {
             shown.target = 1.0;
             let lift = self.banner.as_ref().map_or(Spring::new(0.0), |b| b.lift);
             self.banner = Some(Banner { id, shown, lift });
+        }
+    }
+
+    /// Everything there is, newest first, as if it had always been there.
+    pub fn load(&mut self, notes: Vec<Notification>) {
+        self.entries.clear();
+        self.banner = None;
+        for n in notes.into_iter().rev() {
+            self.add(n, false);
+        }
+        self.rest();
+    }
+
+    /// New content for one in the list, in its place.
+    pub fn update(&mut self, notification: Notification) {
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.notification.id == notification.id)
+        {
+            e.notification = notification;
         }
     }
 
