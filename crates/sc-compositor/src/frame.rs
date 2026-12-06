@@ -421,6 +421,7 @@ impl State {
             (!self.launching.is_empty(), "launching"),
             (self.osd.is_active(now), "osd"),
             (self.omnibar.is_moving(now), "omnibar"),
+            (self.banner_moving(), "banner"),
             (self.minimap.is_active(now), "minimap"),
             (
                 !self.row_slide.is_settled()

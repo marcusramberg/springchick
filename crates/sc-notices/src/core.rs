@@ -28,18 +28,23 @@ pub struct Notices {
     store: Store,
     /// Sent since the daemon started: their apps can still hear.
     live: HashSet<u32>,
+    /// The last id from before the daemon started.
+    earlier: u32,
 }
 
 impl Notices {
     pub fn new(store: Store) -> Notices {
+        let earlier = store.last_id();
         Notices {
             store,
             live: HashSet::new(),
+            earlier,
         }
     }
 
     fn with_live(&self, mut item: Item) -> Item {
         item.live = self.live.contains(&item.id);
+        item.earlier = item.id <= self.earlier;
         item
     }
 
@@ -98,7 +103,7 @@ impl Notices {
         let mut out = Out::default();
         match op {
             Op::Subscribe => {}
-            Op::Open { id, action } => {
+            Op::Open { id, action, keep } => {
                 let Some(item) = self.store.get(id) else {
                     return out;
                 };
@@ -109,6 +114,19 @@ impl Notices {
                 let key = action.unwrap_or_else(|| DEFAULT_ACTION.into());
                 if item.actions.iter().any(|(k, _)| *k == key) {
                     out.signals.push(Signal::Action { id, key });
+                }
+                if keep {
+                    self.live.remove(&id);
+                    out.signals.push(Signal::Closed {
+                        id,
+                        reason: BY_USER,
+                    });
+                    self.store.mark_read(&[id]);
+                    out.events
+                        .extend(self.store.get(id).map(|item| Event::Updated {
+                            item: self.with_live(item),
+                        }));
+                    return out;
                 }
                 let gone = self.store.remove(&[id]);
                 self.closed(gone, BY_USER, &mut out);
@@ -196,7 +214,11 @@ mod tests {
     fn opening_runs_the_default_action_and_closes_it() {
         let mut n = Notices::new(Store::memory());
         let (id, _) = n.notify(note("a"), 0);
-        let out = n.op(Op::Open { id, action: None });
+        let out = n.op(Op::Open {
+            id,
+            action: None,
+            keep: false,
+        });
         assert_eq!(
             out.signals,
             [
@@ -220,6 +242,7 @@ mod tests {
         let out = n.op(Op::Open {
             id,
             action: Some("reply".into()),
+            keep: false,
         });
         assert_eq!(
             out.signals,
@@ -235,12 +258,48 @@ mod tests {
         let mut n = Notices::new(Store::memory());
         let (id, _) = n.notify(note("a"), 0);
         n.live.clear();
-        let out = n.op(Op::Open { id, action: None });
+        let out = n.op(Op::Open {
+            id,
+            action: None,
+            keep: false,
+        });
         assert!(out.signals.is_empty());
         let Event::Updated { item } = &out.events[0] else {
             panic!("{out:?}")
         };
         assert!(item.read && !item.live);
+    }
+
+    #[test]
+    fn opening_with_keep_runs_it_and_keeps_it_read() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        let out = n.op(Op::Open {
+            id,
+            action: None,
+            keep: true,
+        });
+        assert_eq!(out.signals.len(), 2);
+        let Event::Updated { item } = &out.events[0] else {
+            panic!("{out:?}")
+        };
+        assert!(item.read && !item.live && !item.earlier);
+    }
+
+    #[test]
+    fn what_was_there_at_start_is_earlier() {
+        let mut store = Store::memory();
+        store.insert(&mut note("old"));
+        let mut n = Notices::new(store);
+        n.notify(note("new"), 0);
+        let Event::Snapshot { items } = n.snapshot() else {
+            panic!()
+        };
+        let earlier: Vec<_> = items
+            .iter()
+            .map(|i| (i.title.as_str(), i.earlier))
+            .collect();
+        assert_eq!(earlier, [("new", false), ("old", true)]);
     }
 
     #[test]

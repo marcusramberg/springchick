@@ -6,9 +6,11 @@
 
 mod diagram;
 mod field;
+mod notices;
 
 pub use diagram::{fraction, Cell, Diagram, Look, StackRow};
 pub use field::Field;
+pub use notices::{ago, Notice};
 
 /// Rows an empty field lists: the most used apps.
 pub const RECENT: usize = 6;
@@ -26,6 +28,8 @@ pub enum Mode {
     Overview,
     /// Names the focused workspace.
     Rename,
+    /// What sc-notices keeps.
+    Notices,
 }
 
 impl Mode {
@@ -34,6 +38,7 @@ impl Mode {
             Mode::Launch => "launch",
             Mode::Overview => "overview",
             Mode::Rename => "rename",
+            Mode::Notices => "notices",
         }
     }
 
@@ -42,6 +47,7 @@ impl Mode {
             Mode::Launch => "apps, windows, workspaces, modes",
             Mode::Overview => "filter windows and workspaces",
             Mode::Rename => "a name, or empty for its number",
+            Mode::Notices => "filter notices",
         }
     }
 }
@@ -82,6 +88,10 @@ pub struct Facts {
     pub names: Vec<String>,
     /// Names given before, the latest first.
     pub used: Vec<String>,
+    /// Newest first.
+    pub notices: Vec<Notice>,
+    /// Unix seconds.
+    pub now: u64,
 }
 
 impl Facts {
@@ -125,8 +135,15 @@ pub enum Target {
     Act(Act),
     /// Switches the sheet in place.
     Mode(Mode),
-    /// Names the focused workspace; empty takes its name away.
+    /// Names the workspace being renamed; empty takes its name away.
     Rename(String),
+    /// Opens a notice; `alt` runs its other action.
+    Notice {
+        id: u32,
+        alt: bool,
+    },
+    /// A group of notices.
+    Notices(Vec<u32>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +154,9 @@ pub enum Kind {
     Mode,
     Action,
     Name,
+    Notice,
+    /// A group's first row.
+    Header,
 }
 
 impl Kind {
@@ -148,6 +168,7 @@ impl Kind {
             Kind::Mode => "modes",
             Kind::Action => "actions",
             Kind::Name => "names",
+            Kind::Notice | Kind::Header => "notices",
         }
     }
 }
@@ -164,6 +185,8 @@ pub struct Row {
     /// What Enter does, as a verb: "open", "focus", "go to", "run".
     pub verb: &'static str,
     pub target: Target,
+    /// A notice not read yet.
+    pub unread: bool,
     score: f64,
 }
 
@@ -172,6 +195,8 @@ pub struct Row {
 pub enum Outcome {
     Close,
     Run(Target),
+    /// These notices go; the sheet stays.
+    Dismiss(Vec<u32>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +207,10 @@ pub enum Key {
     Tab,
     BackTab,
     Enter,
+    /// Shift+Enter: a notice's other action.
+    AltEnter,
+    /// Ctrl+D: a notice, or its group, goes.
+    Dismiss,
     Escape,
 }
 
@@ -189,10 +218,20 @@ pub enum Key {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub target: Target,
-    pub diagram: Diagram,
+    pub diagram: Option<Diagram>,
+    /// A notice's own words, above the map.
+    pub text: Option<Text>,
     /// A line under the map; a warning means Enter does nothing.
     pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    /// Where it's from and when.
+    pub kind: String,
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +252,10 @@ pub struct Omnibar {
     /// On an app row, which of its windows Tab has picked; `None` opens a new one.
     instance: Option<usize>,
     shift: Shift,
+    /// The workspace rename names.
+    renaming: usize,
+    /// Notices the cursor landed on since they were last taken.
+    seen: Vec<u32>,
 }
 
 /// What Shift is doing while the sheet is open.
@@ -250,10 +293,15 @@ impl Omnibar {
     /// Into `mode` with an empty field, keeping the facts. Rename starts
     /// with the current name, selected.
     pub fn switch(&mut self, mode: Mode) {
+        self.renaming = self.facts.workspace;
+        self.enter(mode);
+    }
+
+    fn enter(&mut self, mode: Mode) {
         self.mode = mode;
         self.field = Field::default();
         if mode == Mode::Rename {
-            self.field.fill(self.facts.name(self.facts.workspace));
+            self.field.fill(self.facts.name(self.renaming));
         }
         self.edited();
     }
@@ -297,6 +345,77 @@ impl Omnibar {
         f.windows.iter().any(|w| w.workspace == f.workspace)
     }
 
+    /// From the overview: renames the workspace of the window under the
+    /// cursor. False anywhere else.
+    pub fn rename_here(&mut self) -> bool {
+        if self.mode != Mode::Overview {
+            return false;
+        }
+        let Some(Target::Window(id)) = self.current().map(|r| r.target.clone()) else {
+            return false;
+        };
+        let Some(ws) = self.facts.windows.iter().find(|w| w.id == id) else {
+            return false;
+        };
+        self.renaming = ws.workspace;
+        self.enter(Mode::Rename);
+        true
+    }
+
+    /// The workspace rename names.
+    pub fn renaming(&self) -> usize {
+        self.renaming
+    }
+
+    /// The facts as rename sees them: the workspace it names is the one
+    /// it is on.
+    fn rename_facts(&self) -> Facts {
+        Facts {
+            workspace: self.renaming,
+            ..self.facts.clone()
+        }
+    }
+
+    /// New notices arrived or went: the list follows, the cursor stays on
+    /// its row while that row is there.
+    pub fn set_notices(&mut self, notices: Vec<Notice>, now: u64) {
+        self.facts.notices = notices;
+        self.facts.now = now;
+        if self.mode != Mode::Notices {
+            return;
+        }
+        let at = self.current().map(|r| r.target.clone());
+        let top = self.top;
+        self.rows = notices::rows(&self.facts, self.field.text());
+        let i = at
+            .and_then(|t| self.rows.iter().position(|r| r.target == t))
+            .unwrap_or(self.cursor);
+        self.top = top.min(self.rows.len().saturating_sub(1));
+        self.select(i);
+    }
+
+    /// The notices the cursor landed on, to be marked read.
+    pub fn take_seen(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.seen)
+    }
+
+    /// What an empty list says, and what the ledger says beside it.
+    pub fn empty(&self) -> (&'static str, &'static str) {
+        if self.mode == Mode::Notices && self.facts.notices.is_empty() {
+            (
+                "all clear",
+                "New notices arrive as a banner, then wait here.",
+            )
+        } else {
+            ("no match", "Nothing has those letters in that order.")
+        }
+    }
+
+    /// Unread notices: the bar counts them.
+    pub fn unread(&self) -> usize {
+        self.facts.notices.iter().filter(|n| !n.read).count()
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -335,13 +454,19 @@ impl Omnibar {
         let r = self.current()?;
         let f = &self.facts;
         let side = self.side();
+        if matches!(r.kind, Kind::Notice | Kind::Header) {
+            return notices::plan(f, &r.target);
+        }
         let mut plan = Plan {
             target: r.target.clone(),
-            diagram: diagram::diagram(f, &r.target, side),
+            diagram: Some(diagram::diagram(f, &r.target, side)),
             note: None,
             hints: vec![("enter", r.verb.to_string())],
+            text: None,
         };
         if let Target::Rename(to) = &r.target {
+            let f = &self.rename_facts();
+            plan.diagram = Some(diagram::diagram(f, &r.target, side));
             let note = rename_note(f, to);
             if note.warn {
                 plan.hints.clear();
@@ -358,7 +483,7 @@ impl Omnibar {
         let windows = self.instances();
         if let Some(w) = self.instance.and_then(|i| windows.get(i)) {
             plan.target = Target::Window(w.id);
-            plan.diagram = diagram::diagram(f, &plan.target, side);
+            plan.diagram = Some(diagram::diagram(f, &plan.target, side));
             plan.hints = vec![("enter", "focus".into())];
         }
         if matches!(plan.target, Target::App(_)) && self.has_windows_here() {
@@ -420,12 +545,17 @@ impl Omnibar {
     }
 
     /// The field changed: search again from the top. An empty overview
-    /// starts on your window.
+    /// starts on your window, and notices on the newest.
     pub fn edited(&mut self) {
         self.rows = match self.mode {
             Mode::Launch => search(&self.facts, self.field.text()),
             Mode::Overview => overview(&self.facts, self.field.text()),
-            Mode::Rename => names(&self.facts, self.field.text(), self.field.is_selected()),
+            Mode::Rename => names(
+                &self.rename_facts(),
+                self.field.text(),
+                self.field.is_selected(),
+            ),
+            Mode::Notices => notices::rows(&self.facts, self.field.text()),
         };
         self.top = 0;
         let mine = self.facts.focused.map(Target::Window);
@@ -435,22 +565,58 @@ impl Omnibar {
                 .iter()
                 .position(|r| Some(&r.target) == mine.as_ref())
                 .unwrap_or(0),
+            Mode::Notices => self
+                .rows
+                .iter()
+                .position(|r| r.kind == Kind::Notice)
+                .unwrap_or(0),
             _ => 0,
         };
         self.select(start);
     }
 
+    /// Opens on the notice a banner showed.
+    pub fn show_notice(&mut self, id: u32) {
+        if let Some(i) = self
+            .rows
+            .iter()
+            .position(|r| matches!(r.target, Target::Notice { id: n, .. } if n == id))
+        {
+            self.select(i);
+        }
+    }
+
     pub fn select(&mut self, i: usize) {
         self.cursor = i.min(self.rows.len().saturating_sub(1));
         self.instance = None;
+        self.landed();
         self.top = self.top.min(self.cursor);
         while !self.fits(self.top..self.cursor + 1) {
             self.top += 1;
         }
     }
 
+    /// The cursor is on a notice: that's it read.
+    fn landed(&mut self) {
+        let Some(r) = self.rows.get_mut(self.cursor) else {
+            return;
+        };
+        let Target::Notice { id, .. } = r.target else {
+            return;
+        };
+        if !r.unread {
+            return;
+        }
+        r.unread = false;
+        self.seen.push(id);
+        if let Some(n) = self.facts.notices.iter_mut().find(|n| n.id == id) {
+            n.read = true;
+        }
+    }
+
     pub fn key(&mut self, key: Key) -> Option<Outcome> {
-        let is_app = matches!(self.current().map(|r| r.kind), Some(Kind::App));
+        let kind = self.current().map(|r| r.kind);
+        let is_app = kind == Some(Kind::App);
         match key {
             Key::Up => self.select(self.selected().saturating_sub(1)),
             Key::Down => self.select(self.selected() + 1),
@@ -459,6 +625,27 @@ impl Omnibar {
             Key::Tab => self.select(self.selected() + 1),
             Key::BackTab => self.select(self.selected().saturating_sub(1)),
             Key::Escape => return Some(Outcome::Close),
+            Key::Dismiss => return self.dismiss(),
+            Key::AltEnter => {
+                let Some(Target::Notice { id, .. }) = self.current().map(|r| r.target.clone())
+                else {
+                    return None;
+                };
+                let n = self.facts.notices.iter().find(|n| n.id == id)?;
+                if n.alt.is_some() && !n.earlier {
+                    return Some(Outcome::Run(Target::Notice { id, alt: true }));
+                }
+            }
+            Key::Enter if kind == Some(Kind::Header) => {}
+            Key::Enter if kind == Some(Kind::Notice) => {
+                let Target::Notice { id, .. } = self.current()?.target else {
+                    return None;
+                };
+                let n = self.facts.notices.iter().find(|n| n.id == id)?;
+                if n.goes().is_some() {
+                    return Some(Outcome::Run(Target::Notice { id, alt: false }));
+                }
+            }
             Key::Enter => match self.plan()? {
                 Plan {
                     note: Some(Note { warn: true, .. }),
@@ -472,6 +659,20 @@ impl Omnibar {
             },
         }
         None
+    }
+
+    /// The notice under the cursor goes, or its whole group from the header.
+    fn dismiss(&mut self) -> Option<Outcome> {
+        let ids = match &self.current()?.target {
+            Target::Notice { id, .. } => vec![*id],
+            Target::Notices(ids) => ids.clone(),
+            _ => return None,
+        };
+        self.facts.notices.retain(|n| !ids.contains(&n.id));
+        let at = self.cursor;
+        self.rows = notices::rows(&self.facts, self.field.text());
+        self.select(at);
+        Some(Outcome::Dismiss(ids))
     }
 
     /// Through the app's windows and back round to a new one.
@@ -753,6 +954,7 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
         hits: Vec::new(),
         verb,
         target,
+        unread: false,
         score,
     }
 }
@@ -796,6 +998,8 @@ mod tests {
             next_width: Some(2.0 / 3.0),
             names: Vec::new(),
             used: Vec::new(),
+            notices: Vec::new(),
+            now: 0,
         }
     }
 
@@ -844,7 +1048,7 @@ mod tests {
         );
         assert!(!o.shift_key(true, Some(Press::Enter)));
         let plan = o.plan().unwrap();
-        let Diagram::Strip { cells, .. } = plan.diagram else {
+        let Some(Diagram::Strip { cells, .. }) = plan.diagram else {
             panic!("not a strip");
         };
         assert_eq!(
@@ -1140,7 +1344,7 @@ mod tests {
         o.key(Key::Down);
         let plan = o.plan().unwrap();
         assert_eq!(plan.hints[0].1, "go to");
-        let Diagram::Stack(stack) = plan.diagram else {
+        let Some(Diagram::Stack(stack)) = plan.diagram else {
             panic!("not a stack");
         };
         assert!(stack.iter().any(|r| r.workspace == 2 && r.selected));
@@ -1222,7 +1426,7 @@ mod tests {
         o.field.insert("Mail");
         o.edited();
         assert_eq!(names(o.rows()), ["Mail", "no name"]);
-        let Diagram::Stack(rows) = o.plan().unwrap().diagram else {
+        let Some(Diagram::Stack(rows)) = o.plan().unwrap().diagram else {
             panic!("not a stack");
         };
         let labels: Vec<(&str, bool)> =
@@ -1278,5 +1482,164 @@ mod tests {
             .collect();
         assert_eq!(groups, ["web", "web", "chat"]);
         assert_eq!(overview(&named(), "web").len(), 2);
+    }
+
+    fn notice(id: u32, source: &str, title: &str, at: u64) -> Notice {
+        Notice {
+            id,
+            source: source.into(),
+            title: title.into(),
+            body: format!("{title}, in full"),
+            at,
+            read: false,
+            earlier: false,
+            window: None,
+            app: None,
+            alt: None,
+        }
+    }
+
+    fn with_notices() -> Omnibar {
+        let mut chat = notice(1, "Telegram", "Sigrid", 100);
+        chat.app = Some("org.telegram.desktop".into());
+        chat.window = Some(3);
+        chat.alt = Some("Reply".into());
+        let mut old = notice(2, "Telegram", "Ada", 50);
+        old.read = true;
+        let build = notice(3, "ghostty", "nix build finished", 80);
+        let mut battery = notice(4, "battery", "Battery at 20%", 10);
+        battery.earlier = true;
+        let mut f = facts();
+        f.notices = vec![chat, build, old, battery];
+        f.now = 160;
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Notices, false);
+        o
+    }
+
+    #[test]
+    fn notices_group_by_source_newest_group_first_under_a_header() {
+        let o = with_notices();
+        let rows: Vec<_> = o
+            .rows()
+            .iter()
+            .map(|r| (r.kind, r.group.as_str(), r.name.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Kind::Header, "Telegram", "2 notices, 1 unread"),
+                (Kind::Notice, "Telegram", "Sigrid"),
+                (Kind::Notice, "Telegram", "Ada"),
+                (Kind::Header, "ghostty", "1 notice, 1 unread"),
+                (Kind::Notice, "ghostty", "nix build finished"),
+                (Kind::Header, "battery", "1 notice, 1 unread"),
+                (Kind::Notice, "battery", "Battery at 20%"),
+            ]
+        );
+        assert_eq!(o.rows()[1].meta, "1m");
+        assert_eq!(o.rows()[6].meta, "earlier");
+    }
+
+    #[test]
+    fn the_cursor_starts_on_the_newest_and_reads_what_it_lands_on() {
+        let mut o = with_notices();
+        assert_eq!(o.selected(), 1);
+        assert_eq!(o.take_seen(), [1]);
+        assert!(!o.rows()[1].unread);
+        o.key(Key::Down);
+        o.key(Key::Down);
+        o.key(Key::Down);
+        assert_eq!(o.take_seen(), [3]);
+        assert_eq!(o.unread(), 1);
+    }
+
+    #[test]
+    fn enter_goes_to_the_window_and_shift_enter_runs_the_other_action() {
+        let mut o = with_notices();
+        let plan = o.plan().unwrap();
+        assert_eq!(plan.hints[0], ("enter", "focus".to_string()));
+        assert_eq!(plan.hints[1], ("shift+enter", "reply".to_string()));
+        assert!(matches!(plan.diagram, Some(Diagram::Stack(_))));
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Notice { id: 1, alt: false }))
+        );
+        assert_eq!(
+            o.key(Key::AltEnter),
+            Some(Outcome::Run(Target::Notice { id: 1, alt: true }))
+        );
+    }
+
+    #[test]
+    fn one_with_nothing_to_open_only_shows() {
+        let mut o = with_notices();
+        o.select(6);
+        let plan = o.plan().unwrap();
+        assert!(plan.diagram.is_none());
+        assert_eq!(
+            plan.note.unwrap().text,
+            "From an earlier session: there's nothing to open."
+        );
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(o.key(Key::AltEnter), None);
+    }
+
+    #[test]
+    fn enter_on_a_header_does_nothing_and_ctrl_d_clears_its_group() {
+        let mut o = with_notices();
+        o.select(0);
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(o.key(Key::Dismiss), Some(Outcome::Dismiss(vec![1, 2])));
+        assert_eq!(o.rows()[0].group, "ghostty");
+    }
+
+    #[test]
+    fn new_notices_keep_the_cursor_on_its_row() {
+        let mut o = with_notices();
+        o.select(4);
+        let mut notices = o.facts().notices.clone();
+        notices.insert(0, notice(9, "Signal", "Sverre", 150));
+        o.set_notices(notices, 160);
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+    }
+
+    #[test]
+    fn typing_filters_notices_by_title_source_or_body() {
+        let mut o = with_notices();
+        o.field.insert("full");
+        o.edited();
+        assert_eq!(
+            o.rows().iter().filter(|r| r.kind == Kind::Notice).count(),
+            4
+        );
+        o.field.clear();
+        o.field.insert("ghostty");
+        o.edited();
+        assert_eq!(o.rows()[1].name, "nix build finished");
+    }
+
+    #[test]
+    fn no_notices_is_all_clear() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Notices, false);
+        assert!(o.rows().is_empty());
+        assert_eq!(o.empty().0, "all clear");
+    }
+
+    #[test]
+    fn ctrl_n_in_the_overview_renames_the_workspace_under_the_cursor() {
+        let mut o = Omnibar::default();
+        o.open(named(), Mode::Overview, false);
+        let chat = o
+            .rows()
+            .iter()
+            .position(|r| r.target == Target::Window(3))
+            .unwrap();
+        o.select(chat);
+        assert!(o.rename_here());
+        assert_eq!(o.mode(), Mode::Rename);
+        assert_eq!(o.renaming(), 2);
+        assert_eq!(o.field.text(), "chat");
     }
 }

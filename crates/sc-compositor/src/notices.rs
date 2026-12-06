@@ -1,0 +1,405 @@
+//! Notices, from sc-notices: the banner on a wide output, and what the
+//! omnibar's notices mode lists. sc-bar keeps the phone's.
+
+use std::time::{Duration, Instant};
+
+use sc_notices::{Client, Event, Item, Kind, Op, CRITICAL, DEFAULT_ACTION, LOW};
+use sc_omnibar::{Mode, Notice};
+use sc_shell_model::unix_now;
+
+use smithay::reexports::wayland_server::Resource;
+
+use crate::state::State;
+
+/// How long a banner stays, unless it is critical.
+pub(crate) const BANNER_SHOWN: Duration = Duration::from_secs(5);
+/// The loop turns every 50ms anyway: a connect a second costs nothing, and
+/// a daemon that starts late is found before its first banner.
+const RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub(crate) struct NoticesState {
+    client: Option<Client>,
+    retry_at: Option<Instant>,
+    /// Newest first.
+    items: Vec<Item>,
+    pub banner: Option<Banner>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Banner {
+    pub id: u32,
+    pub since: Instant,
+    /// Critical: it stays until it is opened or dismissed.
+    pub sticky: bool,
+}
+
+impl Banner {
+    /// What is left of its time, 1 to 0; a sticky one keeps it all.
+    pub fn left(&self, now: Instant) -> f32 {
+        if self.sticky {
+            return 1.0;
+        }
+        let gone = now.saturating_duration_since(self.since).as_secs_f32();
+        (1.0 - gone / BANNER_SHOWN.as_secs_f32()).clamp(0.0, 1.0)
+    }
+}
+
+/// Whether a new notice drops in as a banner, and whether it stays.
+pub(crate) fn banners(item: &Item, locked: bool, fullscreen: bool, omnibar: bool) -> Option<bool> {
+    let critical = item.urgency >= CRITICAL;
+    let shows = item.kind == Kind::Notification
+        && item.urgency > LOW
+        && !locked
+        && !omnibar
+        && (!fullscreen || critical);
+    shows.then_some(critical)
+}
+
+/// The window a notice came from: its sender's, or the nearest of its
+/// parents'; else its app's, the focused one first.
+pub(crate) fn source_window(
+    item: &Item,
+    windows: &[(u64, Option<u32>, String)],
+    focused: Option<u64>,
+) -> Option<u64> {
+    let chain = item.pid.into_iter().chain(item.parents.iter().copied());
+    for pid in chain {
+        if let Some((id, ..)) = windows.iter().find(|(_, p, _)| *p == Some(pid)) {
+            return Some(*id);
+        }
+    }
+    let app = item.app.as_deref()?;
+    let mut mine = windows
+        .iter()
+        .filter(|(.., a)| a == app)
+        .map(|(id, ..)| *id);
+    let first = mine.next()?;
+    Some(
+        focused
+            .filter(|f| *f == first || mine.any(|id| id == *f))
+            .unwrap_or(first),
+    )
+}
+
+impl State {
+    /// Connects if it isn't, and takes what sc-notices sent. Called every
+    /// loop turn: the read never blocks.
+    pub(crate) fn poll_notices(&mut self) {
+        let now = Instant::now();
+        let n = &mut self.notices;
+        if n.client.is_none() && n.retry_at.is_none_or(|at| now >= at) {
+            match Client::connect() {
+                Ok(c) => {
+                    tracing::info!("connected to sc-notices");
+                    n.client = Some(c);
+                }
+                Err(_) => n.retry_at = Some(now + RETRY),
+            }
+        }
+        let events = match n.client.as_mut().map(Client::events) {
+            Some(Ok(events)) => events,
+            Some(Err(_)) => {
+                tracing::warn!("sc-notices went away");
+                n.client = None;
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let changed = !events.is_empty();
+        for event in events {
+            self.notice_event(event);
+        }
+        let wide = self.columns_mode();
+        if let Some(b) = self.notices.banner {
+            let gone = b.left(now) <= 0.0 || !wide || !self.notices.has(b.id);
+            if gone {
+                self.notices.banner = None;
+                self.needs_render = true;
+            }
+        }
+        if changed {
+            self.refresh_notices();
+        }
+    }
+
+    fn notice_event(&mut self, event: Event) {
+        let items = &mut self.notices.items;
+        match event {
+            Event::Snapshot { items: all } => *items = all,
+            Event::Added { item } => {
+                items.retain(|i| i.id != item.id);
+                items.insert(0, item.clone());
+                let stays = banners(
+                    &item,
+                    self.session_lock.is_locked(),
+                    self.foreground_is_fullscreen(),
+                    self.omnibar.open,
+                );
+                if let (Some(sticky), true) = (stays, self.columns_mode()) {
+                    tracing::info!(id = item.id, sticky, "notice banner");
+                    self.needs_render = true;
+                    self.notices.banner = Some(Banner {
+                        id: item.id,
+                        since: Instant::now(),
+                        sticky,
+                    });
+                }
+            }
+            Event::Updated { item } => {
+                if let Some(i) = items.iter_mut().find(|i| i.id == item.id) {
+                    *i = item;
+                }
+            }
+            Event::Removed { ids } => items.retain(|i| !ids.contains(&i.id)),
+        }
+    }
+
+    /// The omnibar's list follows, and the bar's count.
+    fn refresh_notices(&mut self) {
+        let notices = self.notice_facts();
+        self.omnibar.model.set_notices(notices, unix_now());
+        self.needs_render = true;
+    }
+
+    /// What the notices mode lists: transient ones only ever banner.
+    pub(crate) fn notice_facts(&self) -> Vec<Notice> {
+        let windows = self.notice_windows();
+        let focused = self.workspaces.focused().map(|t| t as u64);
+        self.notices
+            .items
+            .iter()
+            .filter(|i| !i.transient)
+            .map(|i| Notice {
+                id: i.id,
+                source: i.source.clone(),
+                title: i.title.clone(),
+                body: i.body.clone(),
+                at: i.at,
+                read: i.read,
+                earlier: i.earlier,
+                window: source_window(i, &windows, focused),
+                app: i.app.clone().filter(|a| self.app_catalog.contains_key(a)),
+                alt: alt_action(i).map(|(_, label)| label.to_string()),
+            })
+            .collect()
+    }
+
+    /// Every window, with its client's pid and its app.
+    fn notice_windows(&self) -> Vec<(u64, Option<u32>, String)> {
+        self.toplevels
+            .iter()
+            .enumerate()
+            .filter_map(|(tid, slot)| {
+                let tl = slot.as_ref()?;
+                let pid = tl
+                    .surface
+                    .wl_surface()
+                    .client()
+                    .and_then(|c| c.get_credentials(&self.dh).ok())
+                    .map(|c| c.pid as u32);
+                Some((tid as u64, pid, tl.app_id.clone()))
+            })
+            .collect()
+    }
+
+    fn tell_notices(&mut self, op: Op) {
+        if let Some(c) = &mut self.notices.client {
+            if c.send(&op).is_err() {
+                self.notices.client = None;
+            }
+        }
+    }
+
+    /// Super+N: the banner's notice in the ledger, else the notices mode.
+    pub(crate) fn open_notices(&mut self) {
+        let Some(banner) = self.notices.banner.take() else {
+            return self.toggle_omnibar_in(Mode::Notices);
+        };
+        if !(self.omnibar.open && self.omnibar.model.mode() == Mode::Notices) {
+            self.toggle_omnibar_in(Mode::Notices);
+        }
+        self.omnibar.model.show_notice(banner.id);
+        self.flush_seen();
+        self.needs_render = true;
+    }
+
+    pub(crate) fn dismiss_banner(&mut self) {
+        if self.notices.banner.take().is_some() {
+            self.needs_render = true;
+        }
+    }
+
+    /// The notices the cursor landed on are read.
+    pub(crate) fn flush_seen(&mut self) {
+        let ids = self.omnibar.model.take_seen();
+        if !ids.is_empty() {
+            self.tell_notices(Op::Read { ids });
+        }
+    }
+
+    pub(crate) fn dismiss_notices(&mut self, ids: Vec<u32>) {
+        self.notices.items.retain(|i| !ids.contains(&i.id));
+        self.tell_notices(Op::Dismiss { ids });
+    }
+
+    /// Enter on a notice: its app hears (it stays, read), and its window
+    /// comes up, or its app opens.
+    pub(crate) fn run_notice(&mut self, id: u32, alt: bool) {
+        let Some(item) = self.notices.items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        let action = if alt {
+            alt_action(item).map(|(key, _)| key.to_string())
+        } else {
+            None
+        };
+        if item.live && (!alt || action.is_some()) {
+            self.tell_notices(Op::Open {
+                id,
+                action,
+                keep: true,
+            });
+        }
+        if alt {
+            return;
+        }
+        let goes = self
+            .notice_facts()
+            .into_iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.goes());
+        match goes {
+            Some(sc_omnibar::Target::Window(w)) => self.raise_toplevel_centered(w as usize, true),
+            Some(sc_omnibar::Target::App(app)) => {
+                let (w, h) = self.output_size_f();
+                self.spawn_instance(
+                    &app,
+                    crate::ui_state::ZoomOrigin::icon((w / 2.0, h / 2.0)),
+                    sc_omnibar::Side::Right,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// A click on the banner opens its notice.
+    pub(crate) fn banner_press(&mut self, x: f32, y: f32) -> bool {
+        if self.notices.banner.is_none() || self.omnibar.open {
+            return false;
+        }
+        let bar = crate::omnibar_draw::bar_height(self.dpi as f32);
+        if x < self.omnibar_left() || y >= bar {
+            return false;
+        }
+        self.open_notices();
+        true
+    }
+
+    /// The banner, as the omnibar's sheet draws it.
+    pub(crate) fn banner_view(&self, now: Instant) -> Option<crate::omnibar::BannerView> {
+        let b = self.notices.banner?;
+        let item = self.notices.items.iter().find(|i| i.id == b.id)?;
+        Some(crate::omnibar::BannerView {
+            source: item.source.clone(),
+            title: item.title.clone(),
+            body: item.body.lines().collect::<Vec<_>>().join(" "),
+            left: b.left(now),
+        })
+    }
+
+    pub(crate) fn banner_moving(&self) -> bool {
+        self.notices.banner.is_some_and(|b| !b.sticky)
+    }
+}
+
+impl NoticesState {
+    fn has(&self, id: u32) -> bool {
+        self.items.iter().any(|i| i.id == id)
+    }
+}
+
+/// The first action besides the default, while its app can hear it.
+fn alt_action(item: &Item) -> Option<(&str, &str)> {
+    item.live
+        .then(|| {
+            item.actions
+                .iter()
+                .find(|(key, _)| key != DEFAULT_ACTION)
+                .map(|(k, l)| (k.as_str(), l.as_str()))
+        })
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(urgency: u8) -> Item {
+        Item {
+            id: 1,
+            kind: Kind::Notification,
+            source: "foot".into(),
+            app: Some("foot".into()),
+            icon: String::new(),
+            title: "t".into(),
+            body: String::new(),
+            actions: Vec::new(),
+            urgency,
+            transient: false,
+            pid: Some(40),
+            parents: vec![30, 20],
+            at: 0,
+            read: false,
+            live: true,
+            earlier: false,
+        }
+    }
+
+    #[test]
+    fn a_banner_waits_for_the_lock_the_omnibar_and_fullscreen() {
+        let normal = item(sc_notices::NORMAL);
+        assert_eq!(banners(&normal, false, false, false), Some(false));
+        assert_eq!(banners(&normal, true, false, false), None);
+        assert_eq!(banners(&normal, false, false, true), None);
+        assert_eq!(banners(&normal, false, true, false), None);
+        assert_eq!(banners(&item(LOW), false, false, false), None);
+        assert_eq!(banners(&item(CRITICAL), false, true, false), Some(true));
+    }
+
+    #[test]
+    fn a_banner_runs_down_unless_it_is_critical() {
+        let t0 = Instant::now();
+        let b = Banner {
+            id: 1,
+            since: t0,
+            sticky: false,
+        };
+        assert_eq!(b.left(t0), 1.0);
+        assert_eq!(b.left(t0 + BANNER_SHOWN), 0.0);
+        let sticky = Banner { sticky: true, ..b };
+        assert_eq!(sticky.left(t0 + BANNER_SHOWN * 2), 1.0);
+    }
+
+    #[test]
+    fn the_window_is_the_nearest_parent_with_one() {
+        let windows = vec![
+            (1, Some(20), "foot".to_string()),
+            (2, Some(30), "foot".to_string()),
+        ];
+        assert_eq!(source_window(&item(1), &windows, None), Some(2));
+    }
+
+    #[test]
+    fn without_a_process_match_it_is_the_apps_focused_window() {
+        let windows = vec![
+            (1, Some(5), "foot".to_string()),
+            (2, Some(6), "foot".to_string()),
+        ];
+        assert_eq!(source_window(&item(1), &windows, Some(2)), Some(2));
+        assert_eq!(source_window(&item(1), &windows, Some(9)), Some(1));
+        let mut other = item(1);
+        other.app = Some("signal".into());
+        assert_eq!(source_window(&other, &windows, None), None);
+    }
+}

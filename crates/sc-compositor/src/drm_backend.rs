@@ -700,6 +700,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.state.reload_catalog();
         }
         crate::keybinds::poll(&mut app.state);
+        app.state.poll_notices();
         app.state.poll_launching();
         app.state.tick_freeze(Instant::now());
         app.state.drain_sensor();
