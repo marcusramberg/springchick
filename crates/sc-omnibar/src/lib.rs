@@ -10,7 +10,7 @@ mod notices;
 
 pub use diagram::{fraction, Cell, Diagram, Look, StackRow};
 pub use field::Field;
-pub use notices::{ago, Notice};
+pub use notices::{ago, Notice, Source};
 
 /// Rows an empty field lists: the most used apps.
 pub const RECENT: usize = 6;
@@ -122,6 +122,8 @@ impl Facts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     CycleWidth,
+    /// Every notice, screenshot and copy goes.
+    ClearNotices,
 }
 
 pub use sc_layout::Side;
@@ -221,6 +223,8 @@ pub struct Plan {
     pub diagram: Option<Diagram>,
     /// A notice's own words, above the map.
     pub text: Option<Text>,
+    /// The item whose thumbnail shows under them.
+    pub thumb: Option<u32>,
     /// A line under the map; a warning means Enter does nothing.
     pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
@@ -476,7 +480,20 @@ impl Omnibar {
             note: None,
             hints: vec![("enter", r.verb.to_string())],
             text: None,
+            thumb: None,
         };
+        if r.target == Target::Act(Act::ClearNotices) {
+            plan.diagram = None;
+            plan.note = Some(Note {
+                text: format!(
+                    "{} go, screenshots and copies too.",
+                    plural(f.notices.len(), "notice")
+                ),
+                warn: false,
+            });
+            plan.hints.push(("esc", "close".into()));
+            return Some(plan);
+        }
         if let Target::Rename(to) = &r.target {
             let f = &self.rename_facts();
             plan.diagram = Some(diagram::diagram(f, &r.target, side));
@@ -649,7 +666,7 @@ impl Omnibar {
                     return None;
                 };
                 let n = self.facts.notices.iter().find(|n| n.id == id)?;
-                if n.alt.is_some() && !n.earlier {
+                if notices::alt_label(n).is_some() {
                     return Some(Outcome::Run(Target::Notice { id, alt: true }));
                 }
             }
@@ -659,7 +676,7 @@ impl Omnibar {
                     return None;
                 };
                 let n = self.facts.notices.iter().find(|n| n.id == id)?;
-                if n.goes().is_some() {
+                if notices::enters(n) {
                     return Some(Outcome::Run(Target::Notice { id, alt: false }));
                 }
             }
@@ -823,6 +840,16 @@ fn everything(f: &Facts) -> Vec<Row> {
         Target::Act(Act::CycleWidth),
         0.0,
     ));
+    if !f.notices.is_empty() {
+        rows.push(row(
+            Kind::Action,
+            "clear notice history",
+            "",
+            "clear",
+            Target::Act(Act::ClearNotices),
+            0.0,
+        ));
+    }
     rows
 }
 
@@ -1513,6 +1540,7 @@ mod tests {
             window: None,
             app: None,
             alt: None,
+            ..Default::default()
         }
     }
 
@@ -1695,5 +1723,63 @@ mod tests {
         assert_eq!(o.mode(), Mode::Rename);
         assert_eq!(o.renaming(), 2);
         assert_eq!(o.field.text(), "chat");
+    }
+
+    fn kept() -> Omnibar {
+        let mut shot = notice(5, "screens", "Screenshot", 150);
+        shot.kind = Source::Screenshot;
+        shot.read = true;
+        shot.thumb = true;
+        shot.path = Some("/home/t/Pictures/Screenshots/a.png".into());
+        let mut copy = notice(6, "clipboard", "hello", 140);
+        copy.kind = Source::Clip;
+        copy.read = true;
+        let mut f = facts();
+        f.notices = vec![shot, copy];
+        f.now = 160;
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Notices, false);
+        o
+    }
+
+    #[test]
+    fn screenshots_and_copies_group_quietly_and_enter_copies_them() {
+        let mut o = kept();
+        let headers: Vec<_> = o
+            .rows()
+            .iter()
+            .filter(|r| r.kind == Kind::Header)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(headers, ["1 screenshot", "1 copy"]);
+        assert_eq!(o.unread(), 0);
+        let plan = o.plan().unwrap();
+        assert_eq!(plan.thumb, Some(5));
+        assert!(plan.diagram.is_none());
+        assert_eq!(plan.hints[0], ("enter", "copy".to_string()));
+        assert_eq!(plan.hints[1], ("shift+enter", "open".to_string()));
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Notice { id: 5, alt: false }))
+        );
+        assert_eq!(
+            o.key(Key::AltEnter),
+            Some(Outcome::Run(Target::Notice { id: 5, alt: true }))
+        );
+        o.select(3);
+        assert_eq!(o.plan().unwrap().thumb, None);
+        assert_eq!(o.key(Key::AltEnter), None);
+    }
+
+    #[test]
+    fn launch_offers_to_clear_the_history_only_when_there_is_one() {
+        let o = kept();
+        let found = search(o.facts(), "clear");
+        assert!(found
+            .iter()
+            .any(|r| r.target == Target::Act(Act::ClearNotices)));
+        assert!(!search(&facts(), "clear")
+            .iter()
+            .any(|r| r.target == Target::Act(Act::ClearNotices)));
     }
 }

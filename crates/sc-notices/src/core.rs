@@ -84,6 +84,46 @@ impl Notices {
         (id, out)
     }
 
+    /// A client kept something for later: a screenshot or a copy. Quiet:
+    /// it comes in read. The same copy again moves to the top.
+    pub fn add(
+        &mut self,
+        mut item: Item,
+        parts: &[(String, Vec<u8>)],
+        thumb: Option<&[u8]>,
+    ) -> Out {
+        let mut out = Out::default();
+        if item.kind == Kind::Notification {
+            return out;
+        }
+        let digest = digest(parts);
+        if item.kind == Kind::Clip {
+            if let Some(old) = self.store.same(Kind::Clip, digest) {
+                let gone = self.store.remove(&[old]);
+                self.closed(gone, BY_USER, &mut out);
+            }
+        }
+        item.read = true;
+        item.transient = false;
+        item.thumb = thumb.is_some();
+        self.store.insert(&mut item);
+        self.store.set_data(item.id, parts, thumb, digest);
+        out.events.push(Event::Added {
+            item: self.with_live(item),
+        });
+        let gone = self.store.prune();
+        self.closed(gone, EXPIRED, &mut out);
+        out
+    }
+
+    pub fn data(&self, id: u32) -> Vec<(String, Vec<u8>)> {
+        self.store.data(id)
+    }
+
+    pub fn thumbnail(&self, id: u32) -> Option<Vec<u8>> {
+        self.store.thumbnail(id)
+    }
+
     /// The app took it back. One the user opened and kept is no longer its
     /// to take: apps close theirs once their action ran.
     pub fn close(&mut self, id: u32) -> Out {
@@ -109,7 +149,7 @@ impl Notices {
     pub fn op(&mut self, op: Op) -> Out {
         let mut out = Out::default();
         match op {
-            Op::Subscribe => {}
+            Op::Subscribe | Op::Add { .. } | Op::Get { .. } => {}
             Op::Open { id, action, keep } => {
                 let Some(item) = self.store.get(id) else {
                     return out;
@@ -170,6 +210,26 @@ impl Notices {
         }
         out.events.push(Event::Removed { ids: gone });
     }
+}
+
+/// FNV-1a over each type and its bytes, in type order: the same copy gets
+/// the same digest whatever order the types came in.
+fn digest(parts: &[(String, Vec<u8>)]) -> u64 {
+    let mut sorted: Vec<_> = parts.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (mime, bytes) in sorted {
+        for b in mime
+            .bytes()
+            .chain([0])
+            .chain(bytes.iter().copied())
+            .chain([0])
+        {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
 }
 
 #[cfg(test)]
@@ -353,6 +413,64 @@ mod tests {
             .map(|i| (i.title.as_str(), i.earlier))
             .collect();
         assert_eq!(earlier, [("new", false), ("old", true)]);
+    }
+
+    fn clip(text: &str) -> (Item, Vec<(String, Vec<u8>)>) {
+        let mut item = note(text);
+        item.kind = Kind::Clip;
+        item.source = "clipboard".into();
+        (item, vec![("text/plain".into(), text.as_bytes().to_vec())])
+    }
+
+    #[test]
+    fn a_copy_comes_in_quiet_and_read() {
+        let mut n = Notices::new(Store::memory());
+        let (item, parts) = clip("hello");
+        let out = n.add(item, &parts, None);
+        let item = added(&out);
+        assert!(item.read && !item.live);
+        assert_eq!(n.data(item.id), parts);
+        assert!(out.signals.is_empty());
+    }
+
+    #[test]
+    fn the_same_copy_again_moves_to_the_top() {
+        let mut n = Notices::new(Store::memory());
+        let (a, pa) = clip("a");
+        let (b, pb) = clip("b");
+        n.add(a.clone(), &pa, None);
+        n.add(b, &pb, None);
+        let out = n.add(a, &pa, None);
+        assert_eq!(out.events[0], Event::Removed { ids: vec![1] });
+        assert!(out.signals.is_empty());
+        let Event::Snapshot { items } = n.snapshot() else {
+            panic!()
+        };
+        let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_screenshot_keeps_its_thumbnail() {
+        let mut n = Notices::new(Store::memory());
+        let mut shot = note("Screenshot");
+        shot.kind = Kind::Screenshot;
+        let out = n.add(
+            shot,
+            &[("image/png".into(), b"full".to_vec())],
+            Some(b"small"),
+        );
+        let item = added(&out);
+        assert!(item.thumb);
+        assert_eq!(n.thumbnail(item.id), Some(b"small".to_vec()));
+    }
+
+    #[test]
+    fn the_digest_ignores_the_order_of_types() {
+        let a = vec![("a".to_string(), vec![1]), ("b".to_string(), vec![2])];
+        let b = vec![("b".to_string(), vec![2]), ("a".to_string(), vec![1])];
+        assert_eq!(digest(&a), digest(&b));
+        assert_ne!(digest(&a), digest(&[("a".to_string(), vec![2])]));
     }
 
     #[test]

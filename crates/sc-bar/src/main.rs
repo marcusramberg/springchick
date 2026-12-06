@@ -793,7 +793,7 @@ impl App {
                     self.center.remove(id);
                 }
             }
-            Event::Added { .. } | Event::Updated { .. } => {}
+            Event::Added { .. } | Event::Updated { .. } | Event::Data { .. } => {}
         }
     }
 

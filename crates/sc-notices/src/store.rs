@@ -29,14 +29,25 @@ CREATE TABLE items (
 );
 ";
 
-const COLUMNS: &str =
-    "id, kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents";
+const COLUMNS: &str = "id, kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents, path, EXISTS(SELECT 1 FROM thumbs WHERE thumbs.item = items.id)";
 
 /// `seq` is the order they came in, which a replacement joins again at the
 /// end under its old id.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "ALTER TABLE items ADD COLUMN parents TEXT NOT NULL DEFAULT '[]';",
     "ALTER TABLE items ADD COLUMN seq INTEGER NOT NULL DEFAULT 0; UPDATE items SET seq = id;",
+    "ALTER TABLE items ADD COLUMN path TEXT;
+     ALTER TABLE items ADD COLUMN digest INTEGER;
+     CREATE TABLE data (
+         item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+         mime TEXT NOT NULL,
+         bytes BLOB NOT NULL
+     );
+     CREATE INDEX data_item ON data(item);
+     CREATE TABLE thumbs (
+         item INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+         bytes BLOB NOT NULL
+     );",
 ];
 const NEXT_SEQ: &str = "(SELECT COALESCE(MAX(seq), 0) + 1 FROM items)";
 
@@ -86,6 +97,8 @@ impl Store {
             db.execute_batch(&format!("{step} PRAGMA user_version = {};", i + 2))
                 .map_err(|e| e.to_string())?;
         }
+        db.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| e.to_string())?;
         // A transient one lived only as a banner, which is gone.
         db.execute("DELETE FROM items WHERE transient", [])
             .map_err(|e| e.to_string())?;
@@ -97,8 +110,8 @@ impl Store {
         let actions = serde_json::to_string(&item.actions).unwrap_or_default();
         let done = self.db.execute(
             &format!(
-                "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents, seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, {NEXT_SEQ})"
+                "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents, path, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, {NEXT_SEQ})"
             ),
             params![
                 item.kind.word(),
@@ -113,7 +126,8 @@ impl Store {
                 item.pid,
                 item.at,
                 item.read,
-                serde_json::to_string(&item.parents).unwrap_or_default()
+                serde_json::to_string(&item.parents).unwrap_or_default(),
+                item.path
             ],
         );
         match done {
@@ -199,6 +213,75 @@ impl Store {
             .collect()
     }
 
+    /// Keeps an item's data by type, its thumbnail, and what tells a copy
+    /// of the same thing.
+    pub fn set_data(
+        &mut self,
+        id: u32,
+        parts: &[(String, Vec<u8>)],
+        thumb: Option<&[u8]>,
+        digest: u64,
+    ) {
+        let done = (|| -> rusqlite::Result<()> {
+            let tx = self.db.transaction()?;
+            for (mime, bytes) in parts {
+                tx.execute(
+                    "INSERT INTO data (item, mime, bytes) VALUES (?1, ?2, ?3)",
+                    params![id, mime, bytes],
+                )?;
+            }
+            if let Some(t) = thumb {
+                tx.execute(
+                    "INSERT INTO thumbs (item, bytes) VALUES (?1, ?2)",
+                    params![id, t],
+                )?;
+            }
+            tx.execute(
+                "UPDATE items SET digest = ?2 WHERE id = ?1",
+                params![id, digest as i64],
+            )?;
+            tx.commit()
+        })();
+        if let Err(e) = done {
+            eprintln!("sc-notices: storing data: {e}");
+        }
+    }
+
+    pub fn data(&self, id: u32) -> Vec<(String, Vec<u8>)> {
+        let Ok(mut q) = self
+            .db
+            .prepare("SELECT mime, bytes FROM data WHERE item = ?1 ORDER BY rowid")
+        else {
+            return Vec::new();
+        };
+        q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn thumbnail(&self, id: u32) -> Option<Vec<u8>> {
+        self.db
+            .query_row("SELECT bytes FROM thumbs WHERE item = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// The item of `kind` holding the same data, if one does.
+    pub fn same(&self, kind: Kind, digest: u64) -> Option<u32> {
+        self.db
+            .query_row(
+                "SELECT id FROM items WHERE kind = ?1 AND digest = ?2",
+                params![kind.word(), digest as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     pub fn last_id(&self) -> u32 {
         self.db
             .query_row("SELECT COALESCE(MAX(id), 0) FROM items", [], |r| r.get(0))
@@ -237,6 +320,8 @@ fn item(r: &Row) -> rusqlite::Result<Item> {
     let actions: String = r.get(7)?;
     let parents: String = r.get(13)?;
     Ok(Item {
+        path: r.get(14)?,
+        thumb: r.get(15)?,
         id: r.get(0)?,
         kind: Kind::from_word(&kind).unwrap_or(Kind::Notification),
         source: r.get(2)?,
@@ -278,6 +363,8 @@ pub(crate) mod tests {
             read: false,
             live: false,
             earlier: false,
+            path: None,
+            thumb: false,
         }
     }
 
@@ -320,6 +407,27 @@ pub(crate) mod tests {
         a.title = "a again".into();
         assert!(s.replace(&a));
         assert_eq!(titles(&s), ["a again", "c", "b"]);
+    }
+
+    #[test]
+    fn data_and_thumbnails_go_with_their_item() {
+        let mut s = Store::memory();
+        let mut clip = note("hello");
+        clip.kind = Kind::Clip;
+        s.insert(&mut clip);
+        let parts = vec![
+            ("text/plain".to_string(), b"hello".to_vec()),
+            ("text/html".to_string(), b"<b>hello</b>".to_vec()),
+        ];
+        s.set_data(clip.id, &parts, Some(b"png"), 7);
+        assert_eq!(s.data(clip.id), parts);
+        assert_eq!(s.thumbnail(clip.id), Some(b"png".to_vec()));
+        assert!(s.get(clip.id).unwrap().thumb);
+        assert_eq!(s.same(Kind::Clip, 7), Some(clip.id));
+        assert_eq!(s.same(Kind::Screenshot, 7), None);
+        s.remove(&[clip.id]);
+        assert!(s.data(clip.id).is_empty());
+        assert_eq!(s.thumbnail(clip.id), None);
     }
 
     #[test]

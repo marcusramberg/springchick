@@ -1,6 +1,7 @@
 # Notices on a wide output: a notification from a terminal drops in as the
 # banner, Super+N opens it in the ledger, the cursor reads it, and Enter
-# keeps it there, read.
+# keeps it there, read. Copies and screenshots are kept quietly, and Enter
+# puts a copy back on the clipboard.
 #
 # Run:  nix build .#checks.x86_64-linux.vm-notices -L
 { self, pkgs }:
@@ -21,6 +22,7 @@ mkTest {
     pkgs.foot
     pkgs.libnotify
     pkgs.socat
+    pkgs.wl-clipboard
   ];
 
   testScript = ''
@@ -96,6 +98,53 @@ mkTest {
     machine.sleep(1)
     machine.screenshot("ledger-two")
     dbg("key Escape")
+
+    # Copies and a screenshot are kept, quietly.
+    def as_tester(cmd):
+        return machine.succeed(
+            f"su - tester -c 'WAYLAND_DISPLAY={sock} XDG_RUNTIME_DIR=/run/user/1000 {cmd}'"
+        )
+
+    def kinds():
+        return [(i["kind"], i["title"]) for i in notices()]
+
+    as_tester("wl-copy first")
+    machine.wait_until_succeeds(
+        "echo '{\"op\":\"subscribe\"}'"
+        " | socat -t1 - UNIX-CONNECT:/run/user/1000/sc-notices.sock | grep -q '\"title\":\"first\"'",
+        timeout=15,
+    )
+    as_tester("wl-copy second")
+    machine.wait_until_succeeds(
+        "echo '{\"op\":\"subscribe\"}'"
+        " | socat -t1 - UNIX-CONNECT:/run/user/1000/sc-notices.sock | grep -q '\"title\":\"second\"'",
+        timeout=15,
+    )
+    dbg("action screenshot")
+    machine.wait_until_succeeds(
+        "echo '{\"op\":\"subscribe\"}'"
+        " | socat -t1 - UNIX-CONNECT:/run/user/1000/sc-notices.sock | grep -q '\"kind\":\"screenshot\"'",
+        timeout=15,
+    )
+    got = kinds()
+    assert got[:3] == [("screenshot", "Screenshot"), ("clip", "second"), ("clip", "first")], got
+    shot = notices()[0]
+    assert shot["read"] and shot["thumb"] and shot.get("path"), shot
+
+    # The ledger opens on the screenshot, with its thumbnail.
+    dbg("action omnibar-notices")
+    machine.sleep(2)
+    machine.screenshot("ledger-kept")
+
+    # Down past the clipboard's header and the newer copy: Enter puts the
+    # older one back.
+    for _ in range(3):
+        dbg("key Down")
+    dbg("key Return")
+    machine.wait_until_succeeds(
+        f"su - tester -c 'WAYLAND_DISPLAY={sock} XDG_RUNTIME_DIR=/run/user/1000 wl-paste -n' | grep -qx first",
+        timeout=10,
+    )
 
     machine.fail("journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace'")
   '';

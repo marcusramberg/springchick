@@ -4,7 +4,7 @@
 use sc_config::style::wash;
 use sc_config::Theme;
 use sc_omnibar::{fraction, plural, Cell, Diagram, Look};
-use skia_safe::{paint::Style, Canvas, Font, Paint, PathEffect, RRect, Rect};
+use skia_safe::{paint::Style, Canvas, Data, Font, Image, Paint, PathEffect, RRect, Rect};
 
 use crate::omnibar::OmnibarView;
 use crate::skia_gl::argb;
@@ -210,7 +210,7 @@ pub(crate) fn draw(
                     }
                 }
                 let room = ((below - top - s(6.0)) / s(LINE)).floor().max(0.0) as usize;
-                let room = if l.diagram.is_some() {
+                let room = if l.diagram.is_some() || l.thumb.is_some() {
                     room.min(3)
                 } else {
                     room
@@ -227,6 +227,10 @@ pub(crate) fn draw(
                     top += s(LINE);
                 }
                 top += s(8.0);
+            }
+            if let Some(png) = &l.thumb {
+                let area = Rect::from_ltrb(lx, top, width - s(PAD), below - s(6.0));
+                draw_thumb(canvas, png, area, &theme, scale);
             }
             if let Some(d) = &l.diagram {
                 let area = Rect::from_ltrb(lx, top, width - s(PAD), below - s(6.0));
@@ -376,6 +380,41 @@ fn wrap(font: &Font, s: &str, width: f32) -> Vec<String> {
         }
     }
     lines
+}
+
+/// A kept thing's thumbnail, as large as fits, never larger than it is
+/// at this scale, with a hairline round it.
+fn draw_thumb(canvas: &Canvas, png: &[u8], area: Rect, theme: &Theme, scale: f32) {
+    let Some(image) = Image::from_encoded(Data::new_copy(png)) else {
+        return;
+    };
+    let (w, h) = (image.width() as f32, image.height() as f32);
+    let k = (area.width() / w).min(area.height() / h).min(scale);
+    if k <= 0.0 {
+        return;
+    }
+    let r = Rect::from_xywh(area.left, area.top, w * k, h * k);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    canvas.save();
+    canvas.clip_rrect(
+        RRect::new_rect_xy(r, 3.0 * scale, 3.0 * scale),
+        None,
+        Some(true),
+    );
+    canvas.draw_image_rect(&image, None, r, &paint);
+    canvas.restore();
+    paint.set_style(Style::Stroke);
+    paint.set_stroke_width(scale);
+    paint.set_color(argb(128, theme.dim));
+    canvas.draw_rrect(
+        RRect::new_rect_xy(
+            r.with_inset((scale / 2.0, scale / 2.0)),
+            3.0 * scale,
+            3.0 * scale,
+        ),
+        &paint,
+    );
 }
 
 /// The bar alone, which is what a banner is, in physical px.

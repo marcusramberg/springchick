@@ -5,8 +5,9 @@
 #![deny(unsafe_code)]
 
 use std::cell::RefCell;
-use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -14,7 +15,10 @@ use std::rc::Rc;
 use rustix::event::{poll, PollFd, PollFlags};
 use sc_notices::core::Notices;
 use sc_notices::store::{self, Store};
-use sc_notices::{bus, line, socket_path, take_lines, Event, Op};
+use sc_notices::{
+    bus, line, pack, recv_with_fds, send_with_fd, socket_path, take_lines, unpack, Event, Op,
+    MAX_DATA,
+};
 
 /// A client that reads this far behind is dropped.
 const BACKLOG: usize = 16 << 20;
@@ -35,6 +39,8 @@ struct Client {
     stream: UnixStream,
     inbuf: Vec<u8>,
     outbuf: Vec<u8>,
+    /// Fds that came with lines, for the `add`s that need them, in order.
+    fds: VecDeque<OwnedFd>,
     subscribed: bool,
     gone: bool,
 }
@@ -70,8 +76,9 @@ impl Client {
 
     fn read_ops(&mut self) -> Vec<Op> {
         let mut chunk = [0u8; 16 * 1024];
+        let mut fds = Vec::new();
         loop {
-            match self.stream.read(&mut chunk) {
+            match recv_with_fds(&self.stream, &mut chunk, &mut fds, true) {
                 Ok(0) => {
                     self.gone = true;
                     break;
@@ -85,7 +92,8 @@ impl Client {
                 }
             }
         }
-        if self.inbuf.len() > BACKLOG {
+        self.fds.extend(fds);
+        if self.inbuf.len() > BACKLOG || self.fds.len() > 16 {
             self.gone = true;
         }
         take_lines(&mut self.inbuf)
@@ -98,6 +106,25 @@ impl Client {
                 }
             })
             .collect()
+    }
+}
+
+/// An item's data, in an fd with its line. A client that asks is a
+/// one-shot connection, so nothing else is queued ahead of it.
+fn answer(client: &mut Client, id: u32, parts: &[(String, Vec<u8>)]) {
+    let bytes: Vec<&[u8]> = parts.iter().map(|(_, b)| b.as_slice()).collect();
+    let event = Event::Data {
+        id,
+        parts: parts
+            .iter()
+            .map(|(m, b)| (m.clone(), b.len() as u64))
+            .collect(),
+    };
+    client.flush();
+    let sent = pack(&bytes).and_then(|fd| send_with_fd(&client.stream, &line(&event), fd.as_fd()));
+    if let Err(e) = sent {
+        eprintln!("sc-notices: answering a get: {e}");
+        client.gone = true;
     }
 }
 
@@ -174,6 +201,7 @@ fn main() -> ExitCode {
                         stream,
                         inbuf: Vec::new(),
                         outbuf: Vec::new(),
+                        fds: VecDeque::new(),
                         subscribed: false,
                         gone: false,
                     });
@@ -191,7 +219,40 @@ fn main() -> ExitCode {
                     clients[i].queue(&snapshot);
                     continue;
                 }
-                let out = notices.borrow_mut().op(op);
+                let out = match op {
+                    Op::Add { item, parts, thumb } => {
+                        let Some(fd) = clients[i].fds.pop_front() else {
+                            eprintln!("sc-notices: an add came without its data");
+                            continue;
+                        };
+                        let mut lens: Vec<u64> = parts.iter().map(|(_, n)| *n).collect();
+                        if lens.iter().sum::<u64>() > MAX_DATA {
+                            continue;
+                        }
+                        lens.push(thumb);
+                        let Ok(mut data) = unpack(fd, &lens) else {
+                            eprintln!("sc-notices: an add's data didn't read");
+                            continue;
+                        };
+                        let thumb = data.pop().filter(|t| !t.is_empty());
+                        let parts: Vec<_> = parts.into_iter().map(|(m, _)| m).zip(data).collect();
+                        notices.borrow_mut().add(*item, &parts, thumb.as_deref())
+                    }
+                    Op::Get { id, thumb } => {
+                        let n = notices.borrow();
+                        let parts = if thumb {
+                            n.thumbnail(id)
+                                .map(|t| vec![("image/png".to_string(), t)])
+                                .unwrap_or_default()
+                        } else {
+                            n.data(id)
+                        };
+                        drop(n);
+                        answer(&mut clients[i], id, &parts);
+                        continue;
+                    }
+                    op => notices.borrow_mut().op(op),
+                };
                 bus.emit(&out.signals);
                 outbox.borrow_mut().extend(out.events);
             }

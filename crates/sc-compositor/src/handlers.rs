@@ -229,18 +229,29 @@ impl DmabufHandler for State {
 }
 
 impl SelectionHandler for State {
-    /// We only own the selection for a screenshot, so this is the PNG.
-    type SelectionUserData = std::sync::Arc<Vec<u8>>;
+    /// A screenshot, or a copy the ledger put back: each type's bytes.
+    type SelectionUserData = crate::kept::Clip;
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        source: Option<smithay::wayland::selection::SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        if let (SelectionTarget::Clipboard, Some(source)) = (ty, source) {
+            self.clipboard_offered(source.mime_types());
+        }
+    }
 
     fn send_selection(
         &mut self,
         _ty: SelectionTarget,
-        _mime_type: String,
+        mime_type: String,
         fd: std::os::fd::OwnedFd,
         _seat: Seat<Self>,
         data: &Self::SelectionUserData,
     ) {
-        crate::screenshot::serve(fd, data.clone());
+        crate::screenshot::serve(fd, data.clone(), mime_type);
     }
 }
 
