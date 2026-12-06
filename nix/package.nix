@@ -21,6 +21,7 @@
   freetype,
   expat,
   zlib,
+  sqlite,
   xwayland,
   wireplumber,
   glib,
@@ -157,6 +158,8 @@ rustPlatform.buildRustPackage {
     freetype
     expat
     zlib
+    # sc-notices' store; libsqlite3-sys links it dynamically here.
+    sqlite
   ];
 
   env.SKIA_BINARIES_URL = "file://${skiaBinaries}";
