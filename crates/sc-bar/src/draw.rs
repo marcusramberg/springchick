@@ -843,7 +843,7 @@ fn list(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, notes: &Notes) {
             if notes.serving {
                 "No Notifications"
             } else {
-                "Another notification daemon is running"
+                "Notifications aren't running"
             },
             (w / 2.0, h * 0.5),
             SIZE * k,

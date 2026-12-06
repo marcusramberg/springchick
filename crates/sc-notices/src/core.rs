@@ -1,0 +1,291 @@
+//! What happens to notices, without the bus or the socket: each call says
+//! what clients hear and what apps are told.
+
+use std::collections::HashSet;
+
+use crate::store::Store;
+use crate::{Event, Item, Kind, Op, DEFAULT_ACTION};
+
+/// Why a notification closed, as the specification numbers them.
+pub const EXPIRED: u32 = 1;
+pub const BY_USER: u32 = 2;
+pub const BY_CALL: u32 = 3;
+
+/// What an app hears on the bus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Action { id: u32, key: String },
+    Closed { id: u32, reason: u32 },
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Out {
+    pub events: Vec<Event>,
+    pub signals: Vec<Signal>,
+}
+
+pub struct Notices {
+    store: Store,
+    /// Sent since the daemon started: their apps can still hear.
+    live: HashSet<u32>,
+}
+
+impl Notices {
+    pub fn new(store: Store) -> Notices {
+        Notices {
+            store,
+            live: HashSet::new(),
+        }
+    }
+
+    fn with_live(&self, mut item: Item) -> Item {
+        item.live = self.live.contains(&item.id);
+        item
+    }
+
+    pub fn snapshot(&self) -> Event {
+        Event::Snapshot {
+            items: self
+                .store
+                .all()
+                .into_iter()
+                .map(|i| self.with_live(i))
+                .collect(),
+        }
+    }
+
+    /// An app sent one, maybe to replace one of its own: the id it gets.
+    pub fn notify(&mut self, mut item: Item, replaces: u32) -> (u32, Out) {
+        let mut out = Out::default();
+        item.kind = Kind::Notification;
+        if replaces != 0 && self.live.contains(&replaces) {
+            item.id = replaces;
+            if self.store.replace(&item) {
+                let item = self.store.get(replaces).map(|i| self.with_live(i));
+                out.events.extend(item.map(|item| Event::Updated { item }));
+                return (replaces, out);
+            }
+        }
+        item.read = false;
+        self.store.insert(&mut item);
+        let id = item.id;
+        self.live.insert(id);
+        out.events.push(Event::Added {
+            item: self.with_live(item),
+        });
+        let gone = self.store.prune();
+        self.closed(gone, EXPIRED, &mut out);
+        (id, out)
+    }
+
+    /// The app took it back.
+    pub fn close(&mut self, id: u32) -> Out {
+        let mut out = Out::default();
+        let gone = self.store.remove(&[id]);
+        if !gone.is_empty() {
+            out.events.push(Event::Removed { ids: gone });
+        }
+        // Said even for one already gone, as apps wait for it.
+        out.signals.push(Signal::Closed {
+            id,
+            reason: BY_CALL,
+        });
+        self.live.remove(&id);
+        out
+    }
+
+    pub fn op(&mut self, op: Op) -> Out {
+        let mut out = Out::default();
+        match op {
+            Op::Subscribe => {}
+            Op::Open { id, action } => {
+                let Some(item) = self.store.get(id) else {
+                    return out;
+                };
+                if !self.live.contains(&id) {
+                    // Its app can't hear any more: opening it reads it.
+                    return self.op(Op::Read { ids: vec![id] });
+                }
+                let key = action.unwrap_or_else(|| DEFAULT_ACTION.into());
+                if item.actions.iter().any(|(k, _)| *k == key) {
+                    out.signals.push(Signal::Action { id, key });
+                }
+                let gone = self.store.remove(&[id]);
+                self.closed(gone, BY_USER, &mut out);
+            }
+            Op::Dismiss { ids } => {
+                let gone = self.store.remove(&ids);
+                self.closed(gone, BY_USER, &mut out);
+            }
+            Op::Read { ids } => {
+                for id in self.store.mark_read(&ids) {
+                    if let Some(item) = self.store.get(id) {
+                        out.events.push(Event::Updated {
+                            item: self.with_live(item),
+                        });
+                    }
+                }
+            }
+            Op::Clear => {
+                let gone = self.store.clear();
+                self.closed(gone, BY_USER, &mut out);
+            }
+        }
+        out
+    }
+
+    fn closed(&mut self, gone: Vec<u32>, reason: u32, out: &mut Out) {
+        if gone.is_empty() {
+            return;
+        }
+        for &id in &gone {
+            if self.live.remove(&id) {
+                out.signals.push(Signal::Closed { id, reason });
+            }
+        }
+        out.events.push(Event::Removed { ids: gone });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::note;
+
+    fn added(out: &Out) -> &Item {
+        match &out.events[0] {
+            Event::Added { item } => item,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_one_is_added_live() {
+        let mut n = Notices::new(Store::memory());
+        let (id, out) = n.notify(note("a"), 0);
+        assert_eq!(id, 1);
+        assert!(added(&out).live);
+        assert!(out.signals.is_empty());
+    }
+
+    #[test]
+    fn a_replacement_updates_in_place() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        n.op(Op::Read { ids: vec![id] });
+        let (again, out) = n.notify(note("b"), id);
+        assert_eq!(again, id);
+        let Event::Updated { item } = &out.events[0] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(item.title, "b");
+        assert!(item.read);
+    }
+
+    #[test]
+    fn replacing_one_from_an_earlier_session_adds_a_new_one() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        n.live.clear();
+        let (new, out) = n.notify(note("b"), id);
+        assert_ne!(new, id);
+        assert_eq!(added(&out).title, "b");
+    }
+
+    #[test]
+    fn opening_runs_the_default_action_and_closes_it() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        let out = n.op(Op::Open { id, action: None });
+        assert_eq!(
+            out.signals,
+            [
+                Signal::Action {
+                    id,
+                    key: "default".into()
+                },
+                Signal::Closed {
+                    id,
+                    reason: BY_USER
+                }
+            ]
+        );
+        assert_eq!(out.events, [Event::Removed { ids: vec![id] }]);
+    }
+
+    #[test]
+    fn an_action_it_never_offered_is_not_sent() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        let out = n.op(Op::Open {
+            id,
+            action: Some("reply".into()),
+        });
+        assert_eq!(
+            out.signals,
+            [Signal::Closed {
+                id,
+                reason: BY_USER
+            }]
+        );
+    }
+
+    #[test]
+    fn one_from_an_earlier_session_is_only_read_when_opened() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        n.live.clear();
+        let out = n.op(Op::Open { id, action: None });
+        assert!(out.signals.is_empty());
+        let Event::Updated { item } = &out.events[0] else {
+            panic!("{out:?}")
+        };
+        assert!(item.read && !item.live);
+    }
+
+    #[test]
+    fn dismissing_tells_only_live_apps() {
+        let mut n = Notices::new(Store::memory());
+        let (old, _) = n.notify(note("old"), 0);
+        n.live.clear();
+        let (new, _) = n.notify(note("new"), 0);
+        let out = n.op(Op::Dismiss {
+            ids: vec![old, new],
+        });
+        assert_eq!(
+            out.signals,
+            [Signal::Closed {
+                id: new,
+                reason: BY_USER
+            }]
+        );
+        assert_eq!(
+            out.events,
+            [Event::Removed {
+                ids: vec![old, new]
+            }]
+        );
+    }
+
+    #[test]
+    fn an_app_closing_one_is_told_even_if_it_was_gone() {
+        let mut n = Notices::new(Store::memory());
+        let out = n.close(9);
+        assert!(out.events.is_empty());
+        assert_eq!(
+            out.signals,
+            [Signal::Closed {
+                id: 9,
+                reason: BY_CALL
+            }]
+        );
+    }
+
+    #[test]
+    fn reading_twice_says_it_once() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        assert_eq!(n.op(Op::Read { ids: vec![id] }).events.len(), 1);
+        assert!(n.op(Op::Read { ids: vec![id] }).events.is_empty());
+    }
+}

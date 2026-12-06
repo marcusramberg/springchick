@@ -1,0 +1,326 @@
+//! Where notices are kept: SQLite, so they outlive the daemon.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use crate::{Item, Kind};
+
+/// Notifications and screenshots kept, oldest going first.
+pub const KEPT: usize = 200;
+/// Copies kept.
+pub const CLIPS_KEPT: usize = 50;
+
+const SCHEMA: &str = "
+CREATE TABLE items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    app TEXT,
+    icon TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    actions TEXT NOT NULL,
+    urgency INTEGER NOT NULL,
+    transient INTEGER NOT NULL,
+    pid INTEGER,
+    at INTEGER NOT NULL,
+    read INTEGER NOT NULL
+);
+";
+
+const COLUMNS: &str =
+    "id, kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read";
+
+pub struct Store {
+    db: Connection,
+}
+
+/// `$XDG_STATE_HOME/sc-notices/notices.db`.
+pub fn default_path() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("sc-notices").join("notices.db"))
+}
+
+impl Store {
+    /// Opens it, made readable by its user alone: copies can hold anything.
+    pub fn open(path: &Path) -> Result<Store, String> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if let Some(dir) = path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| format!("{}: {e}", dir.display()))?;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        Store::with(db)
+    }
+
+    pub fn memory() -> Store {
+        Store::with(Connection::open_in_memory().expect("sqlite in memory")).expect("schema")
+    }
+
+    fn with(db: Connection) -> Result<Store, String> {
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if version == 0 {
+            db.execute_batch(&format!("{SCHEMA} PRAGMA user_version = 1;"))
+                .map_err(|e| e.to_string())?;
+        }
+        // A transient one lived only as a banner, which is gone.
+        db.execute("DELETE FROM items WHERE transient", [])
+            .map_err(|e| e.to_string())?;
+        Ok(Store { db })
+    }
+
+    /// Stores it under a new id, which it then has.
+    pub fn insert(&mut self, item: &mut Item) {
+        let actions = serde_json::to_string(&item.actions).unwrap_or_default();
+        let done = self.db.execute(
+            "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                item.kind.word(),
+                item.source,
+                item.app,
+                item.icon,
+                item.title,
+                item.body,
+                actions,
+                item.urgency,
+                item.transient,
+                item.pid,
+                item.at,
+                item.read
+            ],
+        );
+        match done {
+            Ok(_) => item.id = self.db.last_insert_rowid() as u32,
+            Err(e) => eprintln!("sc-notices: storing: {e}"),
+        }
+    }
+
+    /// Its app sent it again: new content, same place and read state.
+    pub fn replace(&mut self, item: &Item) -> bool {
+        let actions = serde_json::to_string(&item.actions).unwrap_or_default();
+        self.db
+            .execute(
+                "UPDATE items SET source = ?2, app = ?3, icon = ?4, title = ?5, body = ?6,
+                 actions = ?7, urgency = ?8, transient = ?9, pid = ?10 WHERE id = ?1",
+                params![
+                    item.id,
+                    item.source,
+                    item.app,
+                    item.icon,
+                    item.title,
+                    item.body,
+                    actions,
+                    item.urgency,
+                    item.transient,
+                    item.pid
+                ],
+            )
+            .is_ok_and(|n| n > 0)
+    }
+
+    pub fn get(&self, id: u32) -> Option<Item> {
+        self.db
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM items WHERE id = ?1"),
+                [id],
+                item,
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Newest first.
+    pub fn all(&self) -> Vec<Item> {
+        let Ok(mut q) = self
+            .db
+            .prepare(&format!("SELECT {COLUMNS} FROM items ORDER BY id DESC"))
+        else {
+            return Vec::new();
+        };
+        q.query_map([], item)
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// The ids that were there.
+    pub fn remove(&mut self, ids: &[u32]) -> Vec<u32> {
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                self.db
+                    .execute("DELETE FROM items WHERE id = ?1", [id])
+                    .is_ok_and(|n| n > 0)
+            })
+            .collect()
+    }
+
+    /// The ids that were unread.
+    pub fn mark_read(&mut self, ids: &[u32]) -> Vec<u32> {
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                self.db
+                    .execute("UPDATE items SET read = 1 WHERE id = ?1 AND NOT read", [id])
+                    .is_ok_and(|n| n > 0)
+            })
+            .collect()
+    }
+
+    pub fn clear(&mut self) -> Vec<u32> {
+        let ids: Vec<u32> = self.all().iter().map(|i| i.id).collect();
+        self.remove(&ids)
+    }
+
+    /// Drops the oldest past what is kept: the ids that went.
+    pub fn prune(&mut self) -> Vec<u32> {
+        let mut gone = Vec::new();
+        for (clips, kept) in [(false, KEPT), (true, CLIPS_KEPT)] {
+            let cmp = if clips { "=" } else { "!=" };
+            let ids: Vec<u32> = self
+                .db
+                .prepare(&format!(
+                    "SELECT id FROM items WHERE kind {cmp} 'clip' ORDER BY id DESC LIMIT -1 OFFSET ?1"
+                ))
+                .and_then(|mut q| {
+                    q.query_map([kept], |r| r.get(0))
+                        .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+            gone.extend(self.remove(&ids));
+        }
+        gone.sort_unstable();
+        gone
+    }
+}
+
+fn item(r: &Row) -> rusqlite::Result<Item> {
+    let kind: String = r.get(1)?;
+    let actions: String = r.get(7)?;
+    Ok(Item {
+        id: r.get(0)?,
+        kind: Kind::from_word(&kind).unwrap_or(Kind::Notification),
+        source: r.get(2)?,
+        app: r.get(3)?,
+        icon: r.get(4)?,
+        title: r.get(5)?,
+        body: r.get(6)?,
+        actions: serde_json::from_str(&actions).unwrap_or_default(),
+        urgency: r.get(8)?,
+        transient: r.get(9)?,
+        pid: r.get(10)?,
+        at: r.get(11)?,
+        read: r.get(12)?,
+        live: false,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn note(title: &str) -> Item {
+        Item {
+            id: 0,
+            kind: Kind::Notification,
+            source: "Telegram".into(),
+            app: Some("org.telegram.desktop".into()),
+            icon: String::new(),
+            title: title.into(),
+            body: "body".into(),
+            actions: vec![("default".into(), "Open".into())],
+            urgency: crate::NORMAL,
+            transient: false,
+            pid: Some(42),
+            at: 1,
+            read: false,
+            live: false,
+        }
+    }
+
+    #[test]
+    fn an_item_goes_in_and_comes_back() {
+        let mut s = Store::memory();
+        let mut a = note("a");
+        s.insert(&mut a);
+        assert_eq!(a.id, 1);
+        assert_eq!(s.get(1), Some(a));
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut s = Store::memory();
+        let (mut a, mut b) = (note("a"), note("b"));
+        s.insert(&mut a);
+        s.remove(&[a.id]);
+        s.insert(&mut b);
+        assert_eq!(b.id, 2);
+    }
+
+    #[test]
+    fn newest_comes_first() {
+        let mut s = Store::memory();
+        for t in ["a", "b", "c"] {
+            s.insert(&mut note(t));
+        }
+        let titles: Vec<_> = s.all().into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn a_replacement_keeps_its_read_state() {
+        let mut s = Store::memory();
+        let mut a = note("a");
+        s.insert(&mut a);
+        assert_eq!(s.mark_read(&[a.id]), [a.id]);
+        assert!(s.mark_read(&[a.id]).is_empty());
+        a.title = "a, edited".into();
+        assert!(s.replace(&a));
+        let back = s.get(a.id).unwrap();
+        assert_eq!(back.title, "a, edited");
+        assert!(back.read);
+    }
+
+    #[test]
+    fn the_oldest_go_past_the_limit_per_kind() {
+        let mut s = Store::memory();
+        for _ in 0..KEPT + 2 {
+            s.insert(&mut note("n"));
+        }
+        let mut clip = note("c");
+        clip.kind = Kind::Clip;
+        s.insert(&mut clip);
+        assert_eq!(s.prune(), [1, 2]);
+        assert_eq!(s.all().len(), KEPT + 1);
+    }
+
+    #[test]
+    fn it_survives_a_reopen_without_its_transient_ones() {
+        let dir = std::env::temp_dir().join(format!("sc-notices-test-{}", std::process::id()));
+        let path = dir.join("notices.db");
+        let mut s = Store::open(&path).unwrap();
+        let mut t = note("t");
+        t.transient = true;
+        s.insert(&mut note("kept"));
+        s.insert(&mut t);
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        let titles: Vec<_> = s.all().into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["kept"]);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
