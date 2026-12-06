@@ -52,8 +52,15 @@ impl Bus {
         self.fd
     }
 
-    pub fn process(&self) {
-        while let Ok(true) = self.conn.process(Duration::ZERO) {}
+    /// Whether the bus is still there: a daemon without one is no use.
+    pub fn process(&self) -> bool {
+        loop {
+            match self.conn.process(Duration::ZERO) {
+                Ok(true) => {}
+                Ok(false) => return self.conn.channel().is_connected(),
+                Err(_) => return false,
+            }
+        }
     }
 
     pub fn emit(&self, signals: &[Signal]) {
