@@ -856,6 +856,56 @@ mods = ["Super", "Shift"]
 action = "move-window-down"
 
 [[keybinds.binding]]
+key = "r"
+mods = ["Super"]
+action = "cycle-column-width"
+
+[[keybinds.binding]]
+key = "1"
+mods = ["Super"]
+action = "workspace-1"
+
+[[keybinds.binding]]
+key = "2"
+mods = ["Super"]
+action = "workspace-2"
+
+[[keybinds.binding]]
+key = "3"
+mods = ["Super"]
+action = "workspace-3"
+
+[[keybinds.binding]]
+key = "4"
+mods = ["Super"]
+action = "workspace-4"
+
+[[keybinds.binding]]
+key = "5"
+mods = ["Super"]
+action = "workspace-5"
+
+[[keybinds.binding]]
+key = "6"
+mods = ["Super"]
+action = "workspace-6"
+
+[[keybinds.binding]]
+key = "7"
+mods = ["Super"]
+action = "workspace-7"
+
+[[keybinds.binding]]
+key = "8"
+mods = ["Super"]
+action = "workspace-8"
+
+[[keybinds.binding]]
+key = "9"
+mods = ["Super"]
+action = "workspace-9"
+
+[[keybinds.binding]]
 key = "f"
 mods = ["Super"]
 action = "toggle-fullscreen"
