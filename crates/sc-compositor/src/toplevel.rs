@@ -362,6 +362,7 @@ impl State {
             return id;
         }
         if !is_search {
+            self.go_to_session(id);
             self.workspaces.focus(id);
         }
         let open_mode = if is_search {
@@ -396,6 +397,7 @@ impl State {
         };
         self.awaiting_buffer.swap_remove(i);
         self.column_motion.arrive(id);
+        self.go_to_session(id);
         self.raise_toplevel_centered(id, true);
         self.needs_render = true;
     }

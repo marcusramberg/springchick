@@ -8,7 +8,6 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::io::{Read, Write};
 
 use serde_json::{json, Value};
 use tungstenite::client::IntoClientRequest;
@@ -17,6 +16,7 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{Message, WebSocket};
 
 use crate::proto::{self, DataWelcome, Incoming, RpcError};
+use crate::transport::Transport;
 
 #[derive(Debug)]
 pub enum Error {
@@ -71,14 +71,12 @@ fn would_block<T, E: Into<Error>>(result: Result<T, E>) -> Result<Option<T>, Err
     }
 }
 
-// shortcut: the Host header is always localhost, which a Unix socket accepts;
-// take the host from the caller when a TCP or TLS transport is added.
-fn websocket<S: Read + Write>(
+fn websocket<S: Transport>(
     stream: S,
     path: &str,
     subprotocol: &'static str,
 ) -> Result<WebSocket<S>, Error> {
-    let mut request = format!("ws://localhost{path}").into_client_request()?;
+    let mut request = format!("ws://{}{path}", stream.host()).into_client_request()?;
     request.headers_mut().insert(
         "Sec-WebSocket-Protocol",
         HeaderValue::from_static(subprotocol),
@@ -98,7 +96,7 @@ pub struct Control<S> {
     pub welcome: Value,
 }
 
-impl<S: Read + Write> Control<S> {
+impl<S: Transport> Control<S> {
     /// `reconnect_token` continues the client of an earlier connection that
     /// dropped; `welcome["client"]["resumed"]` says whether the server agreed.
     pub fn open(stream: S, name: &str, reconnect_token: Option<&str>) -> Result<Self, Error> {
@@ -199,6 +197,11 @@ impl<S: Read + Write> Control<S> {
         }
     }
 
+    /// The stream this runs over, to change its mode or timeouts.
+    pub fn get_ref(&self) -> &S {
+        self.ws.get_ref()
+    }
+
     /// Leave now. A connection that is only dropped is kept by the server
     /// as a client for a minute, in case it reconnects.
     pub fn close(mut self) {
@@ -208,7 +211,7 @@ impl<S: Read + Write> Control<S> {
 
     /// Open a terminal block's output on `stream`, a second connection to the
     /// same server. The session must be attached with `session.attach`.
-    pub fn terminal<D: Read + Write>(
+    pub fn terminal<D: Transport>(
         &mut self,
         stream: D,
         session_id: &str,
@@ -234,7 +237,7 @@ impl<S: Read + Write> Control<S> {
     }
 }
 
-fn data_handshake<S: Read + Write>(
+fn data_handshake<S: Transport>(
     stream: S,
     first: &[u8],
 ) -> Result<(WebSocket<S>, DataWelcome), Error> {
@@ -261,7 +264,7 @@ pub struct Data<S> {
     received: u64,
 }
 
-impl<S: Read + Write> Data<S> {
+impl<S: Transport> Data<S> {
     /// For [`crate::term::Splitter`]. A resume keeps it.
     pub fn nonce(&self) -> u64 {
         self.welcome.nonce

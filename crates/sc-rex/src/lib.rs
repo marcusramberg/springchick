@@ -10,10 +10,13 @@
 pub mod input;
 mod io;
 pub mod proto;
+pub mod tailnet;
 pub mod term;
+mod transport;
 pub mod view;
 
 pub use io::{Control, Data, Error};
+pub use transport::{connect, Link, Transport};
 
 /// The local server's socket: `REX_SERVER` when a Rex terminal set it, else
 /// where a server puts it by default.

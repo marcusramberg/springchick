@@ -374,12 +374,7 @@ impl Omnibar {
     /// The field changed: search again from the top. An empty overview
     /// starts on your window.
     pub fn edited(&mut self) {
-        self.rows = match self.mode {
-            Mode::Launch => search(&self.facts, self.field.text()),
-            Mode::Overview => overview(&self.facts, self.field.text()),
-            Mode::Rename => names(&self.facts, self.field.text(), self.field.is_selected()),
-            Mode::Attach => sessions(&self.facts, self.field.text()),
-        };
+        self.rows = self.find();
         self.top = 0;
         let mine = self.facts.focused.map(Target::Window);
         let start = match self.mode {
@@ -391,6 +386,33 @@ impl Omnibar {
             _ => 0,
         };
         self.select(start);
+    }
+
+    fn find(&self) -> Vec<Row> {
+        match self.mode {
+            Mode::Launch => search(&self.facts, self.field.text()),
+            Mode::Overview => overview(&self.facts, self.field.text()),
+            Mode::Rename => names(&self.facts, self.field.text(), self.field.is_selected()),
+            Mode::Attach => sessions(&self.facts, self.field.text()),
+        }
+    }
+
+    /// The Rex sessions arrive after the sheet opens, and again when a
+    /// search finishes. The rows follow; the cursor stays on what it was on,
+    /// wherever that row went, with the window Tab picked.
+    pub fn set_sessions(&mut self, sessions: Vec<Session>) {
+        let on = self.current().map(|r| r.target.clone());
+        let instance = self.instance;
+        self.facts.sessions = sessions;
+        self.rows = self.find();
+        let kept = self
+            .rows
+            .iter()
+            .position(|r| Some(&r.target) == on.as_ref());
+        self.select(kept.unwrap_or(self.cursor));
+        if kept.is_some() {
+            self.instance = instance;
+        }
     }
 
     pub fn select(&mut self, i: usize) {
@@ -1263,5 +1285,48 @@ mod tests {
         assert_eq!(rows.last().unwrap().meta, "1 session detached");
         assert!(!overview(&facts(), "").iter().any(to_attach));
         assert!(!overview(&with_sessions(), "web").iter().any(to_attach));
+    }
+
+    #[test]
+    fn sessions_that_arrive_late_show_without_moving_the_cursor() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Attach);
+        assert_eq!(o.rows()[0].name, "nothing");
+        o.set_sessions(with_sessions().sessions);
+        assert_eq!(o.rows()[0].name, "bench");
+
+        o.open(facts(), Mode::Overview);
+        o.select(1);
+        o.set_sessions(with_sessions().sessions);
+        assert_eq!(o.selected(), 1);
+        assert_eq!(o.rows().last().unwrap().name, "attach…");
+    }
+
+    #[test]
+    fn late_sessions_that_move_the_rows_take_the_cursor_along() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch);
+        o.field.insert("t");
+        o.edited();
+        let width = Target::Act(Act::CycleWidth);
+        let at = o.rows().iter().position(|r| r.target == width).unwrap();
+        o.select(at);
+        o.set_sessions(with_sessions().sessions);
+        assert_ne!(o.selected(), at);
+        assert_eq!(o.current().unwrap().target, width);
+
+        // The session under the cursor stays there when one lands above it.
+        o.open(with_sessions(), Mode::Attach);
+        let mut more = with_sessions().sessions;
+        more.insert(
+            0,
+            Session {
+                id: "s0".into(),
+                name: "alpha".into(),
+                ..more[1].clone()
+            },
+        );
+        o.set_sessions(more);
+        assert_eq!(o.current().unwrap().target, Target::Attach("s2".into()));
     }
 }

@@ -8,7 +8,6 @@
 
 use std::error::Error;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
 use calloop::channel::{channel, Event};
@@ -19,10 +18,10 @@ use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termi
 use sc_rex::input::Input;
 use sc_rex::proto::Incoming;
 use sc_rex::term::{Item, Splitter};
-use sc_rex::Control;
+use sc_rex::{Control, Link};
 use serde_json::{json, Value};
 
-const USAGE: &str = "usage: sc-rex-attach [--server SOCKET] SESSION_ID BLOCK_ID";
+const USAGE: &str = "usage: sc-rex-attach [--server ENDPOINT] SESSION_ID BLOCK_ID";
 
 /// Text per write call. JSON escaping can grow it sixfold, and every server
 /// takes a 64 KiB message.
@@ -31,7 +30,7 @@ const WRITE_CHUNK: usize = 8 * 1024;
 const BLOB_CHUNK: usize = 960 * 1024;
 
 struct State {
-    control: Control<UnixStream>,
+    control: Control<Link>,
     session: String,
     block: String,
     splitter: Splitter,
@@ -88,8 +87,7 @@ impl State {
                 Item::Snapshot(_) => {}
                 Item::Output(bytes) => out.write_all(&bytes)?,
                 Item::Message(msg) if msg["type"] == "child_exited" => {
-                    let code = msg["exit_code"].as_u64().unwrap_or(0);
-                    self.exit.get_or_insert(Ok(code as u8));
+                    self.exit.get_or_insert(Ok(exit_status(&msg["exit_code"])));
                 }
                 // resize and theme: the host terminal has its own.
                 Item::Message(_) => {}
@@ -117,6 +115,15 @@ fn block_payload(session: &str, block: &str, args: Value) -> Value {
     json!({"session_id": session, "block_id": block, "args": args})
 }
 
+/// The child's exit code as ours. One that doesn't fit, as a death by signal
+/// may be told, is still a failure.
+fn exit_status(code: &Value) -> u8 {
+    match code.as_i64() {
+        Some(code) => u8::try_from(code).unwrap_or(1),
+        None => 0,
+    }
+}
+
 fn size() -> std::io::Result<Value> {
     let size = tcgetwinsize(std::io::stdin())?;
     Ok(json!({"columns": size.ws_col, "rows": size.ws_row}))
@@ -125,11 +132,7 @@ fn size() -> std::io::Result<Value> {
 /// The block's screen and scrollback as escape sequences the host can draw.
 // shortcut: output between this and the data stream opening is lost; a
 // full-screen program repaints on the resize, a busy scrolling one may not.
-fn seed(
-    control: &mut Control<UnixStream>,
-    session: &str,
-    block: &str,
-) -> Result<String, sc_rex::Error> {
+fn seed(control: &mut Control<Link>, session: &str, block: &str) -> Result<String, sc_rex::Error> {
     let args = json!({
         "format": "vt",
         "max_bytes": BLOB_CHUNK,
@@ -207,17 +210,23 @@ fn run() -> Result<u8, Box<dyn Error>> {
         }
     }
     let [session, block] = <[String; 2]>::try_from(ids).map_err(|_| USAGE)?;
-    let socket = match server {
-        Some(server) => server.strip_prefix("unix://").unwrap_or(&server).into(),
-        None => sc_rex::local_socket().ok_or("no XDG_RUNTIME_DIR to find the server in")?,
+    // A Unix socket's path, or `https://host` for a server on a tailnet.
+    let server = match server {
+        Some(server) => server,
+        None => sc_rex::local_socket()
+            .ok_or("no XDG_RUNTIME_DIR to find the server in")?
+            .to_string_lossy()
+            .into_owned(),
     };
 
-    // Blocks SIGWINCH for this thread; before the data thread starts, so it
-    // inherits the mask.
-    let signals = Signals::new(&[Signal::SIGWINCH])?;
+    // Blocks these for this thread; before the data thread starts, so it
+    // inherits the mask. The terminal closing is SIGHUP: leave the server
+    // then as on any other way out, the session running.
+    let signals = Signals::new(&[Signal::SIGWINCH, Signal::SIGHUP, Signal::SIGTERM])?;
 
-    let stream = UnixStream::connect(&socket)?;
-    let mut control = Control::open(stream.try_clone()?, "sc-rex-attach", None)?;
+    let link = sc_rex::connect(&server)?;
+    let socket = link.fd()?;
+    let mut control = Control::open(link, "sc-rex-attach", None)?;
     control.call("session.attach", json!({"session_id": session}))?;
     // The block takes its size from its owner.
     control.call(
@@ -234,7 +243,7 @@ fn run() -> Result<u8, Box<dyn Error>> {
         out.write_all(seed(&mut control, &session, &block)?.as_bytes())?;
         out.flush()?;
     }
-    let mut data = control.terminal(UnixStream::connect(&socket)?, &session, &block)?;
+    let mut data = control.terminal(sc_rex::connect(&server)?, &session, &block)?;
 
     let mut state = State {
         control,
@@ -274,10 +283,10 @@ fn run() -> Result<u8, Box<dyn Error>> {
         })
         .map_err(|e| e.error)?;
 
-    stream.set_nonblocking(true)?;
+    state.control.get_ref().set_nonblocking(true)?;
     handle
         .insert_source(
-            Generic::new(stream, Interest::READ, Mode::Level),
+            Generic::new(socket, Interest::READ, Mode::Level),
             |_, _, state: &mut State| {
                 let result = state.on_control();
                 state.check(result);
@@ -296,16 +305,38 @@ fn run() -> Result<u8, Box<dyn Error>> {
         )
         .map_err(|e| e.error)?;
     handle
-        .insert_source(signals, |_, _, state: &mut State| {
-            let result = state.resize();
-            state.check(result);
+        .insert_source(signals, |event, _, state: &mut State| {
+            if event.signal() == Signal::SIGWINCH {
+                let result = state.resize();
+                state.check(result);
+            } else {
+                state.exit.get_or_insert(Ok(0));
+            }
         })
         .map_err(|e| e.error)?;
 
-    loop {
+    let exit = loop {
         if let Some(exit) = state.exit.take() {
-            return Ok(exit?);
+            break exit;
         }
         event_loop.dispatch(None, &mut state)?;
+    };
+    // Dropped instead, the server would keep this client, and its claim on
+    // the block's size, for a minute.
+    state.control.close();
+    Ok(exit?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exit_code_that_does_not_fit_is_still_a_failure() {
+        assert_eq!(exit_status(&json!(0)), 0);
+        assert_eq!(exit_status(&json!(3)), 3);
+        assert_eq!(exit_status(&json!(256)), 1);
+        assert_eq!(exit_status(&json!(-1)), 1);
+        assert_eq!(exit_status(&Value::Null), 0);
     }
 }

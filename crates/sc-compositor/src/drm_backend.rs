@@ -701,6 +701,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         crate::keybinds::poll(&mut app.state);
         app.state.poll_launching();
+        app.state.poll_rex();
         app.state.tick_freeze(Instant::now());
         app.state.drain_sensor();
         app.state.sync_keyboard_focus();
