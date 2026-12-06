@@ -911,6 +911,11 @@ mods = ["Super"]
 action = "toggle-fullscreen"
 
 [[keybinds.binding]]
+key = "q"
+mods = ["Super"]
+action = "close-app"
+
+[[keybinds.binding]]
 key = "space"
 mods = ["Super"]
 action = "omnibar"
@@ -2367,6 +2372,9 @@ mod tests {
             find("f", PressKind::Short).unwrap().action,
             Action::ToggleFullscreen
         );
+        let quit = find("q", PressKind::Short).unwrap();
+        assert_eq!(quit.action, Action::CloseApp);
+        assert!(quit.mods.logo && !quit.mods.shift, "Super+q, not a bare q");
         assert_eq!(
             find("space", PressKind::Short).unwrap().action,
             Action::Omnibar

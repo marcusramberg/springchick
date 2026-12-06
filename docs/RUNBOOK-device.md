@@ -136,6 +136,7 @@ Defaults, mirroring the niri bindings this replaced:
 | `XF86AudioNext` / `Prev` | action `media-next` / `media-previous` | — |
 | `Super`+`h` | action `home` | — |
 | `Super`+`f` | action `toggle-fullscreen` | — |
+| `Super`+`q` | action `close-app` | — |
 | `Super`+`space` | action `search` | — |
 | `Super`+`Tab` | action `switcher-next` | — |
 | `Super`+`Shift`+`Tab` (`ISO_Left_Tab`) | action `switcher-prev` | — |

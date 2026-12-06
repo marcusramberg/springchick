@@ -193,7 +193,7 @@ latched = "#e5e5ea"        # shift / modifier held
 ink = "#ffffff"            # labels and icons
 ink_on_latched = "#000000"
 # selected = "#0a84ff"     # the chosen accent in a long-press popup; unset: [theme] accent
-haptics = false            # vibrate on key down, via feedbackd
+haptics = false # vibrate on key down, via feedbackd
 
 # Per-app resource limits, set on each app's systemd scope on focus change.
 # Requires the cpu (and memory) controllers delegated to user@.service:
@@ -430,6 +430,11 @@ action = "workspace-9"
 mods = ["Super"]
 key = "f"
 action = "toggle-fullscreen"
+
+[[keybinds.binding]]
+key = "q"
+mods = ["Super"]
+action = "close-app"
 
 [[keybinds.binding]]
 key = "space"
