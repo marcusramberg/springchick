@@ -189,6 +189,16 @@ impl Workspaces {
         }
     }
 
+    /// Where the row that held `windows` is now: rows before it may have
+    /// gone since. One that held none was the current one; one whose
+    /// windows all went is gone itself.
+    pub fn row_of_any(&self, windows: &[ToplevelId]) -> Option<usize> {
+        if windows.is_empty() {
+            return Some(self.current);
+        }
+        windows.iter().find_map(|&w| self.find(w).map(|(r, _)| r))
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.rows.iter().map(|r| r.name.clone()).collect()
     }
@@ -507,6 +517,20 @@ mod tests {
         w.rename_at(0, "web");
         w.rename_at(7, "nowhere");
         assert_eq!(w.names(), ["web", "", ""]);
+    }
+
+    #[test]
+    fn a_row_is_found_again_by_its_windows_after_the_rows_shift() {
+        let mut w = with(&[1, 2, 3]);
+        w.move_to(3, 1);
+        w.move_to(2, 2);
+        // 1 | 3 | 2, and the empty last one.
+        assert_eq!(w.row_of_any(&[2]), Some(2));
+        w.remove(1);
+        assert_eq!(w.row_of_any(&[2]), Some(1));
+        assert_eq!(w.row_of_any(&[1, 2]), Some(1));
+        assert_eq!(w.row_of_any(&[1]), None);
+        assert_eq!(w.row_of_any(&[]), Some(w.current));
     }
 
     #[test]

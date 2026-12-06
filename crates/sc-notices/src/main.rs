@@ -1,8 +1,12 @@
 //! sc-notices: keeps the session's notices and serves them to shells.
 
+// Not `forbid`: libdbus gives its fd out only as a number. [`BusFd`] is the
+// one place that takes it on trust.
+#![deny(unsafe_code)]
+
 use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -14,6 +18,18 @@ use sc_notices::{bus, line, socket_path, take_lines, Event, Op};
 
 /// A client that reads this far behind is dropped.
 const BACKLOG: usize = 16 << 20;
+
+/// The bus's fd, for no longer than the bus is borrowed.
+struct BusFd<'a>(&'a bus::Bus);
+
+impl AsFd for BusFd<'_> {
+    #[allow(unsafe_code)]
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        // SAFETY: the connection owns the fd and closes it only when it is
+        // dropped, which the borrow of the `Bus` rules out for this long.
+        unsafe { BorrowedFd::borrow_raw(self.0.fd()) }
+    }
+}
 
 struct Client {
     stream: UnixStream,
@@ -121,8 +137,7 @@ fn main() -> ExitCode {
 
     loop {
         let (bus_ready, accept, ready) = {
-            // SAFETY: the bus connection, which owns the fd, outlives the poll.
-            let bus_fd = unsafe { BorrowedFd::borrow_raw(bus.fd()) };
+            let bus_fd = BusFd(&bus);
             let mut fds = vec![
                 PollFd::new(&bus_fd, PollFlags::IN),
                 PollFd::new(&listener, PollFlags::IN),

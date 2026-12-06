@@ -13,14 +13,17 @@ use crate::state::State;
 
 /// How long a banner stays, unless it is critical.
 pub(crate) const BANNER_SHOWN: Duration = Duration::from_secs(5);
-/// The loop turns every 50ms anyway: a connect a second costs nothing, and
-/// a daemon that starts late is found before its first banner.
+/// How long until sc-notices is looked for again, at first: a daemon that
+/// starts late is found before its first banner. Doubles up to
+/// [`RETRY_MOST`] while there is none, as another daemon may have the job.
 const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MOST: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub(crate) struct NoticesState {
     client: Option<Client>,
     retry_at: Option<Instant>,
+    retry_in: Option<Duration>,
     /// Newest first.
     items: Vec<Item>,
     pub banner: Option<Banner>,
@@ -99,8 +102,13 @@ impl State {
                 Ok(c) => {
                     tracing::info!("connected to sc-notices");
                     n.client = Some(c);
+                    n.retry_in = None;
                 }
-                Err(_) => n.retry_at = Some(now + RETRY),
+                Err(_) => {
+                    let wait = n.retry_in.unwrap_or(RETRY);
+                    n.retry_at = Some(now + wait);
+                    n.retry_in = Some((wait * 2).min(RETRY_MOST));
+                }
             }
         }
         let events = match n.client.as_mut().map(Client::events) {
