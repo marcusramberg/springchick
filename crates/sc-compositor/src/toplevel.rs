@@ -182,6 +182,11 @@ impl State {
     /// Tracked in `launching` for the pulse and for attribution. Several may be
     /// in flight.
     pub(crate) fn spawn_instance(&mut self, app_id: &str, origin: ZoomOrigin) {
+        self.spawn_instance_beside(app_id, origin, false);
+    }
+
+    /// `left` opens its window left of the focused one.
+    pub(crate) fn spawn_instance_beside(&mut self, app_id: &str, origin: ZoomOrigin, left: bool) {
         self.last_origin = origin;
         let Some(entry) = self.app_catalog.get(app_id).cloned() else {
             return;
@@ -205,6 +210,7 @@ impl State {
                 child,
                 token,
                 started: std::time::Instant::now(),
+                left,
             });
         }
     }
@@ -294,19 +300,20 @@ impl State {
         // Identity comes from the launch when one claims this window (see
         // `provenance`). Unclaimed windows get `unknown_N` unless the client id
         // matches the catalog; `resolve_app_id` may still fix them.
-        let claimed_app_id = (!is_search)
+        let claimed = (!is_search)
             .then(|| self.claim_launch(surface.wl_surface()))
-            .flatten()
-            .map(|l| {
-                info!(
-                    toplevel = self.toplevels.len(),
-                    app_id = %l.app_id, wl_app_id = %wl_app_id,
-                    "toplevel attributed to launch"
-                );
-                self.forget_token(&l.token);
-                self.children.push(l.child);
-                l.app_id
-            });
+            .flatten();
+        let open_left = claimed.as_ref().is_some_and(|l| l.left);
+        let claimed_app_id = claimed.map(|l| {
+            info!(
+                toplevel = self.toplevels.len(),
+                app_id = %l.app_id, wl_app_id = %wl_app_id,
+                "toplevel attributed to launch"
+            );
+            self.forget_token(&l.token);
+            self.children.push(l.child);
+            l.app_id
+        });
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if is_search {
             SEARCH_APP_ID.to_string()
@@ -327,6 +334,9 @@ impl State {
         self.output.enter(surface.wl_surface());
 
         let id = self.toplevels.len();
+        if open_left {
+            self.workspaces.open_left(id);
+        }
         self.toplevels.push(Some(AppToplevel {
             surface,
             app_id: app_id.clone(),
