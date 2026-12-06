@@ -238,6 +238,7 @@ pub struct DrawCtx<'a> {
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
     pub rail: Option<&'a crate::columns::Rail>,
     pub screenshot_flash: Option<f32>,
+    pub region_select: Option<crate::region_select::Overlay>,
     pub home_arrival: Option<(f32, f32)>,
     /// Physical coords.
     pub touches: &'a [crate::touch_viz::TouchMark],
@@ -1726,6 +1727,11 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
     if let Some((map, alpha)) = ctx.minimap {
         ctx.skia
             .draw_minimap_overlay(size.w, size.h, map, *alpha, ctx.skia_flip_y);
+    }
+
+    if let Some(overlay) = ctx.region_select {
+        ctx.skia
+            .draw_region_select(size.w, size.h, &overlay, ctx.skia_flip_y);
     }
 
     if let Some(t) = ctx.screenshot_flash {

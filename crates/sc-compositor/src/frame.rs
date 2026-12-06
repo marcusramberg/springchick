@@ -487,6 +487,11 @@ impl State {
         // First, so the snapshot matches the lock state being confirmed.
         self.session_lock.tick();
 
+        // Never over (or under) the lock.
+        if self.session_lock.is_locked() {
+            self.region_cancel();
+        }
+
         // Before the scene, so a rotation landing this frame is the one drawn.
         self.tick_rotation(std::time::Instant::now());
 
@@ -779,6 +784,9 @@ impl State {
                 && matches!(self.ui, UiState::App { .. }))
             .then(|| (self.minimap.clone(), self.minimap.alpha(osd_now))),
             screenshot_flash,
+            region_select: self
+                .region_select
+                .map(|sel| crate::region_select::Overlay { rect: sel.rect() }),
             home_arrival: crate::session_lock::arrival(self.session_lock.unlocked_at, osd_now),
             bar_alpha,
             layers_below,
@@ -895,6 +903,7 @@ impl State {
             minimap: prep.minimap_view.as_ref(),
             rail: prep.rail.as_ref(),
             screenshot_flash: prep.screenshot_flash,
+            region_select: prep.region_select,
             home_arrival: prep.home_arrival,
             touches: &prep.touch_marks,
             cursor: prep.cursor,

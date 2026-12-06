@@ -1200,6 +1200,23 @@ impl SkiaGl {
         });
     }
 
+    /// The region-screenshot scrim: everything outside the marked rectangle
+    /// dims; the rectangle itself stays live behind an accent border. With no
+    /// rectangle yet the whole screen dims lightly.
+    pub fn draw_region_select(
+        &mut self,
+        width: i32,
+        height: i32,
+        overlay: &crate::region_select::Overlay,
+        flip_y: bool,
+    ) {
+        let (accent, scale) = (self.theme.accent, self.scale);
+        let rect = overlay.rect;
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            draw_region_select(canvas, width as f32, height as f32, rect, accent, scale);
+        });
+    }
+
     /// White pop, an edge glow and stars along the rim, all fading by `t` = 1.
     pub fn draw_screenshot_flash(&mut self, width: i32, height: i32, t: f32, flip_y: bool) {
         let highlight = self.theme.highlight;
@@ -1287,6 +1304,37 @@ fn draw_cursor_arrow(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
     fill.set_anti_alias(true);
     fill.set_color(Color::from_argb(255, 255, 255, 255));
     canvas.draw_path(&path, &fill);
+}
+
+fn draw_region_select(
+    canvas: &skia_safe::Canvas,
+    w: f32,
+    h: f32,
+    rect: Option<(f32, f32, f32, f32)>,
+    accent: u32,
+    scale: f32,
+) {
+    let mut scrim = Paint::default();
+    scrim.set_color(Color::from_argb(96, 0, 0, 0));
+    let Some((x, y, rw, rh)) = rect else {
+        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, w, h), &scrim);
+        return;
+    };
+    // Four rects around the hole, so the selection stays live.
+    for r in [
+        Rect::from_xywh(0.0, 0.0, w, y),
+        Rect::from_xywh(0.0, y, x, rh),
+        Rect::from_xywh(x + rw, y, w - x - rw, rh),
+        Rect::from_xywh(0.0, y + rh, w, h - y - rh),
+    ] {
+        canvas.draw_rect(r, &scrim);
+    }
+    let mut border = Paint::default();
+    border.set_anti_alias(true);
+    border.set_stroke(true);
+    border.set_stroke_width((1.5 * scale).max(2.0));
+    border.set_color(argb(230, accent));
+    canvas.draw_rect(Rect::from_xywh(x, y, rw, rh), &border);
 }
 
 fn draw_screenshot_flash(canvas: &skia_safe::Canvas, w: f32, h: f32, t: f32, highlight: u32) {

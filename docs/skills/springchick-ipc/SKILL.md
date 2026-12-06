@@ -48,7 +48,7 @@ Default `$XDG_RUNTIME_DIR/springchick-ipc.sock`; `SPRINGCHICK_IPC_SOCK` override
 | `keydown NAME` / `keyup NAME` | Leave a key held, for chords: `keydown Super_L`, `key Tab`, `keyup Super_L` |
 | `settle [TIMEOUT_MS=2000]` | Block until nothing animates. `err timeout: REASON` names what still is |
 | `launch APP_ID [new]` | As an icon tap (raise, else launch); `new` forces another window. `err unknown-app` |
-| `action NAME` | A built-in binding action: `home`, `close-app`, `toggle-display`, `toggle-fullscreen`, `search`, `switcher-next`, `switcher-prev`, `workspace-up`, `workspace-down`, `workspace-1`…`workspace-9`, `window-left`, `window-right`, `cycle-column-width`, `grow-column-width`, `shrink-column-width`, `overview`, `move-window-up`, `move-window-down`, `screenshot`, `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous`, `logout` |
+| `action NAME` | A built-in binding action: `home`, `close-app`, `toggle-display`, `toggle-fullscreen`, `search`, `switcher-next`, `switcher-prev`, `workspace-up`, `workspace-down`, `workspace-1`…`workspace-9`, `window-left`, `window-right`, `cycle-column-width`, `grow-column-width`, `shrink-column-width`, `overview`, `move-window-up`, `move-window-down`, `screenshot`, `screenshot-region`, `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous`, `logout` |
 | `orientation NAME` | Fake an accelerometer report, iio-sensor-proxy spelling (`normal`, `left-up`, `right-up`, `bottom-up`) |
 | `drag APP_ID [X Y]` | Take over an icon drag from the search app |
 

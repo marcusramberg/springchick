@@ -272,13 +272,15 @@ long_press_ms = 800
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
 # grow-column-width, shrink-column-width,
 # move-window-up, move-window-down,
-# screenshot (PNG to the clipboard), logout (end the session),
-# none (frees a built-in trigger).
+# screenshot (PNG to the clipboard), screenshot-region (drag out a
+# rectangle; a PNG of it to the clipboard; Escape cancels),
+# logout (end the session), none (frees a built-in trigger).
 #
 # Bind switcher-next/prev with Super: each press steps the deck, and
 # releasing Super opens the focused card.
 #
-# Shift turns h into H, so a binding with Shift names the capital.
+# Shift is only a modifier: `key` names the plain key ("p", never "P"),
+# with "Shift" listed in `mods`.
 
 [[keybinds.binding]]
 key = "XF86AudioRaiseVolume"
@@ -357,22 +359,22 @@ mods = ["Super"]
 action = "workspace-down"
 
 [[keybinds.binding]]
-key = "H"
+key = "h"
 mods = ["Super", "Shift"]
 action = "move-window-left"
 
 [[keybinds.binding]]
-key = "L"
+key = "l"
 mods = ["Super", "Shift"]
 action = "move-window-right"
 
 [[keybinds.binding]]
-key = "K"
+key = "k"
 mods = ["Super", "Shift"]
 action = "move-window-up"
 
 [[keybinds.binding]]
-key = "J"
+key = "j"
 mods = ["Super", "Shift"]
 action = "move-window-down"
 
@@ -451,13 +453,17 @@ key = "Print"
 action = "screenshot"
 
 [[keybinds.binding]]
+key = "p"
+mods = ["Super", "Shift"]
+action = "screenshot-region"
+
+[[keybinds.binding]]
 key = "Tab"
 mods = ["Super"]
 action = "switcher-next"
 
-# Shift turns Tab into ISO_Left_Tab, so the reverse step binds that keysym.
 [[keybinds.binding]]
-key = "ISO_Left_Tab"
+key = "Tab"
 mods = ["Super", "Shift"]
 action = "switcher-prev"
 

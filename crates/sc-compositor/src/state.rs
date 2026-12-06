@@ -46,8 +46,8 @@ use crate::ui_state::{ToplevelId, UiState, ZoomOrigin};
 use crate::workspaces::Workspaces;
 use crate::{
     background_effect, blank, content_type, debug_input, frame_stats, gamma_control, idle_inhibit,
-    idle_notify, input_common, keybinds, layer_shell, osd, output_power, resources, rotation,
-    scene, sensor, session_lock, skia_gl::SkiaGl, switcher, touch_viz,
+    idle_notify, input_common, keybinds, layer_shell, osd, output_power, region_select, resources,
+    rotation, scene, screenshot, sensor, session_lock, skia_gl::SkiaGl, switcher, touch_viz,
 };
 use smithay::reexports::wayland_server::Resource;
 
@@ -124,6 +124,8 @@ pub(crate) struct FramePrep {
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
     /// Post-screenshot sparkle progress, 0..1.
     pub screenshot_flash: Option<f32>,
+    /// Region-screenshot scrim and marked rectangle.
+    pub region_select: Option<crate::region_select::Overlay>,
     /// Home's scale and alpha while it comes in after an unlock.
     pub home_arrival: Option<(f32, f32)>,
     pub bar_alpha: f32,
@@ -266,9 +268,11 @@ pub(crate) struct State {
     pub needs_render: bool,
     /// Logical app size last sent while following an OSK slide.
     pub slide_size: Option<(i32, i32)>,
-    /// Served by the backends, which own the renderer. `Some(flash)`.
-    pub screenshot_pending: Option<bool>,
+    /// Served by the backends, which own the renderer.
+    pub screenshot_pending: Option<screenshot::Pending>,
     pub screenshot_flash: Option<std::time::Instant>,
+    /// Region-screenshot mode: input is the shell's until the drag releases.
+    pub region_select: Option<region_select::RegionSelect>,
     /// See [`crate::render::DrawCtx::last_present`].
     pub last_present: Option<(WlSurface, smithay::backend::renderer::utils::CommitCounter)>,
     pub osd: osd::Osd,
@@ -711,6 +715,7 @@ impl State {
             slide_size: None,
             screenshot_pending: None,
             screenshot_flash: None,
+            region_select: None,
             last_present: None,
             osd: osd::Osd::new(),
             omnibar: Default::default(),
@@ -893,6 +898,7 @@ impl State {
         self.search_arm = None;
         self.switcher_drag = None;
         self.pinch = None;
+        self.region_select = None;
         if let Some(arrange) = self.arrange.as_mut() {
             arrange.drag = None;
         }
