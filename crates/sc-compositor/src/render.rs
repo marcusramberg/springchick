@@ -237,7 +237,7 @@ pub struct DrawCtx<'a> {
     pub bare_home: bool,
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
     pub rail: Option<&'a crate::columns::Rail>,
-    pub screenshot_flash: Option<f32>,
+    pub screenshot_flash: Option<crate::screenshot::FlashView>,
     pub region_select: Option<crate::region_select::Overlay>,
     pub home_arrival: Option<(f32, f32)>,
     /// Physical coords.
@@ -1734,9 +1734,9 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
             .draw_region_select(size.w, size.h, &overlay, ctx.skia_flip_y);
     }
 
-    if let Some(t) = ctx.screenshot_flash {
+    if let Some(flash) = ctx.screenshot_flash {
         ctx.skia
-            .draw_screenshot_flash(size.w, size.h, t, ctx.skia_flip_y);
+            .draw_screenshot_flash(size.w, size.h, flash, ctx.skia_flip_y);
     }
 
     if !ctx.touches.is_empty() {

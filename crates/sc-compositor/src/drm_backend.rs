@@ -1296,7 +1296,7 @@ impl App {
             }
         };
         if let Some(pixels) = pixels {
-            crate::screenshot::to_clipboard(&mut self.state, &pixels, src.size, pending.flash);
+            crate::screenshot::to_clipboard(&mut self.state, &pixels, src.size, pending);
         }
     }
 

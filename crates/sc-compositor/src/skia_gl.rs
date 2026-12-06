@@ -1217,11 +1217,17 @@ impl SkiaGl {
         });
     }
 
-    /// White pop, an edge glow and stars along the rim, all fading by `t` = 1.
-    pub fn draw_screenshot_flash(&mut self, width: i32, height: i32, t: f32, flip_y: bool) {
-        let highlight = self.theme.highlight;
+    /// Copier-style capture flash over the captured rect, gone by `t` = 1.
+    pub fn draw_screenshot_flash(
+        &mut self,
+        width: i32,
+        height: i32,
+        flash: crate::screenshot::FlashView,
+        flip_y: bool,
+    ) {
+        let (highlight, scale) = (self.theme.highlight, self.scale);
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
-            draw_screenshot_flash(canvas, width as f32, height as f32, t, highlight);
+            draw_screenshot_flash(canvas, width as f32, height as f32, flash, highlight, scale);
         });
     }
 
@@ -1337,48 +1343,60 @@ fn draw_region_select(
     canvas.draw_rect(Rect::from_xywh(x, y, rw, rh), &border);
 }
 
-fn draw_screenshot_flash(canvas: &skia_safe::Canvas, w: f32, h: f32, t: f32, highlight: u32) {
+/// Photocopier scan: a brief white pop over the captured rect, a light bar
+/// swept down it, and a border that fades out. A region flash draws only
+/// around its rect; the full flash covers the output.
+fn draw_screenshot_flash(
+    canvas: &skia_safe::Canvas,
+    w: f32,
+    h: f32,
+    flash: crate::screenshot::FlashView,
+    highlight: u32,
+    scale: f32,
+) {
     let a = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u8;
-    let full = Rect::from_xywh(0.0, 0.0, w, h);
+    let t = flash.t;
+    let (x, y, rw, rh) = flash.rect.unwrap_or((0.0, 0.0, w, h));
+    let rect = Rect::from_xywh(x, y, rw, rh);
 
-    let pop = (1.0 - t / 0.15).max(0.0) * 0.35;
+    let pop = (1.0 - t / 0.15).max(0.0) * 0.3;
     if pop > 0.0 {
         let mut paint = Paint::default();
         paint.set_color(Color::from_argb(a(pop), 255, 255, 255));
-        canvas.draw_rect(full, &paint);
+        canvas.draw_rect(rect, &paint);
     }
 
-    let glow_w = w.min(h) * 0.03;
-    let mut glow = Paint::default();
-    glow.set_anti_alias(true);
-    glow.set_stroke(true);
-    glow.set_stroke_width(glow_w);
-    glow.set_color(argb(a((1.0 - t).powi(2) * 0.85), lighten(highlight, 0.85)));
-    glow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, glow_w * 0.6, false));
-    let radius = w.min(h) * 0.06;
-    canvas.draw_rrect(RRect::new_rect_xy(full, radius, radius), &glow);
-
-    for s in crate::screenshot::sparkles(w, h, t) {
-        let mut halo = Paint::default();
-        halo.set_anti_alias(true);
-        halo.set_color(argb(a(s.alpha * 0.45), lighten(highlight, 0.55)));
-        halo.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, s.size * 0.35, false));
-        canvas.draw_circle((s.x, s.y), s.size * 0.45, &halo);
-
-        // Four-point star: long tips on the axes, a pinched waist between.
-        let waist = s.size * 0.18;
-        let pts: Vec<skia_safe::Point> = (0..8)
-            .map(|k| {
-                let r = if k % 2 == 0 { s.size } else { waist };
-                let ang = s.angle + k as f32 * std::f32::consts::FRAC_PI_4;
-                skia_safe::Point::new(s.x + r * ang.cos(), s.y + r * ang.sin())
-            })
-            .collect();
-        let mut star = Paint::default();
-        star.set_anti_alias(true);
-        star.set_color(Color::from_argb(a(s.alpha), 255, 255, 255));
-        canvas.draw_path(&skia_safe::Path::polygon(&pts, true, None, None), &star);
+    let scan = crate::screenshot::scan(t);
+    if scan.alpha > 0.0 {
+        let half = (rh * 0.08).clamp(8.0, 64.0);
+        let cy = y + scan.pos * rh;
+        let stops = [
+            skia_safe::Color4f::new(1.0, 1.0, 1.0, 0.0),
+            skia_safe::Color4f::new(1.0, 1.0, 1.0, 0.75 * scan.alpha),
+            skia_safe::Color4f::new(1.0, 1.0, 1.0, 0.0),
+        ];
+        let colors = skia_safe::gradient::Colors::new_evenly_spaced(&stops, TileMode::Clamp, None);
+        let mut lamp = Paint::default();
+        lamp.set_shader(skia_safe::gradient::shaders::linear_gradient(
+            ((x, cy - half), (x, cy + half)),
+            &skia_safe::gradient::Gradient::new(
+                colors,
+                skia_safe::gradient::Interpolation::default(),
+            ),
+            None,
+        ));
+        canvas.save();
+        canvas.clip_rect(rect, None, false);
+        canvas.draw_rect(Rect::from_xywh(x, cy - half, rw, 2.0 * half), &lamp);
+        canvas.restore();
     }
+
+    let mut border = Paint::default();
+    border.set_anti_alias(true);
+    border.set_stroke(true);
+    border.set_stroke_width((1.5 * scale).max(2.0));
+    border.set_color(argb(a((1.0 - t).powi(2) * 0.9), lighten(highlight, 0.85)));
+    canvas.draw_rect(rect, &border);
 }
 
 fn draw_touch_marks(
