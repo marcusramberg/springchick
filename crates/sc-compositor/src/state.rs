@@ -430,6 +430,13 @@ pub(crate) struct State {
     pub wayland_socket: String,
 
     pub last_pointer_pos: Option<(f32, f32)>,
+    /// The surface and surface-local point the pointer last reported.
+    pub pointer_sent: Option<(
+        WlSurface,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )>,
+    /// A touchpad hold began on the pointer focus and hasn't ended.
+    pub pointer_holding: bool,
     /// Physical, including touches routed to clients, so the compositor can
     /// take a sequence over ([`State::lift_from_search`]).
     pub last_touch_pos: Option<(f32, f32)>,
@@ -811,6 +818,8 @@ impl State {
             wallpaper,
             wayland_socket,
             last_pointer_pos: None,
+            pointer_sent: None,
+            pointer_holding: false,
             last_touch_pos: None,
             pointer_down: false,
             touch_frame_due: false,
