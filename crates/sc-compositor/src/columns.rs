@@ -169,7 +169,7 @@ impl RowSlide {
     }
 
     pub fn is_settled(&self) -> bool {
-        self.leaving.is_empty()
+        self.offset.is_settled()
     }
 
     /// Px the incoming row is drawn below its place, for a view `h` high.
@@ -391,7 +391,12 @@ impl State {
                 // Nothing tiled: no scroll left to wait for.
                 self.column_scroll = sc_anim::Spring::new(self.column_scroll.target);
                 self.column_motion.clear();
-                self.row_slide = RowSlide::default();
+                if wide && matches!(self.ui, UiState::Home { .. }) {
+                    // An empty workspace: the old row slides off over it.
+                    self.row_slide.step(dt);
+                } else {
+                    self.row_slide = RowSlide::default();
+                }
                 Vec::new()
             }
         };
@@ -413,18 +418,30 @@ impl State {
         }
     }
 
-    /// The columns beside the focused one, as full-scale cards.
+    /// Starts the vertical slide for a change of workspace from row `from`
+    /// on a wide output, also to or from the empty one.
+    pub(crate) fn slide_rows(&mut self, from: usize) {
+        let (_, (row, _)) = self.workspaces.marks();
+        if row == from {
+            return;
+        }
+        let dir = if row > from { 1.0 } else { -1.0 };
+        self.row_slide.start(std::mem::take(&mut self.columns), dir);
+        self.column_row = row;
+        self.needs_render = true;
+    }
+
+    /// The columns beside the focused one, and a row sliding away, as
+    /// full-scale cards.
     pub(crate) fn column_cards(&self) -> Vec<CardRect> {
-        let Some(front) = ui_state::desired_focus(&self.ui) else {
-            return Vec::new();
-        };
+        let front = ui_state::desired_focus(&self.ui);
         let (w, h) = self.output_size_f();
         let leaving = self.row_slide.leaving(h, &self.columns);
         let corner_radius = sc_config::style::radius::WINDOW * self.dpi as f32;
         self.columns
             .iter()
             .chain(&leaving)
-            .filter(|(t, _)| *t != front)
+            .filter(|(t, _)| Some(*t) != front)
             .map(|&(toplevel, r)| CardRect {
                 toplevel,
                 // A card's slot is the whole view; its window draws from the
@@ -666,6 +683,18 @@ mod tests {
         let mut slide = RowSlide::default();
         slide.start(Vec::new(), -1.0);
         assert_eq!(slide.incoming(800.0), -800.0);
+    }
+
+    #[test]
+    fn a_row_coming_from_the_empty_workspace_still_slides() {
+        let mut slide = RowSlide::default();
+        assert!(slide.is_settled());
+        slide.start(Vec::new(), 1.0);
+        assert!(!slide.is_settled());
+        for _ in 0..60 {
+            slide.step(1.0 / 60.0);
+        }
+        assert!(slide.is_settled());
     }
 
     const AREA: Rect = Rect {

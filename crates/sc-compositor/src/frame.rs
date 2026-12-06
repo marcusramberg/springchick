@@ -423,10 +423,9 @@ impl State {
             (self.omnibar.is_moving(now), "omnibar"),
             (self.minimap.is_active(now), "minimap"),
             (
-                !self.columns.is_empty()
-                    && !(self.column_scroll.is_settled()
-                        && self.column_motion.is_settled()
-                        && self.row_slide.is_settled()),
+                !self.row_slide.is_settled()
+                    || !self.columns.is_empty()
+                        && !(self.column_scroll.is_settled() && self.column_motion.is_settled()),
                 "columns",
             ),
             (
@@ -582,7 +581,7 @@ impl State {
         self.switcher_cards = scene.cards.clone();
         // Off-screen workspaces are neither drawn nor sent frame callbacks.
         let mut scene = scene;
-        if matches!(self.ui, UiState::App { .. }) {
+        if matches!(self.ui, UiState::App { .. } | UiState::Home { .. }) {
             scene.cards.extend(self.column_cards());
         }
         let size = self.output_size_f();
