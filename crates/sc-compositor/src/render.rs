@@ -74,6 +74,8 @@ uniform float corner_radius;
 // The card in framebuffer px: origin in `gl_FragCoord` space (y from the
 // bottom), then size.
 uniform vec4 card_rect;
+// Half-width of the edge ramp.
+uniform float aa;
 
 #if defined(DEBUG_FLAGS)
 uniform float tint;
@@ -98,7 +100,6 @@ void main() {
     vec2 half_size = card_rect.zw * 0.5;
     vec2 q = abs(p - half_size) - (half_size - vec2(corner_radius));
     float dist = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - corner_radius;
-    float aa = max(0.5, min(card_rect.z, card_rect.w) * 0.004);
     float mask = 1.0 - smoothstep(-aa, aa, dist);
     color *= mask;
 
@@ -115,6 +116,7 @@ pub fn compile_rounded_tex_shader(
         &[
             UniformName::new("corner_radius", UniformType::_1f),
             UniformName::new("card_rect", UniformType::_4f),
+            UniformName::new("aa", UniformType::_1f),
         ],
     )
 }
@@ -219,6 +221,9 @@ pub struct DrawCtx<'a> {
     pub app_origin: (i32, i32),
     /// Physical rect the app is cut to while its column opens out.
     pub app_clip: Option<Rectangle<i32, Physical>>,
+    /// The focused column and its corner radius, physical px: the app is
+    /// masked to it.
+    pub app_rounded: Option<(Rectangle<i32, Physical>, f32)>,
     /// winit = Flipped180; DRM = connector transform.
     pub transform: Transform,
     /// Composed on `transform` for every pass; Skia gets it via
@@ -720,9 +725,16 @@ fn draw_card_in_frame(
         .collect();
 
     if card.corner_radius > 0.5 {
+        // Full size: a crisp edge. Shrunk: softer, so it holds up in motion.
+        let aa = if card.scale >= 0.99 {
+            0.5
+        } else {
+            (card_rect[2].min(card_rect[3]) * 0.004).max(0.5)
+        };
         let uniforms = vec![
             Uniform::new("corner_radius", card.corner_radius),
             Uniform::new("card_rect", card_rect),
+            Uniform::new("aa", aa),
         ];
         frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
     }
@@ -876,6 +888,25 @@ fn flip_damage(
     }
 }
 
+/// Masks the app to its rounded column until `clear_tex_program_override`.
+fn round_app(frame: &mut GlesFrame<'_, '_>, size: Size<i32, Physical>, ctx: &DrawCtx<'_>) {
+    let Some((r, radius)) = ctx.app_rounded else {
+        return;
+    };
+    let bounds = (
+        r.loc.x as f32,
+        r.loc.y as f32,
+        r.size.w as f32,
+        r.size.h as f32,
+    );
+    let uniforms = vec![
+        Uniform::new("corner_radius", radius),
+        Uniform::new("card_rect", fb_rect(bounds, ctx.base(), size)),
+        Uniform::new("aa", 0.5f32),
+    ];
+    frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
+}
+
 /// Pass 1: clear, below-app layers, and the app if opaquely fullscreen.
 /// Rotated or blurred apps get their own passes.
 fn pass_background(
@@ -932,10 +963,12 @@ fn pass_background(
             .app_clip
             .and_then(|c| c.intersection(damage))
             .unwrap_or(damage);
+        round_app(&mut frame, size, ctx);
         if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &plan.app_elements, &[clip])
         {
             warn!(?e, "failed to draw app elements");
         }
+        frame.clear_tex_program_override();
     }
 
     let _sync = frame.finish().map_err(SwapBuffersError::from)?;
@@ -1026,9 +1059,11 @@ fn pass_blurred_app(
     let mut frame = renderer
         .render(framebuffer, size, ctx.base())
         .map_err(SwapBuffersError::from)?;
+    round_app(&mut frame, size, ctx);
     if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &plan.app_elements, &[damage]) {
         warn!(?e, "failed to draw blurred app elements");
     }
+    frame.clear_tex_program_override();
     let _sync = frame.finish().map_err(SwapBuffersError::from)?;
     Ok(())
 }

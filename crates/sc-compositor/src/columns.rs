@@ -420,6 +420,7 @@ impl State {
         };
         let (w, h) = self.output_size_f();
         let leaving = self.row_slide.leaving(h, &self.columns);
+        let corner_radius = sc_config::style::radius::WINDOW * self.dpi as f32;
         self.columns
             .iter()
             .chain(&leaving)
@@ -431,7 +432,7 @@ impl State {
                 center_x: r.x + w / 2.0,
                 center_y: r.y + h / 2.0,
                 scale: 1.0,
-                corner_radius: 0.0,
+                corner_radius,
                 z: 0,
                 alpha: 1.0,
                 dim: UNFOCUSED_DIM,

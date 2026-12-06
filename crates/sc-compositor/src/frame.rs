@@ -828,6 +828,17 @@ impl State {
                     (r.w.round() as i32, r.h.round() as i32).into(),
                 )
             });
+        let app_rounded = (!self.foreground_is_fullscreen())
+            .then(|| self.focused_column())
+            .flatten()
+            .map(|r| {
+                let (x, y) = (r.x.round() as i32, r.y.round() as i32);
+                let rect = Rectangle::new(
+                    (x, y).into(),
+                    (r.w.round() as i32, r.h.round() as i32).into(),
+                );
+                (rect, sc_config::style::radius::WINDOW * self.dpi as f32)
+            });
         let rotation = self.view_rotation();
         let dock_zone = self.arrange.as_ref().map(|_| {
             let (w, h) = self.output_size_f();
@@ -873,6 +884,7 @@ impl State {
             app_scale: self.dpi,
             app_origin,
             app_clip,
+            app_rounded,
             transform,
             rotation,
             skia_flip_y,

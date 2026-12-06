@@ -68,6 +68,8 @@ pub mod rail {
 
 /// Corner radii, logical px.
 pub mod radius {
+    /// Windows on a wide output.
+    pub const WINDOW: f32 = 4.0;
     /// Keyboard keys.
     pub const KEY: f32 = 6.0;
     /// Menus, popups, cards, small icons and highlights.
