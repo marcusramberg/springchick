@@ -84,10 +84,16 @@ impl Notices {
         (id, out)
     }
 
-    /// The app took it back.
+    /// The app took it back. One the user opened and kept is no longer its
+    /// to take: apps close theirs once their action ran.
     pub fn close(&mut self, id: u32) -> Out {
         let mut out = Out::default();
-        let gone = self.store.remove(&[id]);
+        let kept = id > self.earlier && !self.live.contains(&id);
+        let gone = if kept {
+            Vec::new()
+        } else {
+            self.store.remove(&[id])
+        };
         if !gone.is_empty() {
             out.events.push(Event::Removed { ids: gone });
         }
@@ -287,6 +293,50 @@ mod tests {
             panic!("{out:?}")
         };
         assert!(item.read && !item.live && !item.earlier);
+    }
+
+    #[test]
+    fn one_kept_stays_when_its_app_closes_it() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        n.op(Op::Open {
+            id,
+            action: None,
+            keep: true,
+        });
+        let out = n.close(id);
+        assert!(out.events.is_empty());
+        assert_eq!(
+            out.signals,
+            [Signal::Closed {
+                id,
+                reason: BY_CALL
+            }]
+        );
+        assert!(n.store.get(id).is_some());
+    }
+
+    #[test]
+    fn an_app_takes_back_its_own_live_or_earlier() {
+        let mut store = Store::memory();
+        store.insert(&mut note("old"));
+        let mut n = Notices::new(store);
+        let (new, _) = n.notify(note("new"), 0);
+        assert_eq!(n.close(1).events, [Event::Removed { ids: vec![1] }]);
+        assert_eq!(n.close(new).events, [Event::Removed { ids: vec![new] }]);
+    }
+
+    #[test]
+    fn a_replacement_comes_first_in_the_snapshot() {
+        let mut n = Notices::new(Store::memory());
+        let (a, _) = n.notify(note("a"), 0);
+        n.notify(note("b"), 0);
+        n.notify(note("a again"), a);
+        let Event::Snapshot { items } = n.snapshot() else {
+            panic!()
+        };
+        let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["a again", "b"]);
     }
 
     #[test]

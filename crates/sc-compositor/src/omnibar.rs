@@ -259,13 +259,17 @@ impl State {
                 field.end();
                 false
             }
+            // On a window in the overview it names the workspace; anywhere
+            // else it is the step down it always was.
             (true, ks::KEY_n) => {
-                self.omnibar.model.rename_here();
+                if !self.omnibar.model.rename_here() {
+                    return self.omnibar_nav(Key::Down);
+                }
                 false
             }
             (true, ks::KEY_d) => return self.omnibar_nav(Key::Dismiss),
             (true, ks::KEY_j) => return self.omnibar_nav(Key::Down),
-            (true, ks::KEY_k) => return self.omnibar_nav(Key::Up),
+            (true, ks::KEY_p | ks::KEY_k) => return self.omnibar_nav(Key::Up),
             (_, ks::KEY_Escape) => return self.omnibar_nav(Key::Escape),
             (_, ks::KEY_Return | ks::KEY_KP_Enter) if mods.shift => {
                 return self.omnibar_nav(Key::AltEnter)

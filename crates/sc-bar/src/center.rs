@@ -251,8 +251,8 @@ pub struct Center {
 }
 
 impl Center {
-    /// Adds a notification, or replaces the one with its id; `banner` also
-    /// drops it in as one.
+    /// Adds a notification, or replaces the one with its id, which is then
+    /// the newest; `banner` also drops it in as one.
     pub fn add(&mut self, notification: Notification, banner: bool) {
         let id = notification.id;
         // A transient one lives only as a banner.
@@ -272,13 +272,10 @@ impl Center {
             leaving: false,
             appear,
         };
-        match self.entries.iter().position(|e| e.notification.id == id) {
-            Some(i) => {
-                entry.appear = self.entries[i].appear;
-                self.entries[i] = entry;
-            }
-            None => self.entries.insert(0, entry),
+        if let Some(i) = self.entries.iter().position(|e| e.notification.id == id) {
+            entry.appear = self.entries.remove(i).appear;
         }
+        self.entries.insert(0, entry);
         // An app in a loop must not fill the memory: the oldest go unseen.
         self.entries.truncate(MAX_KEPT);
         if banner {
@@ -908,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn an_apps_notifications_stack_until_tapped() {
+    fn one_sent_again_is_the_newest() {
         let mut c = Center::default();
         c.add(notification(1, "a"), false);
         c.add(notification(2, "b"), false);
@@ -921,8 +918,18 @@ mod tests {
             false,
         );
         settle(&mut c);
-        assert_eq!(cards(&c), [(vec![3, 1], true), (vec![2], false)]);
+        assert_eq!(cards(&c), [(vec![2], false), (vec![3, 1], true)]);
         assert_eq!(c.entry(2).unwrap().notification.summary, "Edited");
+    }
+
+    #[test]
+    fn an_apps_notifications_stack_until_tapped() {
+        let mut c = Center::default();
+        c.add(notification(1, "a"), false);
+        c.add(notification(2, "b"), false);
+        c.add(notification(3, "a"), false);
+        settle(&mut c);
+        assert_eq!(cards(&c), [(vec![3, 1], true), (vec![2], false)]);
 
         let stack = first_card(&c);
         assert_eq!(tap(&mut c, stack), None, "tapping a stack spreads it out");

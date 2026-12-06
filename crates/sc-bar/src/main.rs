@@ -847,18 +847,25 @@ impl App {
     /// The user tapped a notification: its app hears, and comes to the front.
     /// A tap on one of its buttons is the app's alone to answer.
     fn open_notification(&mut self, id: u32, action: Option<String>) {
-        // One from an earlier session has no app to hear it: it's only read.
-        if self.center.entry(id).is_some_and(|e| !e.notification.live) {
+        // One whose app can't hear any more (from an earlier session, or
+        // already opened elsewhere) has no use for its buttons, and a tap
+        // only clears it on the way to its app.
+        let live = self.center.entry(id).is_some_and(|e| e.notification.live);
+        if !live && action.is_some() {
             self.tell_notices(sc_notices::Op::Read { ids: vec![id] });
             return;
         }
         let Some(n) = self.center.open(id) else {
             return;
         };
-        self.tell_notices(sc_notices::Op::Open {
-            id,
-            action: action.clone(),
-            keep: false,
+        self.tell_notices(if live {
+            sc_notices::Op::Open {
+                id,
+                action: action.clone(),
+                keep: false,
+            }
+        } else {
+            sc_notices::Op::Dismiss { ids: vec![id] }
         });
         if action.is_some() {
             return;
