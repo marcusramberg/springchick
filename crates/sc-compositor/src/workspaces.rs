@@ -3,7 +3,7 @@
 //! exactly one empty row, at the end; a row emptied elsewhere is removed.
 
 use crate::ui_state::ToplevelId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Column widths on a wide output, as fractions of the tiling area.
 pub const COLUMN_WIDTHS: [f32; 4] = [1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0];
@@ -30,6 +30,8 @@ pub struct Workspaces {
     current: usize,
     /// Fraction of the tiling area, for windows off the default.
     widths: HashMap<ToplevelId, f32>,
+    /// Windows that open left of the focus instead of right.
+    open_left: HashSet<ToplevelId>,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -50,6 +52,7 @@ impl Workspaces {
             rows: vec![Row::default()],
             current: 0,
             widths: HashMap::new(),
+            open_left: HashSet::new(),
         }
     }
 
@@ -121,11 +124,13 @@ impl Workspaces {
             .filter(|&r| r < self.rows.len())
     }
 
-    /// Directly after the row's focused window, taking the focus.
+    /// Directly after the row's focused window, or before it for one marked
+    /// [`Self::open_left`], taking the focus.
     fn put(&mut self, r: usize, id: ToplevelId) {
+        let left = self.open_left.remove(&id);
         let row = &mut self.rows[r];
-        let at = if row.windows.is_empty() {
-            0
+        let at = if row.windows.is_empty() || left {
+            row.focus.min(row.windows.len())
         } else {
             row.focus + 1
         };
@@ -191,8 +196,14 @@ impl Workspaces {
         }
     }
 
+    /// When `id` first joins a row, it goes left of the focused window.
+    pub fn open_left(&mut self, id: ToplevelId) {
+        self.open_left.insert(id);
+    }
+
     pub fn remove(&mut self, id: ToplevelId) {
         self.widths.remove(&id);
+        self.open_left.remove(&id);
         if let Some((r, i)) = self.find(id) {
             self.take(r, i);
             self.normalize();
@@ -477,6 +488,18 @@ mod tests {
         w.focus(9);
         assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![]]);
         assert_eq!(w.focused(), Some(9));
+    }
+
+    #[test]
+    fn a_window_marked_left_opens_before_the_focused_one() {
+        let mut w = with(&[1, 2, 3]);
+        w.focus(2);
+        w.open_left(9);
+        w.focus(9);
+        assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![]]);
+        assert_eq!(w.focused(), Some(9));
+        w.focus(8);
+        assert_eq!(layout(&w), vec![vec![1, 9, 8, 2, 3], vec![]]);
     }
 
     #[test]

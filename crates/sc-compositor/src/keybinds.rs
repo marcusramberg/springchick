@@ -268,6 +268,9 @@ fn key_input(
                 state.keys.swallowed.insert(keysym);
                 return FilterResult::Intercept(());
             }
+            if state.omnibar.open {
+                state.omnibar_shift(mods.shift);
+            }
             // Super still reaches the bindings, so Super+Space closes it again.
             if pressed && state.omnibar.open && !mods.logo && !state.session_lock.is_locked() {
                 state.omnibar_key(handle.modified_sym(), mods);

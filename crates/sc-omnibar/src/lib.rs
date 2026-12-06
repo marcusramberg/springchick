@@ -114,10 +114,19 @@ pub enum Act {
     CycleWidth,
 }
 
+/// Which side of your window a new one opens on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Right,
+    /// While Shift is held.
+    Left,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     /// Opens a new window of the app.
-    App(String),
+    App(String, Side),
     Window(u64),
     Workspace(usize),
     Act(Act),
@@ -210,6 +219,7 @@ pub struct Omnibar {
     top: usize,
     /// On an app row, which of its windows Tab has picked; `None` opens a new one.
     instance: Option<usize>,
+    side: Side,
 }
 
 impl Omnibar {
@@ -227,6 +237,13 @@ impl Omnibar {
             self.field.fill(self.facts.name(self.facts.workspace));
         }
         self.edited();
+    }
+
+    /// Shift held or let go; true when that changes the plan.
+    pub fn set_side(&mut self, side: Side) -> bool {
+        let changed = self.side != side;
+        self.side = side;
+        changed
     }
 
     pub fn mode(&self) -> Mode {
@@ -248,7 +265,7 @@ impl Omnibar {
     /// The selected app's open windows, nearest first: this workspace, then
     /// outward.
     fn instances(&self) -> Vec<&Window> {
-        let Some(Target::App(id)) = self.current().map(|r| &r.target) else {
+        let Some(Target::App(id, _)) = self.current().map(|r| &r.target) else {
             return Vec::new();
         };
         let here = self.facts.workspace;
@@ -266,9 +283,13 @@ impl Omnibar {
     pub fn plan(&self) -> Option<Plan> {
         let r = self.current()?;
         let f = &self.facts;
+        let target = match &r.target {
+            Target::App(id, _) => Target::App(id.clone(), self.side),
+            t => t.clone(),
+        };
         let mut plan = Plan {
-            target: r.target.clone(),
-            diagram: diagram::diagram(f, &r.target),
+            diagram: diagram::diagram(f, &target),
+            target,
             note: None,
             hints: vec![("enter", r.verb.to_string())],
         };
@@ -291,6 +312,14 @@ impl Omnibar {
             plan.target = Target::Window(w.id);
             plan.diagram = diagram::diagram(f, &plan.target);
             plan.hints = vec![("enter", "focus".into())];
+        }
+        if matches!(plan.target, Target::App(..))
+            && f.windows.iter().any(|w| w.workspace == f.workspace)
+        {
+            match self.side {
+                Side::Left => plan.hints[0].1 = format!("{} left", r.verb),
+                Side::Right => plan.hints.push(("shift", "left".into())),
+            }
         }
         if !windows.is_empty() {
             let tab = if self.instance.is_some_and(|i| i + 1 >= windows.len()) {
@@ -472,7 +501,7 @@ fn everything(f: &Facts) -> Vec<Row> {
             &a.name,
             &meta,
             "open",
-            Target::App(a.id.clone()),
+            Target::App(a.id.clone(), Side::Right),
             a.frecency,
         ));
     }
@@ -736,7 +765,7 @@ mod tests {
     fn opening_an_app_draws_its_new_column_right_of_yours() {
         let Diagram::Strip {
             workspace, cells, ..
-        } = diagram::diagram(&facts(), &Target::App("yazi".into()))
+        } = diagram::diagram(&facts(), &Target::App("yazi".into(), Side::Right))
         else {
             panic!("not a strip");
         };
@@ -752,11 +781,40 @@ mod tests {
     }
 
     #[test]
+    fn holding_shift_opens_the_new_column_left_of_yours() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch);
+        o.field.insert("yazi");
+        o.edited();
+        assert!(o.plan().unwrap().hints.contains(&("shift", "left".into())));
+        assert!(o.set_side(Side::Left));
+        let plan = o.plan().unwrap();
+        let Diagram::Strip { cells, .. } = plan.diagram else {
+            panic!("not a strip");
+        };
+        assert_eq!(
+            looks(&cells),
+            [
+                ("Yazi", Look::New),
+                ("LibreWolf", Look::Plain),
+                ("notes", Look::Plain)
+            ]
+        );
+        assert_eq!(plan.hints[0], ("enter", "open left".into()));
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::App("yazi".into(), Side::Left)))
+        );
+    }
+
+    #[test]
     fn an_empty_workspace_gets_the_new_column_alone() {
         let mut f = facts();
         f.workspace = 1;
         f.focused = None;
-        let Diagram::Strip { cells, .. } = diagram::diagram(&f, &Target::App("yazi".into())) else {
+        let Diagram::Strip { cells, .. } =
+            diagram::diagram(&f, &Target::App("yazi".into(), Side::Right))
+        else {
             panic!("not a strip");
         };
         assert_eq!(looks(&cells), [("Yazi", Look::New)]);
@@ -839,7 +897,10 @@ mod tests {
         o.edited();
         assert_eq!(
             o.key(Key::Enter),
-            Some(Outcome::Run(Target::App("org.telegram.desktop".into())))
+            Some(Outcome::Run(Target::App(
+                "org.telegram.desktop".into(),
+                Side::Right
+            )))
         );
     }
 
@@ -893,7 +954,7 @@ mod tests {
         assert!(matches!(o.plan().unwrap().target, Target::Window(_)));
         o.key(Key::Down);
         o.key(Key::Up);
-        assert!(matches!(o.plan().unwrap().target, Target::App(_)));
+        assert!(matches!(o.plan().unwrap().target, Target::App(..)));
     }
 
     #[test]
@@ -913,7 +974,7 @@ mod tests {
         assert_eq!(o.selected(), 4);
         assert_eq!(
             o.key(Key::Enter),
-            Some(Outcome::Run(Target::App("yazi".into())))
+            Some(Outcome::Run(Target::App("yazi".into(), Side::Right)))
         );
         assert_eq!(o.key(Key::Escape), Some(Outcome::Close));
     }

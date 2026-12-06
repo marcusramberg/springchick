@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use sc_omnibar::{Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Target, Window};
+use sc_omnibar::{
+    Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Side, Target, Window,
+};
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
@@ -105,6 +107,8 @@ impl State {
         if !self.omnibar.open {
             let facts = self.omnibar_facts();
             self.omnibar.model.open(facts, mode);
+            let shift = self.keyboard.modifier_state().shift;
+            self.omnibar_shift(shift);
             self.omnibar.open = true;
             self.omnibar.changed = Some(Instant::now());
         } else if self.omnibar.model.mode() == mode {
@@ -272,6 +276,14 @@ impl State {
         self.needs_render = true;
     }
 
+    /// Holding Shift opens a new window left of yours; the map shows it.
+    pub(crate) fn omnibar_shift(&mut self, held: bool) {
+        let side = if held { Side::Left } else { Side::Right };
+        if self.omnibar.model.set_side(side) {
+            self.needs_render = true;
+        }
+    }
+
     fn omnibar_nav(&mut self, key: Key) {
         self.needs_render = true;
         match self.omnibar.model.key(key) {
@@ -286,9 +298,10 @@ impl State {
 
     fn run_omnibar(&mut self, target: Target) {
         match target {
-            Target::App(id) => {
+            Target::App(id, side) => {
                 let (w, h) = self.output_size_f();
-                self.spawn_instance(&id, ZoomOrigin::icon((w / 2.0, h / 2.0)));
+                let origin = ZoomOrigin::icon((w / 2.0, h / 2.0));
+                self.spawn_instance_beside(&id, origin, side == Side::Left);
             }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),

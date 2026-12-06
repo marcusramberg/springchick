@@ -85,6 +85,8 @@ pub(crate) struct Launching {
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,
+    /// Its window opens left of the focused one.
+    pub left: bool,
 }
 
 /// A daemonizing or hung launcher may never map a window.

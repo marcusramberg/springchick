@@ -1,7 +1,7 @@
 //! The ledger's map of what Enter does: the current workspace's strip, or the
 //! whole stack. Built from [`Facts`] alone, so it never needs the compositor.
 
-use crate::{Act, Facts, Target};
+use crate::{Act, Facts, Side, Target};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Diagram {
@@ -49,7 +49,7 @@ pub enum Look {
 
 pub fn diagram(f: &Facts, target: &Target) -> Diagram {
     match target {
-        Target::App(id) => {
+        Target::App(id, side) => {
             let name = f
                 .apps
                 .iter()
@@ -59,7 +59,8 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
             let at = if cells.is_empty() {
                 0
             } else {
-                f.row_focus.get(f.workspace).map_or(0, |&c| c + 1)
+                let focus = f.row_focus.get(f.workspace).copied().unwrap_or(0);
+                focus + (*side == Side::Right) as usize
             };
             for c in &mut cells {
                 if c.look == Look::Here {
