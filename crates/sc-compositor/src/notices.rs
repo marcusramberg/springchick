@@ -27,6 +27,8 @@ pub(crate) struct NoticesState {
     /// Newest first.
     items: Vec<Item>,
     pub banner: Option<Banner>,
+    /// Screenshots and copies on their way in and out.
+    pub kept: crate::kept::Kept,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +141,7 @@ impl State {
         if changed {
             self.refresh_notices();
         }
+        self.poll_kept();
     }
 
     fn notice_event(&mut self, event: Event) {
@@ -170,6 +173,7 @@ impl State {
                 }
             }
             Event::Removed { ids } => items.retain(|i| !ids.contains(&i.id)),
+            Event::Data { .. } => {}
         }
     }
 
@@ -200,6 +204,13 @@ impl State {
                 window: source_window(i, &windows, focused),
                 app: i.app.clone().filter(|a| self.app_catalog.contains_key(a)),
                 alt: alt_action(i).map(|(_, label)| label.to_string()),
+                kind: match i.kind {
+                    Kind::Notification => sc_omnibar::Source::Notification,
+                    Kind::Screenshot => sc_omnibar::Source::Screenshot,
+                    Kind::Clip => sc_omnibar::Source::Clip,
+                },
+                path: i.path.clone(),
+                thumb: i.thumb,
             })
             .collect()
     }
@@ -257,6 +268,13 @@ impl State {
         }
     }
 
+    /// Every notice, screenshot and copy goes.
+    pub(crate) fn clear_notices(&mut self) {
+        self.notices.items.clear();
+        self.tell_notices(Op::Clear);
+        self.refresh_notices();
+    }
+
     pub(crate) fn dismiss_notices(&mut self, ids: Vec<u32>) {
         self.notices.items.retain(|i| !ids.contains(&i.id));
         self.tell_notices(Op::Dismiss { ids });
@@ -268,6 +286,14 @@ impl State {
         let Some(item) = self.notices.items.iter().find(|i| i.id == id) else {
             return;
         };
+        if item.kind != Kind::Notification {
+            match (alt, item.path.clone()) {
+                (false, _) => self.restore(id),
+                (true, Some(path)) => self.open_kept_file(&path),
+                (true, None) => {}
+            }
+            return;
+        }
         let action = if alt {
             alt_action(item).map(|(key, _)| key.to_string())
         } else {
@@ -372,6 +398,8 @@ mod tests {
             read: false,
             live: true,
             earlier: false,
+            path: None,
+            thumb: false,
         }
     }
 

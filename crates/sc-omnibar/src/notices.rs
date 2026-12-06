@@ -3,9 +3,31 @@
 
 use crate::{diagram, plural, row, Facts, Kind, Note, Plan, Row, Side, Target, Text};
 
-#[derive(Clone, Debug, PartialEq)]
+/// What a notice is: something an app said, or something kept for later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    Notification,
+    Screenshot,
+    Clip,
+}
+
+impl Source {
+    /// One of them, and how many, as a group's header counts them.
+    fn count(self, n: usize) -> String {
+        match (self, n) {
+            (Source::Clip, 1) => "1 copy".into(),
+            (Source::Clip, n) => format!("{n} copies"),
+            (Source::Screenshot, n) => plural(n, "screenshot"),
+            (Source::Notification, n) => plural(n, "notice"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notice {
     pub id: u32,
+    pub kind: Source,
     /// Who it's from, as people read it: its group.
     pub source: String,
     pub title: String,
@@ -22,12 +44,16 @@ pub struct Notice {
     /// The label of the first action besides the default, while its app
     /// can still hear it.
     pub alt: Option<String>,
+    /// A screenshot's file, when it was saved.
+    pub path: Option<String>,
+    /// It has a thumbnail.
+    pub thumb: bool,
 }
 
 impl Notice {
     /// Where Enter takes you, if anywhere.
     pub fn goes(&self) -> Option<Target> {
-        if self.earlier {
+        if self.earlier || self.kind != Source::Notification {
             return None;
         }
         self.window
@@ -77,7 +103,7 @@ pub fn rows(f: &Facts, query: &str) -> Vec<Row> {
     for source in order {
         let group: Vec<_> = found.iter().filter(|(n, _)| n.source == source).collect();
         let unread = group.iter().filter(|(n, _)| !n.read).count();
-        let mut name = plural(group.len(), "notice");
+        let mut name = group[0].0.kind.count(group.len());
         if unread > 0 {
             name.push_str(&format!(", {unread} unread"));
         }
@@ -116,6 +142,22 @@ pub fn rows(f: &Facts, query: &str) -> Vec<Row> {
     out
 }
 
+/// What Enter does on it, if anything: copy a kept thing, or go where a
+/// notification came from.
+pub fn enters(n: &Notice) -> bool {
+    n.kind != Source::Notification || n.goes().is_some()
+}
+
+/// What Shift+Enter does on it: a notification's other action, or opening
+/// a saved screenshot.
+pub fn alt_label(n: &Notice) -> Option<String> {
+    match n.kind {
+        Source::Notification if !n.earlier => n.alt.as_ref().map(|a| a.to_lowercase()),
+        Source::Screenshot => n.path.as_ref().map(|_| "open".to_string()),
+        _ => None,
+    }
+}
+
 /// What the ledger says about a notice or a group.
 pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
     match target {
@@ -129,6 +171,10 @@ pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
             let goes = n.goes();
             let mut hints = Vec::new();
             let note = match &goes {
+                _ if n.kind != Source::Notification => {
+                    hints.push(("enter", "copy".to_string()));
+                    None
+                }
                 _ if n.earlier => Some("From an earlier session: there's nothing to open."),
                 None => Some("Nothing to open."),
                 Some(Target::Window(_)) => {
@@ -140,8 +186,8 @@ pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
                     None
                 }
             };
-            if let Some(alt) = &n.alt {
-                hints.push(("shift+enter", alt.to_lowercase()));
+            if let Some(alt) = alt_label(n) {
+                hints.push(("shift+enter", alt));
             }
             hints.push(("ctrl+d", "dismiss".into()));
             hints.push(("esc", "close".into()));
@@ -158,6 +204,7 @@ pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
                     title: n.title.clone(),
                     body: n.body.clone(),
                 }),
+                thumb: n.thumb.then_some(n.id),
             })
         }
         Target::Notices(ids) => {
@@ -179,6 +226,7 @@ pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
                     title: source,
                     body: String::new(),
                 }),
+                thumb: None,
             })
         }
         _ => None,

@@ -148,12 +148,16 @@ pub fn to_clipboard(
         state.needs_render = true;
     }
     let png = Arc::new(png);
-    if state.save_screenshots {
-        save(png.clone());
-    }
+    let path = if state.save_screenshots {
+        save(png.clone())
+    } else {
+        None
+    };
+    state.keep_screenshot(rgba, size, png.clone(), path);
     let dh = state.dh.clone();
     let seat = state.seat.clone();
-    set_data_device_selection(&dh, &seat, vec![MIME.to_string()], png);
+    let clip = Arc::new(vec![(MIME.to_string(), png.to_vec())]);
+    set_data_device_selection(&dh, &seat, vec![MIME.to_string()], clip);
 }
 
 /// `Screenshot_2026-10-13_14-05-09.png`, local time.
@@ -172,26 +176,32 @@ fn file_name() -> String {
     )
 }
 
-fn save(png: Arc<Vec<u8>>) {
+/// Where it will be, once the thread has written it.
+fn save(png: Arc<Vec<u8>>) -> Option<std::path::PathBuf> {
     let Some(dir) = sc_config::screenshot_dir() else {
         warn!("screenshot: HOME unset, not saving");
-        return;
+        return None;
     };
     let path = dir.join(file_name());
+    let at = path.clone();
     std::thread::spawn(move || {
         match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &*png)) {
             Ok(()) => info!(path = %path.display(), "screenshot saved"),
             Err(e) => warn!("screenshot: saving {} failed: {e}", path.display()),
         }
     });
+    Some(at)
 }
 
 /// A screenshot dwarfs the 64K pipe buffer; writing on the compositor thread
 /// would deadlock against the pasting client.
-pub fn serve(fd: OwnedFd, data: Arc<Vec<u8>>) {
+pub fn serve(fd: OwnedFd, clip: crate::kept::Clip, mime: String) {
     std::thread::spawn(move || {
-        if let Err(e) = std::fs::File::from(fd).write_all(&data) {
-            warn!("screenshot: clipboard write failed: {e}");
+        let Some((_, data)) = clip.iter().find(|(m, _)| *m == mime).or(clip.first()) else {
+            return;
+        };
+        if let Err(e) = std::fs::File::from(fd).write_all(data) {
+            warn!("clipboard write failed: {e}");
         }
     });
 }

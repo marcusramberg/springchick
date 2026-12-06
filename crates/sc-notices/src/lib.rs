@@ -5,10 +5,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::Duration;
+
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +93,12 @@ pub struct Item {
     pub at: u64,
     #[serde(default)]
     pub read: bool,
+    /// A screenshot's file, when it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// It has a thumbnail to fetch with [`Op::Get`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub thumb: bool,
     /// Its app can still hear what becomes of it.
     #[serde(default)]
     pub live: bool,
@@ -125,7 +138,25 @@ pub enum Op {
     },
     /// Everything goes.
     Clear,
+    /// A new item, with its data in the fd that comes with this line: the
+    /// `parts` one after another, then `thumb` bytes of PNG.
+    Add {
+        item: Box<Item>,
+        #[serde(default)]
+        parts: Vec<(String, u64)>,
+        #[serde(default)]
+        thumb: u64,
+    },
+    /// An item's data, or its thumbnail: an [`Event::Data`] with an fd.
+    Get {
+        id: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        thumb: bool,
+    },
 }
+
+/// Copies past this many bytes, all types together, are not kept.
+pub const MAX_DATA: u64 = 10 << 20;
 
 /// What a subscribed client hears.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +177,11 @@ pub enum Event {
     },
     Removed {
         ids: Vec<u32>,
+    },
+    /// The answer to [`Op::Get`]: the parts are in the fd that comes with it.
+    Data {
+        id: u32,
+        parts: Vec<(String, u64)>,
     },
 }
 
@@ -248,6 +284,118 @@ impl AsFd for Client {
     }
 }
 
+/// Each part's bytes, one after another, in a sealed-off memfd.
+pub fn pack(parts: &[&[u8]]) -> io::Result<OwnedFd> {
+    let fd = rustix::fs::memfd_create("sc-notices", rustix::fs::MemfdFlags::CLOEXEC)?;
+    let mut file = std::fs::File::from(fd);
+    for p in parts {
+        file.write_all(p)?;
+    }
+    Ok(file.into())
+}
+
+/// The parts back out of `fd`, `lens` long each, from its start.
+pub fn unpack(fd: OwnedFd, lens: &[u64]) -> io::Result<Vec<Vec<u8>>> {
+    let total: u64 = lens.iter().sum();
+    let mut file = std::fs::File::from(fd);
+    if total > MAX_DATA * 2 || file.metadata()?.len() < total {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    file.seek(SeekFrom::Start(0))?;
+    lens.iter()
+        .map(|&n| {
+            let mut buf = vec![0; n as usize];
+            file.read_exact(&mut buf)?;
+            Ok(buf)
+        })
+        .collect()
+}
+
+/// One line, with `fd` riding along.
+pub fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: BorrowedFd) -> io::Result<()> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut anc = SendAncillaryBuffer::new(&mut space);
+    let fds = [fd];
+    anc.push(SendAncillaryMessage::ScmRights(&fds));
+    let sent = rustix::net::sendmsg(stream, &[IoSlice::new(bytes)], &mut anc, SendFlags::empty())?;
+    if sent < bytes.len() {
+        (&*stream).write_all(&bytes[sent..])?;
+    }
+    Ok(())
+}
+
+/// What is there to read, and the fds that came with it. `Ok(0)` is the
+/// other end gone; `WouldBlock` with `nonblocking` is nothing yet.
+pub fn recv_with_fds(
+    stream: &UnixStream,
+    buf: &mut [u8],
+    fds: &mut Vec<OwnedFd>,
+    nonblocking: bool,
+) -> io::Result<usize> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+    let mut anc = RecvAncillaryBuffer::new(&mut space);
+    let flags = if nonblocking {
+        RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC
+    } else {
+        RecvFlags::CMSG_CLOEXEC
+    };
+    let got = rustix::net::recvmsg(stream, &mut [IoSliceMut::new(buf)], &mut anc, flags)?;
+    for msg in anc.drain() {
+        if let RecvAncillaryMessage::ScmRights(rights) = msg {
+            fds.extend(rights);
+        }
+    }
+    Ok(got.bytes)
+}
+
+fn one_shot() -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(socket_path())?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    Ok(stream)
+}
+
+/// Adds `item` with its data, over a connection of its own. Blocks: call it
+/// off the compositor's thread.
+pub fn add(item: &Item, parts: &[(String, Vec<u8>)], thumb: Option<&[u8]>) -> io::Result<()> {
+    let mut bytes: Vec<&[u8]> = parts.iter().map(|(_, b)| b.as_slice()).collect();
+    bytes.extend(thumb);
+    let fd = pack(&bytes)?;
+    let op = Op::Add {
+        item: Box::new(item.clone()),
+        parts: parts
+            .iter()
+            .map(|(m, b)| (m.clone(), b.len() as u64))
+            .collect(),
+        thumb: thumb.map_or(0, |t| t.len() as u64),
+    };
+    send_with_fd(&one_shot()?, &line(&op), fd.as_fd())
+}
+
+/// An item's data by type, or its thumbnail as one PNG part. Blocks.
+pub fn get(id: u32, thumb: bool) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let stream = one_shot()?;
+    (&stream).write_all(&line(&Op::Get { id, thumb }))?;
+    let (mut buf, mut fds) = (Vec::new(), Vec::new());
+    let mut chunk = [0u8; 4096];
+    while !buf.contains(&b'\n') {
+        match recv_with_fds(&stream, &mut chunk, &mut fds, false)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let line = take_lines(&mut buf).remove(0);
+    let Ok(Event::Data { parts, .. }) = serde_json::from_slice(&line) else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    let Some(fd) = fds.into_iter().next() else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    let lens: Vec<u64> = parts.iter().map(|(_, n)| *n).collect();
+    let data = unpack(fd, &lens)?;
+    Ok(parts.into_iter().map(|(m, _)| m).zip(data).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +427,23 @@ mod tests {
         .unwrap();
         assert_eq!(item.urgency, NORMAL);
         assert!(!item.read && !item.live && !item.earlier && item.actions.is_empty());
+    }
+
+    #[test]
+    fn parts_come_back_out_of_their_memfd() {
+        let fd = pack(&[b"hello", b"", b"png"]).unwrap();
+        let back = unpack(fd, &[5, 0, 3]).unwrap();
+        assert_eq!(back, [b"hello".to_vec(), Vec::new(), b"png".to_vec()]);
+    }
+
+    #[test]
+    fn an_fd_rides_along_with_its_line() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let fd = pack(&[b"data"]).unwrap();
+        send_with_fd(&a, b"line\n", fd.as_fd()).unwrap();
+        let (mut buf, mut fds) = ([0u8; 16], Vec::new());
+        let n = recv_with_fds(&b, &mut buf, &mut fds, false).unwrap();
+        assert_eq!(&buf[..n], b"line\n");
+        assert_eq!(unpack(fds.remove(0), &[4]).unwrap(), [b"data".to_vec()]);
     }
 }

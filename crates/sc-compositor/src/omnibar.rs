@@ -109,6 +109,8 @@ pub(crate) struct ViewRow {
 #[derive(Clone, Debug)]
 pub(crate) struct Ledger {
     pub text: Option<Text>,
+    /// A PNG under the text, once fetched.
+    pub thumb: Option<std::sync::Arc<Vec<u8>>>,
     pub diagram: Option<Diagram>,
     pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
@@ -350,6 +352,7 @@ impl State {
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
+            Target::Act(Act::ClearNotices) => self.clear_notices(),
             Target::Rename(name) => {
                 // By its windows: its number may have changed under the sheet.
                 let windows = self.omnibar.model.renaming_windows();
@@ -413,6 +416,7 @@ impl State {
             })
             .collect();
         let ledger = m.plan().map(|p| Ledger {
+            thumb: p.thumb.and_then(|id| self.thumb(id)),
             text: p.text,
             diagram: p.diagram,
             note: p.note,

@@ -252,6 +252,8 @@ fn notification(msg: &Message) -> Option<(Item, u32)> {
         read: false,
         live: false,
         earlier: false,
+        path: None,
+        thumb: false,
     };
     Some((item, replaces))
 }
