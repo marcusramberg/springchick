@@ -1040,7 +1040,7 @@ impl SkiaGl {
         view: &crate::omnibar::OmnibarView,
         flip_y: bool,
     ) {
-        if view.shown <= 0.0 {
+        if view.shown <= 0.0 && view.banner.is_none() {
             return;
         }
         let Some(font) = self.mono_font() else {

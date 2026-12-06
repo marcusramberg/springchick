@@ -30,7 +30,9 @@ CREATE TABLE items (
 ";
 
 const COLUMNS: &str =
-    "id, kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read";
+    "id, kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents";
+
+const MIGRATIONS: [&str; 1] = ["ALTER TABLE items ADD COLUMN parents TEXT NOT NULL DEFAULT '[]';"];
 
 pub struct Store {
     db: Connection,
@@ -73,6 +75,11 @@ impl Store {
             db.execute_batch(&format!("{SCHEMA} PRAGMA user_version = 1;"))
                 .map_err(|e| e.to_string())?;
         }
+        let version = version.max(1) as usize;
+        for (i, step) in MIGRATIONS.iter().enumerate().skip(version - 1) {
+            db.execute_batch(&format!("{step} PRAGMA user_version = {};", i + 2))
+                .map_err(|e| e.to_string())?;
+        }
         // A transient one lived only as a banner, which is gone.
         db.execute("DELETE FROM items WHERE transient", [])
             .map_err(|e| e.to_string())?;
@@ -83,8 +90,8 @@ impl Store {
     pub fn insert(&mut self, item: &mut Item) {
         let actions = serde_json::to_string(&item.actions).unwrap_or_default();
         let done = self.db.execute(
-            "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 item.kind.word(),
                 item.source,
@@ -97,7 +104,8 @@ impl Store {
                 item.transient,
                 item.pid,
                 item.at,
-                item.read
+                item.read,
+                serde_json::to_string(&item.parents).unwrap_or_default()
             ],
         );
         match done {
@@ -112,7 +120,7 @@ impl Store {
         self.db
             .execute(
                 "UPDATE items SET source = ?2, app = ?3, icon = ?4, title = ?5, body = ?6,
-                 actions = ?7, urgency = ?8, transient = ?9, pid = ?10 WHERE id = ?1",
+                 actions = ?7, urgency = ?8, transient = ?9, pid = ?10, parents = ?11 WHERE id = ?1",
                 params![
                     item.id,
                     item.source,
@@ -123,7 +131,8 @@ impl Store {
                     actions,
                     item.urgency,
                     item.transient,
-                    item.pid
+                    item.pid,
+                    serde_json::to_string(&item.parents).unwrap_or_default()
                 ],
             )
             .is_ok_and(|n| n > 0)
@@ -178,6 +187,12 @@ impl Store {
             .collect()
     }
 
+    pub fn last_id(&self) -> u32 {
+        self.db
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM items", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
     pub fn clear(&mut self) -> Vec<u32> {
         let ids: Vec<u32> = self.all().iter().map(|i| i.id).collect();
         self.remove(&ids)
@@ -208,6 +223,7 @@ impl Store {
 fn item(r: &Row) -> rusqlite::Result<Item> {
     let kind: String = r.get(1)?;
     let actions: String = r.get(7)?;
+    let parents: String = r.get(13)?;
     Ok(Item {
         id: r.get(0)?,
         kind: Kind::from_word(&kind).unwrap_or(Kind::Notification),
@@ -222,7 +238,9 @@ fn item(r: &Row) -> rusqlite::Result<Item> {
         pid: r.get(10)?,
         at: r.get(11)?,
         read: r.get(12)?,
+        parents: serde_json::from_str(&parents).unwrap_or_default(),
         live: false,
+        earlier: false,
     })
 }
 
@@ -243,9 +261,11 @@ pub(crate) mod tests {
             urgency: crate::NORMAL,
             transient: false,
             pid: Some(42),
+            parents: vec![7, 3],
             at: 1,
             read: false,
             live: false,
+            earlier: false,
         }
     }
 
@@ -256,6 +276,17 @@ pub(crate) mod tests {
         s.insert(&mut a);
         assert_eq!(a.id, 1);
         assert_eq!(s.get(1), Some(a));
+    }
+
+    #[test]
+    fn a_first_version_store_gains_the_parents_column() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!("{SCHEMA} PRAGMA user_version = 1;"))
+            .unwrap();
+        let mut s = Store::with(db).unwrap();
+        let mut a = note("a");
+        s.insert(&mut a);
+        assert_eq!(s.get(a.id).unwrap().parents, [7, 3]);
     }
 
     #[test]
