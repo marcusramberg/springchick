@@ -9,7 +9,10 @@ use smithay::backend::input::{Axis, AxisRelativeDirection, AxisSource};
 use smithay::backend::input::{InputTime, TouchSlot};
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::WindowSurfaceType;
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent as PointerMotionEvent};
+use smithay::input::pointer::{
+    AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
+    MotionEvent as PointerMotionEvent,
+};
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Point, SERIAL_COUNTER};
@@ -250,6 +253,18 @@ fn send_motion(state: &mut State, target: Option<Target>, x: f32, y: f32, time: 
     ptr.frame(state);
 }
 
+/// Chromium derives fling speed from frame timestamps, so a same-time motion
+/// frame before each scroll step makes it fly; send one only on a change.
+fn refocus(state: &mut State, target: Target, x: f32, y: f32, time: InputTime) {
+    let ptr = state.seat.get_pointer().unwrap();
+    if ptr.current_focus().as_ref() == Some(&target.surface)
+        && ptr.current_location() == to_local(target.scale, x, y)
+    {
+        return;
+    }
+    send_motion(state, Some(target), x, y, time);
+}
+
 pub fn pointer_motion(state: &mut State, x: f32, y: f32, time: InputTime) {
     let (x, y) = to_view(state, x, y);
     pointer_motion_view(state, x, y, time);
@@ -452,7 +467,7 @@ pub fn pointer_axis(
     let Some(target) = surface_under(state, x, y) else {
         return;
     };
-    send_motion(state, Some(target), x, y, time);
+    refocus(state, target, x, y, time);
 
     let mut frame = AxisFrame::new(time).source(source);
     for (axis, motion) in [(Axis::Horizontal, horizontal), (Axis::Vertical, vertical)] {
@@ -473,6 +488,35 @@ pub fn pointer_axis(
     let ptr = state.seat.get_pointer().unwrap();
     ptr.axis(state, frame);
     ptr.frame(state);
+}
+
+pub fn pointer_hold_begin(state: &mut State, fingers: u32, time: InputTime) {
+    let (x, y) = cursor_pos(state);
+    let Some(target) = surface_under(state, x, y) else {
+        return;
+    };
+    refocus(state, target, x, y, time);
+    let ptr = state.seat.get_pointer().unwrap();
+    ptr.gesture_hold_begin(
+        state,
+        &GestureHoldBeginEvent {
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+            fingers,
+        },
+    );
+}
+
+pub fn pointer_hold_end(state: &mut State, cancelled: bool, time: InputTime) {
+    let ptr = state.seat.get_pointer().unwrap();
+    ptr.gesture_hold_end(
+        state,
+        &GestureHoldEndEvent {
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+            cancelled,
+        },
+    );
 }
 
 /// Per slot: a slot on a client surface goes there; on empty space only the

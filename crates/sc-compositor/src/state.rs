@@ -607,6 +607,8 @@ impl State {
         // wvkbd ignores integer output scale; it needs fractional scale.
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
+        // Hold lets clients stop or skip kinetic scrolling when fingers rest.
+        smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let image_capture_source = ImageCaptureSourceState::new();
         let output_capture_source = OutputCaptureSourceState::new::<Self>(&dh);
         let image_copy_capture = ImageCopyCaptureState::new::<Self>(&dh);
