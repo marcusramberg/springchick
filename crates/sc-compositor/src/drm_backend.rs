@@ -941,6 +941,8 @@ impl App {
             InputEvent::PointerMotion { .. }
             | InputEvent::PointerMotionAbsolute { .. }
             | InputEvent::PointerAxis { .. } => {}
+            // Resting fingers aren't a wish to see; moving them wakes.
+            InputEvent::GestureHoldBegin { .. } | InputEvent::GestureHoldEnd { .. } => return true,
             _ => return false,
         }
         info!("pointer woke the panel");
