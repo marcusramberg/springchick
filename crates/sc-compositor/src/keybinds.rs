@@ -540,7 +540,11 @@ mod tests {
 
     #[test]
     fn every_default_binding_resolves() {
-        assert_eq!(resolve(Config::defaults()).len(), 26);
+        for binding in Config::defaults().bindings {
+            for name in std::iter::once(&binding.key).chain(&binding.with) {
+                assert!(resolve_keysym(name).is_some(), "{name}");
+            }
+        }
     }
 
     #[test]
