@@ -449,7 +449,8 @@ mods = ["Super"]
 action = "omnibar-rename"
 
 [[keybinds.binding]]
-key = "Print"
+key = "p"
+mods = ["Super"]
 action = "screenshot"
 
 [[keybinds.binding]]

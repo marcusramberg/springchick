@@ -943,7 +943,8 @@ mods = ["Super"]
 action = "omnibar-rename"
 
 [[keybinds.binding]]
-key = "Print"
+key = "p"
+mods = ["Super"]
 action = "screenshot"
 
 [[keybinds.binding]]
@@ -2447,6 +2448,13 @@ mod tests {
             .unwrap();
         assert_eq!(prev.action, Action::SwitcherPrev);
         assert!(prev.mods.logo && prev.mods.shift);
+        let shot = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "p" && !b.mods.shift)
+            .unwrap();
+        assert_eq!(shot.action, Action::Screenshot);
+        assert!(shot.mods.logo);
         let region = cfg
             .bindings
             .iter()

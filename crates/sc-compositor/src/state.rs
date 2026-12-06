@@ -122,8 +122,8 @@ pub(crate) struct FramePrep {
     pub rail: Option<crate::columns::Rail>,
     /// With its alpha.
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
-    /// Post-screenshot sparkle progress, 0..1.
-    pub screenshot_flash: Option<f32>,
+    /// Post-screenshot scan flash, with the captured rect.
+    pub screenshot_flash: Option<screenshot::FlashView>,
     /// Region-screenshot scrim and marked rectangle.
     pub region_select: Option<crate::region_select::Overlay>,
     /// Home's scale and alpha while it comes in after an unlock.
@@ -270,7 +270,7 @@ pub(crate) struct State {
     pub slide_size: Option<(i32, i32)>,
     /// Served by the backends, which own the renderer.
     pub screenshot_pending: Option<screenshot::Pending>,
-    pub screenshot_flash: Option<std::time::Instant>,
+    pub screenshot_flash: Option<screenshot::Flash>,
     /// Region-screenshot mode: input is the shell's until the drag releases.
     pub region_select: Option<region_select::RegionSelect>,
     /// See [`crate::render::DrawCtx::last_present`].

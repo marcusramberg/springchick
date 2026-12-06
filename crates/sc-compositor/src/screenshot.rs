@@ -15,7 +15,7 @@ pub const MIME: &str = "image/png";
 /// What the backends capture out of the next drawn frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pending {
-    /// Show the post-capture sparkle.
+    /// Show the post-capture scan flash.
     pub flash: bool,
     /// View px; `None` is the whole output.
     pub region: Option<smithay::utils::Rectangle<i32, Buffer>>,
@@ -51,68 +51,52 @@ pub fn capture_rect(
     }
 }
 
-const FLASH: Duration = Duration::from_millis(900);
-const SPARKLES: u32 = 28;
-/// Each star's share of the flash; start times spread over the rest.
-const SPARKLE_LIFE: f32 = 0.5;
+const FLASH: Duration = Duration::from_millis(500);
 
-/// 0..1 through the post-capture sparkle, `None` once it's over.
-pub fn flash_progress(started: Option<Instant>, now: Instant) -> Option<f32> {
-    let t = now.saturating_duration_since(started?).as_secs_f32() / FLASH.as_secs_f32();
-    (t < 1.0).then_some(t)
+/// The running post-capture flash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flash {
+    pub started: Instant,
+    /// The captured rect, view px; `None` is the whole output.
+    pub rect: Option<(f32, f32, f32, f32)>,
 }
 
+/// Snapshot for the renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sparkle {
-    pub x: f32,
-    pub y: f32,
-    /// Tip-to-centre.
-    pub size: f32,
-    /// Radians.
-    pub angle: f32,
+pub struct FlashView {
+    /// 0..1 through the flash.
+    pub t: f32,
+    /// View px; `None` is the whole output.
+    pub rect: Option<(f32, f32, f32, f32)>,
+}
+
+/// Where the flash is at `now`, `None` once it's over.
+pub fn flash_progress(flash: Option<Flash>, now: Instant) -> Option<FlashView> {
+    let flash = flash?;
+    let t = now.saturating_duration_since(flash.started).as_secs_f32() / FLASH.as_secs_f32();
+    (t < 1.0).then_some(FlashView {
+        t,
+        rect: flash.rect,
+    })
+}
+
+/// The copier lamp: a light bar swept once over the captured rect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scan {
+    /// The bar's centre as a fraction of the swept span; it starts before
+    /// 0 and ends past 1 so it fully enters and leaves.
+    pub pos: f32,
     pub alpha: f32,
 }
 
-fn frac(x: f32) -> f32 {
-    x - x.floor()
-}
-
-/// Stars twinkling in along the screen edge at `t` (0..1). Fixed positions
-/// (golden-ratio spread), so no RNG.
-pub fn sparkles(w: f32, h: f32, t: f32) -> Vec<Sparkle> {
-    let margin = w.min(h) * 0.035;
-    let (iw, ih) = (w - 2.0 * margin, h - 2.0 * margin);
-    let perimeter = 2.0 * (iw + ih);
-    (0..SPARKLES)
-        .filter_map(|i| {
-            let i = i as f32;
-            let start = frac(i * 0.381_966) * (1.0 - SPARKLE_LIFE);
-            let u = (t - start) / SPARKLE_LIFE;
-            if !(0.0..=1.0).contains(&u) {
-                return None;
-            }
-            let s = frac(i * 0.618_034 + 0.13) * perimeter;
-            // Walk the inset rect clockwise from top-left; drift inward as it fades.
-            let drift = u * margin;
-            let (x, y) = if s < iw {
-                (s, drift)
-            } else if s < iw + ih {
-                (iw - drift, s - iw)
-            } else if s < 2.0 * iw + ih {
-                (iw - (s - iw - ih), ih - drift)
-            } else {
-                (drift, ih - (s - 2.0 * iw - ih))
-            };
-            let pulse = (u * std::f32::consts::PI).sin().max(0.0);
-            Some(Sparkle {
-                x: margin + x,
-                y: margin + y,
-                size: w.min(h) * 0.03 * (0.6 + 0.8 * frac(i * 0.754_878)) * pulse,
-                angle: u * std::f32::consts::FRAC_PI_2,
-                alpha: pulse,
-            })
-        })
-        .collect()
+/// The lamp at `t` (0..1).
+pub fn scan(t: f32) -> Scan {
+    let t = t.clamp(0.0, 1.0);
+    let ease = t * t * (3.0 - 2.0 * t);
+    Scan {
+        pos: -0.15 + 1.3 * ease,
+        alpha: (t / 0.1).min((1.0 - t) / 0.2).clamp(0.0, 1.0),
+    }
 }
 
 pub fn encode_png(rgba: &[u8], size: Size<i32, Buffer>) -> Option<Vec<u8>> {
@@ -133,7 +117,7 @@ pub fn encode_png(rgba: &[u8], size: Size<i32, Buffer>) -> Option<Vec<u8>> {
 }
 
 /// The bytes live in the seat's selection until a client sets its own.
-pub fn to_clipboard(state: &mut crate::State, rgba: &[u8], size: Size<i32, Buffer>, flash: bool) {
+pub fn to_clipboard(state: &mut crate::State, rgba: &[u8], size: Size<i32, Buffer>, pending: Pending) {
     let Some(png) = encode_png(rgba, size) else {
         return;
     };
@@ -143,9 +127,19 @@ pub fn to_clipboard(state: &mut crate::State, rgba: &[u8], size: Size<i32, Buffe
         h = size.h,
         "screenshot copied"
     );
-    if flash {
+    if pending.flash {
         // Started after the capture, so it isn't in the shot.
-        state.screenshot_flash = Some(Instant::now());
+        state.screenshot_flash = Some(Flash {
+            started: Instant::now(),
+            rect: pending.region.map(|r| {
+                (
+                    r.loc.x as f32,
+                    r.loc.y as f32,
+                    r.size.w as f32,
+                    r.size.h as f32,
+                )
+            }),
+        });
         state.needs_render = true;
     }
     let png = Arc::new(png);
@@ -211,29 +205,29 @@ mod tests {
     #[test]
     fn flash_runs_its_course_then_stops() {
         let t0 = Instant::now();
+        let rect = Some((10.0, 20.0, 30.0, 40.0));
+        let flash = Some(Flash { started: t0, rect });
         assert_eq!(flash_progress(None, t0), None);
-        assert_eq!(flash_progress(Some(t0), t0), Some(0.0));
-        assert!(flash_progress(Some(t0), t0 + FLASH / 2).is_some());
-        assert_eq!(flash_progress(Some(t0), t0 + FLASH), None);
+        assert_eq!(flash_progress(flash, t0), Some(FlashView { t: 0.0, rect }));
+        assert!(flash_progress(flash, t0 + FLASH / 2).is_some());
+        assert_eq!(flash_progress(flash, t0 + FLASH), None);
     }
 
     #[test]
-    fn sparkles_stay_on_screen_and_come_and_go() {
-        let (w, h) = (1080.0, 2340.0);
-        let mut seen = 0;
-        for step in 0..=100 {
-            let stars = sparkles(w, h, step as f32 / 100.0);
-            seen = seen.max(stars.len());
-            for s in stars {
-                assert!(
-                    (0.0..=w).contains(&s.x) && (0.0..=h).contains(&s.y),
-                    "{s:?}"
-                );
-                assert!((0.0..=1.0).contains(&s.alpha));
-            }
+    fn scan_sweeps_once_through_the_rect() {
+        assert_eq!(scan(0.0).alpha, 0.0);
+        assert!(scan(0.0).pos < 0.0, "starts off the top edge");
+        assert_eq!(scan(0.5).alpha, 1.0);
+        assert!((0.0..=1.0).contains(&scan(0.5).pos));
+        assert!(scan(1.0).pos > 1.0, "ends past the bottom edge");
+        assert_eq!(scan(1.0).alpha, 0.0);
+        let mut last = scan(0.0).pos;
+        for step in 1..=100 {
+            let s = scan(step as f32 / 100.0);
+            assert!(s.pos >= last, "the lamp never backs up");
+            assert!((0.0..=1.0).contains(&s.alpha));
+            last = s.pos;
         }
-        assert!(seen > SPARKLES as usize / 3);
-        assert!(sparkles(w, h, 1.0).iter().all(|s| s.alpha < 0.05));
     }
 
     #[test]

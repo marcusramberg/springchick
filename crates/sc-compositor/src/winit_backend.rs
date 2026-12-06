@@ -289,7 +289,7 @@ fn take_screenshot(
         }
     };
     if let Some(pixels) = pixels {
-        crate::screenshot::to_clipboard(state, &pixels, src.size, pending.flash);
+        crate::screenshot::to_clipboard(state, &pixels, src.size, pending);
     }
 }
 
