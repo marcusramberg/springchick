@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 sc-catalog = { path = "../sc-catalog" }
+sc-layout = { path = "../sc-layout" }

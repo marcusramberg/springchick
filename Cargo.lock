@@ -2838,6 +2838,7 @@ name = "sc-omnibar"
 version = "0.1.0"
 dependencies = [
  "sc-catalog",
+ "sc-layout",
 ]
 
 [[package]]

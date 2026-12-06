@@ -67,6 +67,7 @@
           vm-switcher = import ./nix/vm-switcher-test.nix { inherit self pkgs; };
           vm-workspaces = import ./nix/vm-workspaces-test.nix { inherit self pkgs; };
           vm-columns = import ./nix/vm-columns-test.nix { inherit self pkgs; };
+          vm-omnibar = import ./nix/vm-omnibar-test.nix { inherit self pkgs; };
           vm-dialog = import ./nix/vm-dialog-test.nix { inherit self pkgs; };
           vm-activation = import ./nix/vm-activation-test.nix { inherit self pkgs; };
           vm-rotation = import ./nix/vm-rotation-test.nix { inherit self pkgs; };

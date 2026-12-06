@@ -47,9 +47,10 @@ pub enum Look {
     New,
 }
 
-pub fn diagram(f: &Facts, target: &Target) -> Diagram {
+/// `side` is where a new window opens; only [`Target::App`] opens one.
+pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
     match target {
-        Target::App(id, side) => {
+        Target::App(id) => {
             let name = f
                 .apps
                 .iter()
@@ -59,8 +60,9 @@ pub fn diagram(f: &Facts, target: &Target) -> Diagram {
             let at = if cells.is_empty() {
                 0
             } else {
-                let focus = f.row_focus.get(f.workspace).copied().unwrap_or(0);
-                focus + (*side == Side::Right) as usize
+                f.row_focus
+                    .get(f.workspace)
+                    .map_or(0, |&c| c + (side == Side::Right) as usize)
             };
             for c in &mut cells {
                 if c.look == Look::Here {

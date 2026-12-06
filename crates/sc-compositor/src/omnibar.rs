@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use sc_omnibar::{
-    Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Side, Target, Window,
+    Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Window,
 };
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
@@ -106,9 +106,8 @@ impl State {
     pub(crate) fn toggle_omnibar_in(&mut self, mode: Mode) {
         if !self.omnibar.open {
             let facts = self.omnibar_facts();
-            self.omnibar.model.open(facts, mode);
             let shift = self.keyboard.modifier_state().shift;
-            self.omnibar_shift(shift);
+            self.omnibar.model.open(facts, mode, shift);
             self.omnibar.open = true;
             self.omnibar.changed = Some(Instant::now());
         } else if self.omnibar.model.mode() == mode {
@@ -276,10 +275,12 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Holding Shift opens a new window left of yours; the map shows it.
-    pub(crate) fn omnibar_shift(&mut self, held: bool) {
-        let side = if held { Side::Left } else { Side::Right };
-        if self.omnibar.model.set_side(side) {
+    /// Every key event while the omnibar is open, the bindings' too, with
+    /// the key if it went down. Holding Shift opens a new window left of
+    /// yours and the map shows it; [`Omnibar::shift_key`] says when not.
+    pub(crate) fn omnibar_shift(&mut self, mods: &ModifiersState, pressed: Option<Keysym>) {
+        let press = pressed.map(|sym| shift_press(sym, mods.logo));
+        if self.omnibar.model.shift_key(mods.shift, press) {
             self.needs_render = true;
         }
     }
@@ -290,18 +291,19 @@ impl State {
             None => {}
             Some(Outcome::Close) => self.close_omnibar(),
             Some(Outcome::Run(target)) => {
+                let side = self.omnibar.model.side();
                 self.close_omnibar();
-                self.run_omnibar(target);
+                self.run_omnibar(target, side);
             }
         }
     }
 
-    fn run_omnibar(&mut self, target: Target) {
+    /// `side` is where a new window opens.
+    fn run_omnibar(&mut self, target: Target, side: Side) {
         match target {
-            Target::App(id, side) => {
+            Target::App(id) => {
                 let (w, h) = self.output_size_f();
-                let origin = ZoomOrigin::icon((w / 2.0, h / 2.0));
-                self.spawn_instance_beside(&id, origin, side == Side::Left);
+                self.spawn_instance(&id, ZoomOrigin::icon((w / 2.0, h / 2.0)), side);
             }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
@@ -365,9 +367,35 @@ impl State {
     }
 }
 
+/// What `sym` going down is to a held Shift; with Super it is a binding's.
+fn shift_press(sym: Keysym, logo: bool) -> Press {
+    match sym.raw() {
+        _ if sym.is_modifier_key() => Press::Modifier,
+        _ if logo => Press::Other,
+        ks::KEY_Return | ks::KEY_KP_Enter => Press::Enter,
+        ks::KEY_Up | ks::KEY_Down => Press::Pick,
+        _ => Press::Other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_told_apart_for_a_held_shift() {
+        let key = |raw, logo| shift_press(Keysym::new(raw), logo);
+        assert_eq!(key(ks::KEY_Shift_L, false), Press::Modifier);
+        assert_eq!(key(ks::KEY_Super_L, true), Press::Modifier);
+        assert_eq!(key(ks::KEY_Return, false), Press::Enter);
+        assert_eq!(key(ks::KEY_KP_Enter, false), Press::Enter);
+        assert_eq!(key(ks::KEY_Down, false), Press::Pick);
+        assert_eq!(key(ks::KEY_Up, false), Press::Pick);
+        assert_eq!(key(ks::KEY_F, false), Press::Other);
+        assert_eq!(key(ks::KEY_ISO_Left_Tab, false), Press::Other);
+        assert_eq!(key(ks::KEY_Return, true), Press::Other, "a binding's");
+        assert_eq!(key(ks::KEY_Down, true), Press::Other, "a binding's");
+    }
 
     #[test]
     fn a_blank_screen_opens_it_once() {

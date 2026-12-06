@@ -114,19 +114,12 @@ pub enum Act {
     CycleWidth,
 }
 
-/// Which side of your window a new one opens on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Side {
-    #[default]
-    Right,
-    /// While Shift is held.
-    Left,
-}
+pub use sc_layout::Side;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     /// Opens a new window of the app.
-    App(String, Side),
+    App(String),
     Window(u64),
     Workspace(usize),
     Act(Act),
@@ -219,12 +212,38 @@ pub struct Omnibar {
     top: usize,
     /// On an app row, which of its windows Tab has picked; `None` opens a new one.
     instance: Option<usize>,
-    side: Side,
+    shift: Shift,
+}
+
+/// What Shift is doing while the sheet is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shift {
+    #[default]
+    Up,
+    /// Held on its own: Enter opens to the left.
+    Held,
+    /// Held for another key (a capital, Shift+Tab); nothing until let go.
+    Used,
+}
+
+/// A key going down, as far as a held Shift is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// Shift itself, or another modifier.
+    Modifier,
+    Enter,
+    /// Up or Down: Shift changes nothing about them, so it can stay held
+    /// while picking a row.
+    Pick,
+    /// Shift is this key's: a capital, Shift+Tab, a binding's chord.
+    Other,
 }
 
 impl Omnibar {
-    pub fn open(&mut self, facts: Facts, mode: Mode) {
+    /// Shift already held belongs to whatever opened the sheet.
+    pub fn open(&mut self, facts: Facts, mode: Mode, shift_held: bool) {
         self.facts = facts;
+        self.shift = if shift_held { Shift::Used } else { Shift::Up };
         self.switch(mode);
     }
 
@@ -239,11 +258,43 @@ impl Omnibar {
         self.edited();
     }
 
-    /// Shift held or let go; true when that changes the plan.
-    pub fn set_side(&mut self, side: Side) -> bool {
-        let changed = self.side != side;
-        self.side = side;
-        changed
+    /// A key event while the sheet is open: whether Shift is held after
+    /// it, and the key if one went down. True when that changes the plan.
+    pub fn shift_key(&mut self, held: bool, press: Option<Press>) -> bool {
+        let was = self.side();
+        let seen = self.shift != Shift::Up;
+        self.shift = match (held, self.shift) {
+            (false, _) => Shift::Up,
+            (true, Shift::Up) => Shift::Held,
+            (true, shift) => shift,
+        };
+        let spent = match press {
+            None | Some(Press::Modifier) => false,
+            // Shift first seen under a key was never on the map: an OSK's
+            // latch comes with no key event of its own.
+            Some(_) if !seen => true,
+            Some(Press::Enter | Press::Pick) => false,
+            Some(Press::Other) => true,
+        };
+        if spent && self.shift == Shift::Held {
+            self.shift = Shift::Used;
+        }
+        self.side() != was
+    }
+
+    /// Where Enter opens a new window: left of yours while Shift is held
+    /// for it, right otherwise and when there is no window to be left of.
+    pub fn side(&self) -> Side {
+        if self.shift == Shift::Held && self.has_windows_here() {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    }
+
+    fn has_windows_here(&self) -> bool {
+        let f = &self.facts;
+        f.windows.iter().any(|w| w.workspace == f.workspace)
     }
 
     pub fn mode(&self) -> Mode {
@@ -265,7 +316,7 @@ impl Omnibar {
     /// The selected app's open windows, nearest first: this workspace, then
     /// outward.
     fn instances(&self) -> Vec<&Window> {
-        let Some(Target::App(id, _)) = self.current().map(|r| &r.target) else {
+        let Some(Target::App(id)) = self.current().map(|r| &r.target) else {
             return Vec::new();
         };
         let here = self.facts.workspace;
@@ -283,13 +334,10 @@ impl Omnibar {
     pub fn plan(&self) -> Option<Plan> {
         let r = self.current()?;
         let f = &self.facts;
-        let target = match &r.target {
-            Target::App(id, _) => Target::App(id.clone(), self.side),
-            t => t.clone(),
-        };
+        let side = self.side();
         let mut plan = Plan {
-            diagram: diagram::diagram(f, &target),
-            target,
+            target: r.target.clone(),
+            diagram: diagram::diagram(f, &r.target, side),
             note: None,
             hints: vec![("enter", r.verb.to_string())],
         };
@@ -310,15 +358,17 @@ impl Omnibar {
         let windows = self.instances();
         if let Some(w) = self.instance.and_then(|i| windows.get(i)) {
             plan.target = Target::Window(w.id);
-            plan.diagram = diagram::diagram(f, &plan.target);
+            plan.diagram = diagram::diagram(f, &plan.target, side);
             plan.hints = vec![("enter", "focus".into())];
         }
-        if matches!(plan.target, Target::App(..))
-            && f.windows.iter().any(|w| w.workspace == f.workspace)
-        {
-            match self.side {
+        if matches!(plan.target, Target::App(_)) && self.has_windows_here() {
+            match side {
                 Side::Left => plan.hints[0].1 = format!("{} left", r.verb),
-                Side::Right => plan.hints.push(("shift", "left".into())),
+                // Not while it is held for something else.
+                Side::Right if self.shift == Shift::Up => {
+                    plan.hints.push(("shift", "left".into()));
+                }
+                Side::Right => {}
             }
         }
         if !windows.is_empty() {
@@ -501,7 +551,7 @@ fn everything(f: &Facts) -> Vec<Row> {
             &a.name,
             &meta,
             "open",
-            Target::App(a.id.clone(), Side::Right),
+            Target::App(a.id.clone()),
             a.frecency,
         ));
     }
@@ -765,7 +815,7 @@ mod tests {
     fn opening_an_app_draws_its_new_column_right_of_yours() {
         let Diagram::Strip {
             workspace, cells, ..
-        } = diagram::diagram(&facts(), &Target::App("yazi".into(), Side::Right))
+        } = diagram::diagram(&facts(), &Target::App("yazi".into()), Side::Right)
         else {
             panic!("not a strip");
         };
@@ -783,11 +833,16 @@ mod tests {
     #[test]
     fn holding_shift_opens_the_new_column_left_of_yours() {
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         o.field.insert("yazi");
         o.edited();
         assert!(o.plan().unwrap().hints.contains(&("shift", "left".into())));
-        assert!(o.set_side(Side::Left));
+        assert!(o.shift_key(true, Some(Press::Modifier)));
+        assert!(
+            !o.shift_key(true, Some(Press::Pick)),
+            "picking a row keeps it"
+        );
+        assert!(!o.shift_key(true, Some(Press::Enter)));
         let plan = o.plan().unwrap();
         let Diagram::Strip { cells, .. } = plan.diagram else {
             panic!("not a strip");
@@ -803,8 +858,69 @@ mod tests {
         assert_eq!(plan.hints[0], ("enter", "open left".into()));
         assert_eq!(
             o.key(Key::Enter),
-            Some(Outcome::Run(Target::App("yazi".into(), Side::Left)))
+            Some(Outcome::Run(Target::App("yazi".into())))
         );
+        assert_eq!(o.side(), Side::Left);
+        assert!(o.shift_key(false, None));
+        assert_eq!(o.side(), Side::Right);
+    }
+
+    #[test]
+    fn shift_spent_on_another_key_does_not_open_left() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, false);
+        o.field.insert("yazi");
+        o.edited();
+        o.shift_key(true, Some(Press::Modifier));
+        assert!(o.shift_key(true, Some(Press::Other)));
+        assert!(!o.shift_key(true, Some(Press::Enter)), "the same hold");
+        assert_eq!(o.side(), Side::Right);
+        let hints = o.plan().unwrap().hints;
+        assert_eq!(hints[0], ("enter", "open".into()));
+        assert!(!hints.iter().any(|h| h.0 == "shift"), "it is held already");
+        o.shift_key(false, None);
+        assert!(o.shift_key(true, Some(Press::Modifier)), "held again");
+        assert_eq!(o.side(), Side::Left);
+    }
+
+    #[test]
+    fn shift_that_arrives_with_a_key_was_never_asked_for() {
+        for press in [Press::Enter, Press::Pick, Press::Other] {
+            let mut o = Omnibar::default();
+            o.open(facts(), Mode::Launch, false);
+            assert!(!o.shift_key(true, Some(press)), "{press:?}");
+            assert!(!o.shift_key(true, Some(Press::Enter)), "{press:?}");
+            assert_eq!(o.side(), Side::Right, "{press:?}");
+        }
+    }
+
+    #[test]
+    fn shift_held_when_the_sheet_opens_is_not_for_it() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, true);
+        assert!(!o.shift_key(true, Some(Press::Enter)));
+        assert_eq!(o.side(), Side::Right);
+        o.shift_key(false, None);
+        o.shift_key(true, Some(Press::Modifier));
+        assert_eq!(o.side(), Side::Left);
+        o.open(facts(), Mode::Launch, false);
+        assert_eq!(o.side(), Side::Right, "not kept from the last time");
+    }
+
+    #[test]
+    fn nothing_opens_left_on_an_empty_workspace() {
+        let mut f = facts();
+        f.workspace = 1;
+        f.focused = None;
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Launch, false);
+        o.field.insert("yazi");
+        o.edited();
+        assert!(!o.shift_key(true, Some(Press::Modifier)));
+        assert_eq!(o.side(), Side::Right);
+        let hints = o.plan().unwrap().hints;
+        assert_eq!(hints[0], ("enter", "open".into()));
+        assert!(!hints.iter().any(|h| h.0 == "shift"));
     }
 
     #[test]
@@ -813,7 +929,7 @@ mod tests {
         f.workspace = 1;
         f.focused = None;
         let Diagram::Strip { cells, .. } =
-            diagram::diagram(&f, &Target::App("yazi".into(), Side::Right))
+            diagram::diagram(&f, &Target::App("yazi".into()), Side::Right)
         else {
             panic!("not a strip");
         };
@@ -822,7 +938,8 @@ mod tests {
 
     #[test]
     fn focusing_lights_the_window_in_the_stack() {
-        let Diagram::Stack(rows) = diagram::diagram(&facts(), &Target::Window(3)) else {
+        let Diagram::Stack(rows) = diagram::diagram(&facts(), &Target::Window(3), Side::Right)
+        else {
             panic!("not a stack");
         };
         let ws: Vec<usize> = rows.iter().map(|r| r.workspace).collect();
@@ -837,7 +954,8 @@ mod tests {
 
     #[test]
     fn going_to_an_empty_workspace_still_draws_its_row() {
-        let Diagram::Stack(rows) = diagram::diagram(&facts(), &Target::Workspace(1)) else {
+        let Diagram::Stack(rows) = diagram::diagram(&facts(), &Target::Workspace(1), Side::Right)
+        else {
             panic!("not a stack");
         };
         let sel: Vec<(usize, bool)> = rows.iter().map(|r| (r.workspace, r.selected)).collect();
@@ -847,7 +965,7 @@ mod tests {
     #[test]
     fn cycling_width_shows_the_column_before_and_after() {
         let Diagram::Strip { cells, .. } =
-            diagram::diagram(&facts(), &Target::Act(Act::CycleWidth))
+            diagram::diagram(&facts(), &Target::Act(Act::CycleWidth), Side::Right)
         else {
             panic!("not a strip");
         };
@@ -892,15 +1010,12 @@ mod tests {
         assert_eq!(rows[0].verb, "open");
         assert_eq!(rows[0].meta, "1 window");
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         o.field.insert("telegram");
         o.edited();
         assert_eq!(
             o.key(Key::Enter),
-            Some(Outcome::Run(Target::App(
-                "org.telegram.desktop".into(),
-                Side::Right
-            )))
+            Some(Outcome::Run(Target::App("org.telegram.desktop".into())))
         );
     }
 
@@ -917,12 +1032,17 @@ mod tests {
             width: 0.5,
         });
         let mut o = Omnibar::default();
-        o.open(f, Mode::Launch);
+        o.open(f, Mode::Launch, false);
         o.field.insert("librewolf");
         o.edited();
-        let hints = |o: &Omnibar| o.plan().unwrap().hints[1].1.clone();
+        let hint = |o: &Omnibar, key| {
+            let hints = o.plan().unwrap().hints;
+            hints.into_iter().find(|h| h.0 == key).map(|h| h.1)
+        };
+        let hints = |o: &Omnibar| hint(o, "tab").unwrap();
         let enter = |o: &Omnibar| o.plan().unwrap().hints[0].1.clone();
         assert_eq!(hints(&o), "2 windows");
+        assert_eq!(hint(&o, "shift").as_deref(), Some("left"));
         o.key(Key::Tab);
         assert_eq!(o.plan().unwrap().target, Target::Window(4));
         assert_eq!(enter(&o), "focus");
@@ -939,7 +1059,7 @@ mod tests {
     #[test]
     fn tab_off_an_app_moves_down_and_resets_the_pick() {
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         o.field.insert("o");
         o.edited();
         let first_non_app = o.rows().iter().position(|r| r.kind != Kind::App).unwrap();
@@ -947,14 +1067,14 @@ mod tests {
         o.key(Key::Tab);
         assert_eq!(o.selected(), first_non_app + 1);
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         o.key(Key::Down);
         assert_eq!(o.current().unwrap().name, "LibreWolf");
         o.key(Key::Tab);
         assert!(matches!(o.plan().unwrap().target, Target::Window(_)));
         o.key(Key::Down);
         o.key(Key::Up);
-        assert!(matches!(o.plan().unwrap().target, Target::App(..)));
+        assert!(matches!(o.plan().unwrap().target, Target::App(_)));
     }
 
     #[test]
@@ -965,7 +1085,7 @@ mod tests {
     #[test]
     fn keys_move_the_cursor_within_the_rows_and_enter_runs_it() {
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         assert_eq!(o.key(Key::Up), None);
         assert_eq!(o.selected(), 0);
         for _ in 0..20 {
@@ -974,7 +1094,7 @@ mod tests {
         assert_eq!(o.selected(), 4);
         assert_eq!(
             o.key(Key::Enter),
-            Some(Outcome::Run(Target::App("yazi".into(), Side::Right)))
+            Some(Outcome::Run(Target::App("yazi".into())))
         );
         assert_eq!(o.key(Key::Escape), Some(Outcome::Close));
     }
@@ -982,7 +1102,7 @@ mod tests {
     #[test]
     fn typing_starts_from_the_top_again() {
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         o.key(Key::Down);
         o.field.insert("w");
         o.edited();
@@ -993,7 +1113,7 @@ mod tests {
     #[test]
     fn the_overview_row_switches_in_place() {
         let mut o = Omnibar::default();
-        o.open(facts(), Mode::Launch);
+        o.open(facts(), Mode::Launch, false);
         o.field.insert("overv");
         o.edited();
         assert_eq!(o.current().unwrap().group, "modes");
@@ -1007,7 +1127,7 @@ mod tests {
         let mut f = facts();
         f.focused = Some(2);
         let mut o = Omnibar::default();
-        o.open(f, Mode::Overview);
+        o.open(f, Mode::Overview, false);
         let rows: Vec<(&str, &str)> = o
             .rows()
             .iter()
@@ -1056,7 +1176,7 @@ mod tests {
             .collect();
         f.focused = None;
         let mut o = Omnibar::default();
-        o.open(f, Mode::Overview);
+        o.open(f, Mode::Overview, false);
         assert_eq!(o.visible(), 0..9);
         for _ in 0..9 {
             o.key(Key::Down);
@@ -1078,7 +1198,7 @@ mod tests {
 
     fn renaming(f: Facts) -> Omnibar {
         let mut o = Omnibar::default();
-        o.open(f, Mode::Rename);
+        o.open(f, Mode::Rename, false);
         o
     }
 

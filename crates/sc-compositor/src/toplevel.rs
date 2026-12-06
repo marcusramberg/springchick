@@ -12,6 +12,7 @@ use smithay::wayland::text_input::TextInputSeat;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 use smithay::wayland::xdg_activation::{XdgActivationToken, XdgActivationTokenData};
 
+use sc_layout::Side;
 use sc_shell_model::persist;
 
 use tracing::{info, warn};
@@ -176,17 +177,12 @@ impl State {
             return;
         }
 
-        self.spawn_instance(app_id, origin);
+        self.spawn_instance(app_id, origin, Side::Right);
     }
 
     /// Tracked in `launching` for the pulse and for attribution. Several may be
-    /// in flight.
-    pub(crate) fn spawn_instance(&mut self, app_id: &str, origin: ZoomOrigin) {
-        self.spawn_instance_beside(app_id, origin, false);
-    }
-
-    /// `left` opens its window left of the focused one.
-    pub(crate) fn spawn_instance_beside(&mut self, app_id: &str, origin: ZoomOrigin, left: bool) {
+    /// in flight. Its window opens on `side` of the one focused now.
+    pub(crate) fn spawn_instance(&mut self, app_id: &str, origin: ZoomOrigin, side: Side) {
         self.last_origin = origin;
         let Some(entry) = self.app_catalog.get(app_id).cloned() else {
             return;
@@ -210,7 +206,10 @@ impl State {
                 child,
                 token,
                 started: std::time::Instant::now(),
-                left,
+                left_of: match side {
+                    Side::Left => self.workspaces.focused(),
+                    Side::Right => None,
+                },
             });
         }
     }
@@ -303,7 +302,7 @@ impl State {
         let claimed = (!is_search)
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
-        let open_left = claimed.as_ref().is_some_and(|l| l.left);
+        let left_of = claimed.as_ref().and_then(|l| l.left_of);
         let claimed_app_id = claimed.map(|l| {
             info!(
                 toplevel = self.toplevels.len(),
@@ -334,9 +333,6 @@ impl State {
         self.output.enter(surface.wl_surface());
 
         let id = self.toplevels.len();
-        if open_left {
-            self.workspaces.open_left(id);
-        }
         self.toplevels.push(Some(AppToplevel {
             surface,
             app_id: app_id.clone(),
@@ -347,6 +343,7 @@ impl State {
             dialog: false,
             oversize: false,
             shown_at: None,
+            left_of,
         }));
 
         if !is_search && self.columns_mode() {
@@ -354,7 +351,7 @@ impl State {
             return id;
         }
         if !is_search {
-            self.workspaces.focus(id);
+            self.workspaces.open(id, left_of);
         }
         let open_mode = if is_search {
             self.search_open_mode()
@@ -375,7 +372,7 @@ impl State {
     }
 
     /// Wide outputs: a window joins its workspace with its first buffer,
-    /// sliding into its column from the right, from Home too.
+    /// opening out at its column, from Home too.
     pub(crate) fn join_on_first_buffer(&mut self, surface: &WlSurface) {
         if self.awaiting_buffer.is_empty() || !crate::layer_shell::is_mapped(surface) {
             return;
@@ -388,7 +385,9 @@ impl State {
         };
         self.awaiting_buffer.swap_remove(i);
         self.column_motion.arrive(id);
-        self.raise_toplevel_centered(id, true);
+        let left_of = self.toplevels[id].as_ref().and_then(|tl| tl.left_of);
+        self.workspaces.open(id, left_of);
+        self.raise_toplevel_centered(id, false);
         self.needs_render = true;
     }
 
@@ -599,6 +598,10 @@ impl State {
     /// With another app fullscreen, slide in like a quick-switch; otherwise
     /// zoom from centre.
     pub(crate) fn raise_toplevel_activated(&mut self, tid: ToplevelId) {
+        // It comes forward with its first buffer, where its launch put it.
+        if self.awaiting_buffer.contains(&tid) {
+            return;
+        }
         let (current, current_app) = match &self.ui {
             ui_state::UiState::App { toplevel, app_id } if *toplevel != tid => {
                 (*toplevel, app_id.clone())
