@@ -271,6 +271,7 @@ long_press_ms = 800
 # window-left, window-right, move-window-left, move-window-right,
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
 # grow-column-width, shrink-column-width,
+# maximize-column-width (the whole width, and back to the width it had),
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), screenshot-region (drag out a
 # rectangle; a PNG of it to the clipboard; Escape cancels),
@@ -430,6 +431,11 @@ action = "workspace-9"
 
 [[keybinds.binding]]
 mods = ["Super"]
+key = "f"
+action = "maximize-column-width"
+
+[[keybinds.binding]]
+mods = ["Super", "Shift"]
 key = "f"
 action = "toggle-fullscreen"
 

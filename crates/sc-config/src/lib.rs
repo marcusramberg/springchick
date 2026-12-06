@@ -79,6 +79,9 @@ pub enum Action {
     /// quarters and thirds.
     GrowColumnWidth,
     ShrinkColumnWidth,
+    /// Wide outputs: the front column to the whole width, and back to the
+    /// width it had.
+    MaximizeColumnWidth,
     /// Zoom out to every workspace, or back.
     Overview,
     /// The launcher bar across the top, or away again.
@@ -125,6 +128,7 @@ impl Action {
             "cycle-column-width" => Action::CycleColumnWidth,
             "grow-column-width" => Action::GrowColumnWidth,
             "shrink-column-width" => Action::ShrinkColumnWidth,
+            "maximize-column-width" => Action::MaximizeColumnWidth,
             "overview" => Action::Overview,
             "omnibar" => Action::Omnibar,
             "omnibar-overview" => Action::OmnibarOverview,
@@ -925,6 +929,11 @@ action = "workspace-9"
 [[keybinds.binding]]
 key = "f"
 mods = ["Super"]
+action = "maximize-column-width"
+
+[[keybinds.binding]]
+key = "f"
+mods = ["Super", "Shift"]
 action = "toggle-fullscreen"
 
 [[keybinds.binding]]
@@ -1924,7 +1933,7 @@ mod tests {
         let super_f: Vec<_> = cfg
             .bindings
             .iter()
-            .filter(|b| b.key == "f" && b.mods.logo)
+            .filter(|b| b.key == "f" && b.mods.logo && !b.mods.shift)
             .collect();
         assert_eq!(super_f.len(), 1);
         assert_eq!(super_f[0].action, Action::Overview);
@@ -1968,7 +1977,10 @@ mod tests {
              [[keybinds.binding]]\nkey = \"XF86AudioLowerVolume\"\nwith = [\"XF86PowerOff\"]\naction = \"none\"\n",
         ));
         assert_eq!(cfg.bindings.len(), built_in() - 2);
-        assert!(!cfg.bindings.iter().any(|b| b.key == "f" && b.mods.logo));
+        assert!(!cfg
+            .bindings
+            .iter()
+            .any(|b| b.key == "f" && b.mods.logo && !b.mods.shift));
         assert!(
             cfg.bindings.iter().all(|b| b.with.is_empty()),
             "the chord, written in the other order"
@@ -2424,10 +2436,20 @@ mod tests {
             .unwrap();
         assert_eq!(carry.action, Action::MoveWindowDown);
         assert!(carry.mods.logo && carry.mods.shift);
-        assert_eq!(
-            find("f", PressKind::Short).unwrap().action,
-            Action::ToggleFullscreen
-        );
+        let maximize = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "f" && !b.mods.shift)
+            .unwrap();
+        assert_eq!(maximize.action, Action::MaximizeColumnWidth);
+        assert!(maximize.mods.logo);
+        let fullscreen = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "f" && b.mods.shift)
+            .unwrap();
+        assert_eq!(fullscreen.action, Action::ToggleFullscreen);
+        assert!(fullscreen.mods.logo && fullscreen.mods.shift);
         let quit = find("q", PressKind::Short).unwrap();
         assert_eq!(quit.action, Action::CloseApp);
         assert!(quit.mods.logo && !quit.mods.shift, "Super+q, not a bare q");

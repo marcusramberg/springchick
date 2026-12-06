@@ -384,6 +384,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::CycleColumnWidth
         | Action::GrowColumnWidth
         | Action::ShrinkColumnWidth
+        | Action::MaximizeColumnWidth
         | Action::Overview
         | Action::Omnibar
         | Action::OmnibarOverview
@@ -460,6 +461,7 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::CycleColumnWidth => state.cycle_column_width(),
         Action::GrowColumnWidth => state.step_column_width(true),
         Action::ShrinkColumnWidth => state.step_column_width(false),
+        Action::MaximizeColumnWidth => state.toggle_maximize_column_width(),
         Action::Overview => state.toggle_overview(),
         Action::Omnibar => state.toggle_omnibar(),
         Action::OmnibarOverview => state.toggle_omnibar_in(sc_omnibar::Mode::Overview),
@@ -545,6 +547,7 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::CycleColumnWidth => "cycle-column-width",
         Action::GrowColumnWidth => "grow-column-width",
         Action::ShrinkColumnWidth => "shrink-column-width",
+        Action::MaximizeColumnWidth => "maximize-column-width",
         Action::Overview => "overview",
         Action::Omnibar => "omnibar",
         Action::OmnibarOverview => "omnibar-overview",
