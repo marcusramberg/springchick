@@ -19,6 +19,7 @@ members = [
   "crates/sc-haptics",
   "crates/sc-light",
   "crates/sc-rex",
+  "crates/sc-rex-attach",
   "crates/sc-osk",
   "crates/sc-notices",
   "crates/sc-bar",
