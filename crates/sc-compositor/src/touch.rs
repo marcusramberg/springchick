@@ -231,9 +231,15 @@ fn cursor_pos(state: &State) -> (f32, f32) {
     state.last_pointer_pos.unwrap_or((w * 0.5, h * 0.5))
 }
 
-/// `None` leaves the current surface.
-fn send_motion(state: &mut State, target: Option<Target>, x: f32, y: f32, time: InputTime) {
+/// `None` leaves the current surface. A hold in progress ends cancelled on
+/// the surface it began on before focus moves away.
+fn aim(state: &mut State, target: Option<Target>, x: f32, y: f32, time: InputTime) {
     let ptr = state.seat.get_pointer().unwrap();
+    let surface = target.as_ref().map(|t| &t.surface);
+    if state.pointer_holding && ptr.current_focus().as_ref() != surface {
+        state.pointer_holding = false;
+        hold_end(state, true, time);
+    }
     let (focus, location) = match &target {
         Some(t) => (
             Some((t.surface.clone(), t.focus())),
@@ -241,6 +247,9 @@ fn send_motion(state: &mut State, target: Option<Target>, x: f32, y: f32, time: 
         ),
         None => (None, Point::from((x as f64, y as f64))),
     };
+    state.pointer_sent = target
+        .as_ref()
+        .map(|t| (t.surface.clone(), location - t.focus()));
     ptr.motion(
         state,
         focus,
@@ -250,19 +259,40 @@ fn send_motion(state: &mut State, target: Option<Target>, x: f32, y: f32, time: 
             time,
         },
     );
-    ptr.frame(state);
+}
+
+fn send_motion(state: &mut State, target: Option<Target>, x: f32, y: f32, time: InputTime) {
+    aim(state, target, x, y, time);
+    state.seat.get_pointer().unwrap().frame(state);
 }
 
 /// Chromium derives fling speed from frame timestamps, so a same-time motion
-/// frame before each scroll step makes it fly; send one only on a change.
+/// frame before each scroll step makes it fly; send one only when the
+/// surface-local point changed, which includes the window moving.
 fn refocus(state: &mut State, target: Target, x: f32, y: f32, time: InputTime) {
+    let local = to_local(target.scale, x, y) - target.focus();
     let ptr = state.seat.get_pointer().unwrap();
     if ptr.current_focus().as_ref() == Some(&target.surface)
-        && ptr.current_location() == to_local(target.scale, x, y)
+        && state.pointer_sent == Some((target.surface.clone(), local))
     {
         return;
     }
     send_motion(state, Some(target), x, y, time);
+}
+
+/// Aims the pointer at the client under the cursor for a scroll or hold;
+/// false when none should get it.
+fn focus_under_cursor(state: &mut State, time: InputTime) -> bool {
+    if state.region_select.is_some() || state.pointer_down {
+        return false;
+    }
+    let (x, y) = cursor_pos(state);
+    let Some(target) = surface_under(state, x, y) else {
+        return false;
+    };
+    state.cursor_visible = true;
+    refocus(state, target, x, y, time);
+    true
 }
 
 pub fn pointer_motion(state: &mut State, x: f32, y: f32, time: InputTime) {
@@ -337,18 +367,8 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
             PopupPress::None => surface_under(state, x, y).filter(|t| !t.bar),
         };
         if let Some(target) = target {
+            aim(state, Some(target), x, y, time);
             let ptr = state.seat.get_pointer().unwrap();
-            let focus = target.focus();
-            let location = to_local(target.scale, x, y);
-            ptr.motion(
-                state,
-                Some((target.surface, focus)),
-                &PointerMotionEvent {
-                    location,
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time,
-                },
-            );
             ptr.button(
                 state,
                 &ButtonEvent {
@@ -463,11 +483,9 @@ pub fn pointer_axis(
     if horizontal.is_none() && vertical.is_none() {
         return;
     }
-    let (x, y) = cursor_pos(state);
-    let Some(target) = surface_under(state, x, y) else {
+    if !focus_under_cursor(state, time) {
         return;
-    };
-    refocus(state, target, x, y, time);
+    }
 
     let mut frame = AxisFrame::new(time).source(source);
     for (axis, motion) in [(Axis::Horizontal, horizontal), (Axis::Vertical, vertical)] {
@@ -491,11 +509,9 @@ pub fn pointer_axis(
 }
 
 pub fn pointer_hold_begin(state: &mut State, fingers: u32, time: InputTime) {
-    let (x, y) = cursor_pos(state);
-    let Some(target) = surface_under(state, x, y) else {
+    if !focus_under_cursor(state, time) {
         return;
-    };
-    refocus(state, target, x, y, time);
+    }
     let ptr = state.seat.get_pointer().unwrap();
     ptr.gesture_hold_begin(
         state,
@@ -505,9 +521,16 @@ pub fn pointer_hold_begin(state: &mut State, fingers: u32, time: InputTime) {
             fingers,
         },
     );
+    state.pointer_holding = true;
 }
 
 pub fn pointer_hold_end(state: &mut State, cancelled: bool, time: InputTime) {
+    if std::mem::take(&mut state.pointer_holding) {
+        hold_end(state, cancelled, time);
+    }
+}
+
+fn hold_end(state: &mut State, cancelled: bool, time: InputTime) {
     let ptr = state.seat.get_pointer().unwrap();
     ptr.gesture_hold_end(
         state,
