@@ -10,6 +10,7 @@ sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
 sc-fonts = { path = "../sc-fonts", features = ["skia"] }
 sc-haptics = { path = "../sc-haptics" }
+sc-light = { path = "../sc-light" }
 sc-icons = { path = "../sc-icons" }
 sc-layout = { path = "../sc-layout" }
 # libdbus bindings, as sc-compositor uses.

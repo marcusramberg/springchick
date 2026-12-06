@@ -2728,6 +2728,7 @@ dependencies = [
  "sc-haptics",
  "sc-icons",
  "sc-layout",
+ "sc-light",
  "skia-safe",
  "smithay-client-toolkit 0.21.1",
  "wayland-client",
@@ -2761,6 +2762,7 @@ dependencies = [
  "sc-input",
  "sc-keys",
  "sc-layout",
+ "sc-light",
  "sc-omnibar",
  "sc-panel",
  "sc-shell-model",
@@ -2822,6 +2824,13 @@ name = "sc-layout"
 version = "0.1.0"
 dependencies = [
  "sc-shell-model",
+]
+
+[[package]]
+name = "sc-light"
+version = "0.1.0"
+dependencies = [
+ "dbus",
 ]
 
 [[package]]

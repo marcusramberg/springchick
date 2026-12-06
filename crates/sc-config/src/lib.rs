@@ -44,6 +44,13 @@ pub enum Action {
     VolumeUp,
     VolumeDown,
     VolumeMute,
+    /// The built-in panel's backlight, through logind.
+    BrightnessUp,
+    BrightnessDown,
+    /// The playing MPRIS player, else the first one on the bus.
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
     /// Fullscreen (immersive, rotates) vs. maximized.
     ToggleFullscreen,
     Search,
@@ -96,6 +103,11 @@ impl Action {
             "volume-up" => Action::VolumeUp,
             "volume-down" => Action::VolumeDown,
             "volume-mute" => Action::VolumeMute,
+            "brightness-up" => Action::BrightnessUp,
+            "brightness-down" => Action::BrightnessDown,
+            "media-play-pause" => Action::MediaPlayPause,
+            "media-next" => Action::MediaNext,
+            "media-previous" => Action::MediaPrevious,
             "toggle-fullscreen" => Action::ToggleFullscreen,
             "search" => Action::Search,
             "switcher-next" => Action::SwitcherNext,
@@ -728,6 +740,35 @@ command = "pkill -SIGRTMIN 'sc-osk|wvkbd-mobintl'"
 [[keybinds.binding]]
 key = "XF86PowerOff"
 action = "toggle-display"
+
+# Labelled keyboard keys do what their label says.
+[[keybinds.binding]]
+key = "XF86AudioMute"
+action = "volume-mute"
+
+[[keybinds.binding]]
+key = "XF86MonBrightnessUp"
+action = "brightness-up"
+
+[[keybinds.binding]]
+key = "XF86MonBrightnessDown"
+action = "brightness-down"
+
+[[keybinds.binding]]
+key = "XF86AudioPlay"
+action = "media-play-pause"
+
+[[keybinds.binding]]
+key = "XF86AudioPause"
+action = "media-play-pause"
+
+[[keybinds.binding]]
+key = "XF86AudioNext"
+action = "media-next"
+
+[[keybinds.binding]]
+key = "XF86AudioPrev"
+action = "media-previous"
 
 [[keybinds.binding]]
 key = "XF86PowerOff"
@@ -2093,6 +2134,28 @@ mod tests {
         let cfg = Config::parse("[main]\nuclamp_min = \"nope\"\ncard_radius = 42.0\n");
         assert_eq!(cfg.uclamp_min, UclampMin::Auto);
         assert_eq!(cfg.card_radius, Some(42.0));
+    }
+
+    #[test]
+    fn defaults_cover_the_labelled_keyboard_keys() {
+        let cfg = Config::defaults();
+        let action = |key: &str| {
+            cfg.bindings
+                .iter()
+                .find(|b| b.key == key && b.mods == ModMask::NONE)
+                .map(|b| b.action.clone())
+        };
+        for (key, expected) in [
+            ("XF86AudioMute", Action::VolumeMute),
+            ("XF86MonBrightnessUp", Action::BrightnessUp),
+            ("XF86MonBrightnessDown", Action::BrightnessDown),
+            ("XF86AudioPlay", Action::MediaPlayPause),
+            ("XF86AudioPause", Action::MediaPlayPause),
+            ("XF86AudioNext", Action::MediaNext),
+            ("XF86AudioPrev", Action::MediaPrevious),
+        ] {
+            assert_eq!(action(key), Some(expected), "{key}");
+        }
     }
 
     #[test]

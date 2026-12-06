@@ -113,7 +113,7 @@ pub(crate) struct FramePrep {
     /// over the blurred app.
     pub dialog: Option<(WlSurface, (i32, i32), f64, f32)>,
     pub frame_time: u32,
-    pub osd_view: Option<(f32, bool, f32)>,
+    pub osd_view: Option<osd::View>,
     pub omnibar_view: Option<crate::omnibar::OmnibarView>,
     /// A wide output has no Home: an empty workspace is the wallpaper,
     /// and the omnibar opens on it.

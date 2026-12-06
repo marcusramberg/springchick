@@ -6,6 +6,8 @@ pub mod wash {
     pub const HAIRLINE: f32 = 0.16;
     /// Resting glass: cards, tiles, fields, an off toggle.
     pub const FILL: f32 = 0.18;
+    /// Lit rail ink and a slider's fill.
+    pub const LIT: f32 = 0.62;
     /// Under a finger.
     pub const PRESSED: f32 = 0.25;
     /// A glass key or disc under a finger, over `FILL`.
@@ -52,6 +54,16 @@ pub mod rail {
     pub fn dot_y(i: usize) -> f32 {
         DOTS_TOP + LINE * (i as f32 + 0.5)
     }
+
+    /// The volume and brightness meter: the drawers' slider stood up.
+    pub const LEVEL_W: f32 = 6.0;
+    pub const LEVEL_H: f32 = 150.0;
+    /// From the rail's foot to the meter's: 16 above where the full icon
+    /// stack (battery up to the assistant) ends.
+    pub const LEVEL_FOOT: f32 = 206.0;
+    /// The label's line, and its gap to the track.
+    pub const LEVEL_LABEL: f32 = 14.0;
+    pub const LEVEL_LABEL_GAP: f32 = 4.0;
 }
 
 /// Corner radii, logical px.

@@ -10,7 +10,6 @@
 //! Bluetooth radios off, and is on while all of them are.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -21,6 +20,8 @@ use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::{Connection, Proxy};
 use dbus::message::MatchRule;
 use dbus::Path;
+
+use sc_light::Light;
 
 use crate::panel::{Change, Controls, Media, MediaAction, PowerAction, Slider, Toggle};
 
@@ -525,111 +526,6 @@ fn volume() -> Option<f32> {
     value.parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0))
 }
 
-/// A backlight or LED in sysfs: read there, set through logind, which lets
-/// the session's user.
-struct Light {
-    dir: PathBuf,
-    max: u32,
-    min: u32,
-    /// The slider maps logarithmically onto the levels, as perceived
-    /// brightness does, unless the driver says its scale already is (Phosh's
-    /// `brightness-manager.c`).
-    logarithmic: bool,
-}
-
-impl Light {
-    fn backlight() -> Option<Light> {
-        let dir = std::fs::read_dir("/sys/class/backlight")
-            .ok()?
-            .flatten()
-            .next()?
-            .path();
-        let max: u32 = number(&dir.join("max_brightness"))?;
-        let raw = std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "raw");
-        let min = if raw && max < 99 {
-            0
-        } else {
-            (max / 100).max(1)
-        };
-        let scale = std::fs::read_to_string(dir.join("scale")).unwrap_or_default();
-        Some(Light {
-            dir,
-            max,
-            min,
-            logarithmic: scale.trim() != "non-linear",
-        })
-    }
-
-    /// The camera flash, where the kernel names it so.
-    fn torch() -> Option<Light> {
-        let dir = std::fs::read_dir("/sys/class/leds")
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| {
-                p.to_str()
-                    .is_some_and(|n| n.contains("torch") || n.contains("flash"))
-            })?;
-        let max = number(&dir.join("max_brightness"))?;
-        Some(Light {
-            dir,
-            max,
-            min: 0,
-            logarithmic: false,
-        })
-    }
-
-    fn level(&self) -> u32 {
-        number(&self.dir.join("brightness")).unwrap_or(0)
-    }
-
-    fn value(&self) -> Option<f32> {
-        let level = number(&self.dir.join("brightness"))?.clamp(self.min, self.max) as f32;
-        let (min, max) = (self.min.max(1) as f32, self.max as f32);
-        let value = if self.logarithmic {
-            (level.max(1.0).log10() - min.log10()) / (max.log10() - min.log10())
-        } else {
-            (level - self.min as f32) / (max - self.min as f32)
-        };
-        // A one-step backlight has no range to be anywhere in.
-        Some(if value.is_nan() {
-            1.0
-        } else {
-            value.clamp(0.0, 1.0)
-        })
-    }
-
-    fn level_for(&self, value: f32) -> u32 {
-        let (min, max) = (self.min.max(1) as f32, self.max as f32);
-        let level = if self.logarithmic {
-            10f32.powf(min.log10() + (max.log10() - min.log10()) * value)
-        } else {
-            self.min as f32 + (max - self.min as f32) * value
-        };
-        (level.round() as u32).clamp(self.min, self.max)
-    }
-
-    fn set(&self, buses: &Buses, subsystem: &str, level: u32) -> Result<(), dbus::Error> {
-        let Some(name) = self.dir.file_name().and_then(|n| n.to_str()) else {
-            return Ok(());
-        };
-        buses
-            .sys(
-                "org.freedesktop.login1",
-                "/org/freedesktop/login1/session/auto",
-            )
-            .method_call(
-                "org.freedesktop.login1.Session",
-                "SetBrightness",
-                (subsystem, name, level),
-            )
-    }
-}
-
-fn number(path: &std::path::Path) -> Option<u32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
 fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {
     let nm = buses.sys(NM, NM_PATH);
     let set_bluetooth = |on: bool| -> Result<(), dbus::Error> {
@@ -688,7 +584,12 @@ fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {
         }
         Change::Toggle(Toggle::Torch, on) => {
             if let Some(torch) = Light::torch() {
-                torch.set(buses, "leds", if on { torch.max } else { 0 })?;
+                torch.set(
+                    &buses.system,
+                    "leds",
+                    if on { torch.max } else { 0 },
+                    TIMEOUT,
+                )?;
             }
         }
         // nmcli keeps one "Hotspot" connection, making it with a password of
@@ -706,7 +607,12 @@ fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {
         }
         Change::Slider(Slider::Brightness, value) => {
             if let Some(backlight) = Light::backlight() {
-                backlight.set(buses, "backlight", backlight.level_for(value))?;
+                backlight.set(
+                    &buses.system,
+                    "backlight",
+                    backlight.level_for(value),
+                    TIMEOUT,
+                )?;
             }
         }
         Change::Slider(Slider::Volume, value) => {
@@ -742,23 +648,4 @@ fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {
         Change::Launch(_) => {}
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backlight_maps_the_slider_logarithmically_and_back() {
-        let light = Light {
-            dir: PathBuf::new(),
-            max: 3628,
-            min: 36,
-            logarithmic: true,
-        };
-        assert_eq!(light.level_for(0.0), 36);
-        assert_eq!(light.level_for(1.0), 3628);
-        let middle = light.level_for(0.5);
-        assert!(middle > 300 && middle < 400, "{middle}");
-    }
 }

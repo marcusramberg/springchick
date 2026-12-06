@@ -91,6 +91,8 @@ command = "foot"
 | `toggle-display` | blank/unblank the **phone** panel via DPMS — DRM only, no-op under winit. An attached external display stays lit and keeps receiving frames; see below |
 | `volume-up` / `volume-down` | `wpctl` step the default sink ±5% and show the OSD |
 | `volume-mute` | `wpctl` toggle mute and show the OSD |
+| `brightness-up` / `brightness-down` | step the built-in backlight ±5% (perceptual) through logind and show the OSD |
+| `media-play-pause` / `media-next` / `media-previous` | the playing MPRIS player, else the first one on the bus |
 | `toggle-fullscreen` | flip the foreground app between immersive fullscreen (rotates with the device) and maximized |
 | `search` | open the search app — the same UI the Home pull-down opens |
 | `switcher-next` / `switcher-prev` | step the switcher deck one card left / right along the workspace, opening it first |
@@ -111,7 +113,11 @@ blanking stops rendering entirely, as before.
 
 The volume actions run `wpctl` (PipeWire), read the level back, and show a vertical OSD bar
 on the right edge (top third, next to the rockers): white fill for the level, amber past
-100%, greyed with a red slash when muted. It fades after ~1.5s.
+100%, greyed with a red slash when muted. It fades after ~1.5s. The brightness actions
+show the same bar for the backlight. On a wide output the level shows in the rail instead:
+the drawers' slider stood up, with the percentage above it (`mute`, `min`). Media keys
+show nothing. Volume, brightness and media keys also work on the lock screen, which shows
+the edge bar.
 
 Defaults, mirroring the niri bindings this replaced:
 
@@ -120,6 +126,10 @@ Defaults, mirroring the niri bindings this replaced:
 | `XF86AudioRaiseVolume` | action `volume-up` | action `close-app` |
 | `XF86AudioLowerVolume` | action `volume-down` | `pkill -SIGRTMIN 'sc-osk\|wvkbd-mobintl'` |
 | `XF86PowerOff` | action `toggle-display` | `systemctl poweroff` |
+| `XF86AudioMute` | action `volume-mute` | — |
+| `XF86MonBrightnessUp` / `Down` | action `brightness-up` / `brightness-down` | — |
+| `XF86AudioPlay`, `XF86AudioPause` | action `media-play-pause` | — |
+| `XF86AudioNext` / `Prev` | action `media-next` / `media-previous` | — |
 | `Super`+`h` | action `home` | — |
 | `Super`+`f` | action `toggle-fullscreen` | — |
 | `Super`+`space` | action `search` | — |

@@ -645,10 +645,7 @@ impl State {
 
         let frame_time = self.clock.now().as_millis();
         let osd_now = std::time::Instant::now();
-        let osd_view = self
-            .osd
-            .is_active(osd_now)
-            .then(|| (self.osd.level, self.osd.muted, self.osd.alpha(osd_now)));
+        let osd_view = self.osd.view(osd_now);
         let screenshot_flash = crate::screenshot::flash_progress(self.screenshot_flash, osd_now);
         let bar_alpha = self.tick_bar_alpha(std::time::Instant::now());
         let (mut layers_below, mut layers_above) = self.layers.render_lists(self.dpi);

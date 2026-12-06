@@ -263,7 +263,8 @@ long_press_ms = 800
 # and long actions of every key in it. Its keys are always kept from clients.
 #
 # Actions: close-app, home, toggle-display, volume-up, volume-down,
-# volume-mute, toggle-fullscreen, search, switcher-next, switcher-prev,
+# volume-mute, brightness-up, brightness-down, media-play-pause,
+# media-next, media-previous, toggle-fullscreen, search, switcher-next, switcher-prev,
 # workspace-up, workspace-down, workspace-1 to workspace-9,
 # window-left, window-right, move-window-left, move-window-right,
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
@@ -297,6 +298,35 @@ command = "pkill -SIGRTMIN 'sc-osk|wvkbd-mobintl'"
 [[keybinds.binding]]
 key = "XF86PowerOff"
 action = "toggle-display"
+
+# Labelled keyboard keys do what their label says.
+[[keybinds.binding]]
+key = "XF86AudioMute"
+action = "volume-mute"
+
+[[keybinds.binding]]
+key = "XF86MonBrightnessUp"
+action = "brightness-up"
+
+[[keybinds.binding]]
+key = "XF86MonBrightnessDown"
+action = "brightness-down"
+
+[[keybinds.binding]]
+key = "XF86AudioPlay"
+action = "media-play-pause"
+
+[[keybinds.binding]]
+key = "XF86AudioPause"
+action = "media-play-pause"
+
+[[keybinds.binding]]
+key = "XF86AudioNext"
+action = "media-next"
+
+[[keybinds.binding]]
+key = "XF86AudioPrev"
+action = "media-previous"
 
 [[keybinds.binding]]
 key = "XF86PowerOff"

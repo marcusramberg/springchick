@@ -913,31 +913,124 @@ impl SkiaGl {
         });
     }
 
-    /// Right edge, top third, next to the physical rockers. `level` 1.0 = 100%.
+    /// Right edge, top third, next to the physical rockers. For outputs
+    /// without a rail, and over the lock screen.
     pub fn draw_osd_overlay(
         &mut self,
         width: i32,
         height: i32,
-        level: f32,
-        muted: bool,
-        alpha: f32,
+        osd: &crate::osd::View,
         flip_y: bool,
     ) {
-        if alpha <= 0.0 {
+        if osd.alpha <= 0.0 {
             return;
         }
         let theme = self.theme;
+        let osd = *osd;
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
             draw_volume_osd(
                 canvas,
                 width as f32,
                 height as f32,
-                level,
-                muted,
-                alpha,
+                osd.level,
+                osd.muted,
+                osd.alpha,
                 theme,
             );
         });
+    }
+
+    /// The level meter in the rail's free middle, its foot above the rail's
+    /// icons, its top kept under the workspace dots.
+    pub fn draw_rail_level(
+        &mut self,
+        width: i32,
+        height: i32,
+        rail: &crate::columns::Rail,
+        osd: &crate::osd::View,
+        flip_y: bool,
+    ) {
+        use sc_config::style::rail::{
+            dot_y, DOT, LEVEL_FOOT, LEVEL_H, LEVEL_LABEL, LEVEL_LABEL_GAP, LEVEL_W, LINE,
+        };
+        if osd.alpha <= 0.0 {
+            return;
+        }
+        let Some(font) = self.mono_font() else {
+            return;
+        };
+        let (theme, s) = (self.theme, self.scale);
+        let font = font.with_size(11.0 * s).unwrap_or(font);
+        let osd = *osd;
+        let label = osd.label();
+        let dots_end = dot_y(rail.occupied.len().max(1) - 1) + DOT / 2.0;
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            let foot = height as f32 - LEVEL_FOOT * s;
+            let ceiling = (dots_end + LINE / 2.0 + LEVEL_LABEL + LEVEL_LABEL_GAP) * s;
+            let track_h = (LEVEL_H * s).min(foot - ceiling);
+            if track_h < LINE * s {
+                return;
+            }
+            let x = (rail.width - LEVEL_W * s) / 2.0;
+            let top = foot - track_h;
+            let radius = 2.0 * s;
+            let over = osd.kind == crate::osd::Level::Volume && !osd.muted && osd.level > 1.0;
+            let a = |opacity: f32| (opacity * osd.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            let paint = |colour| {
+                let mut p = Paint::default();
+                p.set_anti_alias(true);
+                p.set_color(colour);
+                p
+            };
+            let track = Rect::new(x, top, x + LEVEL_W * s, foot);
+            canvas.draw_rrect(
+                RRect::new_rect_xy(track, radius, radius),
+                &paint(argb(a(wash::FILL), theme.foreground)),
+            );
+            let fill = if osd.muted {
+                argb(a(wash::FILL), theme.foreground)
+            } else if over {
+                argb(a(1.0), theme.warning)
+            } else {
+                argb(a(wash::LIT), theme.foreground)
+            };
+            let fill_h = track_h * osd.level.clamp(0.0, 1.0);
+            if fill_h > 0.5 {
+                let r = Rect::new(x, foot - fill_h, x + LEVEL_W * s, foot);
+                canvas.draw_rrect(RRect::new_rect_xy(r, radius, radius), &paint(fill));
+            }
+            let ink = if osd.muted {
+                argb(a(1.0), theme.muted)
+            } else if over {
+                argb(a(1.0), theme.warning)
+            } else {
+                argb(a(1.0), theme.foreground)
+            };
+            let text_w = font.measure_str(&label, None).0;
+            let baseline = top - (LEVEL_LABEL_GAP + 3.0) * s;
+            canvas.draw_str(
+                &label,
+                ((rail.width - text_w) / 2.0, baseline),
+                &font,
+                &paint(ink),
+            );
+        });
+    }
+
+    /// IBM Plex Mono at the omnibar's size, loaded once.
+    fn mono_font(&mut self) -> Option<Font> {
+        if self.mono.is_none() {
+            let mgr = FontMgr::default();
+            let face = mgr
+                .new_from_bytes(sc_fonts::PLEX_MONO, None)
+                .or_else(|| mgr.match_family_style("monospace", FontStyle::normal()));
+            self.mono = face.map(|face| {
+                let mut font = Font::from_typeface(face, crate::omnibar_draw::TEXT * self.scale);
+                font.set_subpixel(true);
+                font
+            });
+        }
+        self.mono.clone()
     }
 
     pub fn draw_omnibar_overlay(
@@ -950,18 +1043,7 @@ impl SkiaGl {
         if view.shown <= 0.0 {
             return;
         }
-        if self.mono.is_none() {
-            let mgr = FontMgr::default();
-            let face = mgr
-                .new_from_bytes(sc_fonts::PLEX_MONO, None)
-                .or_else(|| mgr.match_family_style("monospace", FontStyle::normal()));
-            self.mono = face.map(|face| {
-                let mut font = Font::from_typeface(face, crate::omnibar_draw::TEXT * self.scale);
-                font.set_subpixel(true);
-                font
-            });
-        }
-        let Some(font) = self.mono.clone() else {
+        let Some(font) = self.mono_font() else {
             return;
         };
         let (theme, scale) = (self.theme, self.scale);

@@ -31,6 +31,7 @@ mod keybinds;
 mod launcher;
 mod layer_shell;
 mod library;
+mod media;
 mod minimap;
 mod mirror;
 mod omnibar;

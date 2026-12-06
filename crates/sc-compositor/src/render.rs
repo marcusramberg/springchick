@@ -227,8 +227,7 @@ pub struct DrawCtx<'a> {
     /// DRM scanout is Y-flipped vs Skia's BottomLeft surface; winit is not.
     pub skia_flip_y: bool,
     pub frame_time: u32,
-    /// `(level, muted, alpha)`.
-    pub osd: Option<(f32, bool, f32)>,
+    pub osd: Option<crate::osd::View>,
     pub omnibar: Option<&'a crate::omnibar::OmnibarView>,
     pub bare_home: bool,
     pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
@@ -1678,9 +1677,16 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
             .draw_omnibar_overlay(size.w, size.h, view, ctx.skia_flip_y);
     }
 
-    if let Some((level, muted, alpha)) = ctx.osd {
-        ctx.skia
-            .draw_osd_overlay(size.w, size.h, level, muted, alpha, ctx.skia_flip_y);
+    // Beside the rail's sound and displays icons where there is a rail.
+    match (ctx.osd, ctx.rail) {
+        (Some(osd), Some(rail)) => {
+            ctx.skia
+                .draw_rail_level(size.w, size.h, rail, &osd, ctx.skia_flip_y)
+        }
+        (Some(osd), None) => ctx
+            .skia
+            .draw_osd_overlay(size.w, size.h, &osd, ctx.skia_flip_y),
+        (None, _) => {}
     }
     if let Some((map, alpha)) = ctx.minimap {
         ctx.skia
@@ -1855,9 +1861,10 @@ fn draw_locked(
     }
     let _sync = frame.finish().map_err(SwapBuffersError::from)?;
 
-    if let Some((level, muted, alpha)) = ctx.osd {
+    // The lock surface covers the rail.
+    if let Some(osd) = ctx.osd {
         ctx.skia
-            .draw_osd_overlay(size.w, size.h, level, muted, alpha, ctx.skia_flip_y);
+            .draw_osd_overlay(size.w, size.h, &osd, ctx.skia_flip_y);
     }
     if let Some((map, alpha)) = ctx.minimap {
         ctx.skia

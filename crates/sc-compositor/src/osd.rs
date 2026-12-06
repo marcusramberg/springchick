@@ -1,24 +1,45 @@
-//! Volume OSD state. The `wpctl` calls live in `keybinds`.
+//! Volume and brightness OSD state. The `wpctl` calls live in `keybinds`.
+//! Drawn in the rail where there is one, else on the right edge.
 
 use std::time::{Duration, Instant};
 
 const HOLD: Duration = Duration::from_millis(1500);
 const FADE: Duration = Duration::from_millis(300);
+const FADE_IN: Duration = Duration::from_millis(120);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    #[default]
+    Volume,
+    Brightness,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Osd {
-    /// As reported by wpctl, 1.0 = 100%; can exceed 1.
+    pub kind: Level,
+    /// 1.0 = 100%; the volume, as wpctl reports it, can exceed 1.
     pub level: f32,
     pub muted: bool,
     shown_at: Option<Instant>,
+    /// When it last came up from hidden; repeats inside the hold keep it.
+    appeared_at: Option<Instant>,
 }
 
-impl Default for Osd {
-    fn default() -> Self {
-        Osd {
-            level: 0.0,
-            muted: false,
-            shown_at: None,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub kind: Level,
+    pub level: f32,
+    pub muted: bool,
+    pub alpha: f32,
+}
+
+impl View {
+    /// The rail's label: no % sign, which doesn't fit the rail.
+    pub fn label(&self) -> String {
+        match self.kind {
+            Level::Volume if self.muted => "mute".into(),
+            Level::Brightness if self.level <= 0.0 => "min".into(),
+            _ => format!("{:.0}", self.level * 100.0),
         }
     }
 }
@@ -28,18 +49,34 @@ impl Osd {
         Osd::default()
     }
 
-    pub fn show(&mut self, level: f32, muted: bool, now: Instant) {
+    pub fn show(&mut self, kind: Level, level: f32, muted: bool, now: Instant) {
+        if !self.is_active(now) {
+            self.appeared_at = Some(now);
+        }
+        self.kind = kind;
         self.level = level;
         self.muted = muted;
         self.shown_at = Some(now);
     }
 
     pub fn alpha(&self, now: Instant) -> f32 {
-        fade_alpha(self.shown_at, now)
+        let rise = self.appeared_at.map_or(1.0, |t| {
+            now.saturating_duration_since(t).as_secs_f32() / FADE_IN.as_secs_f32()
+        });
+        fade_alpha(self.shown_at, now) * rise.min(1.0)
+    }
+
+    pub fn view(&self, now: Instant) -> Option<View> {
+        self.is_active(now).then(|| View {
+            kind: self.kind,
+            level: self.level,
+            muted: self.muted,
+            alpha: self.alpha(now),
+        })
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
-        self.alpha(now) > 0.0
+        fade_alpha(self.shown_at, now) > 0.0
     }
 }
 
@@ -114,8 +151,10 @@ mod tests {
     fn alpha_holds_then_fades_then_gone() {
         let mut osd = Osd::new();
         let t0 = Instant::now();
-        osd.show(0.5, false, t0);
-        assert_eq!(osd.alpha(t0), 1.0);
+        osd.show(Level::Volume, 0.5, false, t0);
+        assert_eq!(osd.alpha(t0), 0.0);
+        assert!(osd.is_active(t0));
+        assert_eq!(osd.alpha(t0 + Duration::from_millis(120)), 1.0);
         assert_eq!(osd.alpha(t0 + Duration::from_millis(1500)), 1.0);
         let mid = osd.alpha(t0 + Duration::from_millis(1650));
         assert!((0.4..=0.6).contains(&mid), "mid alpha was {mid}");
@@ -128,11 +167,29 @@ mod tests {
     fn show_restarts_the_timer() {
         let mut osd = Osd::new();
         let t0 = Instant::now();
-        osd.show(0.5, false, t0);
+        osd.show(Level::Volume, 0.5, false, t0);
         let late = t0 + Duration::from_millis(1700);
         assert!(osd.alpha(late) < 1.0);
-        osd.show(0.6, false, late);
-        assert_eq!(osd.alpha(late), 1.0);
+        osd.show(Level::Volume, 0.6, false, late);
+        assert_eq!(osd.alpha(late), 1.0, "still up: no second fade-in");
         assert_eq!(osd.level, 0.6);
+    }
+
+    #[test]
+    fn labels_fit_the_rail() {
+        let view = |kind, level, muted| {
+            View {
+                kind,
+                level,
+                muted,
+                alpha: 1.0,
+            }
+            .label()
+        };
+        assert_eq!(view(Level::Volume, 0.45, false), "45");
+        assert_eq!(view(Level::Volume, 1.3, false), "130");
+        assert_eq!(view(Level::Volume, 0.45, true), "mute");
+        assert_eq!(view(Level::Brightness, 0.0, false), "min");
+        assert_eq!(view(Level::Brightness, 1.0, false), "100");
     }
 }

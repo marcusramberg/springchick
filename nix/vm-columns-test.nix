@@ -33,6 +33,25 @@ mkTest {
   };
   extraPythonPackages = p: [ p.pillow ];
 
+  # A null sink gives wpctl something to turn up for the rail's meter.
+  extraMachineConfig = {
+    services.pipewire = {
+      enable = true;
+      wireplumber.enable = true;
+      extraConfig.pipewire."10-null-sink"."context.objects" = [
+        {
+          factory = "adapter";
+          args = {
+            "factory.name" = "support.null-audio-sink";
+            "node.name" = "null-sink";
+            "media.class" = "Audio/Sink";
+            "audio.position" = "FL,FR";
+          };
+        }
+      ];
+    };
+  };
+
 
   packages = [
     pkgs.foot
@@ -44,6 +63,7 @@ mkTest {
   testScript = ''
     import os
     import re
+    import time
 
     from PIL import Image
 
@@ -184,6 +204,29 @@ mkTest {
     dbg("action workspace-up")
     wait_columns([1, 2], 1)
     machine.screenshot("04-back-up")
+
+    # Volume shows in the rail, not on the right edge.
+    WPCTL = "runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 wpctl"
+    machine.wait_until_succeeds(f"{WPCTL} get-volume @DEFAULT_SINK@ | grep -q Volume", timeout=30)
+    machine.succeed(f"{WPCTL} set-volume @DEFAULT_SINK@ 0.4")
+    dbg("action volume-up")
+    # Inside the 1.5 s hold; `settle` would wait out the fade.
+    time.sleep(0.4)
+    machine.screenshot("05-rail-volume")
+    shot = Image.open(os.path.join(machine.out_dir, "05-rail-volume.png")).convert("RGB")
+    w, h = shot.size
+
+    def rgb(x, y) -> tuple[int, ...]:
+        px = shot.getpixel((x, y))
+        assert isinstance(px, tuple)
+        return px
+
+    # The meter's lit fill, low in the rail's middle (rail 32 px at dpi 1).
+    fill = rgb(16, h - 206 - 10)
+    assert min(fill) > 120, f"no rail meter: {fill}"
+    edge = rgb(w - 30, int(h * 0.30))
+    assert min(edge) < 200, f"the edge bar showed too: {edge}"
+    machine.sleep(3)  # let it fade
 
     machine.fail(
         "journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"

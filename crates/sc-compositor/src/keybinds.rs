@@ -321,11 +321,19 @@ pub fn poll(state: &mut State) {
     state.keys.children = children;
 }
 
-/// Only volume and the display toggle survive the lock; nothing that reaches
-/// the shell or spawns a process.
+/// Only the labelled hardware keys (volume, brightness, media, display)
+/// survive the lock; nothing that reaches the shell or spawns a process.
 pub fn allowed_while_locked(action: &Action) -> bool {
     match action {
-        Action::VolumeUp | Action::VolumeDown | Action::VolumeMute | Action::ToggleDisplay => true,
+        Action::VolumeUp
+        | Action::VolumeDown
+        | Action::VolumeMute
+        | Action::BrightnessUp
+        | Action::BrightnessDown
+        | Action::MediaPlayPause
+        | Action::MediaNext
+        | Action::MediaPrevious
+        | Action::ToggleDisplay => true,
         Action::Command(_)
         | Action::CloseApp
         | Action::Home
@@ -354,7 +362,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
     }
 }
 
-/// Volume and the display leave it open; every other binding, a launch
+/// The hardware keys leave it open; every other binding, a launch
 /// included, takes over the screen and closes it.
 fn keeps_omnibar(action: &Action) -> bool {
     matches!(
@@ -365,6 +373,11 @@ fn keeps_omnibar(action: &Action) -> bool {
             | Action::VolumeUp
             | Action::VolumeDown
             | Action::VolumeMute
+            | Action::BrightnessUp
+            | Action::BrightnessDown
+            | Action::MediaPlayPause
+            | Action::MediaNext
+            | Action::MediaPrevious
             | Action::ToggleDisplay
     )
 }
@@ -393,6 +406,11 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::VolumeUp => adjust_volume(state, VolumeChange::Up),
         Action::VolumeDown => adjust_volume(state, VolumeChange::Down),
         Action::VolumeMute => adjust_volume(state, VolumeChange::Mute),
+        Action::BrightnessUp => adjust_brightness(state, true),
+        Action::BrightnessDown => adjust_brightness(state, false),
+        Action::MediaPlayPause => crate::media::send(crate::media::Media::PlayPause),
+        Action::MediaNext => crate::media::send(crate::media::Media::Next),
+        Action::MediaPrevious => crate::media::send(crate::media::Media::Previous),
         Action::ToggleFullscreen => state.toggle_fullscreen(),
         Action::Search => state.open_search(false),
         // Positive walks toward older apps, so Super+Tab lands on the previous app.
@@ -445,12 +463,22 @@ fn adjust_volume(state: &mut State, change: VolumeChange) {
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout);
             if let Some((level, muted)) = crate::osd::parse_wpctl_volume(&text) {
-                state.osd.show(level, muted, Instant::now());
+                state
+                    .osd
+                    .show(crate::osd::Level::Volume, level, muted, Instant::now());
             } else {
                 warn!(output = %text.trim(), "could not parse wpctl volume");
             }
         }
         Err(e) => warn!(%e, "wpctl get-volume failed"),
+    }
+}
+
+fn adjust_brightness(state: &mut State, up: bool) {
+    if let Some(value) = crate::media::step_brightness(up) {
+        state
+            .osd
+            .show(crate::osd::Level::Brightness, value, false, Instant::now());
     }
 }
 
@@ -463,6 +491,11 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::VolumeUp => "volume-up",
         Action::VolumeDown => "volume-down",
         Action::VolumeMute => "volume-mute",
+        Action::BrightnessUp => "brightness-up",
+        Action::BrightnessDown => "brightness-down",
+        Action::MediaPlayPause => "media-play-pause",
+        Action::MediaNext => "media-next",
+        Action::MediaPrevious => "media-previous",
         Action::ToggleFullscreen => "toggle-fullscreen",
         Action::Search => "search",
         Action::SwitcherNext => "switcher-next",
@@ -497,6 +530,8 @@ mod tests {
         assert!(resolve_keysym("XF86AudioRaiseVolume").is_some());
         assert!(resolve_keysym("XF86AudioLowerVolume").is_some());
         assert!(resolve_keysym("XF86PowerOff").is_some());
+        assert!(resolve_keysym("XF86MonBrightnessUp").is_some());
+        assert!(resolve_keysym("XF86AudioPlay").is_some());
         assert!(resolve_keysym("Return").is_some());
         assert!(resolve_keysym("Escape").is_some());
         assert!(resolve_keysym("ISO_Left_Tab").is_some());
@@ -505,7 +540,7 @@ mod tests {
 
     #[test]
     fn every_default_binding_resolves() {
-        assert_eq!(resolve(Config::defaults()).len(), 19);
+        assert_eq!(resolve(Config::defaults()).len(), 26);
     }
 
     #[test]
@@ -551,6 +586,8 @@ mod tests {
         assert!(allowed_while_locked(&Action::VolumeUp));
         assert!(allowed_while_locked(&Action::VolumeDown));
         assert!(allowed_while_locked(&Action::VolumeMute));
+        assert!(allowed_while_locked(&Action::BrightnessUp));
+        assert!(allowed_while_locked(&Action::MediaPlayPause));
         assert!(allowed_while_locked(&Action::ToggleDisplay));
     }
 
