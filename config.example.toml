@@ -252,7 +252,9 @@ freeze_wake_for_secs = 3
 # Hold time (ms) before a "long" binding fires instead of "short".
 long_press_ms = 800
 
-# With no usable binding the ones below apply; `binding = []` leaves none.
+# The bindings below are built in. Yours layer over them: one on the same
+# trigger (key, mods and press; a chord's keys in any order) replaces the
+# built-in, `action = "none"` frees it, and every other built-in stays.
 #
 # Each binding: `key` (xkb keysym), `press` ("short", the default, or "long"), and either
 # `action` or `command` (run via `sh -c`). Optional `mods`: any of
@@ -270,7 +272,8 @@ long_press_ms = 800
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
 # grow-column-width, shrink-column-width,
 # move-window-up, move-window-down,
-# screenshot (PNG to the clipboard), logout (end the session).
+# screenshot (PNG to the clipboard), logout (end the session),
+# none (frees a built-in trigger).
 #
 # Bind switcher-next/prev with Super: each press steps the deck, releasing
 # Super opens the focused card.

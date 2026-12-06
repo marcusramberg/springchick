@@ -39,8 +39,8 @@ in
         Written to /etc/springchick/config.toml as TOML. Empty (the
         default) leaves the compositor's built-in defaults in place and
         does not touch /etc. config.example.toml documents every option;
-        a `keybinds.binding` list replaces the built-in bindings rather
-        than merging into them.
+        a `keybinds.binding` list layers over the built-in bindings: one on
+        the same trigger replaces it, `action = "none"` frees it.
       '';
     };
 

@@ -62,6 +62,10 @@ compositor's own UI is independently sized for the panel.
 
 ### Keybinds
 
+Your bindings layer over the built-in ones listed below: a binding on the same trigger (key,
+`mods` and `press`; a chord's keys in any order) replaces the built-in, `action = "none"`
+frees it, and every built-in you don't mention stays. So a config lists only what differs.
+
 ```toml
 [keybinds]
 long_press_ms = 800          # optional, global
