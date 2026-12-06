@@ -169,6 +169,8 @@ rustPlatform.buildRustPackage {
     "-p"
     "sc-osk"
     "-p"
+    "sc-rex-attach"
+    "-p"
     "sc-bar"
   ];
 

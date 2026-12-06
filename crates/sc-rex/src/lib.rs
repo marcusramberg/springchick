@@ -11,5 +11,17 @@ pub mod input;
 mod io;
 pub mod proto;
 pub mod term;
+pub mod view;
 
 pub use io::{Control, Data, Error};
+
+/// The local server's socket: `REX_SERVER` when a Rex terminal set it, else
+/// where a server puts it by default.
+pub fn local_socket() -> Option<std::path::PathBuf> {
+    match std::env::var("REX_SERVER") {
+        Ok(server) => Some(server.strip_prefix("unix://").unwrap_or(&server).into()),
+        Err(_) => Some(
+            std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR")?).join("rex/server.sock"),
+        ),
+    }
+}

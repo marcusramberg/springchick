@@ -87,6 +87,8 @@ contents:
     dst: /usr/bin/sc-osk
   - src: ${PKG_BIN}/sc-bar
     dst: /usr/bin/sc-bar
+  - src: ${PKG_BIN}/sc-rex-attach
+    dst: /usr/bin/sc-rex-attach
   - src: ${PKG_BIN}/springchick-session
     dst: /usr/bin/springchick-session
   - src: nix/springchick.desktop

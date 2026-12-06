@@ -196,15 +196,27 @@ impl State {
         for unit in units {
             self.freezer.thaw(&unit.unit, &self.resources);
         }
+        self.launch(&entry, app_id, None);
+    }
+
+    /// Spawns `entry` as a launch of `app_id`, which its window will be
+    /// attributed to.
+    pub(crate) fn launch(
+        &mut self,
+        entry: &sc_catalog::AppEntry,
+        app_id: &str,
+        rex: Option<(String, String)>,
+    ) {
         let token = self.mint_activation_token(app_id);
         let scope = crate::launcher::next_scope(app_id);
-        if let Some(child) = spawn_app(&entry, &self.wayland_socket, &token, scope.as_deref()) {
+        if let Some(child) = spawn_app(entry, &self.wayland_socket, &token, scope.as_deref()) {
             self.launching.push(Launching {
                 app_id: app_id.to_string(),
                 pid: child.id() as i32,
                 child,
                 token,
                 started: std::time::Instant::now(),
+                rex,
             });
         }
     }
@@ -294,7 +306,7 @@ impl State {
         // Identity comes from the launch when one claims this window (see
         // `provenance`). Unclaimed windows get `unknown_N` unless the client id
         // matches the catalog; `resolve_app_id` may still fix them.
-        let claimed_app_id = (!is_search)
+        let claimed = (!is_search)
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten()
             .map(|l| {
@@ -305,8 +317,10 @@ impl State {
                 );
                 self.forget_token(&l.token);
                 self.children.push(l.child);
-                l.app_id
+                (l.app_id, l.rex)
             });
+        let (claimed_app_id, rex) = claimed.unzip();
+        let rex = rex.flatten();
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if is_search {
             SEARCH_APP_ID.to_string()
@@ -319,7 +333,8 @@ impl State {
         };
 
         // Otherwise frecency waits for the real app_id in `app_id_changed`.
-        if id_from_launch {
+        // A Rex block is not an app to rank.
+        if id_from_launch && rex.is_none() {
             self.record_launch(&app_id);
         }
 
@@ -327,6 +342,9 @@ impl State {
         self.output.enter(surface.wl_surface());
 
         let id = self.toplevels.len();
+        if let Some(block) = rex {
+            self.rex_windows.insert(id, block);
+        }
         self.toplevels.push(Some(AppToplevel {
             surface,
             app_id: app_id.clone(),
@@ -404,6 +422,7 @@ impl State {
                 if tl.surface.wl_surface() == surface {
                     closed = Some(idx);
                     *slot = None;
+                    self.rex_windows.remove(&idx);
                     if self.activated == Some(idx) {
                         self.activated = None;
                     }

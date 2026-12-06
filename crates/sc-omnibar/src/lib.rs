@@ -26,6 +26,8 @@ pub enum Mode {
     Overview,
     /// Names the focused workspace.
     Rename,
+    /// Rex sessions that run with no client here.
+    Attach,
 }
 
 impl Mode {
@@ -34,6 +36,7 @@ impl Mode {
             Mode::Launch => "launch",
             Mode::Overview => "overview",
             Mode::Rename => "rename",
+            Mode::Attach => "attach",
         }
     }
 
@@ -42,6 +45,7 @@ impl Mode {
             Mode::Launch => "apps, windows, workspaces, modes",
             Mode::Overview => "filter windows and workspaces",
             Mode::Rename => "a name, or empty for its number",
+            Mode::Attach => "detached sessions",
         }
     }
 }
@@ -64,6 +68,18 @@ pub struct Window {
     pub width: f32,
 }
 
+/// A Rex session on a server we can reach.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub name: String,
+    /// The machine it runs on; `here` for this one.
+    pub host: String,
+    pub blocks: usize,
+    /// Its blocks are windows here already.
+    pub attached: bool,
+}
+
 /// What the omnibar can know about the session, taken when it opens.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -82,6 +98,7 @@ pub struct Facts {
     pub names: Vec<String>,
     /// Names given before, the latest first.
     pub used: Vec<String>,
+    pub sessions: Vec<Session>,
 }
 
 impl Facts {
@@ -125,6 +142,9 @@ pub enum Target {
     Mode(Mode),
     /// Names the focused workspace; empty takes its name away.
     Rename(String),
+    /// Opens the Rex session with this id as a workspace; empty when there
+    /// is none to open.
+    Attach(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +155,7 @@ pub enum Kind {
     Mode,
     Action,
     Name,
+    Session,
 }
 
 impl Kind {
@@ -146,6 +167,7 @@ impl Kind {
             Kind::Mode => "modes",
             Kind::Action => "actions",
             Kind::Name => "names",
+            Kind::Session => "sessions",
         }
     }
 }
@@ -282,6 +304,15 @@ impl Omnibar {
                 .push(("esc", format!("keep {}", f.label(f.workspace))));
             return Some(plan);
         }
+        if let Target::Attach(id) = &r.target {
+            let note = attach_note(f, id);
+            if note.warn {
+                plan.hints.clear();
+            }
+            plan.note = Some(note);
+            plan.hints.push(("esc", "close".into()));
+            return Some(plan);
+        }
         if r.target == Target::Window(f.focused.unwrap_or(u64::MAX)) && self.mode == Mode::Overview
         {
             plan.hints[0].1 = "stay".into();
@@ -347,6 +378,7 @@ impl Omnibar {
             Mode::Launch => search(&self.facts, self.field.text()),
             Mode::Overview => overview(&self.facts, self.field.text()),
             Mode::Rename => names(&self.facts, self.field.text(), self.field.is_selected()),
+            Mode::Attach => sessions(&self.facts, self.field.text()),
         };
         self.top = 0;
         let mine = self.facts.focused.map(Target::Window);
@@ -518,6 +550,16 @@ fn everything(f: &Facts) -> Vec<Row> {
         Target::Mode(Mode::Rename),
         0.0,
     ));
+    if !f.sessions.is_empty() {
+        rows.push(row(
+            Kind::Mode,
+            "attach session",
+            "",
+            "switch to",
+            Target::Mode(Mode::Attach),
+            0.0,
+        ));
+    }
     rows.push(row(
         Kind::Action,
         "cycle column width",
@@ -544,6 +586,19 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
     let q = query.trim().to_lowercase();
     let mut windows: Vec<&Window> = f.windows.iter().collect();
     windows.sort_by_key(|w| (w.workspace, w.column));
+    let waiting = f.sessions.iter().filter(|s| !s.attached).count();
+    let attach = (q.is_empty() && waiting > 0).then(|| {
+        let mut r = row(
+            Kind::Mode,
+            "attach…",
+            &format!("{} detached", plural(waiting, "session")),
+            "switch to",
+            Target::Mode(Mode::Attach),
+            0.0,
+        );
+        r.group = "rex".into();
+        r
+    });
     windows
         .into_iter()
         .filter_map(|w| {
@@ -567,7 +622,63 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
             let app = f.apps.iter().find(|a| a.id == w.app_id)?;
             sc_catalog::scored(&q, &app.name, 0.0).map(|_| r)
         })
+        .chain(attach)
         .collect()
+}
+
+/// The sessions with no windows here, a group per machine. With none, one
+/// row that says so.
+pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
+    let q = query.trim().to_lowercase();
+    let mut rows: Vec<Row> = f
+        .sessions
+        .iter()
+        .filter(|s| !s.attached)
+        .filter_map(|s| {
+            let mut r = row(
+                Kind::Session,
+                &s.name,
+                &plural(s.blocks, "block"),
+                "attach",
+                Target::Attach(s.id.clone()),
+                0.0,
+            );
+            r.group = s.host.clone();
+            if !q.is_empty() {
+                r.hits = sc_catalog::scored(&q, &s.name, 0.0)?.hits;
+            }
+            Some(r)
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(row(
+            Kind::Session,
+            "nothing",
+            "",
+            "attach",
+            Target::Attach(String::new()),
+            0.0,
+        ));
+    }
+    rows
+}
+
+fn attach_note(f: &Facts, id: &str) -> Note {
+    match f.sessions.iter().find(|s| s.id == id) {
+        Some(s) => {
+            Note {
+                text: format!(
+                "Running on {} with no client here. Attaching puts it at the bottom of your stack.",
+                if s.host == "here" { "this machine" } else { &s.host }
+            ),
+                warn: false,
+            }
+        }
+        None => Note {
+            text: "No session is waiting to be attached.".to_string(),
+            warn: true,
+        },
+    }
 }
 
 /// What to call the focused workspace: what you typed, then the apps in it
@@ -717,6 +828,7 @@ mod tests {
             next_width: Some(2.0 / 3.0),
             names: Vec::new(),
             used: Vec::new(),
+            sessions: Vec::new(),
         }
     }
 
@@ -1097,5 +1209,59 @@ mod tests {
             .collect();
         assert_eq!(groups, ["web", "web", "chat"]);
         assert_eq!(overview(&named(), "web").len(), 2);
+    }
+
+    fn with_sessions() -> Facts {
+        let session = |id: &str, name: &str, attached| Session {
+            id: id.into(),
+            name: name.into(),
+            host: "here".into(),
+            blocks: 2,
+            attached,
+        };
+        Facts {
+            sessions: vec![session("s1", "build", true), session("s2", "bench", false)],
+            ..facts()
+        }
+    }
+
+    #[test]
+    fn attach_lists_the_sessions_with_no_windows_here() {
+        let mut o = Omnibar::default();
+        o.open(with_sessions(), Mode::Attach);
+        let rows: Vec<_> = o
+            .rows()
+            .iter()
+            .map(|r| (&*r.group, &*r.name, &*r.meta))
+            .collect();
+        assert_eq!(rows, [("here", "bench", "2 blocks")]);
+        assert!(!o.plan().unwrap().note.unwrap().warn);
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Attach("s2".into())))
+        );
+    }
+
+    #[test]
+    fn attach_with_nothing_waiting_says_so_and_enter_does_nothing() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Attach);
+        assert_eq!(o.rows().len(), 1);
+        assert!(o.plan().unwrap().note.unwrap().warn);
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(sessions(&with_sessions(), "zzz").len(), 1);
+        assert_eq!(sessions(&with_sessions(), "ben")[0].name, "bench");
+    }
+
+    #[test]
+    fn attach_is_reached_from_the_launcher_and_the_overview() {
+        let to_attach = |r: &Row| r.target == Target::Mode(Mode::Attach);
+        assert!(search(&with_sessions(), "attach").iter().any(to_attach));
+        assert!(!search(&facts(), "attach").iter().any(to_attach));
+        let rows = overview(&with_sessions(), "");
+        assert!(to_attach(rows.last().unwrap()));
+        assert_eq!(rows.last().unwrap().meta, "1 session detached");
+        assert!(!overview(&facts(), "").iter().any(to_attach));
+        assert!(!overview(&with_sessions(), "web").iter().any(to_attach));
     }
 }

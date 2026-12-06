@@ -214,6 +214,7 @@ impl State {
             next_width: focused.map(|t| self.workspaces.next_width(t)),
             names: self.workspaces.names(),
             used: self.omnibar.used.clone(),
+            sessions: self.rex_sessions(),
         }
     }
 
@@ -295,6 +296,7 @@ impl State {
             Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
             Target::Rename(name) => self.rename_workspace(&name),
+            Target::Attach(id) => self.attach_session(&id),
         }
     }
 

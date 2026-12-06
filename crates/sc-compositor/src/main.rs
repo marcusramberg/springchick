@@ -46,6 +46,7 @@ mod record;
 mod region_select;
 mod render;
 mod resources;
+mod rex;
 mod rotation;
 pub mod scene;
 mod screenshot;

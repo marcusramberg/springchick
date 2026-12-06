@@ -85,6 +85,8 @@ pub(crate) struct Launching {
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,
+    /// The Rex session and block the window will show; see [`crate::rex`].
+    pub rex: Option<(String, String)>,
 }
 
 /// A daemonizing or hung launcher may never map a window.
@@ -469,6 +471,8 @@ pub(crate) struct State {
     /// Wide outputs: windows that join their workspace with their first
     /// buffer, so the slide-in has something to show.
     pub awaiting_buffer: Vec<usize>,
+    /// The Rex session and block behind a window; see [`crate::rex`].
+    pub rex_windows: HashMap<usize, (String, String)>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -834,6 +838,7 @@ impl State {
             column_motion: Default::default(),
             row_slide: Default::default(),
             awaiting_buffer: Vec::new(),
+            rex_windows: HashMap::new(),
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,
