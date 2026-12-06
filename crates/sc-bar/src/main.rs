@@ -703,7 +703,7 @@ impl App {
                 // Not running at all: don't wake the phone every second.
                 Err(_) => {
                     self.notices_retry = self.now() + self.notices_backoff;
-                    self.notices_backoff = (self.notices_backoff * 2.0).min(60.0);
+                    self.notices_backoff = (self.notices_backoff * 2.0).min(8.0);
                 }
             }
         }
@@ -767,8 +767,9 @@ impl App {
                 // Silent mode still collects them.
                 let silent = panel::Toggle::Silent.get(&self.system.controls) == Some(true);
                 let alert = self.sheet.is_none() && !silent && !quiet;
-                // The lock screen has it in its list.
-                let banner = alert && self.locked.is_none();
+                // The lock screen has it in its list, and a wide output's
+                // banner is the compositor's.
+                let banner = alert && self.locked.is_none() && !self.vertical;
                 self.center.add(n, banner);
                 if alert {
                     if let Some(haptics) = &self.haptics {
@@ -854,6 +855,7 @@ impl App {
         self.tell_notices(sc_notices::Op::Open {
             id,
             action: action.clone(),
+            keep: false,
         });
         if action.is_some() {
             return;

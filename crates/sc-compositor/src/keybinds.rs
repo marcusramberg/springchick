@@ -385,6 +385,8 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Omnibar
         | Action::OmnibarOverview
         | Action::OmnibarRename
+        | Action::OmnibarNotices
+        | Action::DismissBanner
         | Action::Screenshot
         | Action::ScreenshotRegion
         | Action::Logout => false,
@@ -399,6 +401,8 @@ fn keeps_omnibar(action: &Action) -> bool {
         Action::Omnibar
             | Action::OmnibarOverview
             | Action::OmnibarRename
+            | Action::OmnibarNotices
+            | Action::DismissBanner
             | Action::VolumeUp
             | Action::VolumeDown
             | Action::VolumeMute
@@ -461,6 +465,8 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::Omnibar => state.toggle_omnibar(),
         Action::OmnibarOverview => state.toggle_omnibar_in(sc_omnibar::Mode::Overview),
         Action::OmnibarRename => state.toggle_omnibar_in(sc_omnibar::Mode::Rename),
+        Action::OmnibarNotices => state.open_notices(),
+        Action::DismissBanner => state.dismiss_banner(),
         Action::Screenshot => {
             state.screenshot_pending = Some(crate::screenshot::Pending::full());
             state.needs_render = true;
@@ -546,6 +552,8 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::Omnibar => "omnibar",
         Action::OmnibarOverview => "omnibar-overview",
         Action::OmnibarRename => "omnibar-rename",
+        Action::OmnibarNotices => "omnibar-notices",
+        Action::DismissBanner => "dismiss-banner",
         Action::Screenshot => "screenshot",
         Action::ScreenshotRegion => "screenshot-region",
         Action::Logout => "logout",

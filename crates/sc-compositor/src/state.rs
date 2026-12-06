@@ -277,6 +277,7 @@ pub(crate) struct State {
     pub last_present: Option<(WlSurface, smithay::backend::renderer::utils::CommitCounter)>,
     pub osd: osd::Osd,
     pub omnibar: crate::omnibar::OmnibarState,
+    pub notices: crate::notices::NoticesState,
     pub minimap: crate::minimap::Minimap,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     /// Held to keep the globals advertised.
@@ -719,6 +720,7 @@ impl State {
             last_present: None,
             osd: osd::Osd::new(),
             omnibar: Default::default(),
+            notices: Default::default(),
             minimap: crate::minimap::Minimap::default(),
             layer_shell_state,
             fractional_scale_manager_state,

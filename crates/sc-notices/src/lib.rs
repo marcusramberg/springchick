@@ -79,14 +79,20 @@ pub struct Item {
     /// The sending process, to find the window it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
+    /// Its parents, nearest first, read while it was still running: a
+    /// `notify-send` is gone by the time anyone looks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<u32>,
     /// Unix seconds.
     pub at: u64,
     #[serde(default)]
     pub read: bool,
-    /// Sent since the daemon started, so its app can still hear what became
-    /// of it. One from an earlier session can only be read and dismissed.
+    /// Its app can still hear what becomes of it.
     #[serde(default)]
     pub live: bool,
+    /// From before the daemon started: it can only be read and dismissed.
+    #[serde(default)]
+    pub earlier: bool,
 }
 
 fn normal() -> u8 {
@@ -103,11 +109,14 @@ fn is_false(b: &bool) -> bool {
 pub enum Op {
     /// A [`Event::Snapshot`] now, then every change.
     Subscribe,
-    /// Run `action` (the default one if `None`), and it's done.
+    /// Run `action` (the default one if `None`), and it's done: gone, or
+    /// with `keep`, kept and read.
     Open {
         id: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        keep: bool,
     },
     Dismiss {
         ids: Vec<u32>,
@@ -227,6 +236,7 @@ mod tests {
         let op = Op::Open {
             id: 4,
             action: None,
+            keep: false,
         };
         assert_eq!(line(&op), b"{\"op\":\"open\",\"id\":4}\n");
         let back: Op = serde_json::from_str(r#"{"op":"dismiss","ids":[1,2]}"#).unwrap();
@@ -247,6 +257,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(item.urgency, NORMAL);
-        assert!(!item.read && !item.live && item.actions.is_empty());
+        assert!(!item.read && !item.live && !item.earlier && item.actions.is_empty());
     }
 }

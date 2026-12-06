@@ -167,8 +167,10 @@ impl Workspaces {
     }
 
     /// Names the current workspace; empty takes the name away.
-    pub fn rename(&mut self, name: &str) {
-        self.rows[self.current].name = name.trim().to_string();
+    pub fn rename_at(&mut self, row: usize, name: &str) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.name = name.trim().to_string();
+        }
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -457,16 +459,25 @@ mod tests {
     #[test]
     fn a_name_lasts_while_its_workspace_has_windows() {
         let mut w = with(&[1, 2]);
-        w.rename(" web ");
+        w.rename_at(w.current, " web ");
         w.move_focused(1);
-        w.rename("mail");
+        w.rename_at(w.current, "mail");
         assert_eq!(w.names(), ["web", "mail", ""]);
         w.remove(2);
         assert_eq!(w.names(), ["web", ""]);
         w.go_to(1);
-        w.rename("draft");
+        w.rename_at(w.current, "draft");
         w.step_row(-1);
         assert_eq!(w.names(), ["web", ""]);
+    }
+
+    #[test]
+    fn any_workspace_can_be_renamed_from_anywhere() {
+        let mut w = with(&[1, 2]);
+        w.move_focused(1);
+        w.rename_at(0, "web");
+        w.rename_at(7, "nowhere");
+        assert_eq!(w.names(), ["web", "", ""]);
     }
 
     #[test]

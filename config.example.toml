@@ -270,6 +270,7 @@ long_press_ms = 800
 # workspace-up, workspace-down, workspace-1 to workspace-9,
 # window-left, window-right, move-window-left, move-window-right,
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
+# omnibar-notices, dismiss-banner,
 # grow-column-width, shrink-column-width,
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), screenshot-region (drag out a
@@ -451,7 +452,12 @@ action = "omnibar-overview"
 [[keybinds.binding]]
 key = "n"
 mods = ["Super"]
-action = "omnibar-rename"
+action = "omnibar-notices"
+
+[[keybinds.binding]]
+key = "Escape"
+mods = ["Super"]
+action = "dismiss-banner"
 
 [[keybinds.binding]]
 key = "p"

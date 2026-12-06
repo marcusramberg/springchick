@@ -2810,6 +2810,7 @@ dependencies = [
  "sc-keys",
  "sc-layout",
  "sc-light",
+ "sc-notices",
  "sc-omnibar",
  "sc-panel",
  "sc-shell-model",

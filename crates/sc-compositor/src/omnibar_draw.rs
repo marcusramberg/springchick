@@ -30,6 +30,13 @@ pub(crate) fn draw(
     canvas.translate((view.left, 0.0));
     canvas.clip_rect(Rect::from_wh(width - view.left, f32::MAX), None, Some(true));
     let width = width - view.left;
+    if view.shown <= 0.0 {
+        if let Some(b) = &view.banner {
+            draw_banner(canvas, width, view, b, font, theme, scale);
+        }
+        canvas.restore();
+        return;
+    }
     let height = height(scale);
     let top = -(height + s(1.0)) * (1.0 - view.shown);
 
@@ -54,28 +61,10 @@ pub(crate) fn draw(
         theme,
     );
 
-    // ---- bar: session │ mode › field
-    let mut x = s(12.0);
-    let (here, of) = view.session;
-    let place = if view.name.is_empty() {
-        x = text(
-            canvas,
-            font,
-            &format!("{here:02}"),
-            x,
-            top,
-            s(BAR),
-            theme.accent,
-        );
-        format!("/{of:02}")
-    } else {
-        x = text(canvas, font, &view.name, x, top, s(BAR), theme.accent);
-        format!(" {here:02}/{of:02}")
-    };
-    x = text(canvas, font, &place, x, top, s(BAR), theme.dim) + s(12.0);
-    rule(canvas, Rect::from_xywh(x, top, s(1.0), s(BAR)), theme);
-    x += s(12.0);
+    // ---- bar: session │ mode › field … unread
+    let mut x = session(canvas, font, view, top, theme, scale);
     x = text(canvas, font, view.mode, x, top, s(BAR), theme.muted);
+    unread(canvas, font, view.unread, width, top, theme, scale);
     x = text(canvas, font, " › ", x, top, s(BAR), theme.dim);
     if view.field.is_empty() {
         text(canvas, font, view.placeholder, x, top, s(BAR), theme.dim);
@@ -117,7 +106,7 @@ pub(crate) fn draw(
         text(
             canvas,
             font,
-            "no match",
+            view.empty.0,
             name_x,
             body + s(8.0),
             s(LINE),
@@ -142,6 +131,8 @@ pub(crate) fn draw(
                 255,
             );
             text(canvas, font, "›", s(10.0), y, s(LINE), theme.accent);
+        } else if row.unread {
+            text(canvas, font, "•", s(10.0), y, s(LINE), theme.accent);
         }
         if let Some(group) = &row.group {
             canvas.save();
@@ -207,8 +198,40 @@ pub(crate) fn draw(
                 }
                 None => keys,
             };
-            let area = Rect::from_ltrb(lx, ly, width - s(PAD), below - s(6.0));
-            draw_diagram(canvas, font, &l.diagram, area, &theme, scale);
+            let mut top = ly;
+            if let Some(t) = &l.text {
+                let right = width - s(PAD);
+                text(canvas, font, &t.kind, lx, top, s(LINE), theme.dim);
+                top += s(LINE);
+                if !t.title.is_empty() {
+                    for line in wrap(font, &t.title, right - lx).into_iter().take(2) {
+                        text(canvas, font, &line, lx, top, s(LINE), theme.foreground);
+                        top += s(LINE);
+                    }
+                }
+                let room = ((below - top - s(6.0)) / s(LINE)).floor().max(0.0) as usize;
+                let room = if l.diagram.is_some() {
+                    room.min(3)
+                } else {
+                    room
+                };
+                let lines = wrap(font, &t.body, right - lx);
+                let cut = lines.len() > room;
+                for (i, line) in lines.iter().take(room).enumerate() {
+                    let line = if cut && i + 1 == room {
+                        format!("{line}…")
+                    } else {
+                        line.clone()
+                    };
+                    text(canvas, font, &line, lx, top, s(LINE), theme.muted);
+                    top += s(LINE);
+                }
+                top += s(8.0);
+            }
+            if let Some(d) = &l.diagram {
+                let area = Rect::from_ltrb(lx, top, width - s(PAD), below - s(6.0));
+                draw_diagram(canvas, font, d, area, &theme, scale);
+            }
             let mut hx = lx;
             for (n, (key, what)) in l.hints.iter().enumerate() {
                 if n > 0 {
@@ -227,15 +250,7 @@ pub(crate) fn draw(
             }
         }
         None => {
-            text(
-                canvas,
-                font,
-                "Nothing has those letters in that order.",
-                lx,
-                ly,
-                s(LINE),
-                theme.dim,
-            );
+            text(canvas, font, view.empty.1, lx, ly, s(LINE), theme.dim);
         }
     }
     canvas.restore();
@@ -246,6 +261,126 @@ pub(crate) fn draw(
         theme,
     );
     canvas.restore();
+}
+
+/// The session, a rule, and the pen after them.
+fn session(
+    canvas: &Canvas,
+    font: &Font,
+    view: &OmnibarView,
+    top: f32,
+    theme: Theme,
+    scale: f32,
+) -> f32 {
+    let s = |v: f32| v * scale;
+    let mut x = s(12.0);
+    let (here, of) = view.session;
+    let place = if view.name.is_empty() {
+        x = text(
+            canvas,
+            font,
+            &format!("{here:02}"),
+            x,
+            top,
+            s(BAR),
+            theme.accent,
+        );
+        format!("/{of:02}")
+    } else {
+        x = text(canvas, font, &view.name, x, top, s(BAR), theme.accent);
+        format!(" {here:02}/{of:02}")
+    };
+    x = text(canvas, font, &place, x, top, s(BAR), theme.dim) + s(12.0);
+    rule(canvas, Rect::from_xywh(x, top, s(1.0), s(BAR)), theme);
+    x + s(12.0)
+}
+
+/// `● 2` at the bar's right end, while anything is unread.
+fn unread(canvas: &Canvas, font: &Font, n: usize, width: f32, top: f32, theme: Theme, scale: f32) {
+    if n == 0 {
+        return;
+    }
+    let label = format!("● {n}");
+    let x = width - PAD * scale - measure(font, &label);
+    text(canvas, font, &label, x, top, BAR * scale, theme.accent);
+}
+
+/// A new notice as the bar on its own: who it's from, its title and the
+/// start of its body, with its time running out along the hairline.
+fn draw_banner(
+    canvas: &Canvas,
+    width: f32,
+    view: &OmnibarView,
+    b: &crate::omnibar::BannerView,
+    font: &Font,
+    theme: Theme,
+    scale: f32,
+) {
+    let s = |v: f32| v * scale;
+    fill(
+        canvas,
+        Rect::from_xywh(0.0, 0.0, width, s(BAR)),
+        theme.background,
+        255,
+    );
+    rule(canvas, Rect::from_xywh(0.0, s(BAR), width, s(1.0)), theme);
+    fill(
+        canvas,
+        Rect::from_xywh(0.0, s(BAR), width * b.left, s(1.0)),
+        theme.accent,
+        255,
+    );
+    rule(
+        canvas,
+        Rect::from_xywh(0.0, 0.0, s(1.0), s(BAR + 1.0)),
+        theme,
+    );
+    let mut x = session(canvas, font, view, 0.0, theme, scale);
+    x = text(canvas, font, "notice", x, 0.0, s(BAR), theme.muted);
+    x = text(canvas, font, " › ", x, 0.0, s(BAR), theme.dim);
+    let keys = "super+n read · super+esc";
+    let keys_x = width - s(PAD) - measure(font, keys);
+    text(canvas, font, keys, keys_x, 0.0, s(BAR), theme.dim);
+    canvas.save();
+    canvas.clip_rect(
+        Rect::from_ltrb(x, 0.0, keys_x - s(16.0), s(BAR)),
+        None,
+        Some(true),
+    );
+    x = text(canvas, font, &b.source, x, 0.0, s(BAR), theme.accent) + s(10.0);
+    x = text(canvas, font, &b.title, x, 0.0, s(BAR), theme.foreground) + s(10.0);
+    text(canvas, font, &b.body, x, 0.0, s(BAR), theme.muted);
+    canvas.restore();
+}
+
+/// Words to lines no wider than `width`; a word wider than that is cut.
+fn wrap(font: &Font, s: &str, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in s.lines() {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let next = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || measure(font, &next) <= width {
+                line = next;
+            } else {
+                lines.push(std::mem::take(&mut line));
+                line = word.to_string();
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// The bar alone, which is what a banner is, in physical px.
+pub(crate) fn bar_height(scale: f32) -> f32 {
+    (BAR + 1.0) * scale
 }
 
 /// The sheet's height in physical px, fully down.

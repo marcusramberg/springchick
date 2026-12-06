@@ -87,6 +87,10 @@ pub enum Action {
     OmnibarOverview,
     /// The same bar naming the focused workspace.
     OmnibarRename,
+    /// The same bar listing notices; with a banner up, at its notice.
+    OmnibarNotices,
+    /// Sends the notice banner back up.
+    DismissBanner,
     /// PNG to the clipboard.
     Screenshot,
     /// Drag out a rectangle; a PNG of it to the clipboard. Escape cancels.
@@ -129,6 +133,8 @@ impl Action {
             "omnibar" => Action::Omnibar,
             "omnibar-overview" => Action::OmnibarOverview,
             "omnibar-rename" => Action::OmnibarRename,
+            "omnibar-notices" => Action::OmnibarNotices,
+            "dismiss-banner" => Action::DismissBanner,
             "workspace-1" => Action::Workspace(1),
             "workspace-2" => Action::Workspace(2),
             "workspace-3" => Action::Workspace(3),
@@ -945,7 +951,12 @@ action = "omnibar-overview"
 [[keybinds.binding]]
 key = "n"
 mods = ["Super"]
-action = "omnibar-rename"
+action = "omnibar-notices"
+
+[[keybinds.binding]]
+key = "Escape"
+mods = ["Super"]
+action = "dismiss-banner"
 
 [[keybinds.binding]]
 key = "p"
@@ -2441,7 +2452,7 @@ mod tests {
         );
         assert_eq!(
             find("n", PressKind::Short).unwrap().action,
-            Action::OmnibarRename
+            Action::OmnibarNotices
         );
         assert_eq!(
             find("Tab", PressKind::Short).unwrap().action,

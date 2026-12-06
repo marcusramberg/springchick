@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use sc_omnibar::{Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Target, Window};
+use sc_omnibar::{
+    Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Target, Text, Window,
+};
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
@@ -76,6 +78,22 @@ pub(crate) struct OmnibarView {
     pub selected: bool,
     pub rows: Vec<ViewRow>,
     pub ledger: Option<Ledger>,
+    /// What an empty list says, and the ledger beside it.
+    pub empty: (&'static str, &'static str),
+    /// Unread notices, at the bar's right end.
+    pub unread: usize,
+    /// A notice dropped in while the sheet is up.
+    pub banner: Option<BannerView>,
+}
+
+/// A new notice, as the bar on its own.
+#[derive(Clone, Debug)]
+pub(crate) struct BannerView {
+    pub source: String,
+    pub title: String,
+    pub body: String,
+    /// Its time left, 1 to 0: the hairline under it.
+    pub left: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -85,11 +103,13 @@ pub(crate) struct ViewRow {
     pub hits: Vec<usize>,
     pub meta: String,
     pub on: bool,
+    pub unread: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Ledger {
-    pub diagram: Diagram,
+    pub text: Option<Text>,
+    pub diagram: Option<Diagram>,
     pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
 }
@@ -112,6 +132,7 @@ impl State {
         } else {
             self.omnibar.model.switch(mode);
         }
+        self.flush_seen();
         self.needs_render = true;
     }
 
@@ -129,6 +150,9 @@ impl State {
     /// sheet stays, and anywhere else (the rail included) closes it without
     /// reaching beneath.
     pub(crate) fn omnibar_press(&mut self, x: f32, y: f32) -> bool {
+        if self.banner_press(x, y) {
+            return true;
+        }
         if !self.omnibar.open {
             return false;
         }
@@ -144,13 +168,14 @@ impl State {
         let width = self.output_size_f().0 - left;
         if let Some(i) = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale) {
             self.omnibar.model.select(shown.start + i);
+            self.flush_seen();
             self.omnibar_nav(Key::Enter);
         }
         true
     }
 
     /// Where the sheet starts: right of the rail when it is shown.
-    fn omnibar_left(&self) -> f32 {
+    pub(crate) fn omnibar_left(&self) -> f32 {
         self.rail_rect().map_or(0.0, |r| r.w)
     }
 
@@ -214,6 +239,8 @@ impl State {
             next_width: focused.map(|t| self.workspaces.next_width(t)),
             names: self.workspaces.names(),
             used: self.omnibar.used.clone(),
+            notices: self.notice_facts(),
+            now,
         }
     }
 
@@ -231,9 +258,17 @@ impl State {
                 field.end();
                 false
             }
-            (true, ks::KEY_n | ks::KEY_j) => return self.omnibar_nav(Key::Down),
-            (true, ks::KEY_p | ks::KEY_k) => return self.omnibar_nav(Key::Up),
+            (true, ks::KEY_n) => {
+                self.omnibar.model.rename_here();
+                false
+            }
+            (true, ks::KEY_d) => return self.omnibar_nav(Key::Dismiss),
+            (true, ks::KEY_j) => return self.omnibar_nav(Key::Down),
+            (true, ks::KEY_k) => return self.omnibar_nav(Key::Up),
             (_, ks::KEY_Escape) => return self.omnibar_nav(Key::Escape),
+            (_, ks::KEY_Return | ks::KEY_KP_Enter) if mods.shift => {
+                return self.omnibar_nav(Key::AltEnter)
+            }
             (_, ks::KEY_Return | ks::KEY_KP_Enter) => return self.omnibar_nav(Key::Enter),
             (_, ks::KEY_Tab) => return self.omnibar_nav(Key::Tab),
             (_, ks::KEY_ISO_Left_Tab) => return self.omnibar_nav(Key::BackTab),
@@ -269,14 +304,18 @@ impl State {
         if edited {
             self.omnibar.model.edited();
         }
+        self.flush_seen();
         self.needs_render = true;
     }
 
     fn omnibar_nav(&mut self, key: Key) {
         self.needs_render = true;
-        match self.omnibar.model.key(key) {
+        let outcome = self.omnibar.model.key(key);
+        self.flush_seen();
+        match outcome {
             None => {}
             Some(Outcome::Close) => self.close_omnibar(),
+            Some(Outcome::Dismiss(ids)) => self.dismiss_notices(ids),
             Some(Outcome::Run(target)) => {
                 self.close_omnibar();
                 self.run_omnibar(target);
@@ -294,12 +333,14 @@ impl State {
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
-            Target::Rename(name) => self.rename_workspace(&name),
+            Target::Rename(name) => self.rename_workspace(self.omnibar.model.renaming(), &name),
+            Target::Notice { id, alt } => self.run_notice(id, alt),
+            Target::Notices(_) => {}
         }
     }
 
-    fn rename_workspace(&mut self, name: &str) {
-        self.workspaces.rename(name);
+    fn rename_workspace(&mut self, ws: usize, name: &str) {
+        self.workspaces.rename_at(ws, name);
         let name = name.trim();
         if !name.is_empty() {
             let used = &mut self.omnibar.used;
@@ -309,11 +350,26 @@ impl State {
         }
     }
 
+    /// The sheet, or a banner on its own while the sheet is away.
     pub(crate) fn omnibar_view(&self, now: Instant) -> Option<OmnibarView> {
-        if !self.omnibar.is_active(now) {
+        let banner = self.banner_view(now);
+        if !self.omnibar.is_active(now) && banner.is_none() {
             return None;
         }
         let m = &self.omnibar.model;
+        // A banner on its own shows where you are now, not where the sheet
+        // last opened.
+        let (session, name) = if self.omnibar.is_active(now) {
+            let f = m.facts();
+            (m.session(), f.name(f.workspace).to_string())
+        } else {
+            let (rows, current) = self.workspaces.layout();
+            let names = self.workspaces.names();
+            (
+                (current + 1, rows.len().max(1)),
+                names.get(current).cloned().unwrap_or_default(),
+            )
+        };
         let sel = m.selected();
         let shown = m.visible();
         let view_rows = m
@@ -329,9 +385,11 @@ impl State {
                 hits: r.hits.clone(),
                 meta: r.meta.clone(),
                 on: i == sel,
+                unread: r.unread,
             })
             .collect();
         let ledger = m.plan().map(|p| Ledger {
+            text: p.text,
             diagram: p.diagram,
             note: p.note,
             hints: p.hints,
@@ -339,8 +397,8 @@ impl State {
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
             left: self.omnibar_left(),
-            session: m.session(),
-            name: m.facts().name(m.facts().workspace).to_string(),
+            session,
+            name,
             mode: m.mode().word(),
             placeholder: m.mode().placeholder(),
             field: m.field.text().to_string(),
@@ -348,6 +406,9 @@ impl State {
             selected: m.field.is_selected(),
             rows: view_rows,
             ledger,
+            empty: m.empty(),
+            unread: m.unread(),
+            banner,
         })
     }
 }

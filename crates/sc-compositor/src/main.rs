@@ -34,6 +34,7 @@ mod library;
 mod media;
 mod minimap;
 mod mirror;
+mod notices;
 mod omnibar;
 mod omnibar_draw;
 mod osd;
