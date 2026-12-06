@@ -6,10 +6,13 @@ license.workspace = true
 
 [dependencies]
 base64 = "0.22"
+# TLS to a server on a tailnet.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 serde_json = "1"
 # Blocking WebSocket framing only. No TLS and no runtime: the transport is
 # whatever stream the caller hands in.
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 # For examples/evloop.rs. Matches the compositor's.

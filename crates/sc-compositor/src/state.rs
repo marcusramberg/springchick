@@ -503,6 +503,7 @@ pub(crate) struct State {
     pub before_map: Option<(ToplevelId, crate::ui_state::UiState)>,
     /// The Rex session and block behind a window; see [`crate::rex`].
     pub rex_windows: HashMap<usize, (String, String)>,
+    pub rex: crate::rex::Rex,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -881,6 +882,7 @@ impl State {
             pip_touch: None,
             before_map: None,
             rex_windows: HashMap::new(),
+            rex: Default::default(),
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,

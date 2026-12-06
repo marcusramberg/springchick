@@ -125,6 +125,9 @@ impl State {
     /// when it is already there.
     pub(crate) fn toggle_omnibar_in(&mut self, mode: Mode) {
         if !self.omnibar.open {
+            // The sheet opens on the last search's answer and takes the new
+            // one when it lands (`poll_rex`).
+            self.rex_search();
             let facts = self.omnibar_facts();
             let shift = self.keyboard.modifier_state().shift;
             self.omnibar.model.open(facts, mode, shift);

@@ -72,6 +72,20 @@ pub fn parse_exec(exec: &str) -> Vec<String> {
     parse_exec_with(exec, &ExecContext::default())
 }
 
+/// One argument as [`parse_exec`] reads back unchanged, whatever is in it.
+pub fn quote_exec(arg: &str) -> String {
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+    for c in arg.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
+}
+
 #[derive(Debug, Default)]
 pub struct ExecContext<'a> {
     pub icon: &'a str,
@@ -757,6 +771,19 @@ mod tests {
             assert_ne!(command.argv.first().map(String::as_str), Some("htop"));
             assert_eq!(command.argv.last().map(String::as_str), Some("htop"));
         }
+    }
+
+    #[test]
+    fn quote_exec_round_trips_any_argument() {
+        let args = [
+            "/home/u/My Projects/sc-rex-attach",
+            "https://h/a%20b %U",
+            r#"say "hi" to `$USER` at C:\x\"#,
+            "it's",
+            "",
+        ];
+        let exec: Vec<String> = args.iter().map(|a| quote_exec(a)).collect();
+        assert_eq!(parse_exec(&exec.join(" ")), args);
     }
 
     #[test]

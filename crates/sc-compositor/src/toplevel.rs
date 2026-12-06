@@ -371,6 +371,7 @@ impl State {
             return id;
         }
         if !is_search {
+            self.go_to_session(id);
             self.workspaces.open(id, left_of);
             self.before_map = Some((id, self.ui.clone()));
         }
@@ -407,6 +408,7 @@ impl State {
         self.awaiting_buffer.swap_remove(i);
         self.column_motion.arrive(id);
         let left_of = self.toplevels[id].as_ref().and_then(|tl| tl.left_of);
+        self.go_to_session(id);
         self.workspaces.open(id, left_of);
         self.raise_toplevel_centered(id, false);
         self.needs_render = true;
