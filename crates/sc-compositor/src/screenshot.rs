@@ -117,7 +117,12 @@ pub fn encode_png(rgba: &[u8], size: Size<i32, Buffer>) -> Option<Vec<u8>> {
 }
 
 /// The bytes live in the seat's selection until a client sets its own.
-pub fn to_clipboard(state: &mut crate::State, rgba: &[u8], size: Size<i32, Buffer>, pending: Pending) {
+pub fn to_clipboard(
+    state: &mut crate::State,
+    rgba: &[u8],
+    size: Size<i32, Buffer>,
+    pending: Pending,
+) {
     let Some(png) = encode_png(rgba, size) else {
         return;
     };
