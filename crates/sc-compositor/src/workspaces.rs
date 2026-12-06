@@ -3,7 +3,8 @@
 //! exactly one empty row, at the end; a row emptied elsewhere is removed.
 
 use crate::ui_state::ToplevelId;
-use std::collections::{HashMap, HashSet};
+use sc_layout::Side;
+use std::collections::HashMap;
 
 /// Column widths on a wide output, as fractions of the tiling area.
 pub const COLUMN_WIDTHS: [f32; 4] = [1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0];
@@ -30,8 +31,6 @@ pub struct Workspaces {
     current: usize,
     /// Fraction of the tiling area, for windows off the default.
     widths: HashMap<ToplevelId, f32>,
-    /// Windows that open left of the focus instead of right.
-    open_left: HashSet<ToplevelId>,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -52,7 +51,6 @@ impl Workspaces {
             rows: vec![Row::default()],
             current: 0,
             widths: HashMap::new(),
-            open_left: HashSet::new(),
         }
     }
 
@@ -124,15 +122,13 @@ impl Workspaces {
             .filter(|&r| r < self.rows.len())
     }
 
-    /// Directly after the row's focused window, or before it for one marked
-    /// [`Self::open_left`], taking the focus.
-    fn put(&mut self, r: usize, id: ToplevelId) {
-        let left = self.open_left.remove(&id);
+    /// Directly on `side` of the row's focused window, taking the focus.
+    fn put(&mut self, r: usize, id: ToplevelId, side: Side) {
         let row = &mut self.rows[r];
-        let at = if row.windows.is_empty() || left {
-            row.focus.min(row.windows.len())
-        } else {
-            row.focus + 1
+        let at = match side {
+            _ if row.windows.is_empty() => 0,
+            Side::Left => row.focus,
+            Side::Right => row.focus + 1,
         };
         row.windows.insert(at, id);
         row.focus = at;
@@ -183,6 +179,13 @@ impl Workspaces {
     /// Switches to the window's row. A new window opens directly after the
     /// focused one in the current row.
     pub fn focus(&mut self, id: ToplevelId) {
+        self.open(id, None);
+    }
+
+    /// [`Self::focus`], but a new window opens left of `left_of` while that
+    /// is still the focused window. Once the focus has moved on, the place
+    /// its launch was shown no longer exists and it opens as any other.
+    pub fn open(&mut self, id: ToplevelId, left_of: Option<ToplevelId>) {
         match self.find(id) {
             Some((r, i)) => {
                 self.current = r;
@@ -190,20 +193,19 @@ impl Workspaces {
                 self.forget_left_name();
             }
             None => {
-                self.put(self.current, id);
+                let side = if left_of.is_some() && left_of == self.focused() {
+                    Side::Left
+                } else {
+                    Side::Right
+                };
+                self.put(self.current, id, side);
                 self.normalize();
             }
         }
     }
 
-    /// When `id` first joins a row, it goes left of the focused window.
-    pub fn open_left(&mut self, id: ToplevelId) {
-        self.open_left.insert(id);
-    }
-
     pub fn remove(&mut self, id: ToplevelId) {
         self.widths.remove(&id);
-        self.open_left.remove(&id);
         if let Some((r, i)) = self.find(id) {
             self.take(r, i);
             self.normalize();
@@ -301,7 +303,7 @@ impl Workspaces {
             return false;
         }
         self.take(from, i);
-        self.put(row, id);
+        self.put(row, id, Side::Right);
         self.current = row;
         self.normalize();
         true
@@ -491,15 +493,29 @@ mod tests {
     }
 
     #[test]
-    fn a_window_marked_left_opens_before_the_focused_one() {
+    fn a_window_opened_left_goes_before_the_focused_one() {
         let mut w = with(&[1, 2, 3]);
         w.focus(2);
-        w.open_left(9);
-        w.focus(9);
+        w.open(9, Some(2));
         assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![]]);
         assert_eq!(w.focused(), Some(9));
-        w.focus(8);
-        assert_eq!(layout(&w), vec![vec![1, 9, 8, 2, 3], vec![]]);
+        w.open(1, Some(9));
+        assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![]], "already open");
+        assert_eq!(w.focused(), Some(1));
+    }
+
+    #[test]
+    fn a_window_opens_right_once_the_focus_it_was_left_of_moved_on() {
+        let mut w = with(&[1, 2, 3]);
+        w.focus(1);
+        w.open(9, Some(2));
+        assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![]], "another focus");
+        w.go_to(1);
+        w.open(8, Some(9));
+        assert_eq!(layout(&w), vec![vec![1, 9, 2, 3], vec![8], vec![]]);
+        w.remove(8);
+        w.open(7, Some(8));
+        assert_eq!(w.focused(), Some(7), "the window it was left of closed");
     }
 
     #[test]

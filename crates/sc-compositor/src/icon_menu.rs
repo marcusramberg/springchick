@@ -2,6 +2,7 @@
 //! or pick one of several windows by title. Geometry is [`sc_layout::menu`].
 
 use crate::ui_state::ToplevelId;
+use sc_layout::Side;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuAction {
@@ -178,7 +179,7 @@ impl crate::state::State {
                 self.last_origin = origin;
                 self.raise_toplevel(id, origin);
             }
-            MenuAction::NewWindow => self.spawn_instance(&app_id, origin),
+            MenuAction::NewWindow => self.spawn_instance(&app_id, origin, Side::Right),
             MenuAction::CloseAll => self.close_all(&app_id),
             MenuAction::EditHome => self.enter_arrange("icon menu"),
             MenuAction::Remove => {

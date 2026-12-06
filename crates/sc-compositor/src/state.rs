@@ -73,6 +73,8 @@ pub(crate) struct AppToplevel {
     pub oversize: bool,
     /// First frame it floated; the fade-in counts from here.
     pub shown_at: Option<std::time::Instant>,
+    /// From its launch ([`Launching::left_of`]), for when it joins a row.
+    pub left_of: Option<usize>,
 }
 
 /// Spawned but not yet mapped; its icon pulses. Several can overlap ("new
@@ -85,8 +87,10 @@ pub(crate) struct Launching {
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,
-    /// Its window opens left of the focused one.
-    pub left: bool,
+    /// Shift+Enter in the omnibar: the window that was focused then, which
+    /// this one opens left of. A single-instance app that passes the launch
+    /// to its running process opens an unclaimed window, to the right.
+    pub left_of: Option<usize>,
 }
 
 /// A daemonizing or hung launcher may never map a window.

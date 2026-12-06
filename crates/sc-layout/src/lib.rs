@@ -8,6 +8,14 @@ pub mod menu;
 
 use sc_shell_model::{ShellModel, COLS, DOCK_CAP, PAGE_CAP, ROWS};
 
+/// Which side of the focused window a new one opens on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Right,
+    Left,
+}
+
 /// Origin top-left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {

@@ -719,7 +719,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             let (w, h) = state.output_size_f();
             let origin = crate::ui_state::ZoomOrigin::icon((w / 2.0, h / 2.0));
             if new_window {
-                state.spawn_instance(&app_id, origin);
+                state.spawn_instance(&app_id, origin, sc_layout::Side::Right);
             } else {
                 state.launch_or_raise(&app_id, origin);
             }
