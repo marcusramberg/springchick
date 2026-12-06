@@ -134,6 +134,8 @@ pub struct Facts {
     pub sessions: Vec<Session>,
     /// The keys bound to an action, as its row shows them.
     pub keys: Vec<(Action, String)>,
+    /// The session ended last that Rex still holds, by name.
+    pub held: Option<String>,
 }
 
 impl Facts {
@@ -196,6 +198,10 @@ pub enum Target {
     /// Takes the focused workspace's session out of the stack; it keeps
     /// running where it lives.
     Detach,
+    /// Ends the focused workspace's session for every client. Asked twice.
+    End,
+    /// Brings back the session ended last.
+    Undo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -652,6 +658,14 @@ impl Omnibar {
             plan.hints.push(("esc", "close".into()));
             return Some(plan);
         }
+        if let (Target::End, Some(s)) = (&r.target, f.session()) {
+            plan.note = Some(end_note(s, self.armed));
+            if self.armed {
+                plan.hints[0].1 = format!("end {} for everyone", s.name);
+            }
+            plan.hints.push(("esc", format!("keep {}", s.name)));
+            return Some(plan);
+        }
         if r.target == Target::Window(f.focused.unwrap_or(u64::MAX)) && self.mode == Mode::Overview
         {
             plan.hints[0].1 = "stay".into();
@@ -776,7 +790,7 @@ impl Omnibar {
     /// wherever that row went, with the window Tab picked.
     pub fn set_sessions(&mut self, sessions: Vec<Session>) {
         let on = self.current().map(|r| r.target.clone());
-        let instance = self.instance;
+        let (instance, armed) = (self.instance, self.armed);
         self.facts.sessions = sessions;
         self.rows = self.find();
         let kept = self
@@ -785,7 +799,7 @@ impl Omnibar {
             .position(|r| Some(&r.target) == on.as_ref());
         self.select(kept.unwrap_or(self.cursor));
         if kept.is_some() {
-            self.instance = instance;
+            (self.instance, self.armed) = (instance, armed);
         }
     }
 
@@ -878,6 +892,10 @@ impl Omnibar {
                     note: Some(Note { warn: true, .. }),
                     ..
                 } => {}
+                Plan {
+                    target: Target::End,
+                    ..
+                } if !self.armed => self.armed = true,
                 Plan {
                     target: Target::Mode(m),
                     ..
@@ -1044,6 +1062,24 @@ fn everything(f: &Facts) -> Vec<Row> {
             Target::Detach,
             0.0,
         ));
+        rows.push(row(
+            Kind::Action,
+            "end session",
+            &format!("closes {} for every client", s.name),
+            "end",
+            Target::End,
+            0.0,
+        ));
+    }
+    if let Some(name) = &f.held {
+        rows.push(row(
+            Kind::Action,
+            "undo end session",
+            &format!("brings {name} back"),
+            "run",
+            Target::Undo,
+            0.0,
+        ));
     }
     for a in sc_config::ACTIONS {
         // Nothing to clear.
@@ -1181,6 +1217,17 @@ pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
         ));
     }
     rows
+}
+
+/// Under an end, before and after the first Enter.
+fn end_note(s: &Session, armed: bool) -> Note {
+    let (name, on) = (&s.name, s.machine());
+    let text = if armed {
+        format!("Enter again ends {name} on {on}. Rex holds it a minute.")
+    } else {
+        format!("Ends {name} on {on} for every client. Asks once more.")
+    };
+    Note { text, warn: false }
 }
 
 fn attach_note(f: &Facts, id: &str) -> Note {
@@ -1352,6 +1399,7 @@ mod tests {
             now: 0,
             sessions: Vec::new(),
             keys: vec![(Action::Lock, "Super+l".into())],
+            held: None,
         }
     }
 
@@ -2509,5 +2557,69 @@ mod tests {
         let row = rows.iter().find(|r| detach(r)).unwrap();
         assert_eq!(row.meta, "build keeps running on fox");
         assert!(!search(&with_sessions(), "detach").iter().any(detach));
+    }
+
+    fn on_end() -> Omnibar {
+        let mut o = Omnibar::default();
+        o.open(in_the_stack(), Mode::Launch, false);
+        o.field.insert("session");
+        o.edited();
+        let end = |r: &Row| r.target == Target::End;
+        o.select(o.rows().iter().position(end).unwrap());
+        o
+    }
+
+    #[test]
+    fn ending_a_session_asks_twice() {
+        let mut o = on_end();
+        assert_eq!(o.current().unwrap().meta, "closes build for every client");
+        let before = o.plan().unwrap();
+        assert!(before.note.unwrap().text.contains("Asks once more"));
+        assert_eq!(o.key(Key::Enter), None);
+        let sure = o.plan().unwrap();
+        assert_eq!(sure.hints[0], ("enter", "end build for everyone".into()));
+        assert!(sure
+            .note
+            .unwrap()
+            .text
+            .starts_with("Enter again ends build on fox"));
+        assert_eq!(o.key(Key::Enter), Some(Outcome::Run(Target::End)));
+        assert!(!search(&with_sessions(), "end session")
+            .iter()
+            .any(|r| r.target == Target::End));
+    }
+
+    #[test]
+    fn looking_away_from_an_end_takes_the_first_enter_back() {
+        let mut o = on_end();
+        o.key(Key::Enter);
+        // A session that only says something new leaves it asked.
+        let mut later = in_the_stack().sessions;
+        later[0].says = "reconnecting 4s".into();
+        o.set_sessions(later);
+        assert!(o.plan().unwrap().hints[0].1.starts_with("end build"));
+        o.key(Key::Up);
+        o.key(Key::Down);
+        assert_eq!(o.key(Key::Enter), None);
+        o.field.insert(" ");
+        o.edited();
+        let end = |r: &Row| r.target == Target::End;
+        o.select(o.rows().iter().position(end).unwrap());
+        assert_eq!(o.plan().unwrap().hints[0].1, "end");
+    }
+
+    #[test]
+    fn undo_is_offered_while_rex_holds_an_ended_session() {
+        let undo = |r: &Row| r.target == Target::Undo;
+        assert!(!search(&with_sessions(), "undo").iter().any(undo));
+        let held = Facts {
+            held: Some("build".into()),
+            ..facts()
+        };
+        let rows = search(&held, "undo");
+        assert_eq!(
+            rows.iter().find(|r| undo(r)).unwrap().meta,
+            "brings build back"
+        );
     }
 }

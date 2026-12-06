@@ -298,6 +298,7 @@ impl State {
             now,
             sessions: self.rex_sessions(),
             keys: self.keys.hints.clone(),
+            held: self.rex_held(),
         }
     }
 
@@ -408,6 +409,12 @@ impl State {
                     self.detach_session(&session);
                 }
             }
+            Target::End => {
+                if let Some(session) = self.session_in_view() {
+                    self.end_session(&session);
+                }
+            }
+            Target::Undo => self.undo_end(),
             Target::Rename(name) => {
                 // By its windows: its number may have changed under the sheet.
                 let windows = self.omnibar.model.renaming_windows();
