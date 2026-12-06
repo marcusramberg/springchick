@@ -31,6 +31,8 @@ pub struct Workspaces {
     current: usize,
     /// Fraction of the tiling area, for windows off the default.
     widths: HashMap<ToplevelId, f32>,
+    /// What a maximized column goes back to.
+    unmaximized: HashMap<ToplevelId, f32>,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -51,6 +53,7 @@ impl Workspaces {
             rows: vec![Row::default()],
             current: 0,
             widths: HashMap::new(),
+            unmaximized: HashMap::new(),
         }
     }
 
@@ -83,6 +86,18 @@ impl Workspaces {
         };
         let wrapped = if grow { first } else { last };
         self.widths.insert(id, next.copied().unwrap_or(wrapped));
+    }
+
+    /// To the whole area, and back to the width it had.
+    pub fn toggle_maximize_width(&mut self, id: ToplevelId) {
+        let cur = self.width(id);
+        if (cur - 1.0).abs() < WIDTH_EPS {
+            let back = self.unmaximized.remove(&id).unwrap_or(DEFAULT_WIDTH);
+            self.widths.insert(id, back);
+        } else {
+            self.unmaximized.insert(id, cur);
+            self.widths.insert(id, 1.0);
+        }
     }
 
     /// The current row's columns as `(window, left, width)` in area widths
@@ -206,6 +221,7 @@ impl Workspaces {
 
     pub fn remove(&mut self, id: ToplevelId) {
         self.widths.remove(&id);
+        self.unmaximized.remove(&id);
         if let Some((r, i)) = self.find(id) {
             self.take(r, i);
             self.normalize();
@@ -788,6 +804,23 @@ mod tests {
         w.step_width(1, true);
         w.cycle_width(1);
         assert_eq!(w.width(1), 1.0 / 3.0, "cycling leaves an off-preset width");
+    }
+
+    #[test]
+    fn maximize_toggles_between_the_whole_width_and_the_one_before() {
+        let mut w = with(&[1]);
+        w.step_width(1, false);
+        assert_eq!(w.width(1), 1.0 / 3.0);
+        w.toggle_maximize_width(1);
+        assert_eq!(w.width(1), 1.0);
+        w.toggle_maximize_width(1);
+        assert_eq!(w.width(1), 1.0 / 3.0, "back to the width it had");
+        w.cycle_width(1);
+        w.cycle_width(1);
+        w.cycle_width(1);
+        assert_eq!(w.width(1), 1.0, "widened by hand");
+        w.toggle_maximize_width(1);
+        assert_eq!(w.width(1), 0.5, "nothing remembered: the default");
     }
 
     #[test]

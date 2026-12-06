@@ -564,6 +564,16 @@ impl State {
         self.needs_render = true;
     }
 
+    /// The front column the whole width, and back to the width it had.
+    pub(crate) fn toggle_maximize_column_width(&mut self) {
+        let Some(tid) = ui_state::desired_focus(&self.ui) else {
+            return;
+        };
+        self.workspaces.toggle_maximize_width(tid);
+        self.resize_if_stale(tid);
+        self.needs_render = true;
+    }
+
     /// The front column one step wider or narrower.
     pub(crate) fn step_column_width(&mut self, grow: bool) {
         let Some(tid) = ui_state::desired_focus(&self.ui) else {

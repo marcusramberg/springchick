@@ -105,6 +105,7 @@ command = "foot"
 | `window-left` / `window-right` | the neighbouring window in the workspace; stops at its ends |
 | `cycle-column-width` | wide outputs: the front column's next width (a third, half, two thirds, all) |
 | `grow-column-width` / `shrink-column-width` | wide outputs: the front column one step wider or narrower (a quarter, a third, half, two thirds, three quarters, all), wrapping |
+| `maximize-column-width` | wide outputs: the front column to the whole width, and back to the width it had |
 | `overview` | zoom out to every workspace, or back |
 | `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace |
 | `logout` | end the session, as sc-bar's Log out does |
@@ -135,7 +136,8 @@ Defaults, mirroring the niri bindings this replaced:
 | `XF86AudioPlay`, `XF86AudioPause` | action `media-play-pause` | — |
 | `XF86AudioNext` / `Prev` | action `media-next` / `media-previous` | — |
 | `Super`+`h` | action `home` | — |
-| `Super`+`f` | action `toggle-fullscreen` | — |
+| `Super`+`f` | action `maximize-column-width` | — |
+| `Super`+`Shift`+`f` | action `toggle-fullscreen` | — |
 | `Super`+`q` | action `close-app` | — |
 | `Super`+`space` | action `search` | — |
 | `Super`+`Tab` | action `switcher-next` | — |
