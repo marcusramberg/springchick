@@ -1,16 +1,15 @@
 //! springchick's status bar and the sheet pulled down from it: the controls
 //! on the right half, Notification Centre on the left. Layer surfaces: the
 //! bar holds its strip at the top, the sheet covers the screen only while it
-//! is pulled or open, and a banner's strip is there while one shows. It is
-//! the notification daemon too, when no other is, and the lock screen, when
-//! logind asks for one. Standalone: any other bar can replace it.
+//! is pulled or open, and a banner's strip is there while one shows. Its
+//! notifications are sc-notices', and it is the lock screen when logind asks
+//! for one. Standalone: any other bar can replace it.
 
 mod center;
 mod dots;
 mod draw;
 mod fprint;
 mod lock;
-mod notify;
 mod pam;
 mod panel;
 mod symbols;
@@ -159,7 +158,6 @@ enum Update {
     /// What PAM made of the PIN, and which showing of the lock screen took it.
     Auth(u32, bool),
     Fprint(fprint::Event),
-    Notify(notify::Event),
     /// The icons of these shortcuts, in their order.
     Shortcuts(Vec<String>, Vec<sc_icons::IconPixels>),
     NoteIcon(String, sc_icons::IconPixels),
@@ -240,8 +238,11 @@ struct App {
     epoch: Instant,
     last_tick: f64,
     center: Center,
-    /// `None` when another notification daemon holds the name.
-    notify: Option<notify::Handle>,
+    /// sc-notices, while it is there.
+    notices: Option<sc_notices::Client>,
+    /// When to look for sc-notices again, and how long it waits after that.
+    notices_retry: f64,
+    notices_backoff: f64,
     haptics: Option<sc_haptics::Haptics>,
     banner: Option<BannerSurface>,
     /// When the banner showing goes back up by itself.
@@ -278,7 +279,7 @@ fn main() {
     let (mut wake_rx, wake_tx) = UnixStream::pair().expect("socketpair");
     wake_rx.set_nonblocking(true).expect("nonblocking");
     // With the worker gone its end would read as hung up, forever.
-    let (notes_tx, wake_open) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
+    let (icons_tx, wake_open) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
     let (lock_tx, lock_wake) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
     let (auth_tx, auth_wake) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
     let worker = system::watch(move |system| {
@@ -286,18 +287,13 @@ fn main() {
         let _ = (&wake_tx).write(&[0]);
     });
     let (icon_jobs, jobs) = mpsc::channel();
-    let (icons_tx, icons_wake) = (notes_tx.clone(), wake_open.try_clone().expect("dup"));
+    let icons_wake = wake_open.try_clone().expect("dup");
     std::thread::spawn(move || {
         find_icons(jobs, |update| {
             let _ = icons_tx.send(update);
             let _ = (&icons_wake).write(&[0]);
         })
     });
-    let notify = notify::serve(move |event| {
-        let _ = notes_tx.send(Update::Notify(event));
-    })
-    .map_err(|e| eprintln!("sc-bar: no Notification Centre: {e}"))
-    .ok();
 
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let layer_shell = LayerShell::bind(&globals, &qh).expect("layer shell");
@@ -372,7 +368,9 @@ fn main() {
         epoch: Instant::now(),
         last_tick: 0.0,
         center: Center::default(),
-        notify,
+        notices: None,
+        notices_retry: 0.0,
+        notices_backoff: 1.0,
         haptics: sc_haptics::Haptics::new("sc-bar").ok(),
         banner: None,
         banner_hide_at: None,
@@ -399,9 +397,7 @@ fn main() {
             eprintln!("sc-bar: wayland dispatch: {e}");
             return;
         }
-        if let Some(notify) = &app.notify {
-            notify.process();
-        }
+        app.take_notices();
         let mut changed = false;
         for update in updates.try_iter() {
             match update {
@@ -409,7 +405,6 @@ fn main() {
                     app.update(system);
                     changed = true;
                 }
-                Update::Notify(event) => app.notified(event),
                 Update::Lock(true) => app.lock(),
                 Update::Lock(false) => app.unlock(),
                 // The screen went dark since: that PIN was for another showing.
@@ -469,6 +464,7 @@ fn main() {
         let wait = [
             app.hold,
             app.banner_hide_at,
+            app.notices.is_none().then_some(app.notices_retry),
             app.fade_at,
             leaving.filter(|&at| at > app.now()),
         ]
@@ -482,11 +478,8 @@ fn main() {
         };
         let readable = {
             let fd = guard.connection_fd();
-            // SAFETY: the bus outlives the poll; without one, the wake end
-            // stands in twice.
-            let notes = app.notify.as_ref().map_or(wake_rx.as_fd(), |n| unsafe {
-                std::os::fd::BorrowedFd::borrow_raw(n.fd())
-            });
+            // Without sc-notices, the wake end stands in twice.
+            let notes = app.notices.as_ref().map_or(wake_rx.as_fd(), |n| n.as_fd());
             let mut fds = [
                 rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN),
                 rustix::event::PollFd::new(&wake_rx, rustix::event::PollFlags::IN),
@@ -699,15 +692,81 @@ impl App {
             .map_or(0, |d| d.as_secs())
     }
 
-    /// An app sent a notification, or took one back.
-    fn notified(&mut self, event: notify::Event) {
+    /// Connects to sc-notices if it isn't, and takes what it sent.
+    fn take_notices(&mut self) {
+        if self.notices.is_none() && self.now() >= self.notices_retry {
+            match sc_notices::Client::connect() {
+                Ok(client) => {
+                    self.notices = Some(client);
+                    self.notices_backoff = 1.0;
+                }
+                // Not running at all: don't wake the phone every second.
+                Err(_) => {
+                    self.notices_retry = self.now() + self.notices_backoff;
+                    self.notices_backoff = (self.notices_backoff * 2.0).min(60.0);
+                }
+            }
+        }
+        let Some(client) = &mut self.notices else {
+            return;
+        };
+        let events = match client.events() {
+            Ok(events) => events,
+            Err(_) => {
+                eprintln!("sc-bar: sc-notices went away");
+                self.notices = None;
+                self.notices_retry = self.now() + 1.0;
+                self.redraw_list();
+                return;
+            }
+        };
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            self.notified(event);
+        }
+        self.banner_tick = self.now();
+        self.draw_banner();
+        self.redraw_list();
+        self.redraw_lock(true);
+    }
+
+    fn note(&mut self, item: sc_notices::Item) -> center::Notification {
+        let n = center::Notification {
+            id: item.id,
+            lines: draw::wrap(&mut self.font, &item.body),
+            app: item.app,
+            app_name: item.source,
+            icon: item.icon,
+            summary: item.title,
+            body: item.body,
+            actions: item.actions,
+            transient: item.transient,
+            live: item.live,
+            received: item.at,
+        };
+        self.cache_icon(&n);
+        n
+    }
+
+    fn notified(&mut self, event: sc_notices::Event) {
+        use sc_notices::Event;
         match event {
-            notify::Event::Notify(mut n) => {
-                n.lines = draw::wrap(&mut self.font, &n.body);
-                self.cache_icon(&n);
+            Event::Snapshot { items } => {
+                let notes = items
+                    .into_iter()
+                    .filter(|i| i.kind == sc_notices::Kind::Notification)
+                    .map(|i| self.note(i))
+                    .collect();
+                self.center.load(notes);
+            }
+            Event::Added { item } if item.kind == sc_notices::Kind::Notification => {
+                let quiet = item.urgency == sc_notices::LOW;
+                let n = self.note(item);
                 // Silent mode still collects them.
                 let silent = panel::Toggle::Silent.get(&self.system.controls) == Some(true);
-                let alert = self.sheet.is_none() && !silent;
+                let alert = self.sheet.is_none() && !silent && !quiet;
                 // The lock screen has it in its list.
                 let banner = alert && self.locked.is_none();
                 self.center.add(n, banner);
@@ -721,12 +780,31 @@ impl App {
                     self.show_banner();
                 }
             }
-            notify::Event::Close(id) => self.center.remove(id),
+            Event::Updated { item } if item.kind == sc_notices::Kind::Notification => {
+                let n = self.note(item);
+                self.center.update(n);
+            }
+            Event::Removed { ids } => {
+                for id in ids {
+                    self.center.remove(id);
+                }
+            }
+            Event::Added { .. } | Event::Updated { .. } => {}
         }
-        self.banner_tick = self.now();
-        self.draw_banner();
-        self.redraw_list();
-        self.redraw_lock(true);
+    }
+
+    fn tell_notices(&mut self, op: sc_notices::Op) {
+        if let Some(client) = &mut self.notices {
+            if client.send(&op).is_err() {
+                self.notices = None;
+            }
+        }
+    }
+
+    /// The phone's list is where they are seen.
+    fn read_notices(&mut self) {
+        let ids = self.center.notifications().map(|n| n.id).collect();
+        self.tell_notices(sc_notices::Op::Read { ids });
     }
 
     fn cache_icon(&mut self, n: &center::Notification) {
@@ -748,24 +826,35 @@ impl App {
         });
     }
 
-    /// Tells the apps which of theirs the user cleared.
+    /// Tells sc-notices which the user cleared.
     fn flush_outcomes(&mut self) {
-        for (id, outcome) in self.center.take_outcomes() {
-            if let (center::Outcome::Cleared, Some(notify)) = (outcome, &self.notify) {
-                notify.cleared(id);
-            }
+        let ids: Vec<u32> = self
+            .center
+            .take_outcomes()
+            .into_iter()
+            .filter(|&(_, outcome)| outcome == center::Outcome::Cleared)
+            .map(|(id, _)| id)
+            .collect();
+        if !ids.is_empty() {
+            self.tell_notices(sc_notices::Op::Dismiss { ids });
         }
     }
 
     /// The user tapped a notification: its app hears, and comes to the front.
     /// A tap on one of its buttons is the app's alone to answer.
     fn open_notification(&mut self, id: u32, action: Option<String>) {
+        // One from an earlier session has no app to hear it: it's only read.
+        if self.center.entry(id).is_some_and(|e| !e.notification.live) {
+            self.tell_notices(sc_notices::Op::Read { ids: vec![id] });
+            return;
+        }
         let Some(n) = self.center.open(id) else {
             return;
         };
-        if let Some(notify) = &self.notify {
-            notify.opened(&n, action.as_deref());
-        }
+        self.tell_notices(sc_notices::Op::Open {
+            id,
+            action: action.clone(),
+        });
         if action.is_some() {
             return;
         }
@@ -854,7 +943,7 @@ impl App {
             date: &self.date,
             now: Self::unix_now(),
             icons: &self.note_icons,
-            serving: self.notify.is_some(),
+            serving: self.notices.is_some(),
         };
         draw::banner(pixels, w, h, scale, &mut scene, &notes, n, rect);
         let banner = self.banner.as_mut().unwrap();
@@ -1062,7 +1151,7 @@ impl App {
                     date: &self.date,
                     now: Self::unix_now(),
                     icons: &self.note_icons,
-                    serving: self.notify.is_some(),
+                    serving: self.notices.is_some(),
                 };
                 draw::notifications(&mut sheet.open, w, h, scale, &mut scene, &notes);
             } else {
@@ -1093,7 +1182,7 @@ impl App {
                 date: &self.date,
                 now: Self::unix_now(),
                 icons: &self.note_icons,
-                serving: self.notify.is_some(),
+                serving: self.notices.is_some(),
             };
             let (edge, shift) = (edge as f32 / scale, shift as f32 / scale);
             draw::notification_list(pixels, w, h, scale, &mut scene, &notes, edge, shift);
@@ -1316,7 +1405,7 @@ impl App {
             date: &self.date,
             now: Self::unix_now(),
             icons: &self.note_icons,
-            serving: self.notify.is_some(),
+            serving: self.notices.is_some(),
         };
         let locked = self.locked.as_mut().unwrap();
         let hint = match locked.sensor {
@@ -1448,6 +1537,9 @@ impl App {
                     Page::Main
                 };
                 self.open_sheet(at.1, page);
+                if page == Page::Notifications {
+                    self.read_notices();
+                }
             }
             Target::Bar => {}
             Target::Banner => {

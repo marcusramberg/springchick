@@ -73,6 +73,15 @@ in
         default = true;
       };
 
+    notices.enable =
+      lib.mkEnableOption ''
+        sc-notices, the notification daemon. It keeps notices in
+        $XDG_STATE_HOME/sc-notices, and sc-bar and the omnibar draw them.
+        Turn it off to run another notification daemon''
+      // {
+        default = true;
+      };
+
     whitesur.enable =
       lib.mkEnableOption ''
         WhiteSur (dark) as the default GTK 3 theme and, through Kvantum, the
@@ -219,6 +228,18 @@ in
       after = [ "springchick.service" ];
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/sc-osk";
+        Restart = "on-failure";
+      };
+    };
+
+    # Not part of the compositor: restarting it leaves the notices alone.
+    systemd.user.services.sc-notices = lib.mkIf cfg.notices.enable {
+      description = "springchick notices";
+      wantedBy = [ "springchick.service" ];
+      partOf = [ "graphical-session.target" ];
+      before = [ "sc-bar.service" ];
+      serviceConfig = {
+        ExecStart = "${cfg.package}/bin/sc-notices";
         Restart = "on-failure";
       };
     };

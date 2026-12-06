@@ -170,6 +170,8 @@ rustPlatform.buildRustPackage {
     "sc-osk"
     "-p"
     "sc-bar"
+    "-p"
+    "sc-notices"
   ];
 
   cargoTestFlags = [ "--workspace" ];
