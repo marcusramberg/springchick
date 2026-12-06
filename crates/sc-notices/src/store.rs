@@ -32,7 +32,13 @@ CREATE TABLE items (
 const COLUMNS: &str =
     "id, kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents";
 
-const MIGRATIONS: [&str; 1] = ["ALTER TABLE items ADD COLUMN parents TEXT NOT NULL DEFAULT '[]';"];
+/// `seq` is the order they came in, which a replacement joins again at the
+/// end under its old id.
+const MIGRATIONS: [&str; 2] = [
+    "ALTER TABLE items ADD COLUMN parents TEXT NOT NULL DEFAULT '[]';",
+    "ALTER TABLE items ADD COLUMN seq INTEGER NOT NULL DEFAULT 0; UPDATE items SET seq = id;",
+];
+const NEXT_SEQ: &str = "(SELECT COALESCE(MAX(seq), 0) + 1 FROM items)";
 
 pub struct Store {
     db: Connection,
@@ -90,8 +96,10 @@ impl Store {
     pub fn insert(&mut self, item: &mut Item) {
         let actions = serde_json::to_string(&item.actions).unwrap_or_default();
         let done = self.db.execute(
-            "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            &format!(
+                "INSERT INTO items (kind, source, app, icon, title, body, actions, urgency, transient, pid, at, read, parents, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, {NEXT_SEQ})"
+            ),
             params![
                 item.kind.word(),
                 item.source,
@@ -114,14 +122,17 @@ impl Store {
         }
     }
 
-    /// Its app sent it again: new content under the same id, unread again.
+    /// Its app sent it again: new content under the same id, unread again
+    /// and the newest.
     pub fn replace(&mut self, item: &Item) -> bool {
         let actions = serde_json::to_string(&item.actions).unwrap_or_default();
         self.db
             .execute(
-                "UPDATE items SET source = ?2, app = ?3, icon = ?4, title = ?5, body = ?6,
-                 actions = ?7, urgency = ?8, transient = ?9, pid = ?10, parents = ?11,
-                 at = ?12, read = 0 WHERE id = ?1",
+                &format!(
+                    "UPDATE items SET source = ?2, app = ?3, icon = ?4, title = ?5, body = ?6,
+                     actions = ?7, urgency = ?8, transient = ?9, pid = ?10, parents = ?11,
+                     at = ?12, read = 0, seq = {NEXT_SEQ} WHERE id = ?1"
+                ),
                 params![
                     item.id,
                     item.source,
@@ -154,10 +165,9 @@ impl Store {
 
     /// Newest first.
     pub fn all(&self) -> Vec<Item> {
-        let Ok(mut q) = self
-            .db
-            .prepare(&format!("SELECT {COLUMNS} FROM items ORDER BY id DESC"))
-        else {
+        let Ok(mut q) = self.db.prepare(&format!(
+            "SELECT {COLUMNS} FROM items ORDER BY seq DESC, id DESC"
+        )) else {
             return Vec::new();
         };
         q.query_map([], item)
@@ -208,7 +218,7 @@ impl Store {
             let ids: Vec<u32> = self
                 .db
                 .prepare(&format!(
-                    "SELECT id FROM items WHERE kind {cmp} 'clip' ORDER BY id DESC LIMIT -1 OFFSET ?1"
+                    "SELECT id FROM items WHERE kind {cmp} 'clip' ORDER BY seq DESC, id DESC LIMIT -1 OFFSET ?1"
                 ))
                 .and_then(|mut q| {
                     q.query_map([kept], |r| r.get(0))
@@ -289,6 +299,27 @@ pub(crate) mod tests {
         let mut a = note("a");
         s.insert(&mut a);
         assert_eq!(s.get(a.id).unwrap().parents, [7, 3]);
+    }
+
+    #[test]
+    fn an_older_store_keeps_its_order_and_a_replacement_comes_first() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "{SCHEMA} {} PRAGMA user_version = 2;
+             INSERT INTO items (kind, source, icon, title, body, actions, urgency, transient, at, read)
+             VALUES ('notification', 's', '', 'a', '', '[]', 1, 0, 1, 0),
+                    ('notification', 's', '', 'b', '', '[]', 1, 0, 1, 0);",
+            MIGRATIONS[0]
+        ))
+        .unwrap();
+        let mut s = Store::with(db).unwrap();
+        s.insert(&mut note("c"));
+        let titles = |s: &Store| -> Vec<String> { s.all().into_iter().map(|i| i.title).collect() };
+        assert_eq!(titles(&s), ["c", "b", "a"]);
+        let mut a = s.get(1).unwrap();
+        a.title = "a again".into();
+        assert!(s.replace(&a));
+        assert_eq!(titles(&s), ["a again", "c", "b"]);
     }
 
     #[test]

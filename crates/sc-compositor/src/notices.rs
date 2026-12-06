@@ -57,16 +57,27 @@ pub(crate) fn banners(item: &Item, locked: bool, fullscreen: bool, omnibar: bool
 }
 
 /// The window a notice came from: its sender's, or the nearest of its
-/// parents'; else its app's, the focused one first.
+/// parents'; else its app's. One process or app may have several: the
+/// focused one first.
 pub(crate) fn source_window(
     item: &Item,
     windows: &[(u64, Option<u32>, String)],
     focused: Option<u64>,
 ) -> Option<u64> {
+    let pick = |mine: &mut dyn Iterator<Item = u64>| {
+        let mine: Vec<u64> = mine.collect();
+        focused
+            .filter(|f| mine.contains(f))
+            .or(mine.first().copied())
+    };
     let chain = item.pid.into_iter().chain(item.parents.iter().copied());
     for pid in chain {
-        if let Some((id, ..)) = windows.iter().find(|(_, p, _)| *p == Some(pid)) {
-            return Some(*id);
+        let mut mine = windows
+            .iter()
+            .filter(|(_, p, _)| *p == Some(pid))
+            .map(|(id, ..)| *id);
+        if let Some(id) = pick(&mut mine) {
+            return Some(id);
         }
     }
     let app = item.app.as_deref()?;
@@ -74,12 +85,7 @@ pub(crate) fn source_window(
         .iter()
         .filter(|(.., a)| a == app)
         .map(|(id, ..)| *id);
-    let first = mine.next()?;
-    Some(
-        focused
-            .filter(|f| *f == first || mine.any(|id| id == *f))
-            .unwrap_or(first),
-    )
+    pick(&mut mine)
 }
 
 impl State {
@@ -393,6 +399,18 @@ mod tests {
             (2, Some(30), "foot".to_string()),
         ];
         assert_eq!(source_window(&item(1), &windows, None), Some(2));
+    }
+
+    #[test]
+    fn of_one_process_windows_it_is_the_focused_one() {
+        let windows = vec![
+            (1, Some(30), "foot".to_string()),
+            (2, Some(30), "foot".to_string()),
+            (3, Some(20), "foot".to_string()),
+        ];
+        assert_eq!(source_window(&item(1), &windows, Some(2)), Some(2));
+        assert_eq!(source_window(&item(1), &windows, Some(3)), Some(1));
+        assert_eq!(source_window(&item(1), &windows, None), Some(1));
     }
 
     #[test]
