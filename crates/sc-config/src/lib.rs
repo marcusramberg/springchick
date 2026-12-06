@@ -143,6 +143,43 @@ pub struct Binding {
     pub action: Action,
 }
 
+/// What fires a binding: the keys (a chord's in any order), mods and press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trigger {
+    keys: Vec<String>,
+    mods: ModMask,
+    press: PressKind,
+}
+
+impl Trigger {
+    fn new(key: &str, with: &[String], mods: ModMask, press: PressKind) -> Trigger {
+        if with.is_empty() {
+            return Trigger {
+                keys: vec![key.to_string()],
+                mods,
+                press,
+            };
+        }
+        let mut keys: Vec<String> = std::iter::once(key)
+            .chain(with.iter().map(String::as_str))
+            .map(String::from)
+            .collect();
+        keys.sort();
+        // A chord fires on press, with no mods.
+        Trigger {
+            keys,
+            mods: ModMask::NONE,
+            press: PressKind::Short,
+        }
+    }
+}
+
+impl Binding {
+    pub fn trigger(&self) -> Trigger {
+        Trigger::new(&self.key, &self.with, self.mods, self.press)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub long_press_ms: u64,
@@ -202,6 +239,8 @@ pub struct Config {
     /// `[osk] haptics`: a feedbackd `button-pressed` on each key down.
     pub osk_haptics: bool,
     pub bindings: Vec<Binding>,
+    /// `action = "none"`: triggers the file takes away from the built-ins.
+    pub freed: Vec<Trigger>,
     /// Why each dropped `[[keybinds.binding]]` was dropped, for the reload reply.
     pub skipped: Vec<String>,
 }
@@ -1102,9 +1141,11 @@ impl Config {
 
         let mut skipped = Vec::new();
         let mut bindings = Vec::new();
+        let mut freed = Vec::new();
         for binding in raw.binding {
             match convert(binding) {
-                Ok(binding) => bindings.push(binding),
+                Ok(Converted::Bind(binding)) => bindings.push(binding),
+                Ok(Converted::Free(trigger)) => freed.push(trigger),
                 Err(reason) => {
                     warn!(%reason, "skipping keybinding");
                     skipped.push(reason);
@@ -1142,13 +1183,34 @@ impl Config {
             osk,
             osk_haptics,
             bindings,
+            freed,
             skipped,
         }
     }
+
+    /// This file's bindings over the built-in ones: one on a built-in's
+    /// trigger replaces it, `none` frees it, the rest stay.
+    fn over_defaults(mut self) -> Config {
+        let defaults = Config::defaults().bindings;
+        let taken = |b: &Binding| {
+            let t = b.trigger();
+            self.freed.contains(&t) || self.bindings.iter().any(|o| o.trigger() == t)
+        };
+        let mut layered: Vec<Binding> = defaults.into_iter().filter(|b| !taken(b)).collect();
+        layered.append(&mut self.bindings);
+        self.bindings = layered;
+        self
+    }
+}
+
+enum Converted {
+    Bind(Binding),
+    /// `action = "none"`.
+    Free(Trigger),
 }
 
 /// `Err` is why the binding is dropped, naming its key.
-fn convert(raw: RawBinding) -> Result<Binding, String> {
+fn convert(raw: RawBinding) -> Result<Converted, String> {
     let key = &raw.key;
     if !raw.with.is_empty() && raw.press.as_deref() == Some("long") {
         return Err(format!(
@@ -1166,9 +1228,10 @@ fn convert(raw: RawBinding) -> Result<Binding, String> {
     };
 
     let action = match (raw.command, raw.action) {
-        (Some(cmd), None) => Action::Command(cmd),
+        (Some(cmd), None) => Some(Action::Command(cmd)),
+        (None, Some(name)) if name == "none" => None,
         (None, Some(name)) => match Action::from_name(&name) {
-            Some(action) => action,
+            Some(action) => Some(action),
             None => return Err(format!("binding {key:?}: unknown action {name:?}")),
         },
         (Some(_), Some(_)) => {
@@ -1190,12 +1253,15 @@ fn convert(raw: RawBinding) -> Result<Binding, String> {
         }
     }
 
-    Ok(Binding {
-        key: raw.key,
-        with: raw.with,
-        mods,
-        press,
-        action,
+    Ok(match action {
+        Some(action) => Converted::Bind(Binding {
+            key: raw.key,
+            with: raw.with,
+            mods,
+            press,
+            action,
+        }),
+        None => Converted::Free(Trigger::new(&raw.key, &raw.with, mods, press)),
     })
 }
 
@@ -1346,21 +1412,12 @@ fn read_include(path: &Path, chain: &mut Vec<PathBuf>, reads: &mut usize) -> Opt
         .ok()
 }
 
-/// `Err` is the file rejected whole. One left with no usable binding keeps
-/// the default ones; `binding = []` is how to clear them.
+/// `Err` is the file rejected whole. Its bindings layer over the built-in
+/// ones, so a file says only how it differs.
 fn parse_strict(text: &str, path: &Path) -> Result<Config, toml::de::Error> {
     let mut chain = Vec::from_iter(std::fs::canonicalize(path));
     let table = expand(text, path, &mut chain, &mut 0)?;
-    let cleared = table
-        .get("keybinds")
-        .and_then(|keybinds| keybinds.get("binding"))
-        .and_then(toml::Value::as_array)
-        .is_some_and(Vec::is_empty);
-    let mut config = Config::from_raw(table.try_into()?);
-    if config.bindings.is_empty() && !cleared {
-        config.bindings = Config::defaults().bindings;
-    }
-    Ok(config)
+    Ok(Config::from_raw(table.try_into()?).over_defaults())
 }
 
 /// An unparseable file keeps the defaults so hardware buttons still work.
@@ -1643,6 +1700,10 @@ mod tests {
         try_read(path).unwrap()
     }
 
+    fn built_in() -> usize {
+        Config::defaults().bindings.len()
+    }
+
     #[test]
     fn wrong_typed_include_is_skipped_and_the_rest_applies() {
         for bad in [
@@ -1662,7 +1723,7 @@ mod tests {
             let cfg = read(&main);
             assert_eq!(cfg.dpi, 2.0, "{bad}");
             assert_eq!(cfg.theme.muted, 0x000001, "{bad}");
-            assert_eq!(cfg.bindings.len(), 1, "{bad}");
+            assert_eq!(cfg.bindings.len(), built_in() + 1, "{bad}");
         }
     }
 
@@ -1717,25 +1778,74 @@ mod tests {
     }
 
     #[test]
-    fn built_in_bindings_stay_until_a_file_mentions_binding() {
+    fn a_file_layers_its_bindings_over_the_built_ins() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        let built_in = Config::defaults().bindings.len();
-        assert!(built_in > 1);
         write(d, "theme.toml", "[theme]\nmuted = \"#000001\"\n");
         let theme_only = write(d, "theme-only.toml", "include = [\"theme.toml\"]\n");
-        assert_eq!(read(&theme_only).bindings.len(), built_in);
+        assert_eq!(read(&theme_only).bindings, Config::defaults().bindings);
 
-        let cleared = write(d, "cleared.toml", "[keybinds]\nbinding = []\n");
-        assert!(read(&cleared).bindings.is_empty());
+        let added = read(&write(d, "added.toml", BIND));
+        assert_eq!(added.bindings.len(), built_in() + 1);
+        assert_eq!(added.bindings.last().unwrap().key, "a");
 
-        write(d, "binds.toml", BIND);
-        let over = write(
-            d,
-            "over.toml",
-            "include = [\"binds.toml\"]\n[keybinds]\nbinding = []\n",
+        let empty = write(d, "empty.toml", "[keybinds]\nbinding = []\n");
+        assert_eq!(read(&empty).bindings.len(), built_in());
+    }
+
+    #[test]
+    fn a_binding_on_a_built_in_trigger_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = read(&write(
+            dir.path(),
+            "config.toml",
+            "[[keybinds.binding]]\nkey = \"f\"\nmods = [\"Super\"]\naction = \"overview\"\n",
+        ));
+        assert_eq!(cfg.bindings.len(), built_in());
+        let super_f: Vec<_> = cfg
+            .bindings
+            .iter()
+            .filter(|b| b.key == "f" && b.mods.logo)
+            .collect();
+        assert_eq!(super_f.len(), 1);
+        assert_eq!(super_f[0].action, Action::Overview);
+    }
+
+    #[test]
+    fn none_frees_a_built_in_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = read(&write(
+            dir.path(),
+            "config.toml",
+            "[[keybinds.binding]]\nkey = \"f\"\nmods = [\"Super\"]\naction = \"none\"\n\
+             [[keybinds.binding]]\nkey = \"XF86AudioLowerVolume\"\nwith = [\"XF86PowerOff\"]\naction = \"none\"\n",
+        ));
+        assert_eq!(cfg.bindings.len(), built_in() - 2);
+        assert!(!cfg.bindings.iter().any(|b| b.key == "f" && b.mods.logo));
+        assert!(
+            cfg.bindings.iter().all(|b| b.with.is_empty()),
+            "the chord, written in the other order"
         );
-        assert!(read(&over).bindings.is_empty());
+        assert!(cfg.skipped.is_empty());
+    }
+
+    #[test]
+    fn long_and_short_presses_are_separate_triggers() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = read(&write(
+            dir.path(),
+            "config.toml",
+            "[[keybinds.binding]]\nkey = \"XF86PowerOff\"\npress = \"long\"\naction = \"logout\"\n",
+        ));
+        let power: Vec<_> = cfg
+            .bindings
+            .iter()
+            .filter(|b| b.key == "XF86PowerOff" && b.with.is_empty())
+            .map(|b| (b.press, b.action.clone()))
+            .collect();
+        assert!(power.contains(&(PressKind::Short, Action::ToggleDisplay)));
+        assert!(power.contains(&(PressKind::Long, Action::Logout)));
+        assert_eq!(power.len(), 2);
     }
 
     #[test]
@@ -1809,7 +1919,7 @@ mod tests {
             &format!("include = [\"binds.toml\"]\n[main]\nstartup = []\n{BIND}"),
         );
         let cfg = read(&main);
-        assert_eq!(cfg.bindings.len(), 2);
+        assert_eq!(cfg.bindings.len(), built_in() + 2);
         assert!(cfg.startup.is_empty());
     }
 
@@ -1867,7 +1977,7 @@ mod tests {
         write(d, "l.toml", "include = [\"shared.toml\"]\n");
         write(d, "r.toml", "include = [\"shared.toml\"]\n");
         let main = write(d, "config.toml", "include = [\"l.toml\", \"r.toml\"]\n");
-        assert_eq!(read(&main).bindings.len(), 2);
+        assert_eq!(read(&main).bindings.len(), built_in() + 2);
     }
 
     #[test]
