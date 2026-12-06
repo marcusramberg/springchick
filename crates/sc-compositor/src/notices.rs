@@ -112,7 +112,11 @@ impl State {
         }
         let wide = self.columns_mode();
         if let Some(b) = self.notices.banner {
-            let gone = b.left(now) <= 0.0 || !wide || !self.notices.has(b.id);
+            // A locked session shows none, and has none to press.
+            let gone = b.left(now) <= 0.0
+                || !wide
+                || !self.notices.has(b.id)
+                || self.session_lock.is_locked();
             if gone {
                 self.notices.banner = None;
                 self.needs_render = true;
@@ -158,7 +162,8 @@ impl State {
     /// The omnibar's list follows, and the bar's count.
     fn refresh_notices(&mut self) {
         let notices = self.notice_facts();
-        self.omnibar.model.set_notices(notices, unix_now());
+        let open = self.omnibar.open;
+        self.omnibar.model.set_notices(notices, unix_now(), open);
         self.needs_render = true;
     }
 
@@ -285,7 +290,7 @@ impl State {
 
     /// A click on the banner opens its notice.
     pub(crate) fn banner_press(&mut self, x: f32, y: f32) -> bool {
-        if self.notices.banner.is_none() || self.omnibar.open {
+        if self.notices.banner.is_none() || self.omnibar.open || self.session_lock.is_locked() {
             return false;
         }
         let bar = crate::omnibar_draw::bar_height(self.dpi as f32);
