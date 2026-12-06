@@ -1,4 +1,10 @@
-//! The two connections, blocking, over any byte stream the caller opens.
+//! The two connections, over any byte stream the caller opens.
+//!
+//! Nothing here spawns or polls. The control connection handshakes blocking
+//! and can then be switched to non-blocking and driven from an event loop
+//! with [`Control::send`] and [`Control::poll`]. A data stream only receives,
+//! so a thread sitting in [`Data::recv`] and feeding a channel is enough.
+//! `examples/evloop.rs` wires both into calloop.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -53,6 +59,15 @@ fn closed(frame: Option<CloseFrame>) -> Error {
     match frame {
         Some(f) => Error::Closed(f.code.into(), f.reason.to_string()),
         None => Error::Closed(1005, String::new()),
+    }
+}
+
+/// `None` when a non-blocking stream had nothing to give or no room to take.
+fn would_block<T, E: Into<Error>>(result: Result<T, E>) -> Result<Option<T>, Error> {
+    match result.map_err(Into::into) {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -119,12 +134,12 @@ impl<S: Read + Write> Control<S> {
         }
     }
 
-    /// Call a method and wait for its answer, with the response's `seq`.
-    /// Events that arrive meanwhile are kept for [`Self::next_event`].
+    /// Send a call without waiting. Its answer comes out of [`Self::poll`]
+    /// as the `Response` with the returned id.
     ///
     /// A block method takes `session_id`, `block_id` and its own arguments
     /// under `args`.
-    pub fn call(&mut self, method: &str, payload: Value) -> Result<(Value, u64), Error> {
+    pub fn send(&mut self, method: &str, payload: Value) -> Result<String, Error> {
         self.next_id += 1;
         let id = self.next_id.to_string();
         let request = proto::request(&id, method, payload);
@@ -133,7 +148,44 @@ impl<S: Read + Write> Control<S> {
         if request.len() as u64 > limit.unwrap_or(65536) {
             return Err(Error::Protocol(format!("{method} request too large")));
         }
-        self.ws.send(Message::text(request))?;
+        // A full non-blocking socket leaves the request buffered; `flush`
+        // and `poll` finish writing it.
+        would_block(self.ws.send(Message::text(request)))?;
+        Ok(id)
+    }
+
+    /// Write what a full socket made [`Self::send`] hold back. `false` while
+    /// some is still held.
+    // shortcut: held bytes only move on the next poll or flush, upgrade to
+    // watching for writability if large pastes stall.
+    pub fn flush(&mut self) -> Result<bool, Error> {
+        Ok(would_block(self.ws.flush())?.is_some())
+    }
+
+    /// The next `Response` or `Event`. On a non-blocking stream, `None` once
+    /// nothing whole is left to read: call it until then each time the
+    /// stream turns readable. On a blocking stream it waits.
+    pub fn poll(&mut self) -> Result<Option<Incoming>, Error> {
+        if let Some((seq, payload)) = self.events.pop_front() {
+            return Ok(Some(Incoming::Event { seq, payload }));
+        }
+        self.flush()?;
+        loop {
+            match would_block(self.read())? {
+                Some(msg @ (Incoming::Response { .. } | Incoming::Event { .. })) => {
+                    return Ok(Some(msg))
+                }
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// [`Self::send`], then wait for the answer and its `seq`. For blocking
+    /// streams only. Events that arrive meanwhile are kept for
+    /// [`Self::poll`].
+    pub fn call(&mut self, method: &str, payload: Value) -> Result<(Value, u64), Error> {
+        let id = self.send(method, payload)?;
         loop {
             match self.read()? {
                 Incoming::Response {
@@ -143,18 +195,6 @@ impl<S: Read + Write> Control<S> {
                 } if answered == id => return result.map(|v| (v, seq)).map_err(Error::Rpc),
                 Incoming::Event { seq, payload } => self.events.push_back((seq, payload)),
                 _ => {}
-            }
-        }
-    }
-
-    /// The next event and its `seq`, waiting for one if none is queued.
-    pub fn next_event(&mut self) -> Result<(u64, Value), Error> {
-        loop {
-            if let Some(event) = self.events.pop_front() {
-                return Ok(event);
-            }
-            if let Incoming::Event { seq, payload } = self.read()? {
-                self.events.push_back((seq, payload));
             }
         }
     }
@@ -255,5 +295,110 @@ impl<S: Read + Write> Data<S> {
         let (ws, welcome) = data_handshake(stream, &resume)?;
         (self.ws, self.welcome) = (Some(ws), welcome);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    use tungstenite::handshake::server::{Request, Response};
+
+    /// Welcomes, then sends an event and the answer for every request.
+    fn fake_server(stream: UnixStream) {
+        let mut ws = tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
+            response.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                HeaderValue::from_static(proto::CONTROL),
+            );
+            Ok(response)
+        })
+        .unwrap();
+        let mut seq = 0;
+        while let Ok(msg) = ws.read() {
+            let Message::Text(text) = msg else { continue };
+            let msg: Value = serde_json::from_str(&text).unwrap();
+            let replies = if msg["type"] == "hello" {
+                vec![json!({
+                    "type": "welcome",
+                    "protocol": proto::CONTROL,
+                    "limits": {"max_message_bytes": 65536},
+                })]
+            } else {
+                seq += 1;
+                vec![
+                    json!({"type": "event", "seq": seq, "payload": {"type": "noise"}}),
+                    json!({"type": "response", "id": msg["id"], "seq": seq,
+                        "payload": {"echo": msg["method"]}}),
+                ]
+            };
+            for reply in replies {
+                ws.send(Message::text(reply.to_string())).unwrap();
+            }
+        }
+    }
+
+    fn connect() -> (Control<UnixStream>, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || fake_server(theirs));
+        let control = Control::open(ours.try_clone().unwrap(), "test", None).unwrap();
+        (control, ours)
+    }
+
+    fn event(seq: u64) -> Incoming {
+        Incoming::Event {
+            seq,
+            payload: json!({"type": "noise"}),
+        }
+    }
+
+    #[test]
+    fn answers_arrive_later_on_a_non_blocking_stream() {
+        let (mut control, stream) = connect();
+        stream.set_nonblocking(true).unwrap();
+        assert_eq!(control.poll().unwrap(), None);
+
+        let first = control.send("a.b", json!({})).unwrap();
+        let second = control.send("c.d", json!({})).unwrap();
+        assert_ne!(first, second);
+        let mut got = Vec::new();
+        while got.len() < 4 {
+            match control.poll().unwrap() {
+                Some(msg) => got.push(msg),
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        let answer = |id: &str, method: &str| Incoming::Response {
+            id: id.to_owned(),
+            seq: if method == "a.b" { 1 } else { 2 },
+            result: Ok(json!({"echo": method})),
+        };
+        assert_eq!(
+            got,
+            [
+                event(1),
+                answer(&first, "a.b"),
+                event(2),
+                answer(&second, "c.d")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_blocking_call_keeps_the_events_it_passed() {
+        let (mut control, _stream) = connect();
+        let (payload, seq) = control.call("a.b", json!({})).unwrap();
+        assert_eq!((payload, seq), (json!({"echo": "a.b"}), 1));
+        assert_eq!(control.poll().unwrap(), Some(event(1)));
+    }
+
+    #[test]
+    fn a_request_over_the_servers_limit_is_not_sent() {
+        let (mut control, _stream) = connect();
+        let big = json!({"data": "x".repeat(70_000)});
+        assert!(matches!(control.send("a.b", big), Err(Error::Protocol(_))));
+        // The connection is still usable.
+        assert!(control.call("a.b", json!({})).is_ok());
     }
 }

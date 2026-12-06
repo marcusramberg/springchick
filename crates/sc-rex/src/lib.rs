@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod input;
 mod io;
 pub mod proto;
 pub mod term;

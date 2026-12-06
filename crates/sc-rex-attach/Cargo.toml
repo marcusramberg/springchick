@@ -1,0 +1,12 @@
+[package]
+name = "sc-rex-attach"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sc-rex = { path = "../sc-rex" }
+serde_json = "1"
+# Matches the compositor's; `signals` for SIGWINCH on the loop.
+calloop = { version = "0.14", features = ["signals"] }
+rustix = { version = "1", features = ["termios"] }

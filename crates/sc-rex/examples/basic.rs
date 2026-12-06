@@ -1,7 +1,7 @@
 //! Live check against a running Rex server: make a session, stream its
 //! terminal, type into it, drop and resume the stream, clean up.
 //!
-//!     cargo run -p sc-rex --example spike [SOCKET]
+//!     cargo run -p sc-rex --example basic [SOCKET]
 
 use std::error::Error;
 use std::os::unix::net::UnixStream;
