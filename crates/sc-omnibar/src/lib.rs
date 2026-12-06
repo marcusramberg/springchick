@@ -377,11 +377,12 @@ impl Omnibar {
     }
 
     /// New notices arrived or went: the list follows, the cursor stays on
-    /// its row while that row is there.
-    pub fn set_notices(&mut self, notices: Vec<Notice>, now: u64) {
+    /// its row while that row is there. A closed sheet only keeps them for
+    /// the count: nothing under its cursor is seen.
+    pub fn set_notices(&mut self, notices: Vec<Notice>, now: u64, open: bool) {
         self.facts.notices = notices;
         self.facts.now = now;
-        if self.mode != Mode::Notices {
+        if !open || self.mode != Mode::Notices {
             return;
         }
         let at = self.current().map(|r| r.target.clone());
@@ -1555,6 +1556,25 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_sheet_reads_nothing_that_arrives() {
+        let mut o = with_notices();
+        assert_eq!(o.take_seen(), [1]);
+        // The one under the cursor is sent again, then taken back.
+        let mut notices = o.facts().notices.clone();
+        notices[0].read = false;
+        o.set_notices(notices.clone(), 170, false);
+        assert_eq!(o.unread(), 3);
+        notices.remove(0);
+        o.set_notices(notices.clone(), 180, false);
+        assert_eq!(o.unread(), 2);
+        assert!(o.take_seen().is_empty());
+        // Open, the list follows.
+        assert!(o.rows().iter().any(|r| r.name == "Sigrid"));
+        o.set_notices(notices, 190, true);
+        assert!(!o.rows().iter().any(|r| r.name == "Sigrid"));
+    }
+
+    #[test]
     fn enter_goes_to_the_window_and_shift_enter_runs_the_other_action() {
         let mut o = with_notices();
         let plan = o.plan().unwrap();
@@ -1600,7 +1620,7 @@ mod tests {
         o.select(4);
         let mut notices = o.facts().notices.clone();
         notices.insert(0, notice(9, "Signal", "Sverre", 150));
-        o.set_notices(notices, 160);
+        o.set_notices(notices, 160, true);
         assert_eq!(o.current().unwrap().name, "nix build finished");
     }
 
