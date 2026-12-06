@@ -91,6 +91,8 @@ pub(crate) struct Launching {
     /// this one opens left of. A single-instance app that passes the launch
     /// to its running process opens an unclaimed window, to the right.
     pub left_of: Option<usize>,
+    /// The Rex session and block the window will show; see [`crate::rex`].
+    pub rex: Option<(String, String)>,
 }
 
 /// A daemonizing or hung launcher may never map a window.
@@ -499,6 +501,8 @@ pub(crate) struct State {
     /// The UI as it was before the last window mapped in front of it, for a
     /// window that turns out to be a picture-in-picture panel.
     pub before_map: Option<(ToplevelId, crate::ui_state::UiState)>,
+    /// The Rex session and block behind a window; see [`crate::rex`].
+    pub rex_windows: HashMap<usize, (String, String)>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -876,6 +880,7 @@ impl State {
             pip_drag: None,
             pip_touch: None,
             before_map: None,
+            rex_windows: HashMap::new(),
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,

@@ -60,10 +60,11 @@ case "$DISTRO" in
     ;;
 esac
 
-cargo build --release --locked -p sc-compositor -p sc-search -p sc-osk -p sc-bar
+cargo build --release --locked -p sc-compositor -p sc-search -p sc-osk -p sc-bar -p sc-rex-attach
 
 mkdir -p "$OUT"
 bin=${CARGO_TARGET_DIR:-target}/release
-install -m755 "$bin/springchick" "$bin/sc-search" "$bin/sc-osk" "$bin/sc-bar" "$OUT/"
+install -m755 "$bin/springchick" "$bin/sc-search" "$bin/sc-osk" "$bin/sc-bar" \
+  "$bin/sc-rex-attach" "$OUT/"
 sed 's|@springchick@|/usr/bin/springchick|' nix/springchick-session > "$OUT/springchick-session"
 chmod 755 "$OUT/springchick-session"

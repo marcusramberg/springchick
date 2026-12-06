@@ -100,6 +100,7 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
         Target::Mode(_)
         | Target::Notice { .. }
         | Target::Notices(_)
+        | Target::Attach(_)
         | Target::Act(Act::ClearNotices) => stack(f, None, None),
         Target::Rename(to) => {
             let mut d = stack(f, None, Some(f.workspace));

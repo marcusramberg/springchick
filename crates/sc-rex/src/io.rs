@@ -199,6 +199,13 @@ impl<S: Read + Write> Control<S> {
         }
     }
 
+    /// Leave now. A connection that is only dropped is kept by the server
+    /// as a client for a minute, in case it reconnects.
+    pub fn close(mut self) {
+        let _ = self.ws.close(None);
+        let _ = self.ws.flush();
+    }
+
     /// Open a terminal block's output on `stream`, a second connection to the
     /// same server. The session must be attached with `session.attach`.
     pub fn terminal<D: Read + Write>(

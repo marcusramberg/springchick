@@ -197,9 +197,21 @@ impl State {
         for unit in units {
             self.freezer.thaw(&unit.unit, &self.resources);
         }
+        self.launch(&entry, app_id, side, None);
+    }
+
+    /// Spawns `entry` as a launch of `app_id`, which its window will be
+    /// attributed to.
+    pub(crate) fn launch(
+        &mut self,
+        entry: &sc_catalog::AppEntry,
+        app_id: &str,
+        side: Side,
+        rex: Option<(String, String)>,
+    ) {
         let token = self.mint_activation_token(app_id);
         let scope = crate::launcher::next_scope(app_id);
-        if let Some(child) = spawn_app(&entry, &self.wayland_socket, &token, scope.as_deref()) {
+        if let Some(child) = spawn_app(entry, &self.wayland_socket, &token, scope.as_deref()) {
             self.launching.push(Launching {
                 app_id: app_id.to_string(),
                 pid: child.id() as i32,
@@ -210,6 +222,7 @@ impl State {
                     Side::Left => self.workspaces.focused(),
                     Side::Right => None,
                 },
+                rex,
             });
         }
     }
@@ -303,16 +316,19 @@ impl State {
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
-        let claimed_app_id = claimed.map(|l| {
-            info!(
-                toplevel = self.toplevels.len(),
-                app_id = %l.app_id, wl_app_id = %wl_app_id,
-                "toplevel attributed to launch"
-            );
-            self.forget_token(&l.token);
-            self.children.push(l.child);
-            l.app_id
-        });
+        let (claimed_app_id, rex) = claimed
+            .map(|l| {
+                info!(
+                    toplevel = self.toplevels.len(),
+                    app_id = %l.app_id, wl_app_id = %wl_app_id,
+                    "toplevel attributed to launch"
+                );
+                self.forget_token(&l.token);
+                self.children.push(l.child);
+                (l.app_id, l.rex)
+            })
+            .unzip();
+        let rex = rex.flatten();
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if is_search {
             SEARCH_APP_ID.to_string()
@@ -325,7 +341,8 @@ impl State {
         };
 
         // Otherwise frecency waits for the real app_id in `app_id_changed`.
-        if id_from_launch {
+        // A Rex block is not an app to rank.
+        if id_from_launch && rex.is_none() {
             self.record_launch(&app_id);
         }
 
@@ -333,6 +350,9 @@ impl State {
         self.output.enter(surface.wl_surface());
 
         let id = self.toplevels.len();
+        if let Some(block) = rex {
+            self.rex_windows.insert(id, block);
+        }
         self.toplevels.push(Some(AppToplevel {
             surface,
             app_id: app_id.clone(),
@@ -414,6 +434,7 @@ impl State {
                 if tl.surface.wl_surface() == surface {
                     closed = Some(idx);
                     *slot = None;
+                    self.rex_windows.remove(&idx);
                     if self.activated == Some(idx) {
                         self.activated = None;
                     }

@@ -2940,6 +2940,7 @@ dependencies = [
  "sc-notices",
  "sc-omnibar",
  "sc-panel",
+ "sc-rex",
  "sc-shell-model",
  "sd-notify",
  "serde_json",

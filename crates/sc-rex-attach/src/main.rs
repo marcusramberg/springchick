@@ -207,17 +207,16 @@ fn run() -> Result<u8, Box<dyn Error>> {
         }
     }
     let [session, block] = <[String; 2]>::try_from(ids).map_err(|_| USAGE)?;
-    let server = match server.or_else(|| std::env::var("REX_SERVER").ok()) {
-        Some(server) => server,
-        None => format!("{}/rex/server.sock", std::env::var("XDG_RUNTIME_DIR")?),
+    let socket = match server {
+        Some(server) => server.strip_prefix("unix://").unwrap_or(&server).into(),
+        None => sc_rex::local_socket().ok_or("no XDG_RUNTIME_DIR to find the server in")?,
     };
-    let socket = server.strip_prefix("unix://").unwrap_or(&server);
 
     // Blocks SIGWINCH for this thread; before the data thread starts, so it
     // inherits the mask.
     let signals = Signals::new(&[Signal::SIGWINCH])?;
 
-    let stream = UnixStream::connect(socket)?;
+    let stream = UnixStream::connect(&socket)?;
     let mut control = Control::open(stream.try_clone()?, "sc-rex-attach", None)?;
     control.call("session.attach", json!({"session_id": session}))?;
     // The block takes its size from its owner.
@@ -235,7 +234,7 @@ fn run() -> Result<u8, Box<dyn Error>> {
         out.write_all(seed(&mut control, &session, &block)?.as_bytes())?;
         out.flush()?;
     }
-    let mut data = control.terminal(UnixStream::connect(socket)?, &session, &block)?;
+    let mut data = control.terminal(UnixStream::connect(&socket)?, &session, &block)?;
 
     let mut state = State {
         control,

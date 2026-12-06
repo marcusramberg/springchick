@@ -244,6 +244,7 @@ impl State {
             used: self.omnibar.used.clone(),
             notices: self.notice_facts(),
             now,
+            sessions: self.rex_sessions(),
         }
     }
 
@@ -363,6 +364,7 @@ impl State {
             }
             Target::Notice { id, alt } => self.run_notice(id, alt),
             Target::Notices(_) => {}
+            Target::Attach(id) => self.attach_session(&id),
         }
     }
 
