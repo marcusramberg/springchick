@@ -350,7 +350,14 @@ impl State {
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),
             Target::Act(Act::CycleWidth) => self.cycle_column_width(),
-            Target::Rename(name) => self.rename_workspace(self.omnibar.model.renaming(), &name),
+            Target::Rename(name) => {
+                // By its windows: its number may have changed under the sheet.
+                let windows = self.omnibar.model.renaming_windows();
+                let windows: Vec<usize> = windows.into_iter().map(|w| w as usize).collect();
+                if let Some(ws) = self.workspaces.row_of_any(&windows) {
+                    self.rename_workspace(ws, &name);
+                }
+            }
             Target::Notice { id, alt } => self.run_notice(id, alt),
             Target::Notices(_) => {}
         }

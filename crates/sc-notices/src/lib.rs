@@ -5,11 +5,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +178,8 @@ pub fn take_lines(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
 }
 
 /// A subscribed connection to the daemon. Poll its fd, then take [`events`].
+/// Nothing here waits: a shell's frame loop is no place to, and a daemon
+/// that can't take a line is as good as gone.
 ///
 /// [`events`]: Client::events
 pub struct Client {
@@ -188,18 +189,37 @@ pub struct Client {
 
 impl Client {
     pub fn connect() -> io::Result<Client> {
-        let stream = UnixStream::connect(socket_path())?;
-        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+        // Non-blocking from the start: a daemon that stopped accepting
+        // refuses the connect instead of holding it.
+        let fd = rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )?;
+        rustix::net::connect(&fd, &SocketAddrUnix::new(socket_path())?)?;
         let mut client = Client {
-            stream,
+            stream: UnixStream::from(fd),
             buf: Vec::new(),
         };
         client.send(&Op::Subscribe)?;
         Ok(client)
     }
 
+    /// An error means the daemon went away, or isn't reading: connect again.
     pub fn send(&mut self, op: &Op) -> io::Result<()> {
-        self.stream.write_all(&line(op))
+        let bytes = line(op);
+        let mut rest = &bytes[..];
+        while !rest.is_empty() {
+            match rustix::net::send(&self.stream, rest, rustix::net::SendFlags::NOSIGNAL) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => rest = &rest[n..],
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
     }
 
     /// What has arrived, without waiting. An error means the daemon went

@@ -207,7 +207,7 @@ pub enum Key {
     Tab,
     BackTab,
     Enter,
-    /// Shift+Enter: a notice's other action.
+    /// Shift+Enter: a notice's other action; plain Enter off a notice.
     AltEnter,
     /// Ctrl+D: a notice, or its group, goes.
     Dismiss,
@@ -362,9 +362,21 @@ impl Omnibar {
         true
     }
 
-    /// The workspace rename names.
+    /// The workspace rename names, as it was numbered when the sheet took
+    /// its facts.
     pub fn renaming(&self) -> usize {
         self.renaming
+    }
+
+    /// The windows that were on it then: they say where it is by Enter.
+    pub fn renaming_windows(&self) -> Vec<u64> {
+        let on_it = |w: &&Window| w.workspace == self.renaming;
+        self.facts
+            .windows
+            .iter()
+            .filter(on_it)
+            .map(|w| w.id)
+            .collect()
     }
 
     /// The facts as rename sees them: the workspace it names is the one
@@ -618,6 +630,10 @@ impl Omnibar {
     pub fn key(&mut self, key: Key) -> Option<Outcome> {
         let kind = self.current().map(|r| r.kind);
         let is_app = kind == Some(Kind::App);
+        let key = match key {
+            Key::AltEnter if kind != Some(Kind::Notice) => Key::Enter,
+            key => key,
+        };
         match key {
             Key::Up => self.select(self.selected().saturating_sub(1)),
             Key::Down => self.select(self.selected() + 1),
@@ -1553,6 +1569,24 @@ mod tests {
         o.key(Key::Down);
         assert_eq!(o.take_seen(), [3]);
         assert_eq!(o.unread(), 1);
+    }
+
+    #[test]
+    fn shift_enter_off_a_notice_is_enter() {
+        let open = || {
+            let mut o = Omnibar::default();
+            o.open(facts(), Mode::Launch, false);
+            o
+        };
+        let plain = open().key(Key::Enter);
+        assert!(matches!(plain, Some(Outcome::Run(_))));
+        assert_eq!(open().key(Key::AltEnter), plain);
+        // And still to the left, with Shift held for it.
+        let mut o = open();
+        o.shift_key(true, Some(Press::Modifier));
+        o.shift_key(true, Some(Press::Enter));
+        assert_eq!(o.key(Key::AltEnter), plain);
+        assert_eq!(o.side(), Side::Left);
     }
 
     #[test]
