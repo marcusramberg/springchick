@@ -268,7 +268,7 @@ fn take_screenshot(
     state: &mut State,
     prep: &crate::FramePrep,
     rounded_tex_shader: &GlesTexProgram,
-    flash: bool,
+    pending: crate::screenshot::Pending,
 ) {
     use smithay::backend::renderer::Bind;
 
@@ -277,16 +277,19 @@ fn take_screenshot(
     else {
         return;
     };
+    let Some(src) = crate::screenshot::capture_rect(pending.region, buf_size) else {
+        return;
+    };
     let renderer = backend.renderer();
     let pixels = match renderer.bind(&mut tex) {
-        Ok(fb) => crate::capture::readback_rgba(renderer, &fb, buf_size),
+        Ok(fb) => crate::capture::readback_rgba(renderer, &fb, src),
         Err(e) => {
             warn!("screenshot: readback bind failed: {e}");
             return;
         }
     };
     if let Some(pixels) = pixels {
-        crate::screenshot::to_clipboard(state, &pixels, buf_size, flash);
+        crate::screenshot::to_clipboard(state, &pixels, src.size, pending.flash);
     }
 }
 
@@ -391,8 +394,8 @@ fn render_frame(
         }
     }
 
-    if let Some(flash) = state.screenshot_pending.take() {
-        take_screenshot(backend, state, &prep, rounded_tex_shader, flash);
+    if let Some(pending) = state.screenshot_pending.take() {
+        take_screenshot(backend, state, &prep, rounded_tex_shader, pending);
     }
 
     if state.pending_captures.is_empty() {

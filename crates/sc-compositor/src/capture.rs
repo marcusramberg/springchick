@@ -127,12 +127,12 @@ fn fit(src: Size<i32, Physical>, dst: Size<i32, Physical>) -> Rectangle<i32, Phy
     )
 }
 
+/// `src` may be a sub-rect of the framebuffer (a region screenshot).
 pub fn readback_rgba(
     renderer: &mut GlesRenderer,
     framebuffer: &<GlesRenderer as RendererSuper>::Framebuffer<'_>,
-    size: Size<i32, smithay::utils::Buffer>,
+    src: Rectangle<i32, smithay::utils::Buffer>,
 ) -> Option<Vec<u8>> {
-    let src = Rectangle::from_size(size);
     let mapping = match renderer.copy_framebuffer(framebuffer, src, Fourcc::Xrgb8888) {
         Ok(m) => m,
         Err(e) => {

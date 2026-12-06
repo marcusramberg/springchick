@@ -86,6 +86,12 @@ pub fn on_motion(state: &mut State, x: f32, y: f32) {
         return;
     }
 
+    // Region-select owns the gesture. Real input is claimed in `touch`
+    // before it gets here; this serves the debug socket's gesture verbs.
+    if state.region_select.is_some() {
+        state.region_update(x, y);
+        return;
+    }
     if motion_icon_menu(state, x, y) == Stage::Done {
         return;
     }
@@ -396,6 +402,12 @@ pub fn on_press(state: &mut State) {
     let Some((x, y)) = state.last_pointer_pos else {
         return;
     };
+    // Region-select owns the press (see `on_motion`).
+    if state.region_select.is_some() {
+        state.pointer_down = true;
+        state.region_begin(x, y);
+        return;
+    }
     // Nothing is drawn there to press.
     if state.on_bare_home() {
         return;
@@ -585,6 +597,11 @@ pub fn on_release(state: &mut State) {
 
     state.bg_press = None;
 
+    // Region-select owns the release (see `on_motion`).
+    if state.region_select.is_some() {
+        state.region_commit();
+        return;
+    }
     if release_icon_menu(state) == Stage::Done {
         return;
     }

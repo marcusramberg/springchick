@@ -46,6 +46,24 @@ pub fn resolve_keysym(name: &str) -> Option<u32> {
     (sym != xkb::Keysym::NoSymbol).then(|| sym.raw())
 }
 
+/// Shift is only a modifier: `P` and `p` are the same key, so bindings and
+/// key events both match on the lowercase keysym. Also folds the one shifted
+/// keysym xkb hands out for a non-letter (Shift+Tab's ISO_Left_Tab), so
+/// non-character keysyms (F-keys, XF86…) otherwise pass through.
+pub fn fold_case(keysym: u32) -> u32 {
+    if keysym == xkb::keysyms::KEY_ISO_Left_Tab {
+        return xkb::keysyms::KEY_Tab;
+    }
+    let Some(c) = xkb::Keysym::new(keysym).key_char() else {
+        return keysym;
+    };
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) if l != c => xkb::Keysym::from_char(l).raw(),
+        _ => keysym,
+    }
+}
+
 pub fn resolve(config: Config) -> KeyBindings {
     let long_press = Duration::from_millis(config.long_press_ms);
     let (chords, singles): (Vec<_>, Vec<_>) = config
@@ -53,7 +71,7 @@ pub fn resolve(config: Config) -> KeyBindings {
         .into_iter()
         .partition(|b| !b.with.is_empty());
     let resolve_or_warn = |name: &String| {
-        let keysym = resolve_keysym(name);
+        let keysym = resolve_keysym(name).map(fold_case);
         if keysym.is_none() {
             warn!(key = %name, "skipping keybinding: unknown keysym name");
         }
@@ -226,7 +244,7 @@ fn key_input(
         SERIAL_COUNTER.next_serial(),
         time,
         |state, mods, handle| {
-            let keysym = handle.modified_sym().raw();
+            let keysym = fold_case(handle.modified_sym().raw());
             let mask = mod_mask(mods);
             // Only name bound keys and modifiers: anything else is the user's typing,
             // lock-screen passwords included.
@@ -240,6 +258,16 @@ fn key_input(
                 },
                 if pressed { "down" } else { "up" },
             );
+            // Escape leaves region-select; its release is eaten too.
+            if pressed
+                && state.region_select.is_some()
+                && keysym == xkb::keysyms::KEY_Escape
+                && !state.session_lock.is_locked()
+            {
+                state.region_cancel();
+                state.keys.swallowed.insert(keysym);
+                return FilterResult::Intercept(());
+            }
             // Super still reaches the bindings, so Super+Space closes it again.
             if pressed && state.omnibar.open && !mods.logo && !state.session_lock.is_locked() {
                 state.omnibar_key(handle.modified_sym(), mods);
@@ -358,6 +386,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::OmnibarOverview
         | Action::OmnibarRename
         | Action::Screenshot
+        | Action::ScreenshotRegion
         | Action::Logout => false,
     }
 }
@@ -433,9 +462,10 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::OmnibarOverview => state.toggle_omnibar_in(sc_omnibar::Mode::Overview),
         Action::OmnibarRename => state.toggle_omnibar_in(sc_omnibar::Mode::Rename),
         Action::Screenshot => {
-            state.screenshot_pending = Some(true);
+            state.screenshot_pending = Some(crate::screenshot::Pending::full());
             state.needs_render = true;
         }
+        Action::ScreenshotRegion => state.region_toggle(),
         Action::Logout => state.running = false,
     }
 }
@@ -517,6 +547,7 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::OmnibarOverview => "omnibar-overview",
         Action::OmnibarRename => "omnibar-rename",
         Action::Screenshot => "screenshot",
+        Action::ScreenshotRegion => "screenshot-region",
         Action::Logout => "logout",
     }
 }
@@ -536,6 +567,45 @@ mod tests {
         assert!(resolve_keysym("Escape").is_some());
         assert!(resolve_keysym("ISO_Left_Tab").is_some());
         assert_eq!(resolve_keysym("NotAKeysym"), None);
+    }
+
+    #[test]
+    fn shift_is_only_a_modifier() {
+        // Letters fold to lowercase, so `p` and `P` are the same key.
+        let p = resolve_keysym("p").unwrap();
+        assert_eq!(fold_case(resolve_keysym("P").unwrap()), p);
+        assert_eq!(fold_case(p), p);
+        // Beyond ASCII too.
+        assert_eq!(
+            fold_case(resolve_keysym("Oslash").unwrap()),
+            resolve_keysym("oslash").unwrap()
+        );
+        // Shift+Tab arrives as ISO_Left_Tab but matches a Tab binding.
+        assert_eq!(
+            fold_case(resolve_keysym("ISO_Left_Tab").unwrap()),
+            resolve_keysym("Tab").unwrap()
+        );
+        // Non-letter keysyms pass through.
+        for name in ["Print", "exclam", "F5", "XF86PowerOff", "Escape"] {
+            let sym = resolve_keysym(name).unwrap();
+            assert_eq!(fold_case(sym), sym, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_binding_written_as_the_capital_matches_the_folded_press() {
+        let cfg = Config::parse(
+            "[[keybinds.binding]]\nkey = \"P\"\nmods = [\"Super\", \"Shift\"]\naction = \"screenshot\"\n",
+        );
+        let bindings = resolve(cfg);
+        let mask = ModMask {
+            shift: true,
+            logo: true,
+            ..ModMask::NONE
+        };
+        // What Shift+p's modified keysym (P) folds to.
+        let pressed = fold_case(resolve_keysym("P").unwrap());
+        assert!(bindings.binds_action(pressed, mask, &Action::Screenshot));
     }
 
     #[test]

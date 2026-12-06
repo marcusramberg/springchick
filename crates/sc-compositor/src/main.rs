@@ -43,6 +43,7 @@ mod popups;
 mod presentation;
 mod provenance;
 mod record;
+mod region_select;
 mod render;
 mod resources;
 mod rotation;

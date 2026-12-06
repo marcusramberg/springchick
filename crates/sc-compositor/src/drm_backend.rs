@@ -1278,22 +1278,25 @@ impl App {
     }
 
     fn take_screenshot(&mut self, prep: &crate::FramePrep) {
-        let Some(flash) = self.state.screenshot_pending.take() else {
+        let Some(pending) = self.state.screenshot_pending.take() else {
             return;
         };
         let fourcc = smithay::backend::allocator::Fourcc::Xrgb8888;
         let Some((mut tex, size)) = self.capture_scene(prep, fourcc) else {
             return;
         };
+        let Some(src) = crate::screenshot::capture_rect(pending.region, size) else {
+            return;
+        };
         let pixels = match self.drm.renderer.bind(&mut tex) {
-            Ok(fb) => crate::capture::readback_rgba(&mut self.drm.renderer, &fb, size),
+            Ok(fb) => crate::capture::readback_rgba(&mut self.drm.renderer, &fb, src),
             Err(e) => {
                 warn!("screenshot: readback bind failed: {e}");
                 return;
             }
         };
         if let Some(pixels) = pixels {
-            crate::screenshot::to_clipboard(&mut self.state, &pixels, size, flash);
+            crate::screenshot::to_clipboard(&mut self.state, &pixels, src.size, pending.flash);
         }
     }
 

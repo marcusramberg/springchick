@@ -12,6 +12,45 @@ use tracing::{info, warn};
 
 pub const MIME: &str = "image/png";
 
+/// What the backends capture out of the next drawn frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pending {
+    /// Show the post-capture sparkle.
+    pub flash: bool,
+    /// View px; `None` is the whole output.
+    pub region: Option<smithay::utils::Rectangle<i32, Buffer>>,
+}
+
+impl Pending {
+    pub fn full() -> Pending {
+        Pending {
+            flash: true,
+            region: None,
+        }
+    }
+
+    pub fn region(rect: smithay::utils::Rectangle<i32, Buffer>) -> Pending {
+        Pending {
+            flash: true,
+            region: Some(rect),
+        }
+    }
+}
+
+/// What to read back out of a captured frame of `size`: the region clipped
+/// to it, or the whole frame. `None` is nothing left to capture (the view
+/// rotated or resized between the drag and the readback).
+pub fn capture_rect(
+    region: Option<smithay::utils::Rectangle<i32, Buffer>>,
+    size: Size<i32, Buffer>,
+) -> Option<smithay::utils::Rectangle<i32, Buffer>> {
+    let full = smithay::utils::Rectangle::from_size(size);
+    match region {
+        Some(r) => r.intersection(full).filter(|r| !r.is_empty()),
+        None => Some(full),
+    }
+}
+
 const FLASH: Duration = Duration::from_millis(900);
 const SPARKLES: u32 = 28;
 /// Each star's share of the flash; start times spread over the rest.
@@ -211,5 +250,20 @@ mod tests {
     fn rejects_short_input() {
         let size: Size<i32, Buffer> = (2, 2).into();
         assert!(encode_png(&[0xff; 4], size).is_none());
+    }
+
+    #[test]
+    fn capture_rect_clips_the_region_to_the_frame() {
+        use smithay::utils::Rectangle;
+        let size: Size<i32, Buffer> = (100, 200).into();
+        assert_eq!(capture_rect(None, size), Some(Rectangle::from_size(size)));
+        let r = Rectangle::new((90, 190).into(), (50, 50).into());
+        let clipped = capture_rect(Some(r), size).unwrap();
+        assert_eq!(
+            (clipped.loc.x, clipped.loc.y, clipped.size.w, clipped.size.h),
+            (90, 190, 10, 10)
+        );
+        let off = Rectangle::new((200, 300).into(), (10, 10).into());
+        assert_eq!(capture_rect(Some(off), size), None);
     }
 }

@@ -273,6 +273,12 @@ fn pointer_motion_view(state: &mut State, x: f32, y: f32, time: InputTime) {
             return;
         }
     }
+    // Region-select owns the pointer: no hover or gesture reaches anything
+    // else while it's up. A no-op until a press begins the drag.
+    if state.region_select.is_some() {
+        state.region_update(x, y);
+        return;
+    }
     // Hover enters/leaves client surfaces, except while a shell gesture owns
     // the press.
     if !state.pointer_down {
@@ -301,6 +307,12 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         state.needs_render = true;
     }
     if pressed {
+        if state.region_select.is_some() {
+            if button == BTN_LEFT {
+                state.region_begin(x, y);
+            }
+            return;
+        }
         if state.omnibar_press(x, y) {
             return;
         }
@@ -357,6 +369,12 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
             );
             ptr.frame(state);
             state.pointer_grab = false;
+            return;
+        }
+        if state.region_select.is_some() {
+            if button == BTN_LEFT {
+                state.region_commit();
+            }
             return;
         }
         if state.session_lock.is_locked() {
@@ -472,6 +490,14 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
             .contact(slot_id(slot), x, y, std::time::Instant::now());
         state.needs_render = true;
     }
+    // Region-select claims every contact; the first one drags the rectangle.
+    if state.region_select.is_some() {
+        if state.gesture_slot.is_none() {
+            state.gesture_slot = Some(slot);
+            state.region_begin(x, y);
+        }
+        return;
+    }
     if state.omnibar_press(x, y) {
         return;
     }
@@ -518,6 +544,12 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
             .touch_viz
             .contact(slot_id(slot), x, y, std::time::Instant::now());
         state.needs_render = true;
+    }
+    if state.region_select.is_some() {
+        if state.gesture_slot == Some(slot) {
+            state.region_update(x, y);
+        }
+        return;
     }
     if let Some((cslot, sx, sy, at)) = state.bar_candidate {
         if cslot == slot && sc_input::home::exceeds_icon_tap_slop(x - sx, y - sy) {
@@ -608,6 +640,17 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
     }
     if state.bar_candidate.is_some_and(|(s, ..)| s == slot) {
         state.bar_candidate = None;
+    }
+    // Only a drag the mode itself began commits; a finger held from before it
+    // was armed is just dropped.
+    if let Some(sel) = state.region_select {
+        if state.gesture_slot == Some(slot) {
+            state.gesture_slot = None;
+            if matches!(sel, crate::region_select::RegionSelect::Dragging { .. }) {
+                state.region_commit();
+            }
+            return;
+        }
     }
     if state.touch_targets.remove(&slot).is_some() {
         let touch = state.touch.clone();

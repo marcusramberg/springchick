@@ -89,6 +89,8 @@ pub enum Action {
     OmnibarRename,
     /// PNG to the clipboard.
     Screenshot,
+    /// Drag out a rectangle; a PNG of it to the clipboard. Escape cancels.
+    ScreenshotRegion,
     /// End the session, as `ipc quit`.
     Logout,
 }
@@ -137,6 +139,7 @@ impl Action {
             "workspace-8" => Action::Workspace(8),
             "workspace-9" => Action::Workspace(9),
             "screenshot" => Action::Screenshot,
+            "screenshot-region" => Action::ScreenshotRegion,
             "logout" => Action::Logout,
             _ => return None,
         })
@@ -163,18 +166,33 @@ pub struct Trigger {
     press: PressKind,
 }
 
+/// Shift is only a modifier, so `p` and `P` name the same trigger. Keysym
+/// resolution does the same fold, so this only has to cover what triggers
+/// compare by: single-character names and the one shifted name xkb hands out
+/// for a non-letter (Shift+Tab's ISO_Left_Tab).
+pub fn fold_key_name(name: &str) -> String {
+    if name == "ISO_Left_Tab" {
+        return "Tab".to_string();
+    }
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => c.to_lowercase().collect(),
+        _ => name.to_string(),
+    }
+}
+
 impl Trigger {
     fn new(key: &str, with: &[String], mods: ModMask, press: PressKind) -> Trigger {
         if with.is_empty() {
             return Trigger {
-                keys: vec![key.to_string()],
+                keys: vec![fold_key_name(key)],
                 mods,
                 press,
             };
         }
         let mut keys: Vec<String> = std::iter::once(key)
             .chain(with.iter().map(String::as_str))
-            .map(String::from)
+            .map(fold_key_name)
             .collect();
         keys.sort();
         // A chord fires on press, with no mods.
@@ -834,24 +852,23 @@ key = "j"
 mods = ["Super"]
 action = "workspace-down"
 
-# Shift turns h into H, so these bind the capitals.
 [[keybinds.binding]]
-key = "H"
+key = "h"
 mods = ["Super", "Shift"]
 action = "move-window-left"
 
 [[keybinds.binding]]
-key = "L"
+key = "l"
 mods = ["Super", "Shift"]
 action = "move-window-right"
 
 [[keybinds.binding]]
-key = "K"
+key = "k"
 mods = ["Super", "Shift"]
 action = "move-window-up"
 
 [[keybinds.binding]]
-key = "J"
+key = "j"
 mods = ["Super", "Shift"]
 action = "move-window-down"
 
@@ -930,12 +947,17 @@ key = "Print"
 action = "screenshot"
 
 [[keybinds.binding]]
+key = "p"
+mods = ["Super", "Shift"]
+action = "screenshot-region"
+
+[[keybinds.binding]]
 key = "Tab"
 mods = ["Super"]
 action = "switcher-next"
 
 [[keybinds.binding]]
-key = "ISO_Left_Tab"
+key = "Tab"
 mods = ["Super", "Shift"]
 action = "switcher-prev"
 
@@ -1903,6 +1925,34 @@ mod tests {
     }
 
     #[test]
+    fn triggers_fold_key_case() {
+        assert_eq!(fold_key_name("P"), "p");
+        assert_eq!(fold_key_name("Ø"), "ø");
+        assert_eq!(fold_key_name("ISO_Left_Tab"), "Tab");
+        assert_eq!(fold_key_name("Print"), "Print");
+        assert_eq!(fold_key_name("space"), "space");
+    }
+
+    /// Shift is only a modifier, so either spelling replaces the built-in.
+    #[test]
+    fn a_capital_spelling_overrides_the_lowercase_built_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = read(&write(
+            dir.path(),
+            "config.toml",
+            "[[keybinds.binding]]\nkey = \"P\"\nmods = [\"Super\", \"Shift\"]\naction = \"overview\"\n",
+        ));
+        assert_eq!(cfg.bindings.len(), built_in());
+        let bound: Vec<_> = cfg
+            .bindings
+            .iter()
+            .filter(|b| b.key.eq_ignore_ascii_case("p") && b.mods.logo && b.mods.shift)
+            .collect();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].action, Action::Overview);
+    }
+
+    #[test]
     fn none_frees_a_built_in_trigger() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = read(&write(
@@ -2360,7 +2410,12 @@ mod tests {
         let left = find("h", PressKind::Short).unwrap();
         assert_eq!(left.action, Action::WindowLeft);
         assert!(left.mods.logo && !left.mods.shift, "Super+h, not a bare h");
-        let carry = find("J", PressKind::Short).unwrap();
+        // Shift is only a modifier, so the carry binds lowercase j too.
+        let carry = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "j" && b.mods.shift)
+            .unwrap();
         assert_eq!(carry.action, Action::MoveWindowDown);
         assert!(carry.mods.logo && carry.mods.shift);
         assert_eq!(
@@ -2383,9 +2438,22 @@ mod tests {
             find("Tab", PressKind::Short).unwrap().action,
             Action::SwitcherNext
         );
-        let prev = find("ISO_Left_Tab", PressKind::Short).unwrap();
+        // Shift is only a modifier: the reverse step binds Tab too, not
+        // ISO_Left_Tab.
+        let prev = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "Tab" && b.mods.shift)
+            .unwrap();
         assert_eq!(prev.action, Action::SwitcherPrev);
         assert!(prev.mods.logo && prev.mods.shift);
+        let region = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "p" && b.mods.shift)
+            .unwrap();
+        assert_eq!(region.action, Action::ScreenshotRegion);
+        assert!(region.mods.logo);
     }
 
     #[test]
