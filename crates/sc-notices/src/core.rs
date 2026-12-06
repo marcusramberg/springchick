@@ -66,8 +66,9 @@ impl Notices {
         if replaces != 0 && self.live.contains(&replaces) {
             item.id = replaces;
             if self.store.replace(&item) {
+                // Under its old id, but news all the same: unread, announced.
                 let item = self.store.get(replaces).map(|i| self.with_live(i));
-                out.events.extend(item.map(|item| Event::Updated { item }));
+                out.events.extend(item.map(|item| Event::Added { item }));
                 return (replaces, out);
             }
         }
@@ -187,17 +188,19 @@ mod tests {
     }
 
     #[test]
-    fn a_replacement_updates_in_place() {
+    fn a_replacement_keeps_its_id_and_is_announced_unread() {
         let mut n = Notices::new(Store::memory());
         let (id, _) = n.notify(note("a"), 0);
         n.op(Op::Read { ids: vec![id] });
-        let (again, out) = n.notify(note("b"), id);
+        let mut b = note("b");
+        b.at = 9;
+        let (again, out) = n.notify(b, id);
         assert_eq!(again, id);
-        let Event::Updated { item } = &out.events[0] else {
-            panic!("{out:?}")
-        };
-        assert_eq!(item.title, "b");
-        assert!(item.read);
+        assert_eq!(out.events.len(), 1);
+        let item = added(&out);
+        assert_eq!((item.id, item.title.as_str(), item.at), (id, "b", 9));
+        assert!(!item.read && item.live);
+        assert!(out.signals.is_empty());
     }
 
     #[test]

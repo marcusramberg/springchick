@@ -217,6 +217,8 @@ struct App {
     vertical: bool,
     /// `[main] layout`, as the compositor read it.
     layout: sc_config::Layout,
+    /// The compositor tiles columns here, and shows the banners itself.
+    columns: bool,
     sheet: Option<Sheet>,
     panel: Option<Panel>,
     scale: f32,
@@ -351,6 +353,7 @@ fn main() {
         bar_h: 0,
         vertical: false,
         layout: config.layout,
+        columns: config.layout == sc_config::Layout::Columns,
         sheet: None,
         panel: None,
         scale: 1.0,
@@ -767,9 +770,9 @@ impl App {
                 // Silent mode still collects them.
                 let silent = panel::Toggle::Silent.get(&self.system.controls) == Some(true);
                 let alert = self.sheet.is_none() && !silent && !quiet;
-                // The lock screen has it in its list, and a wide output's
-                // banner is the compositor's.
-                let banner = alert && self.locked.is_none() && !self.vertical;
+                // The lock screen has it in its list, and where columns are
+                // tiled the banner is the compositor's.
+                let banner = alert && self.locked.is_none() && !self.columns;
                 self.center.add(n, banner);
                 if alert {
                     if let Some(haptics) = &self.haptics {
@@ -985,9 +988,16 @@ impl App {
     /// Along the top, or down the left of a wide output.
     fn dock(&mut self) {
         let size = self.output_state.outputs().next();
-        let Some((w, h)) = size.and_then(|o| self.output_state.info(&o)?.logical_size) else {
+        let info = size.and_then(|o| self.output_state.info(&o));
+        let Some((w, h)) = info.as_ref().and_then(|i| i.logical_size) else {
             return;
         };
+        // The compositor goes by the panel as mounted, which is the mode's
+        // size: the logical size turns with the phone.
+        let (pw, ph) = info
+            .and_then(|i| i.modes.iter().find(|m| m.current).map(|m| m.dimensions))
+            .unwrap_or((w, h));
+        self.columns = self.layout.columns(pw as f32, ph as f32);
         let vertical = sc_config::Layout::wide(w as f32, h as f32)
             || self.layout == sc_config::Layout::Columns;
         if vertical == self.vertical {

@@ -136,11 +136,12 @@ pub enum Event {
     Snapshot {
         items: Vec<Item>,
     },
-    /// New: a client may announce it.
+    /// New, or sent again by its app under the same id: a client may
+    /// announce it.
     Added {
         item: Item,
     },
-    /// Changed in place: replaced by its app, or read.
+    /// Changed in place: read.
     Updated {
         item: Item,
     },

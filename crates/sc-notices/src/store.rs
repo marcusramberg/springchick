@@ -114,13 +114,14 @@ impl Store {
         }
     }
 
-    /// Its app sent it again: new content, same place and read state.
+    /// Its app sent it again: new content under the same id, unread again.
     pub fn replace(&mut self, item: &Item) -> bool {
         let actions = serde_json::to_string(&item.actions).unwrap_or_default();
         self.db
             .execute(
                 "UPDATE items SET source = ?2, app = ?3, icon = ?4, title = ?5, body = ?6,
-                 actions = ?7, urgency = ?8, transient = ?9, pid = ?10, parents = ?11 WHERE id = ?1",
+                 actions = ?7, urgency = ?8, transient = ?9, pid = ?10, parents = ?11,
+                 at = ?12, read = 0 WHERE id = ?1",
                 params![
                     item.id,
                     item.source,
@@ -132,7 +133,8 @@ impl Store {
                     item.urgency,
                     item.transient,
                     item.pid,
-                    serde_json::to_string(&item.parents).unwrap_or_default()
+                    serde_json::to_string(&item.parents).unwrap_or_default(),
+                    item.at
                 ],
             )
             .is_ok_and(|n| n > 0)
@@ -310,17 +312,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_replacement_keeps_its_read_state() {
+    fn a_replacement_is_unread_again() {
         let mut s = Store::memory();
         let mut a = note("a");
         s.insert(&mut a);
         assert_eq!(s.mark_read(&[a.id]), [a.id]);
         assert!(s.mark_read(&[a.id]).is_empty());
         a.title = "a, edited".into();
+        a.at = 9;
         assert!(s.replace(&a));
         let back = s.get(a.id).unwrap();
-        assert_eq!(back.title, "a, edited");
-        assert!(back.read);
+        assert_eq!((back.title.as_str(), back.at), ("a, edited", 9));
+        assert!(!back.read);
     }
 
     #[test]

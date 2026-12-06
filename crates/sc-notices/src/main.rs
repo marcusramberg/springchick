@@ -147,8 +147,10 @@ fn main() -> ExitCode {
                 ready,
             )
         };
-        if bus_ready {
-            bus.process();
+        // Its fd stays readable once the bus is gone: leave, and be restarted.
+        if bus_ready && !bus.process() {
+            eprintln!("sc-notices: the session bus went away");
+            return ExitCode::FAILURE;
         }
         if accept {
             while let Ok((stream, _)) = listener.accept() {
