@@ -1,7 +1,7 @@
 //! Home-bar pill visibility. In an app it blinks once on arrival, then fades
 //! out; touching the bar zone brings it back briefly, and it stays lit during
 //! a drag. Never drawn on Home. Only the drawn alpha changes; the gesture zone
-//! is always live.
+//! stays live wherever the pill exists.
 
 use std::time::Instant;
 
