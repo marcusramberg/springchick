@@ -895,6 +895,14 @@ impl App {
                     event.time(),
                 );
             }
+            InputEvent::GestureHoldBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent as _;
+                crate::touch::pointer_hold_begin(&mut self.state, event.fingers(), event.time());
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                use smithay::backend::input::GestureEndEvent as _;
+                crate::touch::pointer_hold_end(&mut self.state, event.cancelled(), event.time());
+            }
             InputEvent::DeviceAdded { device }
                 if device.has_capability(DeviceCapability::Touch) =>
             {
