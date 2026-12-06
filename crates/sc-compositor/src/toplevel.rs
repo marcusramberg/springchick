@@ -511,12 +511,13 @@ impl State {
         if !ok {
             return;
         }
+        let from = self.workspaces.marks().1 .0;
         let moved = if carry {
             self.workspaces.move_focused(dy)
         } else {
             self.workspaces.step_row(dy)
         };
-        self.show_workspace(moved);
+        self.show_workspace(moved, from);
     }
 
     /// Straight to workspace `row`, counted from 0; past the end is the
@@ -528,18 +529,27 @@ impl State {
                 self.needs_render = true;
             }
             ui_state::UiState::App { .. } | ui_state::UiState::Home { .. } => {
+                let from = self.workspaces.marks().1 .0;
                 let moved = self.workspaces.go_to(row);
-                self.show_workspace(moved);
+                self.show_workspace(moved, from);
             }
             _ => {}
         }
     }
 
     /// Puts the current workspace's focused window in front after a change
-    /// of workspace. An empty workspace shows Home.
-    fn show_workspace(&mut self, moved: bool) {
+    /// of workspace from row `from`. An empty workspace shows Home.
+    fn show_workspace(&mut self, moved: bool, from: usize) {
+        if moved && self.columns_mode() {
+            self.slide_rows(from);
+        }
         match self.workspaces.focused() {
             Some(tid) if moved => self.raise_toplevel_centered(tid, false),
+            // The row slide is the whole transition; no zoom to an icon.
+            None if moved && self.columns_mode() => {
+                self.kbd_switch = None;
+                self.ui = ui_state::UiState::home(0, 1);
+            }
             None if moved => self.handle_return_home(),
             _ => {}
         }
