@@ -234,9 +234,44 @@ pub fn resize(start: Rect, edges: Edges, (dx, dy): (f32, f32), (min, max): (f32,
     }
 }
 
+/// `rect`, resized from `start`, moved back so the sides at `corner` stay
+/// where they were: a cornered panel grows out of its corner.
+pub fn keep_corner(rect: Rect, start: Rect, corner: Corner) -> Rect {
+    Rect {
+        x: if corner.is_left() {
+            start.x
+        } else {
+            start.x + start.w - rect.w
+        },
+        y: if corner.is_top() {
+            start.y
+        } else {
+            start.y + start.h - rect.h
+        },
+        ..rect
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cornered_panel_grows_out_of_its_corner() {
+        let start = Rect {
+            x: 100.0,
+            y: 50.0,
+            w: 320.0,
+            h: 180.0,
+        };
+        let left = Edges {
+            left: true,
+            ..Edges::default()
+        };
+        let r = resize(start, left, (-160.0, 0.0), (0.0, f32::MAX));
+        let r = keep_corner(r, start, Corner::of(false, true));
+        assert_eq!((r.x, r.y, r.w, r.h), (-60.0, 50.0, 480.0, 270.0));
+    }
 
     const AREA: Rect = Rect {
         x: 32.0,

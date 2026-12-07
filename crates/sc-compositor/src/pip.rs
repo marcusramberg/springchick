@@ -749,7 +749,10 @@ impl State {
                 // under the size the client is configured to.
                 let (w, _) = logical_for(r.w, aspect, dpi);
                 let w = (w as f64 * dpi) as f32;
-                let r = geo::resize(start, edges, delta, (w, w));
+                let mut r = geo::resize(start, edges, delta, (w, w));
+                if let Rest::Corner(c) = panel.rest {
+                    r = geo::keep_corner(r, start, c);
+                }
                 panel.width = r.w;
                 panel.hold_at(r.x, r.y);
             }
