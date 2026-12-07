@@ -493,10 +493,10 @@ const SINK: &str = "@DEFAULT_SINK@";
 
 /// Synchronous (a few ms) so the read-back reflects the change.
 fn adjust_volume(state: &mut State, change: VolumeChange) {
-    let set_args: [&str; 3] = match change {
-        VolumeChange::Up => ["set-volume", SINK, "5%+"],
-        VolumeChange::Down => ["set-volume", SINK, "5%-"],
-        VolumeChange::Mute => ["set-mute", SINK, "toggle"],
+    let set_args: &[&str] = match change {
+        VolumeChange::Up => &["set-volume", "-l", "1.0", SINK, "5%+"],
+        VolumeChange::Down => &["set-volume", SINK, "5%-"],
+        VolumeChange::Mute => &["set-mute", SINK, "toggle"],
     };
     if let Err(e) = Command::new("wpctl").args(set_args).status() {
         warn!(%e, "wpctl set failed");
