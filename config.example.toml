@@ -145,8 +145,8 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 # sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
 # set here: a long press on a Home icon adds or removes one.
 #   lock           answer logind's lock requests (`loginctl lock-session`,
-#                  lock_on_blank) with the bar's lock screen; false leaves
-#                  them to another locker
+#                  lock_on_blank) with the bar's lock screen, on a phone only:
+#                  where columns tile, or with false, they go to another locker
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading
 [bar]

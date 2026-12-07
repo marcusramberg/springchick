@@ -1258,6 +1258,11 @@ impl App {
     /// Asks the compositor for the lock and puts the lock screen on it.
     /// Asked again while locked (the screen went dark), back to the cover.
     fn lock(&mut self) {
+        // The pad and its notification cover are a phone's: a desktop's
+        // lock requests go to another locker.
+        if self.columns && self.locked.is_none() {
+            return;
+        }
         self.showing += 1;
         self.sensor_off();
         if let Some(locked) = &mut self.locked {
@@ -1805,10 +1810,10 @@ impl OutputHandler for App {
         &mut self.output_state
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.dock();
         if self.lock_screen && self.locked.is_none() && lock_marker().is_some_and(|m| m.exists()) {
             self.lock();
         }
-        self.dock();
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.dock();

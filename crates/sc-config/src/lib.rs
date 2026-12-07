@@ -346,7 +346,8 @@ pub struct Bar {
     /// A `sh -c` command per toggle (`"wifi"`, `"bluetooth"`, ...) for a long
     /// press on it. The file's entries go over the defaults; `""` clears one.
     pub long_press: BTreeMap<String, String>,
-    /// Answer logind's lock requests with the bar's own lock screen.
+    /// Answer logind's lock requests with the bar's own lock screen, where
+    /// the panel shows one window at a time (a phone).
     pub lock: bool,
     /// Hold still what would otherwise fade: the charging battery dot.
     pub reduce_motion: bool,
