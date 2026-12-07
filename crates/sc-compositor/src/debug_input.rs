@@ -68,6 +68,8 @@ pub enum DebugCmd {
     Workspaces,
     /// The columns tiled on a wide output.
     Columns,
+    /// The picture-in-picture panels; see [`State::pip_dump`].
+    Pip,
     /// A query; see [`State::layers_dump`].
     Layers,
     /// Locks xkb layout `N`, if given. Answers `ok ACTIVE NAME|NAME|…`, for the
@@ -198,6 +200,10 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
         "columns" => {
             done(tok)?;
             DebugCmd::Columns
+        }
+        "pip" => {
+            done(tok)?;
+            DebugCmd::Pip
         }
         "home" => {
             done(tok)?;
@@ -459,6 +465,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Busy
             | DebugCmd::Workspaces
             | DebugCmd::Columns
+            | DebugCmd::Pip
             | DebugCmd::Shortcuts(_)
             | DebugCmd::Layers
             | DebugCmd::Home
@@ -658,6 +665,9 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 })
                 .collect();
             let _ = reply.send(format!("ok {}\n", cols.join(" ")));
+        }
+        DebugCmd::Pip => {
+            let _ = reply.send(format!("ok {}\n", state.pip_dump()));
         }
         DebugCmd::Pill => {
             state.bar_hint.hint(Instant::now());

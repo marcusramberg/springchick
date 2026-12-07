@@ -264,6 +264,10 @@ pub struct DrawCtx<'a> {
     /// A floating dialog, its buffer origin and draw scale: the app is
     /// frosted under it.
     pub dialog: Option<(&'a WlSurface, (i32, i32), f64, f32)>,
+    /// Picture-in-picture panels, back to front: over the apps, the deck and
+    /// Home, under the top layers.
+    pub pips: &'a [crate::pip::PipView],
+    pub pip_tabs: &'a [crate::pip::PipTab],
     /// Root→leaf. Above the layers, below springchick chrome.
     pub layer_popups: &'a [(WlSurface, (i32, i32))],
     pub bar_alpha: f32,
@@ -856,6 +860,7 @@ fn flip_damage(
         && ctx.app_popups.is_empty()
         && ctx.layer_popups.is_empty()
         && ctx.dialog.is_none()
+        && ctx.pips.is_empty()
         && ctx.closing.is_none();
     if !(ctx.report_partial_damage
         && only_app
@@ -1543,6 +1548,56 @@ fn pass_dialog(
     )
 }
 
+/// Each panel's shadow, then its window masked to the rounded panel; the
+/// tabs of the stashed ones after.
+fn pass_pips(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
+    size: Size<i32, Physical>,
+    ctx: &mut DrawCtx<'_>,
+) -> Result<(), SwapBuffersError> {
+    let damage = Rectangle::from_size(ctx.view(size));
+    for pip in ctx.pips {
+        let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                renderer,
+                &pip.surface,
+                pip.origin,
+                pip.scale,
+                pip.alpha,
+                Kind::Unspecified,
+            );
+        if elements.is_empty() {
+            continue;
+        }
+        let r = pip.rect;
+        let bounds = (r.x.round(), r.y.round(), r.w.round(), r.h.round());
+        let mut frame = renderer
+            .render(framebuffer, size, ctx.base())
+            .map_err(SwapBuffersError::from)?;
+        let dpi = ctx.app_scale as f32;
+        ctx.fx
+            .panel_shadow(&mut frame, bounds, pip.radius, dpi, pip.alpha);
+        let uniforms = vec![
+            Uniform::new("corner_radius", pip.radius),
+            Uniform::new("card_rect", fb_rect(bounds, ctx.base(), size)),
+            Uniform::new("aa", 0.5f32),
+        ];
+        frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
+        if let Err(e) = draw_render_elements(&mut frame, pip.scale, &elements, &[damage]) {
+            warn!(?e, "failed to draw picture-in-picture panel");
+        }
+        frame.clear_tex_program_override();
+        let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    }
+    if !ctx.pip_tabs.is_empty() {
+        let view = ctx.view(size);
+        ctx.skia
+            .draw_pip_tabs(view.w, view.h, ctx.pip_tabs, ctx.skia_flip_y);
+    }
+    Ok(())
+}
+
 /// Back-to-front: app popups (in the view), top/overlay layers, then their
 /// popups. Layers and their popups are hidden while turned;
 /// `touch::surface_under` skips them too.
@@ -1761,6 +1816,7 @@ fn send_frame_callbacks(ctx: &mut DrawCtx<'_>) {
     if let Some((surface, _, _, _)) = ctx.dialog {
         drawn.push(surface);
     }
+    drawn.extend(ctx.pips.iter().map(|pip| &pip.surface));
     for card in &ctx.scene.cards {
         if let Some(Some(tl)) = ctx.toplevels.get(card.toplevel) {
             drawn.push(tl.surface.wl_surface());
@@ -1822,6 +1878,7 @@ pub fn draw_scene(
     pass_switcher_cards(renderer, &mut *framebuffer, size, ctx)?;
     pass_dialog(renderer, &mut *framebuffer, size, ctx)?;
     pass_rail(renderer, &mut *framebuffer, size, ctx, &plan)?;
+    pass_pips(renderer, &mut *framebuffer, size, ctx)?;
     pass_overlays(renderer, &mut *framebuffer, size, ctx)?;
     pass_minimap_frost(renderer, &mut *framebuffer, size, ctx);
     pass_chrome(size, ctx);

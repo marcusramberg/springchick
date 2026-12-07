@@ -116,9 +116,14 @@ impl State {
     pub(crate) fn popup_target(&self, kind: &PopupKind) -> Rectangle<i32, Logical> {
         let root = find_popup_root_surface(kind).ok();
         let app_rooted = root.is_some() && root == self.app_focus_surface();
+        let pip_origin = root.as_ref().and_then(|r| self.pip_origin(r));
         let (area, root_origin) = if app_rooted {
             let (o, (w, h)) = self.app_popup_space();
             ((o.0, o.1, w, h), o)
+        } else if let Some(origin) = pip_origin {
+            // A panel is small and may sit anywhere: the whole view.
+            let (w, h) = self.output_size();
+            ((0, 0, w, h), origin)
         } else {
             let (below, above) = self.layers.render_lists(self.dpi);
             let origin = root
@@ -197,9 +202,15 @@ impl State {
         // Clamped to the whole view, so a menu may overhang the bar strip.
         let (origin, _) = self.app_popup_space();
         let bound = self.output_size();
-        self.app_focus_surface()
+        let mut out = self
+            .app_focus_surface()
             .map(|s| self.popup_chain(&s, origin, bound))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The panels are drawn over the app, and so are their popups.
+        for (surface, origin) in self.pip_popup_roots() {
+            out.extend(self.popup_chain(&surface, origin, bound));
+        }
+        out
     }
 
     fn layer_popups(&self) -> Vec<PopupRect> {
@@ -423,6 +434,7 @@ impl State {
             (self.omnibar.is_moving(now), "omnibar"),
             (self.banner_moving(), "banner"),
             (self.minimap.is_active(now), "minimap"),
+            (self.pips_moving(), "pip"),
             (
                 !self.row_slide.is_settled()
                     || !self.columns.is_empty()
@@ -565,6 +577,7 @@ impl State {
         self.poll_kbd_switch();
         // After the tick, so the frame an app lands in already tiles.
         self.tick_columns(dt);
+        self.tick_pips(dt);
 
         self.refresh_home_pages();
 
@@ -637,6 +650,10 @@ impl State {
             Some((wl(id)?, origin, scale, fade?))
         });
         self.drawn_toplevels.extend(floating.and_then(|(_, p)| p));
+        let (pips, pip_tabs) = self.pip_views(now);
+        for pip in &pips {
+            self.drawn_toplevels.extend(self.toplevel_id(&pip.surface));
+        }
 
         let docked = self.layers.docked_above(self.dpi);
         if !docked.is_empty() {
@@ -774,6 +791,8 @@ impl State {
             scene,
             app_surface: app_surface.clone(),
             dialog,
+            pips,
+            pip_tabs,
             frame_time,
             osd_view,
             omnibar_view: self.omnibar_view(osd_now),
@@ -916,6 +935,8 @@ impl State {
             closing: prep.closing.as_ref().map(|(b, r, rest)| (b, *r, *rest)),
             app_popups: &prep.app_popups,
             dialog: prep.dialog.as_ref().map(|(s, o, k, a)| (s, *o, *k, *a)),
+            pips: &prep.pips,
+            pip_tabs: &prep.pip_tabs,
             layer_popups: &prep.layer_popups,
             bar_alpha: prep.bar_alpha,
             pill_anchor: None,

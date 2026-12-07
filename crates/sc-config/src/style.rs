@@ -66,6 +66,35 @@ pub mod rail {
     pub const LEVEL_LABEL_GAP: f32 = 4.0;
 }
 
+/// A picture-in-picture panel, logical px.
+pub mod pip {
+    /// From the corners of the usable area.
+    pub const MARGIN: f32 = 12.0;
+    /// A new panel's width, and the narrowest it resizes to.
+    pub const WIDTH: f32 = 320.0;
+    pub const MIN_WIDTH: f32 = 160.0;
+    /// The tab a stashed panel leaves at the edge.
+    pub const TAB: f32 = 14.0;
+    /// The border that resizes: this far outside the panel, and inside it.
+    pub const GRIP: f32 = 10.0;
+    pub const GRIP_INSIDE: f32 = 3.0;
+    /// A finger's border.
+    pub const GRIP_TOUCH: f32 = 20.0;
+    /// A press on the tab that moves less than this brings the panel back.
+    pub const TAB_SLOP: f32 = 10.0;
+    /// The tab's chevron: its reach across and along the edge as fractions
+    /// of the tab's width, and its stroke.
+    pub const CHEVRON_ACROSS: f32 = 0.16;
+    pub const CHEVRON_ALONG: f32 = 0.32;
+    pub const CHEVRON_STROKE: f32 = 1.5;
+    /// The shadow: blur sigma, drop, and opacity.
+    pub const SHADOW_SIGMA: f32 = 8.0;
+    pub const SHADOW_DY: f32 = 3.0;
+    pub const SHADOW_ALPHA: f32 = 0.35;
+    /// A new panel fades in over this long, seconds.
+    pub const FADE_SECS: f32 = 0.15;
+}
+
 /// Corner radii, logical px.
 pub mod radius {
     /// Windows on a wide output.

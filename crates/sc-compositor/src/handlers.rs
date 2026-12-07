@@ -6,6 +6,7 @@ use smithay::desktop::{PopupKind, PopupManager};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::reexports::wayland_server::protocol::wl_buffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -79,6 +80,7 @@ impl CompositorHandler for State {
         }
 
         self.log_toplevel_size(surface);
+        self.pip_commit(surface);
 
         // A new wp_content_type tag drives the auto-landscape hint.
         if self.app_focus_surface().as_ref() == Some(surface) {
@@ -103,6 +105,47 @@ impl XdgShellHandler for State {
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         // The real app_id arrives after map; retag and record frecency now.
         self.resolve_app_id(&surface);
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        // There is no protocol for picture-in-picture; the title says.
+        self.sync_pip(&surface);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
+        // Only a picture-in-picture panel moves.
+        self.pip_grab_request(&surface, serial, None);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        serial: Serial,
+        edges: ResizeEdge,
+    ) {
+        let has = |sides: &[ResizeEdge]| sides.contains(&edges);
+        let edges = sc_layout::pip::Edges {
+            left: has(&[
+                ResizeEdge::Left,
+                ResizeEdge::TopLeft,
+                ResizeEdge::BottomLeft,
+            ]),
+            right: has(&[
+                ResizeEdge::Right,
+                ResizeEdge::TopRight,
+                ResizeEdge::BottomRight,
+            ]),
+            top: has(&[ResizeEdge::Top, ResizeEdge::TopLeft, ResizeEdge::TopRight]),
+            bottom: has(&[
+                ResizeEdge::Bottom,
+                ResizeEdge::BottomLeft,
+                ResizeEdge::BottomRight,
+            ]),
+        };
+        if edges != sc_layout::pip::Edges::default() {
+            self.pip_grab_request(&surface, serial, Some(edges));
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

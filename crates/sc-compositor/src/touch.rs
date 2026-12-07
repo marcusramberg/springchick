@@ -3,6 +3,7 @@
 //! [`cancel`].
 
 use crate::input_common;
+use crate::pip::{DragInput, PipHit};
 use crate::touch_viz;
 use crate::State;
 use smithay::backend::input::{Axis, AxisRelativeDirection, AxisSource};
@@ -61,11 +62,22 @@ fn root_under(state: &State, x: f32, y: f32) -> Option<Target> {
         if let Some((surface, (ox, oy))) = state.layers.hit_test(x, y, state.dpi) {
             return Some(Target::at(surface, (ox as f64, oy as f64), state.dpi));
         }
-        // The rail's dots are the shell's, over a bar docked there.
-        if !state.foreground_is_fullscreen() && !state.on_rail(x, y) {
-            if let Some((surface, (ox, oy))) = state.layers.hit_test_bottom(x, y, state.dpi) {
-                return Some(Target::at(surface, (ox as f64, oy as f64), state.dpi));
-            }
+    }
+    // A picture-in-picture panel, over everything but those. Its border and
+    // its tab are the shell's.
+    match state.pip_at(x, y, false) {
+        Some(PipHit::Body { tid, origin, scale }) => {
+            return state
+                .pip_surface(tid)
+                .map(|surface| Target::at(surface, origin, scale));
+        }
+        Some(_) => return None,
+        None => {}
+    }
+    // The rail's dots are the shell's, over a bar docked there.
+    if !under_arrange_buttons && !state.foreground_is_fullscreen() && !state.on_rail(x, y) {
+        if let Some((surface, (ox, oy))) = state.layers.hit_test_bottom(x, y, state.dpi) {
+            return Some(Target::at(surface, (ox as f64, oy as f64), state.dpi));
         }
     }
     // The focused app, drawn at the usable-area origin, not (0, 0). The bar
@@ -163,6 +175,75 @@ fn popup_under(state: &State, x: f32, y: f32) -> Option<Target> {
     })
 }
 
+/// What of a picture-in-picture panel is at the point, unless something
+/// drawn over the panels is.
+fn pip_hit(state: &State, x: f32, y: f32, touch: bool) -> Option<PipHit> {
+    if state.pips.is_empty() || state.session_lock.is_locked() {
+        return None;
+    }
+    if popup_under(state, x, y).is_some() || state.layers.hit_test(x, y, state.dpi).is_some() {
+        return None;
+    }
+    state.pip_at(x, y, touch)
+}
+
+/// True for a press the shell keeps: a panel's border resizes it, its tab
+/// brings it back, and with Super held the panel itself moves. Any other
+/// press on a panel is its client's, which asks for the move itself
+/// (`xdg_toplevel.move`) when the press lands on the video.
+fn pip_press(state: &mut State, x: f32, y: f32, input: DragInput) -> bool {
+    if state.pip_drag.is_some() {
+        return false;
+    }
+    let touch = matches!(input, DragInput::Touch(_));
+    match pip_hit(state, x, y, touch) {
+        None => false,
+        Some(PipHit::Edge(tid, edges)) => {
+            state.begin_pip_resize(tid, input, (x, y), edges);
+            true
+        }
+        Some(PipHit::Tab(tid)) => {
+            state.begin_pip_move(tid, input, (x, y));
+            true
+        }
+        Some(PipHit::Body { tid, .. }) => {
+            state.raise_pip(tid);
+            if state.keyboard.modifier_state().logo {
+                state.begin_pip_move(tid, input, (x, y));
+                return true;
+            }
+            if let DragInput::Touch(slot) = input {
+                state.pip_touch = Some((slot, tid, (x, y)));
+            }
+            false
+        }
+    }
+}
+
+/// Takes a press back from the client that has it, for the move or resize
+/// it asked the shell to do: the touch is cancelled (seat-wide), the pointer
+/// leaves.
+pub(crate) fn take_from_client(state: &mut State, input: DragInput) {
+    match input {
+        DragInput::Touch(_) => {
+            let touch = state.touch.clone();
+            touch.cancel(state);
+            state.touch_targets.clear();
+            state.bar_candidate = None;
+            state.pip_touch = None;
+        }
+        DragInput::Pointer => {
+            let time = InputTime::now();
+            let ptr = state.seat.get_pointer().unwrap();
+            // The click grab holds the focus on the client until released.
+            ptr.unset_grab(state, SERIAL_COUNTER.next_serial(), time);
+            let (x, y) = cursor_pos(state);
+            send_motion(state, None, x, y, time);
+            state.pointer_grab = false;
+        }
+    }
+}
+
 enum PopupPress {
     /// No popup hit and none grabbing: the tap falls through. A non-grab popup
     /// stays open; the client dismisses it itself.
@@ -223,7 +304,7 @@ fn popup_press(state: &mut State, x: f32, y: f32) -> PopupPress {
 
 /// Only left-click drives shell gestures; right/middle on Home would launch
 /// the icon under the cursor.
-const BTN_LEFT: u32 = 0x110;
+pub(crate) const BTN_LEFT: u32 = 0x110;
 
 /// Screen centre before any pointer event; (0, 0) would aim at a corner.
 fn cursor_pos(state: &State) -> (f32, f32) {
@@ -312,6 +393,14 @@ fn pointer_motion_view(state: &mut State, x: f32, y: f32, time: InputTime) {
             .touch_viz
             .contact(touch_viz::POINTER_ID, x, y, std::time::Instant::now());
     }
+    if state
+        .pip_drag
+        .as_ref()
+        .is_some_and(|d| d.input == DragInput::Pointer)
+    {
+        state.pip_drag_motion(x, y);
+        return;
+    }
     if state.pointer_grab {
         if let Some(target) = surface_under(state, x, y) {
             send_motion(state, Some(target), x, y, time);
@@ -361,6 +450,9 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         if state.omnibar_press(x, y) {
             return;
         }
+        if button == BTN_LEFT && pip_press(state, x, y, DragInput::Pointer) {
+            return;
+        }
         let target = match popup_press(state, x, y) {
             PopupPress::Consumed => return,
             PopupPress::Route(target) => Some(target),
@@ -391,6 +483,27 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         }
         input_common::on_press(state);
     } else {
+        if let Some(drag) = state.pip_drag.as_ref() {
+            if drag.input == DragInput::Pointer && button == drag.button {
+                // The client that handed the press over never sees it end,
+                // but the seat has to.
+                if drag.from_client {
+                    let ptr = state.seat.get_pointer().unwrap();
+                    ptr.button(
+                        state,
+                        &ButtonEvent {
+                            button,
+                            state: smithay::backend::input::ButtonState::Released,
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time,
+                        },
+                    );
+                    ptr.frame(state);
+                }
+                state.pip_drag_end();
+                return;
+            }
+        }
         if state.pointer_grab {
             let ptr = state.seat.get_pointer().unwrap();
             ptr.button(
@@ -568,6 +681,9 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
     if state.omnibar_press(x, y) {
         return;
     }
+    if pip_press(state, x, y, DragInput::Touch(slot)) {
+        return;
+    }
     let target = match popup_press(state, x, y) {
         PopupPress::Consumed => return,
         PopupPress::Route(target) => Some(target),
@@ -617,6 +733,17 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
             state.region_update(x, y);
         }
         return;
+    }
+    if state
+        .pip_drag
+        .as_ref()
+        .is_some_and(|d| d.input == DragInput::Touch(slot))
+    {
+        state.pip_drag_motion(x, y);
+        return;
+    }
+    if let Some((_, _, at)) = state.pip_touch.as_mut().filter(|(s, ..)| *s == slot) {
+        *at = (x, y);
     }
     if let Some((cslot, sx, sy, at)) = state.bar_candidate {
         if cslot == slot && sc_input::home::exceeds_icon_tap_slop(x - sx, y - sy) {
@@ -694,6 +821,14 @@ pub fn cancel(state: &mut State) {
     }
     let touch = state.touch.clone();
     touch.cancel(state);
+    // A panel let go mid-drag settles from where it is.
+    if state
+        .pip_drag
+        .as_ref()
+        .is_some_and(|d| d.input != DragInput::Pointer)
+    {
+        state.pip_drag_end();
+    }
     state.cancel_gestures();
     state.needs_render = true;
 }
@@ -707,6 +842,17 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
     }
     if state.bar_candidate.is_some_and(|(s, ..)| s == slot) {
         state.bar_candidate = None;
+    }
+    if state.pip_touch.is_some_and(|(s, ..)| s == slot) {
+        state.pip_touch = None;
+    }
+    if state
+        .pip_drag
+        .as_ref()
+        .is_some_and(|d| d.input == DragInput::Touch(slot))
+    {
+        state.pip_drag_end();
+        return;
     }
     // Only a drag the mode itself began commits; a finger held from before it
     // was armed is just dropped.

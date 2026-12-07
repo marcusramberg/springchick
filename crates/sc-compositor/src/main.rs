@@ -41,6 +41,7 @@ mod omnibar_draw;
 mod osd;
 mod output_power;
 mod pacing;
+mod pip;
 mod popups;
 mod presentation;
 mod provenance;

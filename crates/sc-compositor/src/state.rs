@@ -118,6 +118,9 @@ pub(crate) struct FramePrep {
     /// A floating dialog, its buffer origin, draw scale and fade-in alpha,
     /// over the blurred app.
     pub dialog: Option<(WlSurface, (i32, i32), f64, f32)>,
+    /// Picture-in-picture panels, back to front, and the stashed ones' tabs.
+    pub pips: Vec<crate::pip::PipView>,
+    pub pip_tabs: Vec<crate::pip::PipTab>,
     pub frame_time: u32,
     pub osd_view: Option<osd::View>,
     pub omnibar_view: Option<crate::omnibar::OmnibarView>,
@@ -483,6 +486,14 @@ pub(crate) struct State {
     /// Wide outputs: windows that join their workspace with their first
     /// buffer, so the slide-in has something to show.
     pub awaiting_buffer: Vec<usize>,
+    /// Picture-in-picture panels, back to front.
+    pub pips: Vec<crate::pip::Panel>,
+    pub pip_drag: Option<crate::pip::PipDrag>,
+    /// A touch a panel's client has, which it may hand back as a drag.
+    pub pip_touch: Option<(smithay::backend::input::TouchSlot, ToplevelId, (f32, f32))>,
+    /// The UI as it was before the last window mapped in front of it, for a
+    /// window that turns out to be a picture-in-picture panel.
+    pub before_map: Option<(ToplevelId, crate::ui_state::UiState)>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -853,6 +864,10 @@ impl State {
             column_motion: Default::default(),
             row_slide: Default::default(),
             awaiting_buffer: Vec::new(),
+            pips: Vec::new(),
+            pip_drag: None,
+            pip_touch: None,
+            before_map: None,
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,
@@ -916,6 +931,8 @@ impl State {
         self.bg_press = None;
         self.search_arm = None;
         self.switcher_drag = None;
+        self.pip_touch = None;
+        self.pip_drag = None;
         self.pinch = None;
         self.region_select = None;
         if let Some(arrange) = self.arrange.as_mut() {
@@ -1030,6 +1047,11 @@ impl State {
             return;
         }
         let fg = fg_tid.and_then(|tid| self.toplevel_unit(tid));
+        let pip_units: Vec<_> = self
+            .pips
+            .iter()
+            .filter_map(|p| self.toplevel_unit(p.tid))
+            .collect();
         let mut bg = Vec::new();
         let mut units = Vec::new();
         if self.resources.enable && self.resources.freeze {
@@ -1045,8 +1067,12 @@ impl State {
                 let Some(unit) = self.toplevel_unit(tid) else {
                     continue;
                 };
-                // A visible window never sleeps.
-                if fg.as_ref() == Some(&unit) || self.columns.iter().any(|(t, _)| *t == tid) {
+                // A visible window never sleeps, nor the app whose video is
+                // in a picture-in-picture panel.
+                if fg.as_ref() == Some(&unit)
+                    || self.columns.iter().any(|(t, _)| *t == tid)
+                    || pip_units.contains(&unit)
+                {
                     continue;
                 }
                 // Caught up with the last configure it was sent (not the current

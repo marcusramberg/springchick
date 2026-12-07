@@ -8,7 +8,7 @@ use sc_icons::IconPixels;
 use sc_layout::{self, IconSlot, Layout};
 use sc_shell_model::ShellModel;
 
-use sc_config::style::{radius, wash};
+use sc_config::style::{pip, radius, wash};
 use sc_config::Theme;
 use skia_safe::gpu::gl::{Format, FramebufferInfo, Interface};
 use skia_safe::gpu::{
@@ -1247,6 +1247,22 @@ impl SkiaGl {
         });
     }
 
+    /// The tabs stashed picture-in-picture panels leave at the view's edges.
+    pub fn draw_pip_tabs(
+        &mut self,
+        width: i32,
+        height: i32,
+        tabs: &[crate::pip::PipTab],
+        flip_y: bool,
+    ) {
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            for tab in tabs {
+                draw_pip_tab(canvas, tab, theme, scale);
+            }
+        });
+    }
+
     /// `scale` is `dpi`.
     pub fn draw_cursor(
         &mut self,
@@ -1310,6 +1326,39 @@ fn draw_cursor_arrow(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
     fill.set_anti_alias(true);
     fill.set_color(Color::from_argb(255, 255, 255, 255));
     canvas.draw_path(&path, &fill);
+}
+
+/// A glass strip rounded on its inner side, with a chevron pointing back
+/// into the view.
+fn draw_pip_tab(canvas: &skia_safe::Canvas, tab: &crate::pip::PipTab, theme: Theme, scale: f32) {
+    if tab.alpha <= 0.0 {
+        return;
+    }
+    let r = tab.rect;
+    let radius = radius::PANEL * scale;
+    // Square against the edge: the rounding there is pushed off the view.
+    let x = if tab.left { r.x - radius } else { r.x };
+    let strip = RRect::new_rect_xy(Rect::from_xywh(x, r.y, r.w + radius, r.h), radius, radius);
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(washed(theme.surface, tab.alpha));
+    canvas.draw_rrect(strip, &fill);
+    let mut line = Paint::default();
+    line.set_anti_alias(true);
+    line.set_stroke(true);
+    line.set_stroke_width(scale.max(1.0));
+    line.set_color(washed(theme.foreground, wash::HAIRLINE * tab.alpha));
+    canvas.draw_rrect(strip, &line);
+
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let (dx, dy) = (r.w * pip::CHEVRON_ACROSS, r.w * pip::CHEVRON_ALONG);
+    // Points into the view.
+    let dx = if tab.left { dx } else { -dx };
+    line.set_stroke_width((pip::CHEVRON_STROKE * scale).max(1.0));
+    line.set_stroke_cap(skia_safe::PaintCap::Round);
+    line.set_color(washed(theme.foreground, wash::LIT * tab.alpha));
+    canvas.draw_line((cx - dx, cy - dy), (cx + dx, cy), &line);
+    canvas.draw_line((cx + dx, cy), (cx - dx, cy + dy), &line);
 }
 
 fn draw_region_select(

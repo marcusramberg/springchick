@@ -72,7 +72,7 @@ impl State {
             .enumerate()
             .filter_map(|(id, slot)| {
                 let tl = slot.as_ref()?;
-                (tl.app_id != SEARCH_APP_ID).then(|| {
+                (tl.app_id != SEARCH_APP_ID && !self.pip(id)).then(|| {
                     (
                         id,
                         self.toplevel_title(id),

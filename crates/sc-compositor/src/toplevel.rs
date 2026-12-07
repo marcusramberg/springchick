@@ -352,6 +352,7 @@ impl State {
         }
         if !is_search {
             self.workspaces.open(id, left_of);
+            self.before_map = Some((id, self.ui.clone()));
         }
         let open_mode = if is_search {
             self.search_open_mode()
@@ -421,6 +422,9 @@ impl State {
             }
         }
         if let Some(id) = closed {
+            // It may name the closed window.
+            self.before_map = None;
+            self.forget_pip(id);
             self.close_toplevel(id);
         }
     }
@@ -436,7 +440,7 @@ impl State {
 
     /// `detach_toplevel` has already pruned the closed id, so this is its
     /// neighbour. An emptied workspace is gone too: the one below takes over.
-    fn next_app(&self) -> Option<(ToplevelId, String)> {
+    pub(crate) fn next_app(&self) -> Option<(ToplevelId, String)> {
         let id = self.workspaces.focused()?;
         let tl = self.toplevels.get(id)?.as_ref()?;
         Some((id, tl.app_id.clone()))
@@ -453,6 +457,11 @@ impl State {
         if let Some(Some(tl)) = self.toplevels.get(id) {
             tl.surface.send_close();
         }
+        self.unplace_toplevel(id);
+    }
+
+    /// Out of its column, its workspace and the switcher; the window lives.
+    pub(crate) fn unplace_toplevel(&mut self, id: ToplevelId) {
         self.awaiting_buffer.retain(|&a| a != id);
         self.column_motion.forget(id);
         self.pull_switcher_view();
@@ -591,7 +600,10 @@ impl State {
         }) else {
             return false;
         };
-        self.raise_toplevel_activated(tid);
+        // A picture-in-picture panel is already over everything.
+        if !self.is_pip(surface) {
+            self.raise_toplevel_activated(tid);
+        }
         true
     }
 
@@ -750,6 +762,9 @@ impl State {
         for (tid, slot) in self.toplevels.iter_mut().enumerate() {
             let size = sizes[tid];
             let Some(slot) = slot else { continue };
+            if self.pips.iter().any(|p| p.tid == tid) {
+                continue;
+            }
             // A fullscreen app owns the whole view; the usable area is not its
             // size, turned or not. `configure_fullscreen` sizes it instead.
             // Requested counts too: resizing one mid-negotiation would have it
@@ -809,7 +824,7 @@ impl State {
         for (tid, slot) in self.toplevels.iter_mut().enumerate() {
             let size = sizes[tid];
             let Some(slot) = slot else { continue };
-            if surface_is_fullscreen(&slot.surface) {
+            if surface_is_fullscreen(&slot.surface) || self.pips.iter().any(|p| p.tid == tid) {
                 continue;
             }
             let short = slot
@@ -1213,9 +1228,17 @@ impl State {
     /// Foreground app or a mapped layer surface; see [`crate::idle_inhibit`].
     pub(crate) fn is_idle_inhibited(&mut self) -> bool {
         let visible = self.app_focus_surface();
+        // A picture-in-picture panel on screen counts as a layer does.
+        let pips: Vec<WlSurface> = self
+            .pips
+            .iter()
+            .filter_map(|p| self.pip_surface(p.tid))
+            .filter(|s| self.pip_shown(s))
+            .collect();
         let layers = &self.layers;
-        self.idle_inhibit
-            .is_inhibited(visible.as_ref(), |s| layers.is_mapped_layer(s))
+        self.idle_inhibit.is_inhibited(visible.as_ref(), |s| {
+            layers.is_mapped_layer(s) || pips.contains(s)
+        })
     }
 
     /// `set_parent` (in-process dialogs) or a modal xdg-dialog hint (portal
@@ -1241,7 +1264,10 @@ impl State {
         toplevel: &ToplevelSurface,
         requested: Option<DecorationMode>,
     ) -> DecorationMode {
-        if Self::is_dialog(toplevel) {
+        if self.is_pip(toplevel.wl_surface()) {
+            // No title bar: the browser draws its controls over the video.
+            DecorationMode::ServerSide
+        } else if Self::is_dialog(toplevel) {
             DecorationMode::ClientSide
         } else if self.prefer_no_csd {
             DecorationMode::ServerSide
@@ -1268,6 +1294,10 @@ impl State {
     /// Returns the logical size requested, which the rotation fade waits for.
     pub(crate) fn configure_maximized(&mut self, surface: &ToplevelSurface) -> (i32, i32) {
         let tid = self.toplevel_id(surface.wl_surface());
+        if let Some(tid) = tid.filter(|_| self.is_pip(surface.wl_surface())) {
+            self.configure_pip(tid);
+            return (0, 0);
+        }
         let (w, h) = self.window_logical(tid, self.layers.settled_usable());
         let orientation = self.view_rotation();
         let deco = self.decoration_for(surface, None);
@@ -1337,7 +1367,7 @@ impl State {
         }
     }
 
-    fn toplevel_id(&self, surface: &WlSurface) -> Option<ToplevelId> {
+    pub(crate) fn toplevel_id(&self, surface: &WlSurface) -> Option<ToplevelId> {
         self.toplevels.iter().position(|t| {
             t.as_ref()
                 .is_some_and(|t| t.surface.wl_surface() == surface)
@@ -1463,6 +1493,10 @@ impl State {
     /// Sized by the current [`Self::rotation`], not assumed landscape. Returns
     /// the logical size requested, which the rotation fade waits for.
     pub(crate) fn configure_fullscreen(&mut self, surface: &ToplevelSurface) -> (i32, i32) {
+        // A picture-in-picture panel stays a panel.
+        if self.is_pip(surface.wl_surface()) {
+            return self.configure_maximized(surface);
+        }
         let (ow, oh) = self.rotation.app_size(self.panel_size);
         let w = (ow as f64 / self.dpi).round() as i32;
         let h = (oh as f64 / self.dpi).round() as i32;

@@ -311,7 +311,7 @@ impl State {
 
     /// What is left of the usable area beside the rail. A bar docked down
     /// the left already keeps the rail's strip clear.
-    fn columns_area(&self, usable: Rect) -> Rect {
+    pub(crate) fn columns_area(&self, usable: Rect) -> Rect {
         let x = usable.x.max(self.rail_width());
         Rect {
             x,

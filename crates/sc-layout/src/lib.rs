@@ -5,6 +5,7 @@
 pub mod layer;
 pub mod library;
 pub mod menu;
+pub mod pip;
 
 use sc_shell_model::{ShellModel, COLS, DOCK_CAP, PAGE_CAP, ROWS};
 

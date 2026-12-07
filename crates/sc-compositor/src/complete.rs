@@ -21,6 +21,7 @@ const VERBS: &[(&str, &str)] = &[
     ("busy", "What keeps the frame loop running"),
     ("workspaces", "The UI level and each workspace's windows"),
     ("columns", "The columns tiled on a wide output"),
+    ("pip", "The picture-in-picture panels and where they rest"),
     ("home", "Dump home grid and catalog"),
     ("shortcuts", "[APP_ID]: control sheet apps"),
     ("pill", "Blink the home pill"),

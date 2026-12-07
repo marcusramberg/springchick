@@ -381,11 +381,37 @@ impl GlesFx {
         let margin = dx + soft;
         self.rrect(
             frame,
-            card,
+            (card.x, card.y, card.w, card.h),
+            card.radius,
             margin,
             [margin + left.0 * dx, margin + left.1 * dx, card.w, card.h],
             (soft, true),
             SHADOW_ALPHA * card.alpha,
+        );
+    }
+
+    /// A floating panel's shadow: all round it and dropped a little, kept off
+    /// the panel itself. Before the panel, in its frame. `scale` is `dpi`.
+    pub fn panel_shadow(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
+        scale: f32,
+        alpha: f32,
+    ) {
+        use sc_config::style::pip::{SHADOW_ALPHA, SHADOW_DY, SHADOW_SIGMA};
+        let soft = 2.0 * SHADOW_SIGMA * scale;
+        let dy = SHADOW_DY * scale;
+        let margin = soft + dy;
+        self.rrect(
+            frame,
+            (x, y, w, h),
+            radius,
+            margin,
+            [margin, margin + dy, w, h],
+            (soft, true),
+            SHADOW_ALPHA * alpha,
         );
     }
 
@@ -395,7 +421,8 @@ impl GlesFx {
         let soft = (card.w.min(card.h) * 0.004).max(0.5);
         self.rrect(
             frame,
-            card,
+            (card.x, card.y, card.w, card.h),
+            card.radius,
             0.0,
             [0.0, 0.0, card.w, card.h],
             (soft, false),
@@ -404,10 +431,12 @@ impl GlesFx {
     }
 
     /// `rect` is local to the card's area grown by `margin`.
+    #[allow(clippy::too_many_arguments)]
     fn rrect(
         &self,
         frame: &mut GlesFrame<'_, '_>,
-        card: &CardDecor,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
         margin: f32,
         rect: [f32; 4],
         (soft, cut): (f32, bool),
@@ -416,16 +445,13 @@ impl GlesFx {
         let Some(programs) = &self.programs else {
             return;
         };
-        if alpha <= 0.0 || card.w <= 0.0 || card.h <= 0.0 {
+        if alpha <= 0.0 || w <= 0.0 || h <= 0.0 {
             return;
         }
         // Whole px, so the local coordinates stay exact.
-        let (x0, y0) = ((card.x - margin).floor(), (card.y - margin).floor());
-        let (x1, y1) = (
-            (card.x + card.w + margin).ceil(),
-            (card.y + card.h + margin).ceil(),
-        );
-        let (ox, oy) = (card.x - margin - x0, card.y - margin - y0);
+        let (x0, y0) = ((x - margin).floor(), (y - margin).floor());
+        let (x1, y1) = ((x + w + margin).ceil(), (y + h + margin).ceil());
+        let (ox, oy) = (x - margin - x0, y - margin - y0);
         let shifted = |r: [f32; 4]| [r[0] + ox, r[1] + oy, r[2], r[3]];
         let area: Rect = Rectangle::new(
             (x0 as i32, y0 as i32).into(),
@@ -440,8 +466,8 @@ impl GlesFx {
             alpha.min(1.0),
             &[
                 Uniform::new("rect", shifted(rect)),
-                Uniform::new("hole", shifted([margin, margin, card.w, card.h])),
-                Uniform::new("radius", card.radius),
+                Uniform::new("hole", shifted([margin, margin, w, h])),
+                Uniform::new("radius", radius),
                 Uniform::new("soft", soft),
                 Uniform::new("cut", if cut { 1.0 } else { 0.0 }),
             ],
