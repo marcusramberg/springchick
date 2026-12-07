@@ -989,7 +989,9 @@ impl State {
         self.resources = config.resources.clone();
         self.bg_allowed_cpus = resources::resolve_allowed_cpus(&self.resources.bg_allowed_cpus);
         // `children` stays on the existing `Keys`.
-        self.keys.tracker = keybinds::Keys::from_config(config).tracker;
+        let keys = keybinds::Keys::from_config(config);
+        self.keys.tracker = keys.tracker;
+        self.keys.hints = keys.hints;
         // Re-apply to the focused app now.
         self.tiered = None;
         self.apply_resource_tiers();

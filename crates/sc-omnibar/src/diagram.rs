@@ -1,7 +1,7 @@
 //! The ledger's map of what Enter does: the current workspace's strip, or the
 //! whole stack. Built from [`Facts`] alone, so it never needs the compositor.
 
-use crate::{Act, Facts, Side, Target};
+use crate::{Action, Facts, Side, Target};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Diagram {
@@ -97,12 +97,10 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
                 .map(|w| w.id);
             stack(f, lit, Some(*ws))
         }
-        Target::Mode(_)
-        | Target::Notice { .. }
-        | Target::Notices(_)
-        | Target::Attach(_)
-        | Target::Act(Act::ClearNotices) => stack(f, None, None),
-        Target::Act(Act::Detach) => stack(f, None, Some(f.workspace)),
+        Target::Mode(_) | Target::Notice { .. } | Target::Notices(_) | Target::Attach(_) => {
+            stack(f, None, None)
+        }
+        Target::Detach => stack(f, None, Some(f.workspace)),
         Target::Rename(to) => {
             let mut d = stack(f, None, Some(f.workspace));
             if let Diagram::Stack(rows) = &mut d {
@@ -117,7 +115,7 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
             }
             d
         }
-        Target::Act(Act::CycleWidth) => {
+        Target::Action(Action::CycleColumnWidth) => {
             let mut cells = row(f, f.workspace, None);
             if let (Some(c), Some(to)) = (
                 cells.iter_mut().find(|c| c.look == Look::Here),
@@ -133,6 +131,7 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
                 cells,
             }
         }
+        Target::Action(_) => stack(f, None, None),
     }
 }
 

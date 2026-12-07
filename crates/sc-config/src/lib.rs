@@ -103,109 +103,135 @@ pub enum Action {
     /// Lock the session: `[main] locker` if set, else via logind, which
     /// sc-bar's lock screen answers.
     Lock,
+    /// Suspend, restart and power off, through logind.
+    Sleep,
+    Restart,
+    PowerOff,
+    /// Every notice, screenshot and copy goes.
+    ClearNotices,
 }
 
-impl Action {
-    /// Every name [`Action::from_name`] takes, for help and completion.
-    pub const NAMES: &'static [&'static str] = &[
-        "home",
-        "close-app",
-        "search",
-        "omnibar",
-        "omnibar-overview",
-        "omnibar-rename",
-        "omnibar-notices",
-        "dismiss-banner",
-        "overview",
-        "switcher-next",
-        "switcher-prev",
-        "workspace-up",
-        "workspace-down",
-        "workspace-1",
-        "workspace-2",
-        "workspace-3",
-        "workspace-4",
-        "workspace-5",
-        "workspace-6",
-        "workspace-7",
-        "workspace-8",
-        "workspace-9",
-        "window-left",
-        "window-right",
-        "move-window-up",
-        "move-window-down",
-        "move-window-left",
-        "move-window-right",
-        "cycle-column-width",
-        "grow-column-width",
-        "shrink-column-width",
-        "maximize-column-width",
-        "toggle-fullscreen",
-        "toggle-display",
-        "screenshot",
-        "screenshot-region",
-        "volume-up",
-        "volume-down",
-        "volume-mute",
-        "brightness-up",
-        "brightness-down",
-        "media-play-pause",
-        "media-next",
-        "media-previous",
-        "logout",
-    ];
+/// An action by name: what a binding's `action`, `springchick run`
+/// and the omnibar call it.
+#[derive(Debug)]
+pub struct Named {
+    pub action: Action,
+    pub name: &'static str,
+    /// Its omnibar row. Empty keeps it off the omnibar: the steps and holds
+    /// that only make sense on a key, and what the omnibar has rows for.
+    pub label: &'static str,
+}
 
-    /// `Command` has no name; it is spelled `command = "..."`.
+const fn named(action: Action, name: &'static str, label: &'static str) -> Named {
+    Named {
+        action,
+        name,
+        label,
+    }
+}
+
+/// Every action but `Command`, which has no name; it is spelled
+/// `command = "..."`.
+pub const ACTIONS: &[Named] = &[
+    named(Action::CloseApp, "close-app", "close window"),
+    named(Action::Home, "home", "home"),
+    named(Action::ToggleDisplay, "toggle-display", "screen off"),
+    named(Action::VolumeUp, "volume-up", ""),
+    named(Action::VolumeDown, "volume-down", ""),
+    named(Action::VolumeMute, "volume-mute", "mute"),
+    named(Action::BrightnessUp, "brightness-up", ""),
+    named(Action::BrightnessDown, "brightness-down", ""),
+    named(Action::MediaPlayPause, "media-play-pause", "play or pause"),
+    named(Action::MediaNext, "media-next", "next track"),
+    named(Action::MediaPrevious, "media-previous", "previous track"),
+    named(Action::ToggleFullscreen, "toggle-fullscreen", "fullscreen"),
+    named(Action::Search, "search", ""),
+    named(Action::SwitcherNext, "switcher-next", ""),
+    named(Action::SwitcherPrev, "switcher-prev", ""),
+    named(Action::WorkspaceUp, "workspace-up", ""),
+    named(Action::WorkspaceDown, "workspace-down", ""),
+    named(Action::MoveWindowUp, "move-window-up", "move window up"),
+    named(
+        Action::MoveWindowDown,
+        "move-window-down",
+        "move window down",
+    ),
+    named(Action::WindowLeft, "window-left", ""),
+    named(Action::WindowRight, "window-right", ""),
+    named(
+        Action::MoveWindowLeft,
+        "move-window-left",
+        "move window left",
+    ),
+    named(
+        Action::MoveWindowRight,
+        "move-window-right",
+        "move window right",
+    ),
+    named(
+        Action::CycleColumnWidth,
+        "cycle-column-width",
+        "cycle column width",
+    ),
+    named(Action::GrowColumnWidth, "grow-column-width", ""),
+    named(Action::ShrinkColumnWidth, "shrink-column-width", ""),
+    named(
+        Action::MaximizeColumnWidth,
+        "maximize-column-width",
+        "maximize column",
+    ),
+    named(Action::Overview, "overview", "zoom out"),
+    named(Action::Omnibar, "omnibar", ""),
+    named(Action::OmnibarOverview, "omnibar-overview", ""),
+    named(Action::OmnibarRename, "omnibar-rename", ""),
+    named(Action::OmnibarNotices, "omnibar-notices", ""),
+    named(Action::DismissBanner, "dismiss-banner", ""),
+    named(Action::Workspace(1), "workspace-1", ""),
+    named(Action::Workspace(2), "workspace-2", ""),
+    named(Action::Workspace(3), "workspace-3", ""),
+    named(Action::Workspace(4), "workspace-4", ""),
+    named(Action::Workspace(5), "workspace-5", ""),
+    named(Action::Workspace(6), "workspace-6", ""),
+    named(Action::Workspace(7), "workspace-7", ""),
+    named(Action::Workspace(8), "workspace-8", ""),
+    named(Action::Workspace(9), "workspace-9", ""),
+    named(Action::Screenshot, "screenshot", "screenshot"),
+    named(
+        Action::ScreenshotRegion,
+        "screenshot-region",
+        "screenshot a region",
+    ),
+    named(Action::Logout, "logout", "log out"),
+    named(Action::Lock, "lock", "lock"),
+    named(Action::Sleep, "sleep", "sleep"),
+    named(Action::Restart, "restart", "restart"),
+    named(Action::PowerOff, "power-off", "power off"),
+    named(
+        Action::ClearNotices,
+        "clear-notices",
+        "clear notice history",
+    ),
+];
+
+impl Action {
     pub fn from_name(name: &str) -> Option<Action> {
-        Some(match name {
-            "close-app" => Action::CloseApp,
-            "home" => Action::Home,
-            "toggle-display" => Action::ToggleDisplay,
-            "volume-up" => Action::VolumeUp,
-            "volume-down" => Action::VolumeDown,
-            "volume-mute" => Action::VolumeMute,
-            "brightness-up" => Action::BrightnessUp,
-            "brightness-down" => Action::BrightnessDown,
-            "media-play-pause" => Action::MediaPlayPause,
-            "media-next" => Action::MediaNext,
-            "media-previous" => Action::MediaPrevious,
-            "toggle-fullscreen" => Action::ToggleFullscreen,
-            "search" => Action::Search,
-            "switcher-next" => Action::SwitcherNext,
-            "switcher-prev" => Action::SwitcherPrev,
-            "workspace-up" => Action::WorkspaceUp,
-            "workspace-down" => Action::WorkspaceDown,
-            "move-window-up" => Action::MoveWindowUp,
-            "move-window-down" => Action::MoveWindowDown,
-            "window-left" => Action::WindowLeft,
-            "window-right" => Action::WindowRight,
-            "move-window-left" => Action::MoveWindowLeft,
-            "move-window-right" => Action::MoveWindowRight,
-            "cycle-column-width" => Action::CycleColumnWidth,
-            "grow-column-width" => Action::GrowColumnWidth,
-            "shrink-column-width" => Action::ShrinkColumnWidth,
-            "maximize-column-width" => Action::MaximizeColumnWidth,
-            "overview" => Action::Overview,
-            "omnibar" => Action::Omnibar,
-            "omnibar-overview" => Action::OmnibarOverview,
-            "omnibar-rename" => Action::OmnibarRename,
-            "omnibar-notices" => Action::OmnibarNotices,
-            "dismiss-banner" => Action::DismissBanner,
-            "workspace-1" => Action::Workspace(1),
-            "workspace-2" => Action::Workspace(2),
-            "workspace-3" => Action::Workspace(3),
-            "workspace-4" => Action::Workspace(4),
-            "workspace-5" => Action::Workspace(5),
-            "workspace-6" => Action::Workspace(6),
-            "workspace-7" => Action::Workspace(7),
-            "workspace-8" => Action::Workspace(8),
-            "workspace-9" => Action::Workspace(9),
-            "screenshot" => Action::Screenshot,
-            "screenshot-region" => Action::ScreenshotRegion,
-            "logout" => Action::Logout,
-            "lock" => Action::Lock,
-            _ => return None,
-        })
+        ACTIONS
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.action.clone())
+    }
+
+    /// `command` for a `Command`.
+    pub fn name(&self) -> &'static str {
+        ACTIONS
+            .iter()
+            .find(|a| &a.action == self)
+            .map_or("command", |a| a.name)
+    }
+
+    /// The omnibar asks twice: there is no way back from these.
+    pub fn confirms(&self) -> bool {
+        matches!(self, Action::Logout | Action::Restart | Action::PowerOff)
     }
 }
 
@@ -270,6 +296,33 @@ impl Trigger {
 impl Binding {
     pub fn trigger(&self) -> Trigger {
         Trigger::new(&self.key, &self.with, self.mods, self.press)
+    }
+
+    /// The keys as the omnibar shows them: `Super+Shift+f`, `hold
+    /// XF86PowerOff`, a chord's keys joined the same way.
+    pub fn keys(&self) -> String {
+        if !self.with.is_empty() {
+            let keys: Vec<&str> = std::iter::once(&self.key)
+                .chain(&self.with)
+                .map(String::as_str)
+                .collect();
+            return keys.join("+");
+        }
+        let mods = [
+            (self.mods.logo, "Super"),
+            (self.mods.ctrl, "Ctrl"),
+            (self.mods.alt, "Alt"),
+            (self.mods.shift, "Shift"),
+        ];
+        let keys: Vec<&str> = mods
+            .iter()
+            .filter_map(|&(held, name)| held.then_some(name))
+            .chain([self.key.as_str()])
+            .collect();
+        match self.press {
+            PressKind::Short => keys.join("+"),
+            PressKind::Long => format!("hold {}", keys.join("+")),
+        }
     }
 }
 
@@ -1707,16 +1760,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_listed_action_name_is_an_action() {
-        let mut seen = Vec::new();
-        for name in Action::NAMES {
-            let action = Action::from_name(name).unwrap_or_else(|| panic!("{name}"));
-            assert!(!seen.contains(&action), "{name}");
-            seen.push(action);
-        }
-    }
-
-    #[test]
     fn the_bars_lock_screen_can_be_turned_off() {
         assert!(Config::parse("").bar.lock);
         assert!(!Config::parse("[bar]\nlock = false").bar.lock);
@@ -1749,6 +1792,31 @@ mod tests {
     #[test]
     fn lock_is_an_action() {
         assert_eq!(Action::from_name("lock"), Some(Action::Lock));
+    }
+
+    #[test]
+    fn every_action_has_one_name() {
+        for (i, a) in ACTIONS.iter().enumerate() {
+            assert_eq!(Action::from_name(a.name).as_ref(), Some(&a.action));
+            assert_eq!(a.action.name(), a.name);
+            let labelled = |b: &&Named| !a.label.is_empty() && b.label == a.label;
+            assert!(ACTIONS[..i].iter().find(labelled).is_none(), "{}", a.label);
+        }
+        assert_eq!(Action::from_name("power-off"), Some(Action::PowerOff));
+        assert_eq!(Action::Workspace(3).name(), "workspace-3");
+        assert_eq!(Action::Command("true".into()).name(), "command");
+        assert_eq!(Action::from_name("command"), None);
+    }
+
+    #[test]
+    fn a_bindings_keys_read_as_they_are_pressed() {
+        let keys = |rest: &str| {
+            let toml = format!("[[keybinds.binding]]\nkey = \"F9\"\naction = \"lock\"\n{rest}");
+            Config::parse(&toml).bindings[0].keys()
+        };
+        assert_eq!(keys("mods = [\"Shift\", \"Super\"]"), "Super+Shift+F9");
+        assert_eq!(keys("press = \"long\""), "hold F9");
+        assert_eq!(keys("with = [\"F10\"]"), "F9+F10");
     }
 
     #[test]

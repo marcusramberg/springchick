@@ -14,7 +14,7 @@ pub enum Kind {
     App,
     /// Any word; these are the ones worth offering.
     Hint(&'static [&'static str]),
-    /// A name out of [`sc_config::Action::NAMES`].
+    /// A name out of [`sc_config::ACTIONS`].
     Action,
     /// An xkb layout's index in the running compositor.
     Layout,

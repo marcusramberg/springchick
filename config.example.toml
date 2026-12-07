@@ -284,7 +284,13 @@ long_press_ms = 800
 # screenshot (PNG to the clipboard), screenshot-region (drag out a
 # rectangle; a PNG of it to the clipboard; Escape cancels),
 # logout (end the session), lock (`[main] locker`, else sc-bar's lock
-# screen via logind), none (frees a built-in trigger).
+# screen via logind), sleep, restart, power-off (through logind),
+# clear-notices (every notice, screenshot and copy goes),
+# none (frees a built-in trigger).
+#
+# `springchick run NAME` runs one by the same name, and the omnibar
+# lists the ones that make sense off a key, beside the keys bound to them.
+# There, logout, restart and power-off take Enter twice.
 #
 # Bind switcher-next/prev with Super: each press steps the deck, and
 # releasing Super opens the focused card.

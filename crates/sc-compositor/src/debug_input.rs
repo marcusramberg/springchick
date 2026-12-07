@@ -1076,7 +1076,7 @@ mod tests {
         let lines = COMMANDS
             .iter()
             .flat_map(|c| c.examples.iter().map(|l| l.to_string()))
-            .chain(sc_config::Action::NAMES.iter().map(|a| format!("run {a}")))
+            .chain(sc_config::ACTIONS.iter().map(|a| format!("run {}", a.name)))
             .chain(ORIENTATIONS.iter().map(|o| format!("orientation {o}")))
             .chain(OMNIBAR_MODES.iter().map(|m| format!("omnibar {m}")));
         for line in lines {

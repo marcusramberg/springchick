@@ -109,6 +109,14 @@ command = "foot"
 | `overview` | zoom out to every workspace, or back |
 | `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace |
 | `logout` | end the session, as sc-bar's Log out does |
+| `lock` | lock the session: `[main] locker` if set, else sc-bar's lock screen via logind |
+| `sleep` / `restart` / `power-off` | suspend, reboot or power off through logind, as sc-bar's power menu does. `sleep` also works on the lock screen |
+| `clear-notices` | every notice, screenshot and copy goes |
+
+The names are the same everywhere: a binding's `action`, `springchick run NAME`
+(tab-completed), and the omnibar, which lists the ones that make sense off a key under
+their plain names ("power off", "screenshot a region") beside the keys bound to them.
+In the omnibar `logout`, `restart` and `power-off` take Enter twice.
 
 Blanking with an external display attached only powers the phone panel down. The scene is
 still composited every frame and blitted to the mirror, which keeps its own vblank as the

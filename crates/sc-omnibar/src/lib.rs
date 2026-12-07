@@ -132,6 +132,8 @@ pub struct Facts {
     /// Unix seconds.
     pub now: u64,
     pub sessions: Vec<Session>,
+    /// The keys bound to an action, as its row shows them.
+    pub keys: Vec<(Action, String)>,
 }
 
 impl Facts {
@@ -166,16 +168,7 @@ impl Facts {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act {
-    CycleWidth,
-    /// Every notice, screenshot and copy goes.
-    ClearNotices,
-    /// Takes the focused workspace's session out of the stack; it keeps
-    /// running where it lives.
-    Detach,
-}
-
+pub use sc_config::Action;
 pub use sc_layout::Side;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,7 +177,8 @@ pub enum Target {
     App(String),
     Window(u64),
     Workspace(usize),
-    Act(Act),
+    /// A built-in action, the one `springchick run` runs by name.
+    Action(Action),
     /// Switches the sheet in place.
     Mode(Mode),
     /// Names the workspace being renamed; empty takes its name away.
@@ -199,6 +193,9 @@ pub enum Target {
     /// Opens the Rex session with this id as a workspace; empty when there
     /// is none to open.
     Attach(String),
+    /// Takes the focused workspace's session out of the stack; it keeps
+    /// running where it lives.
+    Detach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,7 +279,8 @@ pub struct Plan {
     pub text: Option<Text>,
     /// The item whose thumbnail shows under them.
     pub thumb: Option<u32>,
-    /// A line under the map; a warning means Enter does nothing.
+    /// A line under the map; a warning means Enter does nothing, or has
+    /// to be pressed again.
     pub note: Option<Note>,
     pub hints: Vec<(&'static str, String)>,
 }
@@ -317,6 +315,8 @@ pub struct Omnibar {
     renaming: usize,
     /// Notices the cursor landed on since they were last taken.
     seen: Vec<u32>,
+    /// Enter was pressed on an action that asks twice; the next one runs it.
+    armed: bool,
 }
 
 /// What Shift is doing while the sheet is open.
@@ -539,15 +539,26 @@ impl Omnibar {
             text: None,
             thumb: None,
         };
-        if r.target == Target::Act(Act::ClearNotices) {
-            plan.diagram = None;
-            plan.note = Some(Note {
-                text: format!(
-                    "{} go, screenshots and copies too.",
-                    plural(f.notices.len(), "notice")
-                ),
-                warn: false,
-            });
+        if let Target::Action(action) = &r.target {
+            if *action != Action::CycleColumnWidth {
+                plan.diagram = None;
+            }
+            if *action == Action::ClearNotices {
+                plan.note = Some(Note {
+                    text: format!(
+                        "{} go, screenshots and copies too.",
+                        plural(f.notices.len(), "notice")
+                    ),
+                    warn: false,
+                });
+            }
+            if self.armed {
+                plan.note = Some(Note {
+                    text: format!("Enter again to {}.", r.name),
+                    warn: true,
+                });
+                plan.hints[0].1 = "confirm".into();
+            }
             plan.hints.push(("esc", "close".into()));
             return Some(plan);
         }
@@ -645,6 +656,7 @@ impl Omnibar {
     pub fn edited(&mut self) {
         self.rows = self.find();
         self.top = 0;
+        self.armed = false;
         let mine = self.facts.focused.map(Target::Window);
         let start = match self.mode {
             Mode::Overview if self.field.text().is_empty() => self
@@ -706,7 +718,11 @@ impl Omnibar {
     }
 
     pub fn select(&mut self, i: usize) {
-        self.cursor = i.min(self.rows.len().saturating_sub(1));
+        let at = i.min(self.rows.len().saturating_sub(1));
+        // A tap picks its row before it enters it: the second tap on an
+        // armed one confirms.
+        self.armed &= at == self.cursor;
+        self.cursor = at;
         self.instance = None;
         self.landed();
         self.top = self.top.min(self.cursor);
@@ -770,6 +786,14 @@ impl Omnibar {
                 }
             }
             Key::Enter => match self.plan()? {
+                Plan {
+                    target: Target::Action(a),
+                    ..
+                } if a.confirms() && !self.armed => self.armed = true,
+                Plan {
+                    target: target @ Target::Action(_),
+                    ..
+                } => return Some(Outcome::Run(target)),
                 Plan {
                     note: Some(Note { warn: true, .. }),
                     ..
@@ -937,25 +961,26 @@ fn everything(f: &Facts) -> Vec<Row> {
             "detach session",
             &format!("{} keeps running on {}", s.name, s.machine()),
             "run",
-            Target::Act(Act::Detach),
+            Target::Detach,
             0.0,
         ));
     }
-    rows.push(row(
-        Kind::Action,
-        "cycle column width",
-        "",
-        "run",
-        Target::Act(Act::CycleWidth),
-        0.0,
-    ));
-    if !f.notices.is_empty() {
+    for a in sc_config::ACTIONS {
+        // Nothing to clear.
+        if a.label.is_empty() || (a.action == Action::ClearNotices && f.notices.is_empty()) {
+            continue;
+        }
+        let keys = f.keys.iter().find(|(bound, _)| *bound == a.action);
         rows.push(row(
             Kind::Action,
-            "clear notice history",
-            "",
-            "clear",
-            Target::Act(Act::ClearNotices),
+            a.label,
+            keys.map_or("", |(_, keys)| keys),
+            if a.action == Action::ClearNotices {
+                "clear"
+            } else {
+                "run"
+            },
+            Target::Action(a.action.clone()),
             0.0,
         ));
     }
@@ -1246,6 +1271,7 @@ mod tests {
             notices: Vec::new(),
             now: 0,
             sessions: Vec::new(),
+            keys: vec![(Action::Lock, "Super+l".into())],
         }
     }
 
@@ -1414,9 +1440,11 @@ mod tests {
 
     #[test]
     fn cycling_width_shows_the_column_before_and_after() {
-        let Diagram::Strip { cells, .. } =
-            diagram::diagram(&facts(), &Target::Act(Act::CycleWidth), Side::Right)
-        else {
+        let Diagram::Strip { cells, .. } = diagram::diagram(
+            &facts(),
+            &Target::Action(Action::CycleColumnWidth),
+            Side::Right,
+        ) else {
             panic!("not a strip");
         };
         assert_eq!(cells[0].look, Look::Lit);
@@ -2011,12 +2039,77 @@ mod tests {
     fn launch_offers_to_clear_the_history_only_when_there_is_one() {
         let o = kept();
         let found = search(o.facts(), "clear");
-        assert!(found
-            .iter()
-            .any(|r| r.target == Target::Act(Act::ClearNotices)));
-        assert!(!search(&facts(), "clear")
-            .iter()
-            .any(|r| r.target == Target::Act(Act::ClearNotices)));
+        let clear = Target::Action(Action::ClearNotices);
+        assert!(found.iter().any(|r| r.target == clear));
+        assert!(!search(&facts(), "clear").iter().any(|r| r.target == clear));
+    }
+
+    fn typed(text: &str) -> Omnibar {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, false);
+        o.field.insert(text);
+        o.edited();
+        o
+    }
+
+    #[test]
+    fn an_action_is_a_row_that_shows_its_keys_and_runs_on_enter() {
+        let mut o = typed("lock");
+        let r = o.current().unwrap();
+        assert_eq!((r.name.as_str(), r.meta.as_str()), ("lock", "Super+l"));
+        assert_eq!(r.group, "actions");
+        assert_eq!(o.plan().unwrap().diagram, None);
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Action(Action::Lock)))
+        );
+        // The ones only a key makes sense for stay off the sheet.
+        assert!(search(&facts(), "volume").is_empty());
+    }
+
+    #[test]
+    fn powering_off_takes_enter_twice() {
+        let mut o = typed("power off");
+        assert_eq!(o.plan().unwrap().note, None);
+        assert_eq!(o.key(Key::Enter), None);
+        let plan = o.plan().unwrap();
+        assert_eq!(plan.note.unwrap().text, "Enter again to power off.");
+        assert_eq!(plan.hints[0], ("enter", "confirm".to_string()));
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Action(Action::PowerOff)))
+        );
+    }
+
+    #[test]
+    fn a_second_tap_on_the_row_confirms() {
+        let mut o = typed("power off");
+        let row = o.selected();
+        o.select(row);
+        assert_eq!(o.key(Key::Enter), None);
+        o.select(row);
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Action(Action::PowerOff)))
+        );
+    }
+
+    #[test]
+    fn moving_or_typing_takes_the_first_enter_back() {
+        // Several rows, `restart` among them.
+        let mut o = typed("r");
+        let restart = Target::Action(Action::Restart);
+        let row = o.rows().iter().position(|r| r.target == restart).unwrap();
+        let other = if row == 0 { 1 } else { 0 };
+        o.select(row);
+        assert_eq!(o.key(Key::Enter), None);
+        o.select(other);
+        o.select(row);
+        assert_eq!(o.plan().unwrap().note, None);
+        assert_eq!(o.key(Key::Enter), None);
+        o.field.backspace();
+        o.edited();
+        assert_eq!(o.plan().unwrap().note, None);
     }
 
     #[test]
@@ -2061,9 +2154,9 @@ mod tests {
     fn late_sessions_that_move_the_rows_take_the_cursor_along() {
         let mut o = Omnibar::default();
         o.open(facts(), Mode::Launch, false);
-        o.field.insert("t");
+        o.field.insert("a");
         o.edited();
-        let width = Target::Act(Act::CycleWidth);
+        let width = Target::Action(Action::MaximizeColumnWidth);
         let at = o.rows().iter().position(|r| r.target == width).unwrap();
         o.select(at);
         o.set_sessions(with_sessions().sessions);
@@ -2123,7 +2216,7 @@ mod tests {
 
     #[test]
     fn detach_is_offered_on_a_session_s_workspace_only() {
-        let detach = |r: &Row| r.target == Target::Act(Act::Detach);
+        let detach = |r: &Row| r.target == Target::Detach;
         let rows = search(&in_the_stack(), "detach");
         let row = rows.iter().find(|r| detach(r)).unwrap();
         assert_eq!(row.meta, "build keeps running on fox");

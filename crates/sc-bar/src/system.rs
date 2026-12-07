@@ -23,7 +23,7 @@ use dbus::Path;
 
 use sc_light::Light;
 
-use crate::panel::{Change, Controls, Media, MediaAction, PowerAction, Slider, Toggle};
+use crate::panel::{Change, Controls, Media, MediaAction, Slider, Toggle};
 
 /// Read anyway this often, for services that started or stopped meanwhile.
 const REREAD: Duration = Duration::from_secs(60);
@@ -631,21 +631,8 @@ fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {
                 .user(&name, MPRIS_PATH)
                 .method_call::<(), _, _, _>(MPRIS_PLAYER, method, ())?;
         }
-        Change::Power(action) => {
-            let method = match action {
-                PowerAction::Sleep => "Suspend",
-                PowerAction::Restart => "Reboot",
-                PowerAction::PowerOff => "PowerOff",
-                // The compositor's, through `main`.
-                PowerAction::LogOut => return Ok(()),
-            };
-            // Not interactive: no polkit prompt has anywhere to show.
-            buses
-                .sys("org.freedesktop.login1", "/org/freedesktop/login1")
-                .method_call::<(), _, _, _>("org.freedesktop.login1.Manager", method, (false,))?;
-        }
         // `main`'s.
-        Change::Launch(_) => {}
+        Change::Launch(_) | Change::Power(_) => {}
     }
     Ok(())
 }

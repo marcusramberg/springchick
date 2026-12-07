@@ -1468,13 +1468,15 @@ impl App {
             Change::Power(action) => {
                 // Away first: nothing should wake up, or log back in, to it.
                 self.close_sheet();
-                match action {
-                    panel::PowerAction::LogOut => {
-                        ipc("quit");
-                    }
-                    _ => {
-                        let _ = self.worker.send(Msg::Do(change));
-                    }
+                // The compositor's actions, as a key bound to one runs it.
+                let line = match action {
+                    panel::PowerAction::Sleep => "run sleep",
+                    panel::PowerAction::LogOut => "run logout",
+                    panel::PowerAction::Restart => "run restart",
+                    panel::PowerAction::PowerOff => "run power-off",
+                };
+                if ipc(line).is_none() {
+                    eprintln!("sc-bar: springchick did not take {line:?}");
                 }
             }
             _ => {

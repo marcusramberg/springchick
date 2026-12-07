@@ -1300,7 +1300,7 @@ impl App {
     }
 
     fn take_screenshot(&mut self, prep: &crate::FramePrep) {
-        let Some(pending) = self.state.screenshot_pending.take() else {
+        let Some(pending) = self.state.screenshot_due(prep) else {
             return;
         };
         let fourcc = smithay::backend::allocator::Fourcc::Xrgb8888;

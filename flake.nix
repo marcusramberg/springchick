@@ -68,6 +68,7 @@
           vm-workspaces = import ./nix/vm-workspaces-test.nix { inherit self pkgs; };
           vm-columns = import ./nix/vm-columns-test.nix { inherit self pkgs; };
           vm-omnibar = import ./nix/vm-omnibar-test.nix { inherit self pkgs; };
+          vm-omnibar-actions = import ./nix/vm-omnibar-actions-test.nix { inherit self pkgs; };
           vm-notices = import ./nix/vm-notices-test.nix { inherit self pkgs; };
           vm-dialog = import ./nix/vm-dialog-test.nix { inherit self pkgs; };
           vm-activation = import ./nix/vm-activation-test.nix { inherit self pkgs; };

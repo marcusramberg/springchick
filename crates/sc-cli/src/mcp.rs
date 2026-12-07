@@ -116,7 +116,8 @@ fn tool(cmd: &Command) -> Value {
                 schema.insert("enum".into(), json!(names));
             }
             Kind::Action => {
-                schema.insert("enum".into(), json!(sc_config::Action::NAMES));
+                let names: Vec<_> = sc_config::ACTIONS.iter().map(|a| a.name).collect();
+                schema.insert("enum".into(), json!(names));
             }
             Kind::Hint(names) => help = format!("{help}. Such as {}", names.join(", ")),
             _ => {}

@@ -110,6 +110,20 @@ pub fn lock_session() {
     });
 }
 
+/// logind's `Suspend`, `Reboot` or `PowerOff`, as `systemctl` asks for them.
+/// Not interactive: no polkit prompt has anywhere to show.
+pub fn power(method: &'static str) {
+    std::thread::spawn(move || {
+        let call = Connection::new_system().and_then(|conn| {
+            conn.with_proxy(SERVICE, PATH, CALL_TIMEOUT)
+                .method_call::<(), _, _, _>(MANAGER, method, (false,))
+        });
+        if let Err(e) = call {
+            warn!(%e, method, "logind refused");
+        }
+    });
+}
+
 fn inhibit(conn: &Connection) -> Option<OwnedFd> {
     let proxy = conn.with_proxy(SERVICE, PATH, CALL_TIMEOUT);
     match proxy.method_call::<(OwnedFd,), _, _, _>(

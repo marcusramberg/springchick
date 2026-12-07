@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use sc_omnibar::{
-    Act, App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Text, Window,
+    App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Text, Window,
 };
 use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
@@ -250,6 +250,7 @@ impl State {
             notices: self.notice_facts(),
             now,
             sessions: self.rex_sessions(),
+            keys: self.keys.hints.clone(),
         }
     }
 
@@ -357,9 +358,8 @@ impl State {
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),
-            Target::Act(Act::CycleWidth) => self.cycle_column_width(),
-            Target::Act(Act::ClearNotices) => self.clear_notices(),
-            Target::Act(Act::Detach) => {
+            Target::Action(action) => crate::keybinds::run_action(self, action),
+            Target::Detach => {
                 if let Some(session) = self.session_in_view() {
                     self.detach_session(&session);
                 }
@@ -376,6 +376,21 @@ impl State {
             Target::Notices(_) => {}
             Target::Attach(id) => self.attach_session(&id),
         }
+    }
+
+    /// The screenshot to take of this frame. One asked for as the sheet
+    /// closes, its own `screenshot` row's too, waits for the sheet to lift
+    /// away rather than be in it.
+    pub(crate) fn screenshot_due(
+        &mut self,
+        prep: &crate::FramePrep,
+    ) -> Option<crate::screenshot::Pending> {
+        let lifting = prep.omnibar_view.as_ref().is_some_and(|v| v.shown > 0.0);
+        if lifting && !self.omnibar.open && self.screenshot_pending.is_some() {
+            self.needs_render = true;
+            return None;
+        }
+        self.screenshot_pending.take()
     }
 
     pub(crate) fn rename_workspace(&mut self, ws: usize, name: &str) {

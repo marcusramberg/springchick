@@ -396,7 +396,7 @@ fn render_frame(
         }
     }
 
-    if let Some(pending) = state.screenshot_pending.take() {
+    if let Some(pending) = state.screenshot_due(&prep) {
         take_screenshot(backend, state, &prep, rounded_tex_shader, pending);
     }
 

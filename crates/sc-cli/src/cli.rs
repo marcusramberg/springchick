@@ -28,6 +28,18 @@ fn plain(list: &[&str], typed: &str) -> Candidates {
         .collect()
 }
 
+/// The omnibar's name for it, where it has a row there.
+fn actions(typed: &str) -> Candidates {
+    sc_config::ACTIONS
+        .iter()
+        .filter(|a| a.name.starts_with(typed))
+        .map(|a| {
+            let label = (!a.label.is_empty()).then(|| a.label.to_string());
+            (a.name.to_string(), label)
+        })
+        .collect()
+}
+
 /// The same scan the compositor's catalog comes from.
 fn apps(typed: &str) -> Candidates {
     sc_catalog::scan_apps()
@@ -75,9 +87,7 @@ fn tokens(arg: &'static Arg) -> Tokens {
     let word = match arg.kind {
         Kind::App => word.complete(|t| apps(t)).boxed(),
         Kind::Hint(list) | Kind::OneOf(list) => word.complete(move |t| plain(list, t)).boxed(),
-        Kind::Action => word
-            .complete(|t| plain(sc_config::Action::NAMES, t))
-            .boxed(),
+        Kind::Action => word.complete(|t| actions(t)).boxed(),
         Kind::Layout => word.complete(|t| layouts(t)).boxed(),
         Kind::Path => word.complete_shell(ShellComp::File { mask: None }).boxed(),
         _ => word.boxed(),

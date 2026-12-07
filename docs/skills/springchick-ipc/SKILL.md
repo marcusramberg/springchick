@@ -54,7 +54,7 @@ Under the verbs its rows show.
 | `open APP_ID [--new]` (`ipc launch APP_ID [new]`) | As an icon tap (raise, else launch); `--new` forces another window. `err unknown app` |
 | `focus WINDOW` | Brings a window to the front, by its id from `windows`. `err unknown window` |
 | `go WORKSPACE` | A workspace by its name, else by its number from 1. `err unknown workspace` |
-| `run ACTION` (`ipc action NAME`) | A built-in binding action; `springchick run --help` and completion list them (`sc_config::Action::NAMES`) |
+| `run ACTION` (`ipc action NAME`) | A built-in binding action; `springchick run --help` and completion list them (`sc_config::ACTIONS`) |
 | `rename [NAME…]` | Names the current workspace; no name takes it away |
 | `omnibar [launch\|overview\|rename\|notices\|close]` | Shows the sheet in that mode whatever it showed, or closes it. Type into it with `key` |
 | `windows` | One line per window, as the omnibar lists them: `ID WORKSPACE APP_ID TITLE`, the workspace by number, `*` on the focused one |

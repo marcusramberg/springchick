@@ -16,6 +16,9 @@ use tracing::{debug, info, warn};
 
 pub struct Keys {
     pub tracker: PressTracker,
+    /// The keys bound to each action, for the omnibar's rows. A binding of
+    /// the file's own comes before the built-in one.
+    pub hints: Vec<(Action, String)>,
     pub children: Vec<Child>,
     /// Keysyms whose press the blanking policy ate, so their release is eaten too.
     pub swallowed: std::collections::HashSet<u32>,
@@ -26,6 +29,12 @@ impl Keys {
     /// versions of the file.
     pub fn from_config(config: Config) -> Keys {
         let long_press = Duration::from_millis(config.long_press_ms);
+        let hints = config
+            .bindings
+            .iter()
+            .rev()
+            .map(|b| (b.action.clone(), b.keys()))
+            .collect();
         let bindings = resolve(config);
         info!(
             bindings = bindings.len(),
@@ -34,6 +43,7 @@ impl Keys {
         );
         Keys {
             tracker: PressTracker::new(bindings),
+            hints,
             children: Vec::new(),
             swallowed: std::collections::HashSet::new(),
         }
@@ -363,7 +373,8 @@ pub fn poll(state: &mut State) {
 }
 
 /// Only the labelled hardware keys (volume, brightness, media, display)
-/// survive the lock; nothing that reaches the shell or spawns a process.
+/// and sleep survive the lock; nothing that reaches the shell or spawns a
+/// process.
 pub fn allowed_while_locked(action: &Action) -> bool {
     match action {
         Action::VolumeUp
@@ -374,7 +385,8 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::MediaPlayPause
         | Action::MediaNext
         | Action::MediaPrevious
-        | Action::ToggleDisplay => true,
+        | Action::ToggleDisplay
+        | Action::Sleep => true,
         Action::Command(_)
         | Action::CloseApp
         | Action::Home
@@ -404,7 +416,10 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Screenshot
         | Action::ScreenshotRegion
         | Action::Logout
-        | Action::Lock => false,
+        | Action::Lock
+        | Action::Restart
+        | Action::PowerOff
+        | Action::ClearNotices => false,
     }
 }
 
@@ -433,12 +448,12 @@ fn keeps_omnibar(action: &Action) -> bool {
 pub fn run_action(state: &mut State, action: Action) {
     if state.session_lock.is_locked() && !allowed_while_locked(&action) {
         info!(
-            action = action_name(&action),
+            action = action.name(),
             "keybinding suppressed (session locked)"
         );
         return;
     }
-    info!(action = action_name(&action), "keybinding fired");
+    info!(action = action.name(), "keybinding fired");
     if !keeps_omnibar(&action) {
         state.close_omnibar();
     }
@@ -495,6 +510,10 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::ScreenshotRegion => state.region_toggle(),
         Action::Logout => state.running = false,
         Action::Lock => state.lock_session(),
+        Action::Sleep => crate::sleep::power("Suspend"),
+        Action::Restart => crate::sleep::power("Reboot"),
+        Action::PowerOff => crate::sleep::power("PowerOff"),
+        Action::ClearNotices => state.clear_notices(),
     }
 }
 
@@ -537,50 +556,6 @@ fn adjust_brightness(state: &mut State, up: bool) {
         state
             .osd
             .show(crate::osd::Level::Brightness, value, false, Instant::now());
-    }
-}
-
-pub fn action_name(action: &Action) -> &'static str {
-    match action {
-        Action::Command(_) => "command",
-        Action::CloseApp => "close-app",
-        Action::Home => "home",
-        Action::ToggleDisplay => "toggle-display",
-        Action::VolumeUp => "volume-up",
-        Action::VolumeDown => "volume-down",
-        Action::VolumeMute => "volume-mute",
-        Action::BrightnessUp => "brightness-up",
-        Action::BrightnessDown => "brightness-down",
-        Action::MediaPlayPause => "media-play-pause",
-        Action::MediaNext => "media-next",
-        Action::MediaPrevious => "media-previous",
-        Action::ToggleFullscreen => "toggle-fullscreen",
-        Action::Search => "search",
-        Action::SwitcherNext => "switcher-next",
-        Action::SwitcherPrev => "switcher-prev",
-        Action::WorkspaceUp => "workspace-up",
-        Action::WorkspaceDown => "workspace-down",
-        Action::MoveWindowUp => "move-window-up",
-        Action::MoveWindowDown => "move-window-down",
-        Action::Workspace(_) => "workspace",
-        Action::WindowLeft => "window-left",
-        Action::WindowRight => "window-right",
-        Action::MoveWindowLeft => "move-window-left",
-        Action::MoveWindowRight => "move-window-right",
-        Action::CycleColumnWidth => "cycle-column-width",
-        Action::GrowColumnWidth => "grow-column-width",
-        Action::ShrinkColumnWidth => "shrink-column-width",
-        Action::MaximizeColumnWidth => "maximize-column-width",
-        Action::Overview => "overview",
-        Action::Omnibar => "omnibar",
-        Action::OmnibarOverview => "omnibar-overview",
-        Action::OmnibarRename => "omnibar-rename",
-        Action::OmnibarNotices => "omnibar-notices",
-        Action::DismissBanner => "dismiss-banner",
-        Action::Screenshot => "screenshot",
-        Action::ScreenshotRegion => "screenshot-region",
-        Action::Logout => "logout",
-        Action::Lock => "lock",
     }
 }
 
