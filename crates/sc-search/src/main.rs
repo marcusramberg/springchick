@@ -432,27 +432,9 @@ fn ipc_drag(app_id: &str) -> bool {
     ipc_cmd(&format!("drag {app_id}"))
 }
 
-/// Same protocol as `springchick ipc`. False on any failure.
+/// False on any failure.
 fn ipc_cmd(line: &str) -> bool {
-    use std::io::{BufRead, BufReader, Write};
-
-    let path = std::env::var("SPRINGCHICK_IPC_SOCK")
-        .or_else(|_| std::env::var("SPRINGCHICK_DEBUG_SOCK"))
-        .unwrap_or_else(|_| {
-            let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-            format!("{dir}/springchick-ipc.sock")
-        });
-    let Ok(stream) = std::os::unix::net::UnixStream::connect(path) else {
-        return false;
-    };
-    if writeln!(&stream, "{line}").is_err() {
-        return false;
-    }
-    let mut reply = String::new();
-    if BufReader::new(&stream).read_line(&mut reply).is_err() {
-        return false;
-    }
-    reply.starts_with("ok")
+    sc_ipc::send(line).is_ok_and(|reply| sc_ipc::is_ok(&reply))
 }
 
 /// Rounded pill with a magnifier glyph and a frameless text edit inside.

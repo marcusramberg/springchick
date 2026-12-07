@@ -106,6 +106,55 @@ pub enum Action {
 }
 
 impl Action {
+    /// Every name [`Action::from_name`] takes, for help and completion.
+    pub const NAMES: &'static [&'static str] = &[
+        "home",
+        "close-app",
+        "search",
+        "omnibar",
+        "omnibar-overview",
+        "omnibar-rename",
+        "omnibar-notices",
+        "dismiss-banner",
+        "overview",
+        "switcher-next",
+        "switcher-prev",
+        "workspace-up",
+        "workspace-down",
+        "workspace-1",
+        "workspace-2",
+        "workspace-3",
+        "workspace-4",
+        "workspace-5",
+        "workspace-6",
+        "workspace-7",
+        "workspace-8",
+        "workspace-9",
+        "window-left",
+        "window-right",
+        "move-window-up",
+        "move-window-down",
+        "move-window-left",
+        "move-window-right",
+        "cycle-column-width",
+        "grow-column-width",
+        "shrink-column-width",
+        "maximize-column-width",
+        "toggle-fullscreen",
+        "toggle-display",
+        "screenshot",
+        "screenshot-region",
+        "volume-up",
+        "volume-down",
+        "volume-mute",
+        "brightness-up",
+        "brightness-down",
+        "media-play-pause",
+        "media-next",
+        "media-previous",
+        "logout",
+    ];
+
     /// `Command` has no name; it is spelled `command = "..."`.
     pub fn from_name(name: &str) -> Option<Action> {
         Some(match name {
@@ -1656,6 +1705,16 @@ fn try_load_from(paths: &[PathBuf]) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_action_name_is_an_action() {
+        let mut seen = Vec::new();
+        for name in Action::NAMES {
+            let action = Action::from_name(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(!seen.contains(&action), "{name}");
+            seen.push(action);
+        }
+    }
 
     #[test]
     fn the_bars_lock_screen_can_be_turned_off() {

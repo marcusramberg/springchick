@@ -190,7 +190,7 @@ impl State {
         }
     }
 
-    fn omnibar_facts(&self) -> Facts {
+    pub(crate) fn omnibar_facts(&self) -> Facts {
         let now = unix_now();
         let apps = self
             .app_catalog
@@ -366,7 +366,7 @@ impl State {
         }
     }
 
-    fn rename_workspace(&mut self, ws: usize, name: &str) {
+    pub(crate) fn rename_workspace(&mut self, ws: usize, name: &str) {
         self.workspaces.rename_at(ws, name);
         let name = name.trim();
         if !name.is_empty() {

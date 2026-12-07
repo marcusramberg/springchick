@@ -19,6 +19,8 @@ pub struct Pending {
     pub flash: bool,
     /// View px; `None` is the whole output.
     pub region: Option<smithay::utils::Rectangle<i32, Buffer>>,
+    /// Only for the [`FileShot`] waiting: the clipboard is left alone.
+    pub file: bool,
 }
 
 impl Pending {
@@ -26,6 +28,7 @@ impl Pending {
         Pending {
             flash: true,
             region: None,
+            file: false,
         }
     }
 
@@ -33,8 +36,26 @@ impl Pending {
         Pending {
             flash: true,
             region: Some(rect),
+            file: false,
         }
     }
+
+    pub fn file() -> Pending {
+        Pending {
+            flash: false,
+            region: None,
+            file: true,
+        }
+    }
+}
+
+/// A capture owed to `ipc screenshot PATH`. The reply is an obligation: the
+/// control socket takes nothing else until it is sent, so `debug_input`
+/// answers for it once `deadline` passes.
+pub struct FileShot {
+    pub path: String,
+    pub reply: std::sync::mpsc::SyncSender<String>,
+    pub deadline: Instant,
 }
 
 /// What to read back out of a captured frame of `size`: the region clipped
@@ -126,6 +147,26 @@ pub fn to_clipboard(
     let Some(png) = encode_png(rgba, size) else {
         return;
     };
+    let png = Arc::new(png);
+    // The user's own whole-output capture serves a waiting file too; after
+    // their region, the file still wants a frame.
+    if pending.region.is_some() {
+        if state.file_shot.is_some() {
+            state.screenshot_pending = Some(Pending::file());
+            state.needs_render = true;
+        }
+    } else if let Some(shot) = state.file_shot.take() {
+        let png = png.clone();
+        std::thread::spawn(move || {
+            let _ = shot.reply.send(match std::fs::write(&shot.path, &*png) {
+                Ok(()) => format!("ok {}x{} {}\n", size.w, size.h, shot.path),
+                Err(e) => format!("err {}: {e}\n", shot.path),
+            });
+        });
+    }
+    if pending.file {
+        return;
+    }
     info!(
         bytes = png.len(),
         w = size.w,
@@ -147,7 +188,6 @@ pub fn to_clipboard(
         });
         state.needs_render = true;
     }
-    let png = Arc::new(png);
     let path = if state.save_screenshots {
         save(png.clone())
     } else {

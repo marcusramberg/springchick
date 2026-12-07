@@ -15,6 +15,7 @@ sc-config = { path = "../sc-config" }
 sc-shell-model = { path = "../sc-shell-model" }
 sc-catalog = { path = "../sc-catalog" }
 sc-omnibar = { path = "../sc-omnibar" }
+sc-cli = { path = "../sc-cli" }
 sc-notices = { path = "../sc-notices", default-features = false }
 sc-layout = { path = "../sc-layout" }
 sc-panel = { path = "../sc-panel" }

@@ -31,8 +31,9 @@ The compositor crate does integration and wiring only.
 
 ### sc-compositor modules
 
-`main.rs` is a thin entry point: it dispatches `springchick ipc …` to the IPC
-client, then picks a backend from `SPRINGCHICK_BACKEND`.
+`main.rs` is a thin entry point: `sc-cli` parses the command line, and a
+command goes to the control socket (or `mcp` serves them); with none it picks a
+backend from `SPRINGCHICK_BACKEND`.
 
 | Module | Role |
 | --- | --- |
@@ -49,7 +50,7 @@ client, then picks a backend from `SPRINGCHICK_BACKEND`.
 | `skia_gl.rs` | Skia-on-Smithay-GLES context sharing |
 | `winit_backend.rs` / `drm_backend.rs` | The two ways to present |
 | `session.rs`, `mirror.rs` | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM |
-| `debug_input.rs`, `ipc.rs` | Synthetic-input socket and its CLI client |
+| `debug_input.rs` | The control socket: synthetic input, queries, the omnibar's verbs. Its client is `sc-ipc`, and `sc-cli` the command line over it |
 | `workspaces.rs`, `switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
 | `launcher.rs`, `provenance.rs`, `resources.rs` | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers |
 | `catalog_watch.rs` | inotify watch on the XDG `applications/` dirs |
@@ -155,14 +156,24 @@ restart) and `vm-card-mask` (rounded mask on a viewported client). Each
 
 The compositor always listens on `$XDG_RUNTIME_DIR/springchick-ipc.sock`
 (override with `SPRINGCHICK_IPC_SOCK`; `SPRINGCHICK_DEBUG_SOCK` is the legacy
-name). `springchick ipc <verb>` sends one line and prints the reply:
+name). `springchick <command>` sends one line and prints the reply;
+`springchick --help` lists the commands and each has its own `--help`:
 
 ```bash
-springchick ipc tap 640 400
-springchick ipc swipe 640 788 1080 788 500
-springchick ipc key XF86AudioRaiseVolume 900
-springchick ipc settle 1000
-springchick ipc action screenshot
+springchick tap 640 400
+springchick swipe 640 788 1080 788 500
+springchick key XF86AudioRaiseVolume 900
+springchick settle 1000
+springchick run screenshot
+springchick open org.gnome.Maps && springchick windows
+```
+
+`springchick ipc <verb> …` sends the same line unchecked, as it always has.
+`springchick mcp` is an MCP server on stdio with one tool per command, and a
+`screenshot` that returns the frame:
+
+```json
+{ "mcpServers": { "springchick": { "command": "springchick", "args": ["mcp"] } } }
 ```
 
 Verbs: `tap` (alias `touch`), `swipe`, `key`, `down`/`move`/`up`, `settle`, `launch APP_ID

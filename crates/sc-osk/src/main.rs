@@ -15,8 +15,7 @@ mod suggest;
 mod uinput;
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -297,21 +296,7 @@ fn bind_input_method(globals: &GlobalList, qh: &QueueHandle<App>, app: &mut App)
 
 /// springchick's IPC. Elsewhere the keyboard keeps to layout 0.
 fn ipc(line: &str) -> Option<String> {
-    let path = std::env::var_os("SPRINGCHICK_IPC_SOCK")
-        .map(Into::into)
-        .or_else(|| {
-            std::env::var_os("XDG_RUNTIME_DIR")
-                .map(|d| std::path::PathBuf::from(d).join("springchick-ipc.sock"))
-        })?;
-    let mut stream = UnixStream::connect(path).ok()?;
-    // The event loop waits on this: a wedged compositor must not hang the keys.
-    let timeout = Some(std::time::Duration::from_millis(500));
-    stream.set_read_timeout(timeout).ok()?;
-    stream.set_write_timeout(timeout).ok()?;
-    writeln!(stream, "{line}").ok()?;
-    let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).ok()?;
-    reply.strip_prefix("ok ").map(|r| r.trim_end().to_string())
+    sc_ipc::query(line)
 }
 
 /// A hunspell dictionary by name, in the XDG data dirs. Distributions split

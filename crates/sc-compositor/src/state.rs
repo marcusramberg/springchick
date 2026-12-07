@@ -279,6 +279,9 @@ pub(crate) struct State {
     pub slide_size: Option<(i32, i32)>,
     /// Served by the backends, which own the renderer.
     pub screenshot_pending: Option<screenshot::Pending>,
+    /// `ipc screenshot PATH`: where the pending capture goes instead of the
+    /// clipboard.
+    pub file_shot: Option<screenshot::FileShot>,
     pub screenshot_flash: Option<screenshot::Flash>,
     /// Region-screenshot mode: input is the shell's until the drag releases.
     pub region_select: Option<region_select::RegionSelect>,
@@ -744,6 +747,7 @@ impl State {
             needs_render: false,
             slide_size: None,
             screenshot_pending: None,
+            file_shot: None,
             screenshot_flash: None,
             region_select: None,
             last_present: None,

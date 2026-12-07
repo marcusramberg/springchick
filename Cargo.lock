@@ -235,6 +235,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bpaf"
+version = "0.9.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ec87bdee42abd2534b8afb7b92086347dfff18e9c87751a7d25b062b33e87b4"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2773,6 +2779,7 @@ dependencies = [
  "sc-fonts",
  "sc-haptics",
  "sc-icons",
+ "sc-ipc",
  "sc-layout",
  "sc-light",
  "sc-notices",
@@ -2791,6 +2798,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-cli"
+version = "0.1.0"
+dependencies = [
+ "bpaf",
+ "sc-catalog",
+ "sc-config",
+ "sc-ipc",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-compositor"
 version = "0.1.0"
 dependencies = [
@@ -2802,6 +2820,7 @@ dependencies = [
  "rustix 1.1.4",
  "sc-anim",
  "sc-catalog",
+ "sc-cli",
  "sc-config",
  "sc-fonts",
  "sc-haptics",
@@ -2861,6 +2880,10 @@ name = "sc-input"
 version = "0.1.0"
 
 [[package]]
+name = "sc-ipc"
+version = "0.1.0"
+
+[[package]]
 name = "sc-keys"
 version = "0.1.0"
 dependencies = [
@@ -2910,6 +2933,7 @@ dependencies = [
  "sc-config",
  "sc-fonts",
  "sc-haptics",
+ "sc-ipc",
  "sc-layout",
  "sc-predict",
  "skia-safe",
@@ -2945,6 +2969,7 @@ dependencies = [
  "sc-config",
  "sc-fonts",
  "sc-icons",
+ "sc-ipc",
  "sc-shell-model",
  "serde_json",
  "wayland-client",

@@ -13,6 +13,8 @@ members = [
   "crates/sc-fonts",
   "crates/sc-search",
   "crates/sc-omnibar",
+  "crates/sc-ipc",
+  "crates/sc-cli",
   "crates/sc-predict",
   "crates/sc-haptics",
   "crates/sc-light",

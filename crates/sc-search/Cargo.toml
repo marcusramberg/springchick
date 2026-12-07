@@ -13,6 +13,7 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "wayl
 egui = "0.29"
 sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
+sc-ipc = { path = "../sc-ipc" }
 sc-shell-model = { path = "../sc-shell-model" }
 sc-icons = { path = "../sc-icons" }
 sc-fonts = { path = "../sc-fonts" }

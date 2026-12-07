@@ -1,4 +1,4 @@
-//! The control socket's line protocol; `springchick ipc <verb>` is the
+//! The control socket's line protocol; `sc-cli` (`springchick <verb>`) is the
 //! client. A reader thread parses commands and the render loop injects them
 //! through `input_common`.
 //!
@@ -86,8 +86,22 @@ pub enum DebugCmd {
         app_id: String,
         new_window: bool,
     },
-    /// A built-in action by config name. `command` isn't reachable.
+    /// A built-in action by config name. `command` isn't reachable. Spelled
+    /// `run` too, the omnibar's word for it.
     Action(sc_config::Action),
+    /// A window to the front, as its omnibar row does. Ids are `windows`'s.
+    Focus(usize),
+    /// A workspace by its number from 1, else by its name.
+    Go(String),
+    /// Names the current workspace; empty takes its name away.
+    Rename(String),
+    /// Shows the omnibar in a mode, whatever it showed; `None` closes it.
+    Omnibar(Option<sc_omnibar::Mode>),
+    /// What the omnibar lists: see [`windows_dump`].
+    Windows,
+    /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
+    /// is written. Without a path `screenshot` is `action screenshot`.
+    Screenshot(String),
 }
 
 /// `w`/`h` bound the inclusive coordinate check. Errors are short tags
@@ -117,6 +131,10 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             None => Ok(()),
             Some(_) => Err("parse: trailing tokens".to_string()),
         }
+    }
+
+    fn rest<'a>(t: impl Iterator<Item = &'a str>) -> String {
+        t.collect::<Vec<_>>().join(" ")
     }
 
     let cmd = match verb {
@@ -279,7 +297,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             done(tok)?;
             DebugCmd::Settle { timeout_ms }
         }
-        "launch" => {
+        "launch" | "open" => {
             let app_id = tok
                 .next()
                 .ok_or_else(|| "parse: missing app id".to_string())?
@@ -311,7 +329,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             done(tok)?;
             DebugCmd::Drag { app_id, at }
         }
-        "action" => {
+        "action" | "run" => {
             let name = tok
                 .next()
                 .ok_or_else(|| "parse: missing action name".to_string())?;
@@ -319,6 +337,48 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             let action = sc_config::Action::from_name(name)
                 .ok_or_else(|| format!("parse: unknown action {name}"))?;
             DebugCmd::Action(action)
+        }
+        "focus" => {
+            let id = tok
+                .next()
+                .ok_or_else(|| "parse: missing window id".to_string())?
+                .parse::<usize>()
+                .map_err(|_| "parse: not an integer".to_string())?;
+            done(tok)?;
+            DebugCmd::Focus(id)
+        }
+        "go" => {
+            let workspace = rest(tok);
+            if workspace.is_empty() {
+                return Err("parse: missing workspace".to_string());
+            }
+            DebugCmd::Go(workspace)
+        }
+        "rename" => DebugCmd::Rename(rest(tok)),
+        "omnibar" => {
+            use sc_omnibar::Mode;
+            let mode = match tok.next() {
+                None | Some("launch") => Some(Mode::Launch),
+                Some("overview") => Some(Mode::Overview),
+                Some("rename") => Some(Mode::Rename),
+                Some("notices") => Some(Mode::Notices),
+                Some("close") => None,
+                Some(other) => return Err(format!("parse: unknown omnibar mode {other}")),
+            };
+            done(tok)?;
+            DebugCmd::Omnibar(mode)
+        }
+        "windows" => {
+            done(tok)?;
+            DebugCmd::Windows
+        }
+        "screenshot" => {
+            let path = tok.next().map(str::to_string);
+            done(tok)?;
+            match path {
+                Some(path) => DebugCmd::Screenshot(path),
+                None => DebugCmd::Action(sc_config::Action::Screenshot),
+            }
         }
         other => return Err(format!("parse: unknown verb {other}")),
     };
@@ -384,7 +444,7 @@ pub fn spawn(path: &str, w: f32, h: f32) -> std::io::Result<DebugChannel> {
 
 /// Bind failure is logged and non-fatal.
 pub fn spawn_listener(output_size: (i32, i32)) -> Option<DebugChannel> {
-    let path = crate::ipc::socket_path();
+    let path = sc_cli::wire::socket_path();
     match spawn(
         &path.to_string_lossy(),
         output_size.0 as f32,
@@ -448,6 +508,10 @@ pub fn drain(state: &mut State, chan: &DebugChannel) {
         check_settle(state);
         return;
     }
+    if state.file_shot.is_some() {
+        check_shot(state);
+        return;
+    }
     if let Ok((cmd, reply)) = chan.rx.try_recv() {
         dispatch(state, cmd, reply);
     }
@@ -469,6 +533,8 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Shortcuts(_)
             | DebugCmd::Layers
             | DebugCmd::Home
+            | DebugCmd::Windows
+            | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
     ) {
@@ -487,6 +553,10 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 | DebugCmd::Swipe { touch: false, .. }
                 | DebugCmd::Launch { .. }
                 | DebugCmd::Drag { .. }
+                | DebugCmd::Focus(_)
+                | DebugCmd::Go(_)
+                | DebugCmd::Rename(_)
+                | DebugCmd::Omnibar(_)
         )
     {
         let _ = reply.send("ok locked\n".into());
@@ -736,6 +806,58 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             state.needs_render = true;
             let _ = reply.send("ok\n".into());
         }
+        DebugCmd::Focus(id) => {
+            if !matches!(state.toplevels.get(id), Some(Some(_))) {
+                let _ = reply.send(format!("err unknown window {id}\n"));
+                return;
+            }
+            state.raise_toplevel_centered(id, true);
+            state.needs_render = true;
+            let _ = reply.send("ok\n".into());
+        }
+        DebugCmd::Go(workspace) => {
+            let Some(row) = resolve_workspace(&state.workspaces.names(), &workspace) else {
+                let _ = reply.send(format!("err unknown workspace {workspace}\n"));
+                return;
+            };
+            state.workspace_go(row);
+            let _ = reply.send("ok\n".into());
+        }
+        DebugCmd::Rename(name) => {
+            let (_, current) = state.workspaces.layout();
+            state.rename_workspace(current, &name);
+            state.needs_render = true;
+            let _ = reply.send("ok\n".into());
+        }
+        DebugCmd::Omnibar(None) => {
+            state.close_omnibar();
+            let _ = reply.send("ok\n".into());
+        }
+        DebugCmd::Omnibar(Some(mode)) => {
+            // The toggles close a sheet already in the mode asked for.
+            if !(state.omnibar.open && state.omnibar.model.mode() == mode) {
+                match mode {
+                    sc_omnibar::Mode::Notices => state.open_notices(),
+                    mode => state.toggle_omnibar_in(mode),
+                }
+            }
+            let _ = reply.send("ok\n".into());
+        }
+        DebugCmd::Windows => {
+            let _ = reply.send(format!("ok {}\n", windows_dump(&state.omnibar_facts())));
+        }
+        DebugCmd::Screenshot(path) => {
+            // A capture the user has coming is theirs: it serves this too.
+            state
+                .screenshot_pending
+                .get_or_insert(crate::screenshot::Pending::file());
+            state.file_shot = Some(crate::screenshot::FileShot {
+                path,
+                reply,
+                deadline: Instant::now() + std::time::Duration::from_secs(2),
+            });
+            state.needs_render = true;
+        }
         DebugCmd::Settle { timeout_ms } => {
             if idle(state) {
                 let _ = reply.send("ok\n".into());
@@ -834,6 +956,52 @@ fn check_settle(state: &mut State) {
     }
 }
 
+/// A capture that never came: nothing drew, or the readback failed.
+fn check_shot(state: &mut State) {
+    if state
+        .file_shot
+        .as_ref()
+        .is_some_and(|shot| Instant::now() >= shot.deadline)
+    {
+        if state.screenshot_pending.is_some_and(|pending| pending.file) {
+            state.screenshot_pending = None;
+        }
+        if let Some(shot) = state.file_shot.take() {
+            let _ = shot.reply.send("err no frame captured\n".into());
+        }
+    }
+}
+
+/// `go`'s argument: a workspace's name, else its number from 1. The name
+/// first, or one called `2024` couldn't be gone to.
+pub fn resolve_workspace(names: &[String], word: &str) -> Option<usize> {
+    let word = word.trim();
+    let named = names
+        .iter()
+        .position(|name| !name.is_empty() && name.eq_ignore_ascii_case(word));
+    named.or_else(|| {
+        let n = word.parse::<usize>().ok()?;
+        (1..=names.len()).contains(&n).then(|| n - 1)
+    })
+}
+
+/// One record per window, in the omnibar's order: `ID WORKSPACE APP TITLE`,
+/// the workspace by its number, `*` on the focused window.
+pub fn windows_dump(facts: &sc_omnibar::Facts) -> String {
+    let windows: Vec<String> = facts
+        .windows
+        .iter()
+        .map(|w| {
+            let star = if facts.focused == Some(w.id) { "*" } else { "" };
+            // Neither may split the record, nor the app id its columns.
+            let title = w.title.replace(['\n', '\r'], " ").replace('|', "/");
+            let app = w.app_id.replace(char::is_whitespace, "_").replace('|', "/");
+            format!("{star}{} {} {app} {title}", w.id, w.workspace + 1)
+        })
+        .collect();
+    windows.join(" | ")
+}
+
 /// What keeps [`idle`] false, for a `settle` that timed out: a frame loop
 /// pinned on with nothing moving is otherwise found by guessing.
 fn busy(state: &State) -> String {
@@ -901,6 +1069,88 @@ mod tests {
 
     const W: f32 = 1224.0;
     const H: f32 = 2700.0;
+
+    #[test]
+    fn everything_the_command_line_can_send_parses() {
+        use sc_cli::commands::{COMMANDS, OMNIBAR_MODES, ORIENTATIONS};
+        let lines = COMMANDS
+            .iter()
+            .flat_map(|c| c.examples.iter().map(|l| l.to_string()))
+            .chain(sc_config::Action::NAMES.iter().map(|a| format!("run {a}")))
+            .chain(ORIENTATIONS.iter().map(|o| format!("orientation {o}")))
+            .chain(OMNIBAR_MODES.iter().map(|m| format!("omnibar {m}")));
+        for line in lines {
+            assert!(parse_line(&line, W, H).is_ok(), "{line}");
+        }
+        for c in COMMANDS {
+            assert!(c
+                .examples
+                .iter()
+                .all(|l| l.split(' ').next() == Some(c.name)));
+        }
+    }
+
+    #[test]
+    fn the_omnibars_verbs_parse() {
+        let p = |line| parse_line(line, W, H);
+        assert_eq!(p("open org.gnome.Maps new"), p("launch org.gnome.Maps new"));
+        assert_eq!(p("run home"), p("action home"));
+        assert_eq!(p("focus 3"), Ok(DebugCmd::Focus(3)));
+        assert!(p("focus maps").is_err());
+        assert_eq!(
+            p("go  mail and  chat"),
+            Ok(DebugCmd::Go("mail and chat".into()))
+        );
+        assert!(p("go").is_err());
+        assert_eq!(p("rename"), Ok(DebugCmd::Rename(String::new())));
+        assert_eq!(p("rename mail"), Ok(DebugCmd::Rename("mail".into())));
+        assert_eq!(
+            p("omnibar"),
+            Ok(DebugCmd::Omnibar(Some(sc_omnibar::Mode::Launch)))
+        );
+        assert_eq!(p("omnibar close"), Ok(DebugCmd::Omnibar(None)));
+        assert!(p("omnibar sideways").is_err());
+        assert_eq!(
+            p("screenshot"),
+            Ok(DebugCmd::Action(sc_config::Action::Screenshot))
+        );
+        assert_eq!(
+            p("screenshot /tmp/a.png"),
+            Ok(DebugCmd::Screenshot("/tmp/a.png".into()))
+        );
+    }
+
+    #[test]
+    fn a_workspace_goes_by_name_then_number() {
+        let names = ["2".to_string(), "Mail".to_string(), "".to_string()];
+        assert_eq!(resolve_workspace(&names, "1"), Some(0));
+        assert_eq!(resolve_workspace(&names, "2"), Some(0));
+        assert_eq!(resolve_workspace(&names, "3"), Some(2));
+        assert_eq!(resolve_workspace(&names, "0"), None);
+        assert_eq!(resolve_workspace(&names, "4"), None);
+        assert_eq!(resolve_workspace(&names, "mail"), Some(1));
+        assert_eq!(resolve_workspace(&names, "chat"), None);
+        assert_eq!(resolve_workspace(&names, ""), None);
+    }
+
+    #[test]
+    fn windows_are_listed_as_the_omnibar_has_them() {
+        let window = |id, workspace, title: &str| sc_omnibar::Window {
+            id,
+            title: title.to_string(),
+            app_id: "foot".to_string(),
+            workspace,
+            column: 0,
+            width: 1.0,
+        };
+        let facts = sc_omnibar::Facts {
+            windows: vec![window(0, 0, "a | b |"), window(4, 1, "zsh")],
+            focused: Some(4),
+            ..Default::default()
+        };
+        assert_eq!(windows_dump(&facts), "0 1 foot a / b / | *4 2 foot zsh");
+        assert_eq!(windows_dump(&sc_omnibar::Facts::default()), "");
+    }
 
     #[test]
     fn swipe_t_progresses_and_clamps() {

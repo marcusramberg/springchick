@@ -1,8 +1,10 @@
-# Candidates come from the binary: `springchick complete WORDS...`.
-_springchick() {
-    local words
-    words=$(springchick complete "${COMP_WORDS[@]:1:COMP_CWORD-1}" 2>/dev/null | cut -f1)
-    COMPREPLY=($(compgen -W "$words" -- "${COMP_WORDS[COMP_CWORD]}"))
+# Candidates come from the binary. This is `springchick --bpaf-complete-style-bash`.
+_bpaf_dynamic_completion()
+{
+    line="$1 --bpaf-complete-rev=8 ${COMP_WORDS[@]:1}"
+    if [[ ${COMP_WORDS[-1]} == "" ]]; then
+        line="${line} \"\""
+    fi
+    source <( eval ${line})
 }
-# -o default: filenames where there are no candidates (`record start PATH`).
-complete -o default -F _springchick springchick
+complete -o nosort -F _bpaf_dynamic_completion springchick

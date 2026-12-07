@@ -19,7 +19,7 @@ use tracing::{error, info, warn};
 
 use crate::session::{accept_client, create_display, publish_wayland_display};
 use crate::state::State;
-use crate::{backend, debug_input, ipc, keybinds, render, touch};
+use crate::{backend, debug_input, keybinds, render, touch};
 
 pub(crate) fn run_winit() {
     let (win_w, win_h) = backend::dev_window_size();
@@ -137,7 +137,7 @@ pub(crate) fn run_winit() {
     }
 
     if debug_chan.is_some() {
-        let _ = std::fs::remove_file(ipc::socket_path());
+        let _ = std::fs::remove_file(sc_cli::wire::socket_path());
     }
 
     if let Err(e) = persist::save(&state.model, &persist::state_path()) {

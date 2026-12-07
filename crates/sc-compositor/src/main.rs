@@ -8,7 +8,6 @@ mod blank;
 mod capture;
 mod catalog_watch;
 mod columns;
-mod complete;
 mod content_type;
 mod cpu_boost;
 mod debug_input;
@@ -25,7 +24,6 @@ mod idle_inhibit;
 mod idle_notify;
 mod input_common;
 mod input_dispatch;
-mod ipc;
 mod kbd_switch;
 mod kept;
 mod keybinds;
@@ -76,35 +74,13 @@ pub(crate) use state::{AppToplevel, FramePrep, State};
 
 use tracing::info;
 
-const USAGE: &str = "\
-usage: springchick                          start the compositor
-       springchick ipc <command> [args...]  drive a running compositor
-       springchick --version | --help
-
-SPRINGCHICK_BACKEND=drm selects the DRM backend; the default is a nested winit window.";
-
 fn main() -> std::process::ExitCode {
-    // Handled before tracing so the ipc client's stdout stays clean.
-    let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
-        None => {}
-        Some("--version" | "-V") => {
-            println!("springchick {}", env!("CARGO_PKG_VERSION"));
-            return std::process::ExitCode::SUCCESS;
-        }
-        Some("--help" | "-h") => {
-            println!("{USAGE}");
-            return std::process::ExitCode::SUCCESS;
-        }
-        Some("ipc") => return ipc::run_client(&args[2..]),
-        Some("complete") => {
-            complete::run(&args[2..]);
-            return std::process::ExitCode::SUCCESS;
-        }
-        Some(other) => {
-            eprintln!("springchick: unknown argument '{other}'\n\n{USAGE}");
-            return std::process::ExitCode::from(2);
-        }
+    // Handled before tracing so a command's stdout stays clean.
+    let version = env!("CARGO_PKG_VERSION");
+    match sc_cli::parse(version) {
+        sc_cli::Invocation::Compositor => {}
+        sc_cli::Invocation::Send(line) => return sc_cli::send(&line),
+        sc_cli::Invocation::Mcp => return sc_cli::mcp::serve(version),
     }
 
     init_tracing();

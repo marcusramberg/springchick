@@ -483,6 +483,7 @@ impl State {
             (self.active_key.is_some(), "ipc-key"),
             (self.active_touch.is_some(), "ipc-touch"),
             (self.pending_settle.is_some(), "ipc-settle"),
+            (self.file_shot.is_some(), "ipc-shot"),
             // An orientation change needs frames to settle.
             (self.orientation_settle.is_pending(), "orientation"),
             (self.rotation_fade.is_active(), "rotation-fade"),

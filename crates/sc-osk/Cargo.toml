@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 sc-config = { path = "../sc-config" }
+sc-ipc = { path = "../sc-ipc" }
 sc-layout = { path = "../sc-layout" }
 sc-predict = { path = "../sc-predict" }
 sc-fonts = { path = "../sc-fonts" }

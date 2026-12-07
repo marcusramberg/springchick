@@ -29,7 +29,7 @@ Build the check matching `builtins.currentSystem`: cross-building runs rustc und
 ## Running / driving it
 
 - To start one (nested winit or VM), use the `run-springchick` skill.
-- To drive or inspect a running one, use `springchick ipc <verb>` (the `springchick-ipc` skill; verbs are in `ipc.rs`). `ipc layers` and `ipc busy` are the first things to run when the screen shows something unexplained or the frame loop won't idle.
+- To drive or inspect a running one, use `springchick <command>` (the `springchick-ipc` skill; `springchick --help` lists them, from the table in `sc-cli`'s `commands.rs`). `layers` and `busy` are the first things to run when the screen shows something unexplained or the frame loop won't idle. `springchick mcp` serves the same commands to an agent as MCP tools.
 - Never kill by name (`pkill foot`, `pkill niri`): the user's terminal is a foot window and their desktop is niri. Kill by recorded PID only.
 
 ## Architecture
@@ -53,6 +53,10 @@ Every crate is `#![forbid(unsafe_code)]` unless it already has a reason not to b
 - Smithay is pinned to a git rev (see `Cargo.toml`). Use libinput/DRM/GBM/session types via `smithay::reexports::*` to avoid version skew.
 - Window identity comes from the launch (`provenance.rs`), not the client-reported `app_id`.
 - GTK4 binds `xdg_dialog_v1` to every window; only `set_parent` or the modal hint means dialog (`toplevel.rs`, `is_dialog`).
+
+## Command line
+
+`sc-cli` is the command line: a bpaf parser, the shells' completions and the MCP tools are all built from `commands::COMMANDS`. A command's name is its verb on the control socket and its arguments go out in table order, so a new verb is a row there plus its parsing and dispatch in `debug_input.rs`. What the omnibar does is spelled with the omnibar's verbs (`open`, `focus`, `go`, `run`). The socket's client side alone is `sc-ipc`, which the bar, the keyboard and the search use.
 
 ## Configuration
 
