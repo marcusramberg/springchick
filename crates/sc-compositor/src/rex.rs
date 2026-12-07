@@ -96,10 +96,21 @@ struct Beat {
     sessions: Vec<(String, Option<Vec<String>>)>,
 }
 
+/// What the compositor sends its watch thread.
+enum Ask {
+    /// The sessions to ask about on each beat.
+    Sessions(Vec<String>),
+    /// A new shell block in the session, answered through `reply`: made on
+    /// the watch's connection, which is already attached and spared the
+    /// dial-and-handshake a fresh one costs.
+    NewBlock { session: String, reply: Sender<Made> },
+}
+
 /// The thread asking one server about the sessions attached from here.
 struct Watch {
-    /// The sessions to ask about. Dropped, the thread ends.
-    ask: Sender<Vec<String>>,
+    /// The sessions to ask about, and anything else. Dropped, the thread
+    /// ends.
+    ask: Sender<Ask>,
     asked: Vec<String>,
     beats: Receiver<Beat>,
     /// When the server last answered, and what the clock said then.
@@ -110,11 +121,17 @@ struct Watch {
     cut: bool,
 }
 
+/// What making a block in a session came to: the session, and the new
+/// blocks' ids.
+type Made = Result<(String, Vec<String>), String>;
+
 #[derive(Default)]
 pub(crate) struct Rex {
     found: Vec<Found>,
     /// The search in flight, and when it went out.
     search: Option<(Receiver<Vec<Found>>, Instant)>,
+    /// The blocks being made on a server, one receiver per ask.
+    making: Vec<Receiver<Made>>,
     /// By session id.
     attached: HashMap<String, Attached>,
     /// By endpoint.
@@ -208,6 +225,34 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, Failure> {
     }
     control.close();
     Ok(found)
+}
+
+/// The new blocks' ids from a `session.new_window` answer.
+fn block_ids(made: &Value) -> Vec<String> {
+    made["block_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Asks for a new shell block in the session, in a window of its own; the
+/// session's layout there is the server's business. The connection is the
+/// watch's, attached at [`join`]: acting on a session needs the stream
+/// attached to it ("conflict, stream is not attached" otherwise).
+fn new_block(
+    control: &mut Control<sc_rex::Link>,
+    session: &str,
+) -> Result<Vec<String>, sc_rex::Error> {
+    let (made, _) = control.call(
+        "session.new_window",
+        json!({
+            "session_id": session,
+            "layout": {"block": {"flavor": "com.superlogical.terminal.shell"}},
+        }),
+    )?;
+    Ok(block_ids(&made))
 }
 
 /// The tailnet devices named like a Rex server; none without Tailscale.
@@ -313,15 +358,18 @@ fn beat(
 }
 
 /// Asks the server at `endpoint` about `asked`'s latest sessions every
-/// [`link::BEAT`], until `asked` is dropped. A server that doesn't answer
-/// sends no beat, and is joined again on the next.
-fn watch_server(endpoint: &str, asked: Receiver<Vec<String>>, beats: Sender<Beat>) {
+/// [`link::BEAT`], and runs what else is asked of it, until `asked` is
+/// dropped. A server that doesn't answer sends no beat, and is joined again
+/// on the next.
+fn watch_server(endpoint: &str, asked: Receiver<Ask>, beats: Sender<Beat>) {
     let mut sessions = Vec::new();
     let mut server = None;
     let mut wait = Duration::ZERO;
     loop {
+        let mut make = None;
         match asked.recv_timeout(wait) {
-            Ok(latest) => sessions = latest,
+            Ok(Ask::Sessions(latest)) => sessions = latest,
+            Ok(Ask::NewBlock { session, reply }) => make = Some((session, reply)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -330,6 +378,23 @@ fn watch_server(endpoint: &str, asked: Receiver<Vec<String>>, beats: Sender<Beat
             server = join(endpoint)
                 .map_err(|e| debug!(%e, endpoint, "the Rex server is not answering"))
                 .ok();
+        }
+        if let Some((session, reply)) = make {
+            let mut dead = false;
+            let made = match &mut server {
+                None => Err("the server is not answering".to_string()),
+                Some((control, _)) => new_block(control, &session).map_err(|e| {
+                    // An RPC error is the server answering; anything else is
+                    // the connection, which the next loop rejoins.
+                    dead = !matches!(e, sc_rex::Error::Rpc(_));
+                    e.to_string()
+                }),
+            };
+            let _ = reply.send(made.map(|blocks| (session, blocks)));
+            if dead {
+                debug!(endpoint, "the Rex server stopped answering");
+                server = None;
+            }
         }
         let Some((control, me)) = &mut server else {
             continue;
@@ -436,6 +501,7 @@ impl State {
     /// follows too.
     pub(crate) fn poll_rex(&mut self) {
         self.poll_rex_search();
+        self.poll_rex_making();
         let now = Instant::now();
         self.poll_rex_watches(now);
         let view = self.rex_view(now);
@@ -465,6 +531,43 @@ impl State {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
         self.rex.search = None;
+    }
+
+    /// Takes the blocks a keypress made ([`Self::rex_new_terminal`]) and
+    /// opens their windows on the session's workspace.
+    fn poll_rex_making(&mut self) {
+        let making = std::mem::take(&mut self.rex.making);
+        for rx in making {
+            match rx.try_recv() {
+                Ok(Ok((session, blocks))) => self.open_new_blocks(&session, &blocks),
+                Ok(Err(e)) => {
+                    warn!(e, "the Rex server would not make a block");
+                    self.rex.toast = Some(("no block from the server".into(), Instant::now()));
+                    self.needs_render = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.making.push(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+    }
+
+    /// Opens windows for blocks the server just made in an attached session;
+    /// one detached meanwhile keeps them, unattached.
+    fn open_new_blocks(&mut self, session: &str, blocks: &[String]) {
+        let Some(about) = self.rex.attached.get_mut(session) else {
+            return;
+        };
+        let new: Vec<String> = blocks
+            .iter()
+            .filter(|b| !about.blocks.contains(b))
+            .cloned()
+            .collect();
+        about.blocks.extend(new);
+        let endpoint = about.endpoint.clone();
+        for block in blocks {
+            self.open_block(session, &endpoint, block, "shell");
+        }
+        self.needs_render = true;
     }
 
     /// Takes the watches' beats, forgets the sessions whose last block
@@ -525,7 +628,7 @@ impl State {
                 .collect();
             ask.sort();
             if ask != watch.asked {
-                let _ = watch.ask.send(ask.clone());
+                let _ = watch.ask.send(Ask::Sessions(ask.clone()));
                 watch.asked = ask;
             }
             let cut =
@@ -835,6 +938,40 @@ impl State {
         session.map(|(id, _)| id.to_owned())
     }
 
+    /// The terminal keybinding, pressed on a session's workspace: a new
+    /// shell block in the session, on its machine, instead of a local
+    /// terminal. False leaves the key to its binding. The window opens when
+    /// the server answers ([`Self::poll_rex_making`]).
+    pub(crate) fn rex_new_terminal(&mut self) -> bool {
+        let now = Instant::now();
+        let Some(session) = self.session_in_view() else {
+            return false;
+        };
+        let Some(about) = self.rex.attached.get(&session) else {
+            return false;
+        };
+        // A block made on a machine that is not answering opens on a screen
+        // nobody is sure of; the workspace's notice already says why.
+        if self.rex_state(&session, about, now).cut() {
+            self.rex.toast = Some((format!("{} is not answering", about.host), now));
+            self.needs_render = true;
+            return true;
+        }
+        let endpoint = about.endpoint.clone();
+        // The watch goes up with the attach, so a session's workspace has
+        // one for its server; gone, the keypress has nowhere to go.
+        let Some(watch) = self.rex.watches.get(&endpoint) else {
+            warn!(session, "no watch for the session's server");
+            return true;
+        };
+        let (tx, rx) = channel();
+        match watch.ask.send(Ask::NewBlock { session, reply: tx }) {
+            Ok(()) => self.rex.making.push(rx),
+            Err(e) => warn!(%e, "the Rex watch is gone"),
+        }
+        true
+    }
+
     /// Opens the session's terminal blocks that aren't open yet, on a
     /// workspace of their own ([`Self::go_to_session`]).
     pub(crate) fn attach_session(&mut self, id: &str) {
@@ -864,30 +1001,36 @@ impl State {
         }
         // Where the windows will land, when the screen can go there now.
         self.workspace_go(usize::MAX);
-        let program = attach_program();
         for block in blocks {
-            if self.rex_open().any(|(s, b)| s == id && *b == block.id) {
-                continue;
-            }
-            // Quoted: the entry's exec is parsed again, and none of these is
-            // ours to vouch for.
-            let argv = [program.as_str(), "--server", &endpoint, id, &block.id];
-            let exec: Vec<String> = argv.iter().map(|arg| quote_exec(arg)).collect();
-            let entry = AppEntry {
-                id: REX_APP_ID.to_owned(),
-                name: block.label,
-                exec: exec.join(" "),
-                terminal: true,
-                ..Default::default()
-            };
-            self.launch(
-                &entry,
-                REX_APP_ID,
-                sc_layout::Side::Right,
-                Some((id.to_owned(), block.id)),
-            );
+            self.open_block(id, &endpoint, &block.id, &block.label);
         }
         self.needs_render = true;
+    }
+
+    /// Opens a terminal window attached to the session's `block`, unless one
+    /// is already here or on its way.
+    fn open_block(&mut self, session: &str, endpoint: &str, block: &str, label: &str) {
+        if self.rex_open().any(|(s, b)| s == session && b == block) {
+            return;
+        }
+        let program = attach_program();
+        // Quoted: the entry's exec is parsed again, and none of these is
+        // ours to vouch for.
+        let argv = [program.as_str(), "--server", endpoint, session, block];
+        let exec: Vec<String> = argv.iter().map(|arg| quote_exec(arg)).collect();
+        let entry = AppEntry {
+            id: REX_APP_ID.to_owned(),
+            name: label.to_owned(),
+            exec: exec.join(" "),
+            terminal: true,
+            ..Default::default()
+        };
+        self.launch(
+            &entry,
+            REX_APP_ID,
+            sc_layout::Side::Right,
+            Some((session.to_owned(), block.to_owned())),
+        );
     }
 }
 
@@ -906,6 +1049,17 @@ mod tests {
         // Between two, behind a window that is no block of the session.
         assert_eq!(block_slot(&order, "b", &[(0, "a"), (2, "d")]), Some(2));
         assert_eq!(block_slot(&order, "zzz", &[(0, "a")]), None);
+    }
+
+    #[test]
+    fn a_new_window_answer_yields_its_blocks() {
+        let made = json!({
+            "window_id": "window:w1",
+            "block_ids": ["block:b1", null, "block:b2"],
+            "revision": 7,
+        });
+        assert_eq!(block_ids(&made), ["block:b1", "block:b2"]);
+        assert!(block_ids(&json!({})).is_empty());
     }
 
     #[test]

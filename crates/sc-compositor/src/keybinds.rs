@@ -444,6 +444,11 @@ pub fn run_action(state: &mut State, action: Action) {
     }
     match action {
         Action::Command(cmd) => {
+            // On a Rex session's workspace, the terminal binding opens a new
+            // shell block in the session, on its machine.
+            if sc_catalog::is_bare_terminal(&cmd) && state.rex_new_terminal() {
+                return;
+            }
             let mut children = std::mem::take(&mut state.keys.children);
             spawn_command(&cmd, &mut children);
             state.keys.children = children;

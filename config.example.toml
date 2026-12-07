@@ -289,6 +289,10 @@ long_press_ms = 800
 # Bind switcher-next/prev with Super: each press steps the deck, and
 # releasing Super opens the focused card.
 #
+# A `command` that is nothing but a terminal emulator (e.g. "foot"), pressed
+# on a Rex session's workspace, opens a new shell block in that session, on
+# its machine, instead of a local terminal.
+#
 # Shift is only a modifier: `key` names the plain key ("p", never "P"),
 # with "Shift" listed in `mods`.
 

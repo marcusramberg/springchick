@@ -359,18 +359,31 @@ pub fn launch_command(entry: &AppEntry) -> Option<LaunchCommand> {
     })
 }
 
+/// The known emulators, each with its run-command flag.
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("foot", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("kitty", &[]),
+    ("wezterm", &["start", "--"]),
+    ("gnome-terminal", &["--"]),
+    ("xterm", &["-e"]),
+];
+
+/// Whether `command` is a terminal emulator and nothing else: a keybinding
+/// that opens a shell, not a command to run in one.
+pub fn is_bare_terminal(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty() || command.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = command.rsplit('/').next().unwrap_or(command);
+    TERMINALS.iter().any(|(t, _)| *t == name)
+        || std::env::var("TERMINAL").is_ok_and(|t| t.rsplit('/').next() == Some(name))
+}
+
 /// `$TERMINAL`, else the first known emulator on PATH; the run-command flag
 /// differs between them.
 fn terminal_prefix() -> Option<Vec<String>> {
-    const TERMINALS: &[(&str, &[&str])] = &[
-        ("foot", &["-e"]),
-        ("alacritty", &["-e"]),
-        ("kitty", &[]),
-        ("wezterm", &["start", "--"]),
-        ("gnome-terminal", &["--"]),
-        ("xterm", &["-e"]),
-    ];
-
     if let Ok(terminal) = std::env::var("TERMINAL") {
         if !terminal.is_empty() && resolve_program(&terminal).is_some() {
             let args = TERMINALS
@@ -554,6 +567,17 @@ mod tests {
         assert_eq!(parse_exec("%i%c%k app"), ["app"]);
         assert_eq!(parse_exec("foot"), ["foot"]);
         assert_eq!(parse_exec("app --arg val"), ["app", "--arg", "val"]);
+    }
+
+    #[test]
+    fn a_bare_terminal_is_one_that_opens_a_shell() {
+        assert!(is_bare_terminal("foot"));
+        assert!(is_bare_terminal(" alacritty "));
+        assert!(is_bare_terminal("/usr/bin/kitty"));
+        // A command run in a terminal is not the terminal.
+        assert!(!is_bare_terminal("foot sh -c nmtui"));
+        assert!(!is_bare_terminal("pkill -SIGRTMIN sc-osk"));
+        assert!(!is_bare_terminal(""));
     }
 
     #[test]
