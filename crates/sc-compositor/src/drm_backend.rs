@@ -637,6 +637,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("insert sleep source: {e}"))?;
     }
 
+    // logind's lock requests, for `[main] locker`; sc-bar answers them without one.
+    event_loop
+        .handle()
+        .insert_source(crate::sleep::watch_lock(), |event, _, app| {
+            if let calloop::channel::Event::Msg(()) = event {
+                app.state.run_locker();
+            }
+        })
+        .map_err(|e| format!("insert lock watch source: {e}"))?;
+
     info!("entering DRM frame loop");
     app.render();
 

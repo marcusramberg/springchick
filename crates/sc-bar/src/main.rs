@@ -313,7 +313,7 @@ fn main() {
     bar.set_keyboard_interactivity(KeyboardInteractivity::None);
 
     let config = sc_config::load();
-    if config.bar.lock {
+    if config.bar_locks() {
         system::watch_lock(move |lock| {
             let _ = lock_tx.send(Update::Lock(lock));
             let _ = (&lock_wake).write(&[0]);
@@ -385,7 +385,7 @@ fn main() {
         session_lock,
         locked: None,
         showing: 0,
-        lock_screen: config.bar.lock,
+        lock_screen: config.bar_locks(),
         fprint: None,
         updates: auth_tx,
         wake: auth_wake.into(),

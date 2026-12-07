@@ -65,6 +65,12 @@ pub fn may_lock(
     !locked || (!owner_alive && owner.is_some() && owner == asker)
 }
 
+/// The `[main] locker` command to run for a lock request, if any: none when
+/// unset (sc-bar answers logind) or when a lock is already up.
+pub fn locker_to_run(locker: &str, locked: bool) -> Option<&str> {
+    (!locker.is_empty() && !locked).then_some(locker)
+}
+
 /// Split out so the locked-without-surface rule is testable.
 pub fn lock_view(locked: bool, has_surface: bool) -> LockView {
     match (locked, has_surface) {
@@ -188,6 +194,30 @@ impl SessionLock {
     }
 }
 
+impl State {
+    /// The `lock` action and logind's lock requests: run `[main] locker`, or
+    /// without one ask logind, which sc-bar's lock screen answers.
+    pub fn lock_session(&mut self) {
+        if self.locker.is_empty() {
+            crate::sleep::lock_session();
+            return;
+        }
+        self.run_locker();
+    }
+
+    /// Runs `[main] locker` unless the session is already locked.
+    pub fn run_locker(&mut self) {
+        let Some(command) = locker_to_run(&self.locker, self.session_lock.is_locked()) else {
+            return;
+        };
+        let command = command.to_owned();
+        info!(command, "locking the session");
+        let mut children = std::mem::take(&mut self.keys.children);
+        crate::keybinds::spawn_command(&command, &mut children);
+        self.keys.children = children;
+    }
+}
+
 impl SessionLockHandler for State {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         &mut self.session_lock.manager
@@ -278,6 +308,13 @@ mod tests {
         assert!(scale > 1.0 && scale < 1.0 + ARRIVE_ZOOM / 2.0);
         assert_eq!(alpha, 1.0);
         assert_eq!(arrival(Some(t0), t0 + ARRIVE), None);
+    }
+
+    #[test]
+    fn locker_runs_only_when_set_and_unlocked() {
+        assert_eq!(locker_to_run("swaylock -f", false), Some("swaylock -f"));
+        assert_eq!(locker_to_run("swaylock -f", true), None);
+        assert_eq!(locker_to_run("", false), None);
     }
 
     #[test]

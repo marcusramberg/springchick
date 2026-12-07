@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dbus::arg::OwnedFd;
+use dbus::blocking::stdintf::org_freedesktop_dbus::Properties as _;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
 
@@ -53,6 +54,44 @@ pub fn spawn() -> Option<Sleep> {
     Some(Sleep { events, acks })
 }
 
+/// Sends on each logind `Lock` signal for this session (`loginctl
+/// lock-session`, `lock_on_blank`), for `[main] locker` to answer. The
+/// signals come from the session's own path, not `auto`.
+pub fn watch_lock() -> calloop::channel::Channel<()> {
+    let (tx, rx) = calloop::channel::channel();
+    let spawned = std::thread::Builder::new()
+        .name("sc-lock-watch".into())
+        .spawn(move || {
+            let conn = match Connection::new_system() {
+                Ok(c) => c,
+                Err(e) => return debug!(target: "springchick::debug", %e, "no system bus; logind lock requests go unheard"),
+            };
+            let proxy = |path| conn.with_proxy(SERVICE, path, CALL_TIMEOUT);
+            let path = proxy("/org/freedesktop/login1/session/auto")
+                .get::<String>("org.freedesktop.login1.Session", "Id")
+                .and_then(|id| {
+                    proxy(PATH).method_call::<(dbus::Path,), _, _, _>(MANAGER, "GetSession", (id,))
+                });
+            let path = match path {
+                Ok((path,)) => path,
+                Err(e) => return info!(%e, "no logind session; logind lock requests go unheard"),
+            };
+            let rule = MatchRule::new_signal("org.freedesktop.login1.Session", "Lock")
+                // Anyone on the bus may send a signal: only logind's count.
+                .with_sender(SERVICE)
+                .with_path(path);
+            if let Err(e) = conn.add_match(rule, move |(): (), _, _| tx.send(()).is_ok()) {
+                return warn!(%e, "could not subscribe to logind Lock");
+            }
+            while conn.process(Duration::from_secs(3600)).is_ok() {}
+            warn!("lost the system bus; logind lock requests go unheard");
+        });
+    if let Err(e) = spawned {
+        warn!(%e, "could not start the lock watch thread");
+    }
+    rx
+}
+
 /// `loginctl lock-session`: whichever locker listens (sc-bar, swayidle) locks.
 /// On its own thread: the bus may be slow, and the caller is drawing.
 pub fn lock_session() {
@@ -66,7 +105,7 @@ pub fn lock_session() {
             .method_call::<(), _, _, _>("org.freedesktop.login1.Session", "Lock", ())
         });
         if let Err(e) = call {
-            warn!(%e, "lock_on_blank: logind would not lock the session");
+            warn!(%e, "logind would not lock the session");
         }
     });
 }

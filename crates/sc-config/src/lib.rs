@@ -100,6 +100,9 @@ pub enum Action {
     ScreenshotRegion,
     /// End the session, as `ipc quit`.
     Logout,
+    /// Lock the session: `[main] locker` if set, else via logind, which
+    /// sc-bar's lock screen answers.
+    Lock,
 }
 
 impl Action {
@@ -151,6 +154,7 @@ impl Action {
             "screenshot" => Action::Screenshot,
             "screenshot-region" => Action::ScreenshotRegion,
             "logout" => Action::Logout,
+            "lock" => Action::Lock,
             _ => return None,
         })
     }
@@ -252,6 +256,10 @@ pub struct Config {
     pub center_focused_column: bool,
     /// Ask logind to lock the session whenever the panel goes dark.
     pub lock_on_blank: bool,
+    /// A `sh -c` command that locks the session (an `ext-session-lock-v1`
+    /// client such as swaylock), run when logind asks the session to lock and
+    /// for the `lock` action. Empty: sc-bar's lock screen (`[bar] lock`).
+    pub locker: String,
     /// Tell top-level windows to drop client-side titlebars. Dialogs keep CSD
     /// so GTK file choosers still get their Open/Cancel header bar.
     pub prefer_no_csd: bool,
@@ -1111,6 +1119,7 @@ struct RawMain {
     layout: Option<String>,
     center_focused_column: Option<bool>,
     lock_on_blank: Option<bool>,
+    locker: Option<String>,
     prefer_no_csd: Option<bool>,
     uclamp_min: Option<toml::Value>,
     gpu_min_mhz: Option<toml::Value>,
@@ -1181,6 +1190,12 @@ impl Config {
         Config::parse(DEFAULT_TOML)
     }
 
+    /// Whether sc-bar answers logind's lock requests: `[bar] lock`, unless a
+    /// `[main] locker` takes them.
+    pub fn bar_locks(&self) -> bool {
+        self.bar.lock && self.locker.is_empty()
+    }
+
     /// A whole-file parse error yields an empty config, unlike a file on disk:
     /// see [`try_read`]. `include` is only honoured there.
     pub fn parse(text: &str) -> Config {
@@ -1225,6 +1240,7 @@ impl Config {
             }
         };
         let lock_on_blank = main.lock_on_blank.unwrap_or(false);
+        let locker = main.locker.unwrap_or_default().trim().to_owned();
         let prefer_no_csd = main.prefer_no_csd.unwrap_or(DEFAULT_PREFER_NO_CSD);
         let uclamp_min = parse_uclamp_min(main.uclamp_min.as_ref());
         let gpu_min_mhz = parse_gpu_min_mhz(main.gpu_min_mhz.as_ref());
@@ -1306,6 +1322,7 @@ impl Config {
             layout,
             center_focused_column: main.center_focused_column.unwrap_or(false),
             lock_on_blank,
+            locker,
             prefer_no_csd,
             uclamp_min,
             gpu_min_mhz,
@@ -1656,6 +1673,23 @@ mod tests {
     fn lock_on_blank_is_opt_in() {
         assert!(!Config::parse("").lock_on_blank);
         assert!(Config::parse("[main]\nlock_on_blank = true").lock_on_blank);
+    }
+
+    #[test]
+    fn locker_defaults_to_the_bar_and_is_trimmed() {
+        assert_eq!(Config::parse("").locker, "");
+        assert_eq!(
+            Config::parse("[main]\nlocker = \" swaylock -f \"").locker,
+            "swaylock -f"
+        );
+        assert!(Config::parse("").bar_locks());
+        assert!(!Config::parse("[main]\nlocker = \"swaylock\"").bar_locks());
+        assert!(!Config::parse("[bar]\nlock = false").bar_locks());
+    }
+
+    #[test]
+    fn lock_is_an_action() {
+        assert_eq!(Action::from_name("lock"), Some(Action::Lock));
     }
 
     #[test]

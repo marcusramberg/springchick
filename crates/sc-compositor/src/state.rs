@@ -383,6 +383,8 @@ pub(crate) struct State {
     pub prefer_no_csd: bool,
     pub natural_scroll: bool,
     pub lock_on_blank: bool,
+    /// `[main] locker`; empty leaves locking to sc-bar via logind.
+    pub locker: String,
     /// Startup only.
     pub uclamp_min: sc_config::UclampMin,
     pub gpu_min_mhz: sc_config::GpuMinMhz,
@@ -567,6 +569,7 @@ impl State {
         let deck_mirror = config.side == sc_config::Side::Left;
         let (layout, center_focused_column) = (config.layout, config.center_focused_column);
         let lock_on_blank = config.lock_on_blank;
+        let locker = config.locker.clone();
         let uclamp_min = config.uclamp_min;
         let gpu_min_mhz = config.gpu_min_mhz;
         let vrr = config.vrr;
@@ -798,6 +801,7 @@ impl State {
             prefer_no_csd,
             natural_scroll,
             lock_on_blank,
+            locker,
             uclamp_min,
             gpu_min_mhz,
             vrr,
@@ -954,6 +958,7 @@ impl State {
         self.layout = config.layout;
         self.center_focused_column = config.center_focused_column;
         self.lock_on_blank = config.lock_on_blank;
+        self.locker = config.locker.clone();
         self.show_touches = config.show_touches;
         self.save_screenshots = config.save_screenshots;
         self.skia.theme = config.theme;

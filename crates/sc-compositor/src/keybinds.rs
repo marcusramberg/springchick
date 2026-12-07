@@ -393,7 +393,8 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::DismissBanner
         | Action::Screenshot
         | Action::ScreenshotRegion
-        | Action::Logout => false,
+        | Action::Logout
+        | Action::Lock => false,
     }
 }
 
@@ -478,6 +479,7 @@ pub fn run_action(state: &mut State, action: Action) {
         }
         Action::ScreenshotRegion => state.region_toggle(),
         Action::Logout => state.running = false,
+        Action::Lock => state.lock_session(),
     }
 }
 
@@ -563,6 +565,7 @@ pub fn action_name(action: &Action) -> &'static str {
         Action::Screenshot => "screenshot",
         Action::ScreenshotRegion => "screenshot-region",
         Action::Logout => "logout",
+        Action::Lock => "lock",
     }
 }
 

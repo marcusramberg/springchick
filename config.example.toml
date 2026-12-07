@@ -92,8 +92,15 @@ center_focused_column = false
 # Lock the session whenever the screen goes dark (power key, idle, suspend),
 # via logind, as `loginctl lock-session` does. sc-bar answers with its lock
 # screen (`[bar] lock`), whose pad types digits only, so leave this off unless
-# your password is a PIN. Recover with `loginctl unlock-session` over ssh.
+# your password is a PIN, or set `locker`. Recover with `loginctl
+# unlock-session` over ssh.
 lock_on_blank = false
+
+# A lock screen of your own: an ext-session-lock-v1 client run via `sh -c`
+# whenever logind asks the session to lock (`loginctl lock-session`,
+# lock_on_blank) and for the `lock` action. Set, sc-bar's lock screen stands
+# down. e.g. "swaylock -f". Empty: sc-bar's.
+locker = ""
 
 # Ask toplevels to drop their titlebars. Dialogs keep theirs, so GTK file
 # choosers still show Open/Cancel.
@@ -146,7 +153,7 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 # set here: a long press on a Home icon adds or removes one.
 #   lock           answer logind's lock requests (`loginctl lock-session`,
 #                  lock_on_blank) with the bar's lock screen; false leaves
-#                  them to another locker
+#                  them to another locker. Off while `[main] locker` is set
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading
 [bar]
@@ -276,7 +283,8 @@ long_press_ms = 800
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), screenshot-region (drag out a
 # rectangle; a PNG of it to the clipboard; Escape cancels),
-# logout (end the session), none (frees a built-in trigger).
+# logout (end the session), lock (`[main] locker`, else sc-bar's lock
+# screen via logind), none (frees a built-in trigger).
 #
 # Bind switcher-next/prev with Super: each press steps the deck, and
 # releasing Super opens the focused card.
