@@ -172,6 +172,31 @@ fn window_geometry(surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
     (geo.size.w > 0 && geo.size.h > 0).then_some(geo)
 }
 
+/// The client's minimum size, `(0, 0)` for none.
+fn min_size(surface: &WlSurface) -> (i32, i32) {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        let min = states
+            .cached_state
+            .get::<SurfaceCachedState>()
+            .current()
+            .min_size;
+        (min.w, min.h)
+    })
+}
+
+/// The video's aspect, from a commit of `size` while `configured`: the
+/// client's own size when it chose one, else its minimum size. Firefox never
+/// chooses: it answers "pick your size" with 1x1 and then draws what it is
+/// given, and only its minimum size has the video's shape. Until that comes,
+/// 16:9 gets it drawing.
+fn aspect_of(size: (i32, i32), configured: Option<(i32, i32)>, min: (i32, i32)) -> Option<f32> {
+    let ratio = |(w, h): (i32, i32)| (w > 0 && h > 0).then(|| w as f32 / h as f32);
+    if size != (1, 1) && configured != Some(size) {
+        return ratio(size);
+    }
+    ratio(min).or_else(|| (configured.is_none()).then_some(16.0 / 9.0))
+}
+
 /// The configure the surface's committed state answers.
 fn acked(surface: &WlSurface) -> Option<Serial> {
     smithay::wayland::compositor::with_states(surface, |states| {
@@ -391,11 +416,13 @@ impl State {
         let Some(geo) = window_geometry(surface) else {
             return;
         };
-        let size = (geo.size.w, geo.size.h);
-        if !current || panel.logical == Some(size) {
+        if !current {
             return;
         }
-        let aspect = size.0 as f32 / size.1 as f32;
+        let size = (geo.size.w, geo.size.h);
+        let Some(aspect) = aspect_of(size, panel.logical, min_size(surface)) else {
+            return;
+        };
         // Not a rounding of the aspect it already has.
         if panel.aspect.is_some_and(|a| (a - aspect).abs() < 0.01) {
             return;
@@ -798,6 +825,25 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firefox_gets_its_aspect_from_its_minimum_size() {
+        assert_eq!(aspect_of((1, 1), None, (0, 0)), Some(16.0 / 9.0));
+        assert_eq!(
+            aspect_of((320, 180), Some((320, 180)), (142, 80)),
+            Some(142.0 / 80.0)
+        );
+        assert_eq!(aspect_of((320, 180), Some((320, 180)), (0, 0)), None);
+    }
+
+    #[test]
+    fn a_size_of_its_own_beats_the_minimum() {
+        assert_eq!(
+            aspect_of((400, 300), Some((320, 180)), (100, 100)),
+            Some(4.0 / 3.0)
+        );
+        assert_eq!(aspect_of((400, 300), None, (0, 0)), Some(4.0 / 3.0));
+    }
 
     #[test]
     fn the_browsers_titles_are_picture_in_picture() {
