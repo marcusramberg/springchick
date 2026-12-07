@@ -99,7 +99,9 @@ lock_on_blank = false
 # A lock screen of your own: an ext-session-lock-v1 client run via `sh -c`
 # whenever logind asks the session to lock (`loginctl lock-session`,
 # lock_on_blank) and for the `lock` action. Set, sc-bar's lock screen stands
-# down. e.g. "swaylock -f". Empty: sc-bar's.
+# down; sc-bar reads this when it starts, so restart the session after
+# changing it. Should the locker die, lock again to bring it back. e.g.
+# "swaylock -f". Empty: sc-bar's.
 locker = ""
 
 # Ask toplevels to drop their titlebars. Dialogs keep theirs, so GTK file

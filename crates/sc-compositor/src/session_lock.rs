@@ -66,9 +66,11 @@ pub fn may_lock(
 }
 
 /// The `[main] locker` command to run for a lock request, if any: none when
-/// unset (sc-bar answers logind) or when a lock is already up.
-pub fn locker_to_run(locker: &str, locked: bool) -> Option<&str> {
-    (!locker.is_empty() && !locked).then_some(locker)
+/// unset (sc-bar answers logind) or while a live locker holds the lock. A
+/// locker that died leaves the session locked and black; running it again is
+/// the way back in, as [`may_lock`] lets the same program take the lock up.
+pub fn locker_to_run(locker: &str, locked: bool, owner_alive: bool) -> Option<&str> {
+    (!locker.is_empty() && (!locked || !owner_alive)).then_some(locker)
 }
 
 /// Split out so the locked-without-surface rule is testable.
@@ -207,14 +209,13 @@ impl State {
 
     /// Runs `[main] locker` unless the session is already locked.
     pub fn run_locker(&mut self) {
-        let Some(command) = locker_to_run(&self.locker, self.session_lock.is_locked()) else {
+        let lock = &self.session_lock;
+        let Some(command) = locker_to_run(&self.locker, lock.is_locked(), lock.owner_alive())
+        else {
             return;
         };
-        let command = command.to_owned();
         info!(command, "locking the session");
-        let mut children = std::mem::take(&mut self.keys.children);
-        crate::keybinds::spawn_command(&command, &mut children);
-        self.keys.children = children;
+        crate::keybinds::spawn_command(command, &mut self.keys.children);
     }
 }
 
@@ -312,9 +313,21 @@ mod tests {
 
     #[test]
     fn locker_runs_only_when_set_and_unlocked() {
-        assert_eq!(locker_to_run("swaylock -f", false), Some("swaylock -f"));
-        assert_eq!(locker_to_run("swaylock -f", true), None);
-        assert_eq!(locker_to_run("", false), None);
+        assert_eq!(
+            locker_to_run("swaylock -f", false, false),
+            Some("swaylock -f")
+        );
+        assert_eq!(locker_to_run("swaylock -f", true, true), None);
+        assert_eq!(locker_to_run("", false, false), None);
+    }
+
+    #[test]
+    fn a_dead_locker_is_run_again() {
+        assert_eq!(
+            locker_to_run("swaylock -f", true, false),
+            Some("swaylock -f")
+        );
+        assert_eq!(locker_to_run("", true, false), None);
     }
 
     #[test]
