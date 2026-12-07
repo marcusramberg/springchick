@@ -25,6 +25,7 @@
   xwayland,
   wireplumber,
   glib,
+  aws-lc,
   src ? ../.,
   version ? "0.1.0",
 }:
@@ -160,6 +161,8 @@ rustPlatform.buildRustPackage {
     zlib
     # sc-notices' store; libsqlite3-sys links it dynamically here.
     sqlite
+    # rustls (sc-rex); nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1.
+    aws-lc
   ];
 
   env.SKIA_BINARIES_URL = "file://${skiaBinaries}";
