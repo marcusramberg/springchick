@@ -7,10 +7,9 @@ use crate::switcher::CardRect;
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
 use crate::State;
 use sc_anim::Spring;
+use sc_config::style::GAP as GAP_LOGICAL;
 use sc_layout::Rect;
 
-/// Between columns and at the area's edges, logical px.
-const GAP_LOGICAL: f32 = 4.0;
 /// Scrim over the columns that don't have the focus.
 const UNFOCUSED_DIM: f32 = 0.25;
 

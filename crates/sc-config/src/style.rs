@@ -28,6 +28,10 @@ pub mod search_field {
     pub const HEIGHT: f32 = 48.0;
 }
 
+/// Between windows on a wide output, and from them to the usable area's
+/// edges, logical px.
+pub const GAP: f32 = 4.0;
+
 /// Width of the rail down the left of a wide output, logical px: the
 /// compositor's workspace dots, and sc-bar's status around them.
 pub const RAIL: f32 = 32.0;
@@ -68,8 +72,8 @@ pub mod rail {
 
 /// A picture-in-picture panel, logical px.
 pub mod pip {
-    /// From the corners of the usable area.
-    pub const MARGIN: f32 = 12.0;
+    /// From the corners of the usable area, as windows.
+    pub const MARGIN: f32 = super::GAP;
     /// A new panel's width, and the narrowest it resizes to.
     pub const WIDTH: f32 = 320.0;
     pub const MIN_WIDTH: f32 = 160.0;

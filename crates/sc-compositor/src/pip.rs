@@ -475,7 +475,7 @@ impl State {
             h: view_h,
         };
         let dpi = self.dpi;
-        let radius = style::radius::PANEL * dpi as f32;
+        let radius = style::radius::WINDOW * dpi as f32;
         let tab_w = style::pip::TAB * dpi as f32;
         let mut fading = false;
         for i in 0..self.pips.len() {
