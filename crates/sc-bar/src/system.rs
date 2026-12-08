@@ -9,7 +9,6 @@
 //! Airplane mode has no service of its own: it turns the Wi-Fi, mobile and
 //! Bluetooth radios off, and is on while all of them are.
 
-use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -22,6 +21,10 @@ use dbus::message::MatchRule;
 use dbus::Path;
 
 use sc_light::Light;
+use sc_status::bus::{
+    self, BLUEZ_PATH, MM_PATH, NM, NM_802_11_MODE_AP, NM_DEVICE_TYPE_WIFI, NM_PATH, NM_WIRELESS,
+    UPOWER_PATH,
+};
 
 use crate::panel::{Change, Controls, Media, MediaAction, Slider, Toggle};
 
@@ -32,15 +35,6 @@ const SETTLE: Duration = Duration::from_millis(50);
 const STARTUP: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-const NM: &str = "org.freedesktop.NetworkManager";
-const NM_PATH: &str = "/org/freedesktop/NetworkManager";
-const NM_DEVICE_TYPE_WIFI: u32 = 2;
-const NM_DEVICE_TYPE_MODEM: u32 = 8;
-const NM_WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
-const NM_802_11_MODE_AP: u32 = 3;
-const MM: &str = "org.freedesktop.ModemManager1";
-const MM_PATH: &str = "/org/freedesktop/ModemManager1";
-const UPOWER_PATH: &str = "/org/freedesktop/UPower";
 const POWER_PROFILES: &str = "net.hadess.PowerProfiles";
 const POWER_PROFILES_PATH: &str = "/net/hadess/PowerProfiles";
 const FEEDBACK: &str = "org.sigxcpu.Feedback";
@@ -48,11 +42,8 @@ const FEEDBACK_PATH: &str = "/org/sigxcpu/Feedback";
 const MPRIS: &str = "org.mpris.MediaPlayer2.";
 const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
 const MPRIS_PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 const COLOR_SCHEME: [&str; 2] = ["org.gnome.desktop.interface", "color-scheme"];
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
-
-type Objects = HashMap<Path<'static>, HashMap<String, PropMap>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct System {
@@ -65,6 +56,18 @@ pub struct System {
     /// App ids with a tile on the sheet, as the shell keeps them.
     pub shortcuts: Vec<String>,
     pub controls: Controls,
+}
+
+impl System {
+    /// What the rail shows.
+    pub fn status(&self) -> sc_status::Status {
+        sc_status::Status {
+            battery: self.battery,
+            wifi: self.wifi,
+            cellular: self.cellular,
+            airplane: Toggle::Airplane.get(&self.controls) == Some(true),
+        }
+    }
 }
 
 pub enum Msg {
@@ -90,7 +93,7 @@ pub fn watch(send: impl Fn(System) + Send + 'static) -> mpsc::Sender<Msg> {
             UPOWER_PATH,
             NM_PATH,
             MM_PATH,
-            "/org/bluez",
+            BLUEZ_PATH,
             POWER_PROFILES_PATH,
         ];
         for (bus, paths) in [
@@ -303,11 +306,13 @@ impl Tools {
 }
 
 fn read(buses: &Buses, tools: &Tools) -> System {
-    let (wifi_on, cellular_on) = radios(buses).unwrap_or_default();
-    let bluetooth = bluetooth(buses).ok().flatten().map(|(_, powered)| powered);
-    let any_radio = wifi_on.is_some() || cellular_on.is_some();
-    let airplane = any_radio
-        .then(|| wifi_on != Some(true) && cellular_on != Some(true) && bluetooth != Some(true));
+    let sys = &buses.system;
+    let (wifi_on, cellular_on) = bus::radios(sys).unwrap_or_default();
+    let bluetooth = bus::bluetooth(sys)
+        .ok()
+        .flatten()
+        .map(|(_, powered)| powered);
+    let airplane = bus::airplane(wifi_on, cellular_on, bluetooth);
     let mut controls = Controls {
         brightness: Light::backlight().and_then(|l| l.value()),
         volume: tools.volume,
@@ -347,84 +352,17 @@ fn read(buses: &Buses, tools: &Tools) -> System {
         controls.toggles[toggle as usize] = on;
     }
     System {
-        battery: battery(buses).ok().flatten(),
-        wifi: wifi(buses).ok().flatten(),
-        cellular: cellular(buses).ok().flatten(),
+        battery: bus::battery(sys).ok().flatten(),
+        wifi: bus::wifi(sys).ok().flatten(),
+        cellular: bus::cellular(sys).ok().flatten(),
         shortcuts: tools.shortcuts.clone(),
         controls,
     }
 }
 
-fn battery(buses: &Buses) -> Result<Option<(f32, bool)>, dbus::Error> {
-    const DEVICE: &str = "org.freedesktop.UPower.Device";
-    let device = buses.sys(
-        "org.freedesktop.UPower",
-        "/org/freedesktop/UPower/devices/DisplayDevice",
-    );
-    if !device.get::<bool>(DEVICE, "IsPresent")? {
-        return Ok(None);
-    }
-    let percent = device.get::<f64>(DEVICE, "Percentage")? as f32;
-    // Charging, fully charged, or plugged in but not charging.
-    let plugged_in = matches!(device.get::<u32>(DEVICE, "State")?, 1 | 4 | 5);
-    Ok(Some((percent, plugged_in)))
-}
-
-fn nm_devices(buses: &Buses) -> Result<Vec<(Path<'static>, u32)>, dbus::Error> {
-    let (paths,): (Vec<Path<'static>>,) =
-        buses.sys(NM, NM_PATH).method_call(NM, "GetDevices", ())?;
-    paths
-        .into_iter()
-        .map(|path| {
-            let kind = buses
-                .sys(NM, &path)
-                .get("org.freedesktop.NetworkManager.Device", "DeviceType")?;
-            Ok((path, kind))
-        })
-        .collect()
-}
-
-/// Whether the Wi-Fi and mobile radios are on, for the kinds of device there are.
-fn radios(buses: &Buses) -> Result<(Option<bool>, Option<bool>), dbus::Error> {
-    let devices = nm_devices(buses)?;
-    let radio = |kind: u32, property: &str| -> Result<Option<bool>, dbus::Error> {
-        if devices.iter().any(|(_, k)| *k == kind) {
-            Ok(Some(buses.sys(NM, NM_PATH).get(NM, property)?))
-        } else {
-            Ok(None)
-        }
-    };
-    Ok((
-        radio(NM_DEVICE_TYPE_WIFI, "WirelessEnabled")?,
-        radio(NM_DEVICE_TYPE_MODEM, "WwanEnabled")?,
-    ))
-}
-
-/// The connected access point's strength.
-fn wifi(buses: &Buses) -> Result<Option<u8>, dbus::Error> {
-    for (path, kind) in nm_devices(buses)? {
-        if kind != NM_DEVICE_TYPE_WIFI {
-            continue;
-        }
-        let device = buses.sys(NM, &path);
-        // A hotspot's own access point is not a signal.
-        if device.get::<u32>(NM_WIRELESS, "Mode")? == NM_802_11_MODE_AP {
-            continue;
-        }
-        let ap: Path = device.get(NM_WIRELESS, "ActiveAccessPoint")?;
-        if &*ap != "/" {
-            return buses
-                .sys(NM, &ap)
-                .get("org.freedesktop.NetworkManager.AccessPoint", "Strength")
-                .map(Some);
-        }
-    }
-    Ok(None)
-}
-
 /// The first Wi-Fi device, and whether it is an access point.
 fn hotspot(buses: &Buses) -> Result<Option<(Path<'static>, bool)>, dbus::Error> {
-    let Some((path, _)) = nm_devices(buses)?
+    let Some((path, _)) = bus::nm_devices(&buses.system)?
         .into_iter()
         .find(|(_, kind)| *kind == NM_DEVICE_TYPE_WIFI)
     else {
@@ -432,43 +370,6 @@ fn hotspot(buses: &Buses) -> Result<Option<(Path<'static>, bool)>, dbus::Error> 
     };
     let mode: u32 = buses.sys(NM, &path).get(NM_WIRELESS, "Mode")?;
     Ok(Some((path, mode == NM_802_11_MODE_AP)))
-}
-
-fn cellular(buses: &Buses) -> Result<Option<u8>, dbus::Error> {
-    const MODEM: &str = "org.freedesktop.ModemManager1.Modem";
-    /// MM_MODEM_LOCK_NONE; higher values ask for a PIN or PUK.
-    const LOCK_NONE: u32 = 1;
-    let (objects,): (Objects,) =
-        buses
-            .sys(MM, MM_PATH)
-            .method_call(OBJECT_MANAGER, "GetManagedObjects", ())?;
-    // The strongest: a second, failed modem (the unused SIM slot) reports 0,
-    // and the map's order changes from read to read.
-    let quality = |path: &Path| -> Result<Option<u8>, dbus::Error> {
-        let modem = buses.sys(MM, path);
-        let sim: Path = modem.get(MODEM, "Sim")?;
-        if &*sim == "/" || modem.get::<u32>(MODEM, "UnlockRequired")? > LOCK_NONE {
-            return Ok(None);
-        }
-        let (quality, _recent): (u32, bool) = modem.get(MODEM, "SignalQuality")?;
-        Ok(Some(quality.min(100) as u8))
-    };
-    Ok(objects
-        .keys()
-        .filter_map(|path| quality(path).ok().flatten())
-        .max())
-}
-
-/// BlueZ's first adapter, and whether it's powered.
-fn bluetooth(buses: &Buses) -> Result<Option<(Path<'static>, bool)>, dbus::Error> {
-    let (objects,): (Objects,) =
-        buses
-            .sys("org.bluez", "/")
-            .method_call(OBJECT_MANAGER, "GetManagedObjects", ())?;
-    Ok(objects.into_iter().find_map(|(path, interfaces)| {
-        let powered = prop_cast::<bool>(interfaces.get("org.bluez.Adapter1")?, "Powered")?;
-        Some((path, *powered))
-    }))
 }
 
 fn player(buses: &Buses) -> Result<Option<String>, dbus::Error> {
@@ -529,7 +430,7 @@ fn volume() -> Option<f32> {
 fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {
     let nm = buses.sys(NM, NM_PATH);
     let set_bluetooth = |on: bool| -> Result<(), dbus::Error> {
-        match bluetooth(buses)? {
+        match bus::bluetooth(&buses.system)? {
             Some((path, _)) => {
                 buses
                     .sys("org.bluez", &path)

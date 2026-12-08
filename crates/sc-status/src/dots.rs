@@ -1,5 +1,5 @@
 //! The rail's battery: a status dot over a 3×3 grid, a ninth of the charge
-//! to a grid dot. Which dots are lit and in what tone; drawing is `draw`'s.
+//! to a grid dot. Which dots are lit and in what tone; drawing is `rail`'s.
 
 /// Grid cells in reading order (0 top left, 8 bottom right), in the order they
 /// light: the bottom row first, then up; in a row the centre, left, right.

@@ -43,6 +43,7 @@ mod pip;
 mod popups;
 mod presentation;
 mod provenance;
+mod rail_status;
 mod record;
 mod region_select;
 mod render;

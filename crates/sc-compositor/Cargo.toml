@@ -18,6 +18,7 @@ sc-omnibar = { path = "../sc-omnibar" }
 sc-cli = { path = "../sc-cli" }
 sc-notices = { path = "../sc-notices", default-features = false }
 sc-rex = { path = "../sc-rex" }
+sc-status = { path = "../sc-status" }
 sc-layout = { path = "../sc-layout" }
 sc-panel = { path = "../sc-panel" }
 sc-fonts = { path = "../sc-fonts", features = ["skia"] }

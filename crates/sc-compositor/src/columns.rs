@@ -14,7 +14,8 @@ use sc_layout::Rect;
 const UNFOCUSED_DIM: f32 = 0.25;
 
 /// The rail as drawn: its width in physical px, whether each workspace has
-/// windows, the current one, and what the ones that are Rex sessions show.
+/// windows, the current one, what the ones that are Rex sessions show, the
+/// clock and the status at the foot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rail {
     pub width: f32,
@@ -23,6 +24,10 @@ pub struct Rail {
     pub marks: Vec<Option<Mark>>,
     /// How opaque a breathing dot is this frame.
     pub breath: f32,
+    pub clock: String,
+    pub status: sc_status::Status,
+    /// The charging dot's opacity.
+    pub fade: f32,
 }
 
 /// What a workspace that is a Rex session shows on the rail. Shape says
@@ -320,16 +325,33 @@ impl State {
         sc_config::style::RAIL * self.dpi as f32
     }
 
-    /// Where a press on the rail toggles the overview: anywhere, or on the
-    /// dots when a bar docked there has the rest.
+    /// Where a press is the rail's: anywhere on it, or on the dots when a
+    /// bar docked there has the rest.
     pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
-        use sc_config::style::rail::{DOTS_TOP, LINE};
         let docked = self.layers.usable(self.dpi).x > 0.0;
-        let rows = self.workspaces.marks().0.len() as f32;
-        let (top, bottom) = (DOTS_TOP, DOTS_TOP + rows * LINE);
-        let on_dots = |y: f32| (top..bottom).contains(&(y / self.dpi as f32));
         self.rail_rect()
-            .is_some_and(|r| r.contains(x, y) && (!docked || on_dots(y)))
+            .is_some_and(|r| r.contains(x, y) && (!docked || self.rail_dot_at(x, y).is_some()))
+    }
+
+    /// The workspace whose dot's line is under (`x`, `y`).
+    pub(crate) fn rail_dot_at(&self, x: f32, y: f32) -> Option<usize> {
+        use sc_config::style::rail::{DOTS_TOP, LINE};
+        self.rail_rect().filter(|r| r.contains(x, y))?;
+        let line = (y / self.dpi as f32 - DOTS_TOP) / LINE;
+        let rows = self.workspaces.marks().0.len();
+        (line >= 0.0 && (line as usize) < rows).then_some(line as usize)
+    }
+
+    /// A press on the rail: a dot goes to its workspace, the rest does
+    /// nothing. False off the rail.
+    pub(crate) fn press_rail(&mut self, x: f32, y: f32) -> bool {
+        if !self.on_rail(x, y) {
+            return false;
+        }
+        if let Some(row) = self.rail_dot_at(x, y) {
+            self.workspace_go(row);
+        }
+        true
     }
 
     /// The rail to draw this frame, while it is shown.
@@ -345,7 +367,18 @@ impl State {
             current,
             breath: if breathing { self.rex_breath(now) } else { 1.0 },
             marks,
+            clock: self.rail_status.clock.clone(),
+            status: self.rail_status.status.clone(),
+            fade: self.rail_status.fade(now),
         })
+    }
+
+    /// The clock and the status, redrawn when they change while shown.
+    pub(crate) fn poll_rail_status(&mut self) {
+        let shown = self.rail_rect().is_some();
+        if self.rail_status.poll(std::time::Instant::now(), shown) {
+            self.needs_render = true;
+        }
     }
 
     /// The rail, while it is shown: beside columns, over the overview, and
@@ -524,10 +557,9 @@ impl State {
     }
 
     /// A press beside the focused column: on another column it takes the
-    /// focus, on the rail it toggles the overview. False if it was neither.
+    /// focus, on the rail see [`Self::press_rail`]. False if it was neither.
     pub(crate) fn press_columns(&mut self, x: f32, y: f32) -> bool {
-        if self.on_rail(x, y) {
-            self.toggle_overview();
+        if self.press_rail(x, y) {
             return true;
         }
         let front = ui_state::desired_focus(&self.ui);
@@ -662,6 +694,9 @@ mod tests {
             current: 1,
             marks: Vec::new(),
             breath: 1.0,
+            clock: "08:48".into(),
+            status: sc_status::Status::default(),
+            fade: 1.0,
         };
         assert_eq!(rail.dot_colour(0, &theme), theme.muted);
         assert_eq!(rail.dot_colour(1, &theme), theme.accent);
@@ -692,6 +727,9 @@ mod tests {
                 None,
             ],
             breath: 1.0,
+            clock: "08:48".into(),
+            status: sc_status::Status::default(),
+            fade: 1.0,
         };
         // Attached: a square in the colours every workspace has.
         assert_eq!(rail.dot_colour(0, &theme), theme.muted);

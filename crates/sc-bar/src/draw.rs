@@ -8,14 +8,14 @@ use skia_safe::{
 use sc_fonts::runs;
 
 use crate::center::{self, Center, Notification, Row, View};
-use crate::dots;
 use crate::lock::{self, Key, Lock};
 use crate::panel::{
     self, Control, Grid, Look, MediaAction, Page, Panel, PowerAction, Slider, Toggle, BAR_H,
 };
-use crate::symbols::Symbol;
 use crate::system::System;
-use sc_config::style::{radius, rail, wash};
+use sc_config::style::{radius, wash};
+use sc_status::rail::{cellular, signal_bars, wifi_symbol, GAUGE};
+use sc_status::symbols::Symbol;
 
 /// An ON tile, and the filled part of a slider.
 const TILE_ON: f32 = 0.92;
@@ -171,9 +171,6 @@ pub fn wrap(font: &mut Font, body: &str) -> Vec<String> {
     lines
 }
 
-/// fjordxy's `gaugeHeight`.
-const GAUGE: f32 = 10.0;
-
 /// The clock on the left; signal, Wi-Fi and the battery on the right.
 /// Centred on `y`, `pad` in from the screen's edges. Styled after fjordxy's
 /// rail: Plex Mono, text in `foreground`, marks as tall as a digit in `muted`
@@ -237,123 +234,6 @@ fn battery(
     );
 }
 
-/// Four signal bars from `x`, centred on `y`, the first `lit` in `mark`.
-fn cellular(canvas: &Canvas, (x, y): (f32, f32), lit: usize, mark: Color, faint: Color) {
-    for i in 0..4 {
-        let h = GAUGE - 2.0 * (3 - i) as f32;
-        let bar = Rect::from_xywh(x + 4.0 * i as f32, y + GAUGE / 2.0 - h, 2.0, h);
-        canvas.draw_rect(bar, &fill(if i < lit { mark } else { faint }));
-    }
-}
-
-/// The battery as dots on the rail, centred on (`x`, `y`): a status dot over
-/// a 3×3 grid, a ninth of the charge to a grid dot. `fade` is the charging
-/// dot's opacity.
-fn battery_dots(
-    canvas: &Canvas,
-    (x, y): (f32, f32),
-    percent: f32,
-    charging: bool,
-    fade: f32,
-    theme: &sc_config::Theme,
-) {
-    const DOT: f32 = 3.0;
-    const PITCH: f32 = DOT + 2.0;
-    // Whole px, so the dots stay sharp.
-    let left = (x - (2.0 * PITCH + DOT) / 2.0).round();
-    let top = (y - (3.0 * PITCH + DOT) / 2.0).round();
-    let dot = |col: f32, row: f32, color: Color| {
-        let at = Rect::from_xywh(left + col * PITCH, top + row * PITCH, DOT, DOT);
-        canvas.draw_rect(at, &fill(color));
-    };
-    let lit = dots::lit(percent);
-    let level = rgba(
-        match dots::tone(lit) {
-            dots::Tone::Good => theme.positive,
-            dots::Tone::Low => theme.warning,
-            dots::Tone::Critical => theme.badge,
-        },
-        1.0,
-    );
-    let status = match dots::status(percent, charging) {
-        dots::Status::Charging => Some(rgba(theme.charging, fade)),
-        dots::Status::Critical => Some(rgba(theme.badge, 1.0)),
-        dots::Status::Low => Some(rgba(theme.warning, 1.0)),
-        dots::Status::Full => Some(level),
-        dots::Status::Off => None,
-    };
-    if let Some(color) = status {
-        dot(1.0, 0.0, color);
-    }
-    let off = rgba(theme.foreground, wash::FILL);
-    for cell in 0..9 {
-        let on = dots::FILL[..lit].contains(&cell);
-        let (col, row) = ((cell % 3) as f32, (cell / 3 + 1) as f32);
-        dot(col, row, if on { level } else { off });
-    }
-}
-
-/// Whether the rail's battery shows as charging: on the charger and not yet
-/// full, so a phone left docked doesn't fade for good.
-pub fn charging(system: &System) -> bool {
-    system
-        .battery
-        .is_some_and(|(percent, plugged_in)| plugged_in && percent.round() < 100.0)
-}
-
-/// The status row turned down a rail `w` wide: the clock at the top, hours
-/// over minutes, the rest stacked up from the bottom. The compositor's
-/// workspace dots go right under the clock (`style::rail`). `fade`: the
-/// charging dot's opacity.
-fn status_column(canvas: &Canvas, w: f32, h: f32, fade: f32, look: &mut Scene) {
-    const STEP: f32 = 18.0;
-    let mark = rgba(look.theme.muted, 1.0);
-    let faint = rgba(look.theme.foreground, 0.35);
-    let x = w / 2.0;
-    // The minutes in `muted` at half, as fjordxy's rail has them.
-    let inks = [
-        rgba(look.theme.foreground, 1.0),
-        rgba(look.theme.muted, 0.5),
-    ];
-    for (i, part) in look.clock.split(':').take(2).enumerate() {
-        let at = (x, rail::clock_y(i));
-        centred(canvas, look.font, part, at, SIZE, inks[i]);
-    }
-    let mut y = h - 16.0;
-    if let Some((percent, _)) = look.system.battery {
-        // 18 tall, its foot where the gauge's was.
-        let charging = charging(look.system);
-        battery_dots(canvas, (x, y - 4.0), percent, charging, fade, look.theme);
-        y -= 4.0 + 9.0 + 6.0 + STEP / 2.0;
-    }
-    if Toggle::Airplane.get(&look.system.controls) == Some(true) {
-        Symbol::Plane.draw(canvas, (x, y), 14.0, mark);
-        return;
-    }
-    if let Some(strength) = look.system.wifi {
-        Symbol::Wifi.draw(canvas, (x, y - 1.0), 16.0, faint);
-        wifi_symbol(strength).draw(canvas, (x, y - 1.0), 16.0, mark);
-        y -= STEP;
-    }
-    if let Some(quality) = look.system.cellular {
-        cellular(canvas, (x - 7.0, y), signal_bars(quality), mark, faint);
-    }
-}
-
-/// Bars lit at a modem quality of 0..100, by Phosh's thresholds.
-fn signal_bars(quality: u8) -> usize {
-    [5, 30, 55, 80].iter().filter(|&&t| quality > t).count()
-}
-
-/// The bands lit at a strength of 0..100.
-fn wifi_symbol(strength: u8) -> Symbol {
-    match strength {
-        67.. => Symbol::Wifi,
-        34.. => Symbol::WifiHigh,
-        _ => Symbol::WifiLow,
-    }
-}
-
 fn canvas_for(pixels: &mut [u8], w: i32, h: i32, scale: f32, draw: impl FnOnce(&Canvas)) {
     canvas_over(pixels, w, h, scale, |canvas| {
         canvas.clear(Color::TRANSPARENT);
@@ -388,7 +268,16 @@ pub fn bar(
     canvas_for(pixels, w, h, scale, |canvas| {
         let (w, h) = (w as f32 / scale, h as f32 / scale);
         if vertical {
-            status_column(canvas, w, h, fade, look)
+            let status = look.system.status();
+            sc_status::rail::column(
+                canvas,
+                (w, h),
+                look.clock,
+                &status,
+                look.theme,
+                look.font,
+                fade,
+            )
         } else {
             status_row(canvas, w, BAR_H / 2.0, PAD, look)
         }
@@ -1156,16 +1045,5 @@ mod tests {
         };
         assert!(inked(20, 60) && inked(w - 110, w - 20));
         assert!(!inked(0, 20) && !inked(w / 2 - 60, w / 2 + 60) && !inked(w - 20, w));
-    }
-
-    #[test]
-    fn wifi_lights_one_to_three_bands() {
-        let bands = |s| match wifi_symbol(s) {
-            Symbol::WifiLow => 1,
-            Symbol::WifiHigh => 2,
-            Symbol::Wifi => 3,
-            _ => 0,
-        };
-        assert_eq!([0, 33, 34, 66, 67, 100].map(bands), [1, 1, 2, 2, 3, 3]);
     }
 }

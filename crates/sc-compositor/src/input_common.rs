@@ -408,8 +408,9 @@ pub fn on_press(state: &mut State) {
         state.region_begin(x, y);
         return;
     }
-    // Nothing is drawn there to press.
+    // Nothing is drawn there to press but the rail.
     if state.on_bare_home() {
+        state.press_rail(x, y);
         return;
     }
     state.pointer_down = true;
