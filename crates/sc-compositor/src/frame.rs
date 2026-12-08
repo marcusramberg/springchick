@@ -119,7 +119,7 @@ impl State {
         let pip_origin = root.as_ref().and_then(|r| self.pip_origin(r));
         let (area, root_origin) = if app_rooted {
             let (o, (w, h)) = self.app_popup_space();
-            ((o.0, o.1, w, h), o)
+            ((o.0, o.1, w, h), self.app_popup_origin())
         } else if let Some(origin) = pip_origin {
             // A panel is small and may sit anywhere: the whole view.
             let (w, h) = self.output_size();
@@ -176,8 +176,7 @@ impl State {
     }
 
     /// `(origin, size)` in view px: the usable area, or the whole view when
-    /// fullscreen. Clamp, unconstrain, hit-test and draw must all agree on
-    /// this.
+    /// fullscreen. A column's popups may spill over the columns beside it.
     pub(crate) fn app_popup_space(&self) -> ((i32, i32), (i32, i32)) {
         if let Some((rect, _, _)) = self
             .front_floating_dialog()
@@ -198,9 +197,21 @@ impl State {
         )
     }
 
+    /// Where the focused app's window is drawn, which its popups are placed
+    /// from: its column on a wide output, which is not where the space they
+    /// may occupy starts. Unconstrain, hit-test and draw must all agree on
+    /// this.
+    fn app_popup_origin(&self) -> (i32, i32) {
+        if self.front_floating_dialog().is_some() {
+            return self.app_popup_space().0;
+        }
+        let (x, y) = self.app_origin();
+        (x.round() as i32, y.round() as i32)
+    }
+
     fn app_popups(&self) -> Vec<PopupRect> {
         // Clamped to the whole view, so a menu may overhang the bar strip.
-        let (origin, _) = self.app_popup_space();
+        let origin = self.app_popup_origin();
         let bound = self.output_size();
         let mut out = self
             .app_focus_surface()

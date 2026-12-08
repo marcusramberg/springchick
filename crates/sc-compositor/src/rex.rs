@@ -79,13 +79,13 @@ struct Attached {
     name: String,
     host: String,
     endpoint: String,
-    /// Its terminal blocks, in the session's order.
+    /// terminal blocks, in the session's order.
     blocks: Vec<String>,
-    /// The other clients attached to it, as the last beat told.
+    /// Other clients attached to it, as the last beat told.
     others: Vec<String>,
-    /// Its blocks were still on their way when last looked at.
+    /// blocks still on their way when last looked at.
     attaching: bool,
-    /// The server said it is gone; its blocks are closing.
+    /// The server said it is gone; blocks are closing.
     ended: bool,
 }
 
@@ -103,7 +103,10 @@ enum Ask {
     /// A new shell block in the session, answered through `reply`: made on
     /// the watch's connection, which is already attached and spared the
     /// dial-and-handshake a fresh one costs.
-    NewBlock { session: String, reply: Sender<Made> },
+    NewBlock {
+        session: String,
+        reply: Sender<Made>,
+    },
 }
 
 /// The thread asking one server about the sessions attached from here.
