@@ -156,7 +156,7 @@ impl State {
 
     /// While open every press is the omnibar's: a row runs, the rest of the
     /// sheet stays, and anywhere else (the rail included) closes it without
-    /// reaching beneath.
+    /// reaching beneath, but for a workspace's dot.
     pub(crate) fn omnibar_press(&mut self, x: f32, y: f32) -> bool {
         if self.banner_press(x, y) {
             return true;
@@ -168,7 +168,7 @@ impl State {
         let left = self.omnibar_left();
         if x < left || y >= crate::omnibar_draw::height(scale) {
             self.close_omnibar();
-            return true;
+            return self.rail_dot_at(x, y).is_none();
         }
         let m = &self.omnibar.model;
         let shown = m.visible();

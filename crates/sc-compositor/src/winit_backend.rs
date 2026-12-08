@@ -110,6 +110,7 @@ pub(crate) fn run_winit() {
             state.reload_catalog();
         }
         state.poll_notices();
+        state.poll_rail_status();
 
         let inhibited = state.is_idle_inhibited();
         state

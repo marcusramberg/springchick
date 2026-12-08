@@ -1,6 +1,6 @@
 # Columns: on a wide output a workspace's windows tile side by side next to
 # the rail. A press focuses a column, the view scrolls to the focused one,
-# widths cycle, and the rail opens the overview.
+# widths cycle, and the rail's dots go to their workspace.
 #
 # Run:  nix build .#checks.aarch64-linux.vm-columns -L
 { self, pkgs }:
@@ -35,6 +35,7 @@ mkTest {
 
   # A null sink gives wpctl something to turn up for the rail's meter.
   extraMachineConfig = {
+    programs.springchick.bar.enable = pkgs.lib.mkForce true;
     services.pipewire = {
       enable = true;
       wireplumber.enable = true;
@@ -167,6 +168,9 @@ mkTest {
     # The rail's dots: this workspace and the empty one.
     lit = [yy for yy in range(56, 100) if max(at(RAIL // 2, yy)) > 100]
     assert lit, "no workspace dots on the rail"
+    machine.wait_until_succeeds("systemctl --user -M tester@.host is-active sc-bar.service", timeout=30)
+    clock = [yy for yy in range(8, 48) if any(min(at(xx, yy)) > 100 for xx in range(4, RAIL - 4))]
+    assert clock, "no clock on the rail"
 
     # A press on another column focuses it; nothing scrolls.
     x, y, w, h = cols[1]
@@ -189,11 +193,12 @@ mkTest {
     )
     machine.screenshot("02-red-two-thirds")
 
-    # The rail opens the overview, and takes you back.
     dbg("tap 16 300")
-    assert workspaces().startswith("ok overview "), workspaces()
-    machine.screenshot("03-overview")
-    dbg("tap 16 300")
+    assert workspaces() == "ok app *[0] 1 2 /", workspaces()
+    dbg("tap 16 86")
+    assert workspaces().startswith("ok home ") and workspaces().endswith("*"), workspaces()
+    machine.screenshot("03-empty-workspace")
+    dbg("tap 16 66")
     wait_front("red")
     assert workspaces() == "ok app *[0] 1 2 /", workspaces()
 

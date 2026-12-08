@@ -6,13 +6,11 @@
 //! for one. Standalone: any other bar can replace it.
 
 mod center;
-mod dots;
 mod draw;
 mod fprint;
 mod lock;
 mod pam;
 mod panel;
-mod symbols;
 mod system;
 
 use std::collections::HashMap;
@@ -217,8 +215,11 @@ struct App {
     vertical: bool,
     /// `[main] layout`, as the compositor read it.
     layout: sc_config::Layout,
-    /// The compositor tiles columns here, and shows the banners itself.
+    /// The compositor tiles columns here, and draws the rail and shows the
+    /// banners itself.
     columns: bool,
+    /// The bar is unmapped, for the compositor's rail.
+    aside: bool,
     sheet: Option<Sheet>,
     panel: Option<Panel>,
     scale: f32,
@@ -354,6 +355,7 @@ fn main() {
         vertical: false,
         layout: config.layout,
         columns: config.layout == sc_config::Layout::Columns,
+        aside: false,
         sheet: None,
         panel: None,
         scale: 1.0,
@@ -971,7 +973,8 @@ impl App {
         }
     }
 
-    /// Along the top, or down the left of a wide output.
+    /// Along the top, or down the left of a wide output. Unmapped where the
+    /// compositor draws the rail.
     fn dock(&mut self) {
         let size = self.output_state.outputs().next();
         let info = size.and_then(|o| self.output_state.info(&o));
@@ -986,7 +989,7 @@ impl App {
         self.columns = self.layout.columns(pw as f32, ph as f32);
         let vertical = sc_config::Layout::wide(w as f32, h as f32)
             || self.layout == sc_config::Layout::Columns;
-        if vertical == self.vertical {
+        if vertical == self.vertical && self.columns == self.aside {
             return;
         }
         self.vertical = vertical;
@@ -1002,10 +1005,25 @@ impl App {
             self.bar.set_size(0, BAR_H as u32);
             self.bar.set_exclusive_zone(BAR_H as i32);
         }
+        let unmap = self.columns && !self.aside;
+        self.aside = self.columns;
+        if unmap {
+            self.close_sheet();
+            self.bar.wl_surface().attach(None, 0, 0);
+        }
+        // Waiting to map, it would still hold the strip.
+        if self.aside {
+            self.bar.set_exclusive_zone(0);
+        }
+        // Unmapped, this commit asks for a configure, which maps it again.
         self.bar.commit();
     }
 
     fn draw_bar(&mut self) {
+        if self.aside {
+            self.fade_at = None;
+            return;
+        }
         if self.bar_w == 0 || self.bar_h == 0 {
             return;
         }
@@ -1020,10 +1038,14 @@ impl App {
         // The rail's charging dot fades; a few steps a second do for one that
         // slow.
         let fading =
-            !covered && self.vertical && !self.reduce_motion && draw::charging(&self.system);
+            !covered && self.vertical && !self.reduce_motion && self.system.status().charging();
         let now = self.now();
         self.fade_at = fading.then_some(now + 1.0 / 15.0);
-        let fade = if fading { dots::fade(now) } else { 1.0 };
+        let fade = if fading {
+            sc_status::dots::fade(now)
+        } else {
+            1.0
+        };
         let Some((buffer, pixels)) = buffer(&mut self.pool, &self.shm, w, h) else {
             return;
         };

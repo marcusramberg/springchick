@@ -1052,9 +1052,9 @@ impl SkiaGl {
         });
     }
 
-    /// The rail down the left of a wide output: one dot per workspace,
-    /// top-anchored under sc-bar's clock. A Rex session on another machine
-    /// is a square, hollow while its link is down.
+    /// The rail down the left of a wide output: the clock, one dot per
+    /// workspace under it, and the status at the foot. A Rex session on
+    /// another machine is a square, hollow while its link is down.
     pub fn draw_rail_overlay(
         &mut self,
         width: i32,
@@ -1064,7 +1064,16 @@ impl SkiaGl {
     ) {
         use sc_config::style::rail::{dot_y, DOT};
         let (theme, scale) = (self.theme, self.scale);
+        let mut font = self.mono_font();
         self.with_overlay_canvas(width, height, flip_y, |canvas| {
+            if let Some(font) = &mut font {
+                canvas.save();
+                canvas.scale((scale, scale));
+                let size = (rail.width / scale, height as f32 / scale);
+                let (clock, status) = (&rail.clock, &rail.status);
+                sc_status::rail::column(canvas, size, clock, status, &theme, font, rail.fade);
+                canvas.restore();
+            }
             let x = rail.width / 2.0;
             for i in 0..rail.occupied.len() {
                 let mark = rail.mark(i);

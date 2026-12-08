@@ -436,6 +436,7 @@ pub(crate) struct State {
     pub rotation_await_size: Option<(i32, i32)>,
     /// `None` without an accelerometer (dev box, VM).
     pub sensor: Option<sensor::Sensor>,
+    pub rail_status: crate::rail_status::RailStatus,
     /// `None` without a session bus.
     pub haptics: Option<sc_haptics::Haptics>,
     /// Foreground app is fullscreen landscape content
@@ -573,6 +574,7 @@ impl State {
             config.wallpaper_behind_windows,
         );
         let save_screenshots = config.save_screenshots;
+        let reduce_motion = config.bar.reduce_motion;
         let prefer_no_csd = config.prefer_no_csd;
         let natural_scroll = config.natural_scroll;
         let deck_mirror = config.side == sc_config::Side::Left;
@@ -847,6 +849,7 @@ impl State {
             rotation_fade: rotation::Fade::new(config_rotation_fade_ms),
             rotation_await_size: None,
             sensor: sensor::spawn(),
+            rail_status: crate::rail_status::RailStatus::new(reduce_motion),
             haptics: sc_haptics::Haptics::new("springchick")
                 .map_err(|e| info!("no session bus ({e}); no haptics"))
                 .ok(),
@@ -978,6 +981,7 @@ impl State {
         self.locker = config.locker.clone();
         self.show_touches = config.show_touches;
         self.save_screenshots = config.save_screenshots;
+        self.rail_status.reduce_motion = config.bar.reduce_motion;
         self.skia.theme = config.theme;
         self.wallpaper.set(
             config.wallpaper.clone(),

@@ -2995,6 +2995,7 @@ dependencies = [
  "sc-layout",
  "sc-light",
  "sc-notices",
+ "sc-status",
  "skia-safe",
  "smithay-client-toolkit 0.21.1",
  "wayland-client",
@@ -3046,6 +3047,7 @@ dependencies = [
  "sc-panel",
  "sc-rex",
  "sc-shell-model",
+ "sc-status",
  "sd-notify",
  "serde_json",
  "skia-safe",
@@ -3219,6 +3221,15 @@ dependencies = [
  "serde",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "sc-status"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "sc-config",
+ "skia-safe",
 ]
 
 [[package]]
