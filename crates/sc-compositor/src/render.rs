@@ -1807,15 +1807,8 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
         } else {
             crate::skia_gl::CursorShape::Arrow
         };
-        ctx.skia.draw_cursor(
-            size.w,
-            size.h,
-            x,
-            y,
-            ctx.app_scale as f32,
-            ctx.skia_flip_y,
-            shape,
-        );
+        ctx.skia
+            .draw_cursor(size.w, size.h, x, y, ctx.skia_flip_y, shape);
     }
 }
 
@@ -1997,7 +1990,6 @@ fn draw_locked(
             size.h,
             x,
             y,
-            ctx.app_scale as f32,
             ctx.skia_flip_y,
             crate::skia_gl::CursorShape::Arrow,
         );

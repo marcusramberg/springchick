@@ -953,7 +953,9 @@ impl State {
         if front == self.activated {
             return;
         }
-        for (tid, on) in [(self.activated, false), (front, true)] {
+        let was = std::mem::replace(&mut self.activated, front);
+        self.leave_fullscreen_behind(front);
+        for (tid, on) in [(was, false), (front, true)] {
             let Some(tl) = tid.and_then(|tid| self.toplevels.get(tid)?.as_ref()) else {
                 continue;
             };
@@ -966,7 +968,27 @@ impl State {
             });
             tl.surface.send_pending_configure();
         }
-        self.activated = front;
+    }
+
+    /// Another window took the front beside columns: the ones still
+    /// fullscreen go back to their columns. Requested counts too.
+    fn leave_fullscreen_behind(&mut self, front: Option<ToplevelId>) {
+        let columns = self.columns_mode();
+        let behind: Vec<ToplevelSurface> = self
+            .toplevels
+            .iter()
+            .enumerate()
+            .filter_map(|(tid, slot)| Some((tid, &slot.as_ref()?.surface)))
+            .filter(|(tid, surface)| {
+                let fullscreen = surface
+                    .with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
+                fullscreen && leaves_fullscreen(columns, front, *tid)
+            })
+            .map(|(_, surface)| surface.clone())
+            .collect();
+        for surface in behind {
+            self.configure_maximized(&surface);
+        }
     }
 
     /// A window not registered yet is a new one, opening in front.
@@ -1598,6 +1620,15 @@ fn commit_needs_frame(owner: Option<ToplevelId>, drawn: &[ToplevelId]) -> bool {
     }
 }
 
+/// Whether a fullscreen `tid` goes back to its column now that `front` is in
+/// front. Beside columns it would be a column the size of the screen. A
+/// phone shows one window at a time, so there it keeps the screen for when
+/// it comes back, as it does on a wide output with no window in front (the
+/// overview, an empty workspace, the lock).
+fn leaves_fullscreen(columns: bool, front: Option<ToplevelId>, tid: ToplevelId) -> bool {
+    columns && front.is_some_and(|f| f != tid)
+}
+
 /// Draw scale for a dialog of logical `size` in a `usable` area of `dpi`
 /// units: `dpi`, shrunk to fit the width. `None` when even that is too tall.
 fn dialog_scale(dpi: f64, size: (i32, i32), usable: (f32, f32)) -> Option<f64> {
@@ -1632,5 +1663,16 @@ mod tests {
             "nothing drawn: no app commit renders"
         );
         assert!(commit_needs_frame(None, &[]));
+    }
+
+    #[test]
+    fn beside_columns_a_fullscreen_window_leaves_it_when_another_takes_the_front() {
+        assert!(leaves_fullscreen(true, Some(2), 1));
+        assert!(!leaves_fullscreen(true, Some(1), 1), "it is the front");
+        assert!(
+            !leaves_fullscreen(true, None, 1),
+            "the overview, an empty workspace or the lock: nothing took its place"
+        );
+        assert!(!leaves_fullscreen(false, Some(2), 1), "a phone keeps it");
     }
 }

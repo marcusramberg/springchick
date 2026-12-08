@@ -1326,17 +1326,16 @@ impl SkiaGl {
         });
     }
 
-    /// `scale` is `dpi`.
     pub fn draw_cursor(
         &mut self,
         width: i32,
         height: i32,
         x: f32,
         y: f32,
-        scale: f32,
         flip_y: bool,
         shape: CursorShape,
     ) {
+        let scale = self.scale;
         self.with_overlay_canvas(width, height, flip_y, |canvas| match shape {
             CursorShape::Arrow => draw_cursor_arrow(canvas, x, y, scale),
             CursorShape::Cross => draw_cursor_cross(canvas, x, y, scale),
