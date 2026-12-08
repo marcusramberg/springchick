@@ -10,7 +10,7 @@ use sc_shell_model::{eff, unix_now};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
 use crate::state::State;
-use crate::ui_state::ZoomOrigin;
+use crate::ui_state::{ToplevelId, ZoomOrigin};
 
 /// How long the sheet takes to drop in or lift away.
 const SLIDE: Duration = Duration::from_millis(180);
@@ -21,6 +21,9 @@ pub(crate) struct OmnibarState {
     pub open: bool,
     changed: Option<Instant>,
     blank: bool,
+    /// A blank screen opened it and nobody has used it since: it goes
+    /// with the blank.
+    unasked: bool,
     /// Names given to workspaces, the latest first.
     used: Vec<String>,
 }
@@ -52,6 +55,17 @@ impl OmnibarState {
         let turned = blank && !self.blank;
         self.blank = blank;
         turned
+    }
+
+    /// A sheet the blank screen opened, not used since, on a screen that
+    /// is blank no more.
+    pub fn outstayed(&self) -> bool {
+        self.unasked && !self.blank
+    }
+
+    /// Asked for or used: it is the user's now, wherever they go.
+    pub fn claim(&mut self) {
+        self.unasked = false;
     }
 
     pub fn is_moving(&self, now: Instant) -> bool {
@@ -126,6 +140,7 @@ impl State {
     /// Opens the sheet in `mode`, switches an open one to it, or closes it
     /// when it is already there.
     pub(crate) fn toggle_omnibar_in(&mut self, mode: Mode) {
+        self.omnibar.claim();
         if !self.omnibar.open {
             // The sheet opens on the last search's answer and takes the new
             // one when it lands (`poll_rex`).
@@ -145,12 +160,17 @@ impl State {
     }
 
     /// An empty workspace on a wide output is a blank screen: open on it.
+    /// A binding that leaves the workspace leaves the sheet up, so one that
+    /// opened this way and was not used closes again there.
     pub(crate) fn omnibar_on_blank(&mut self) {
         let blank = self.on_bare_home()
             && self.workspaces.focused().is_none()
             && !self.session_lock.is_locked();
         if self.omnibar.turned_blank(blank) && !self.omnibar.open {
             self.toggle_omnibar();
+            self.omnibar.unasked = true;
+        } else if self.omnibar.outstayed() {
+            self.close_omnibar();
         }
     }
 
@@ -170,6 +190,7 @@ impl State {
             self.close_omnibar();
             return self.rail_dot_at(x, y).is_none();
         }
+        self.omnibar.claim();
         let m = &self.omnibar.model;
         let shown = m.visible();
         let firsts = m.firsts().skip(shown.start).take(shown.len());
@@ -188,11 +209,37 @@ impl State {
     }
 
     pub(crate) fn close_omnibar(&mut self) {
+        self.omnibar.claim();
         if self.omnibar.open {
             self.omnibar.open = false;
             self.omnibar.changed = Some(Instant::now());
             self.needs_render = true;
         }
+    }
+
+    /// The focused window, as an open sheet is told it: the switcher's
+    /// view counts. `None` with the sheet closed.
+    pub(crate) fn omnibar_focus(&mut self) -> Option<ToplevelId> {
+        if !self.omnibar.open {
+            return None;
+        }
+        self.pull_switcher_view();
+        self.workspaces.focused()
+    }
+
+    /// The workspaces changed under an open sheet (a binding it stays up
+    /// for, or its own reorder): it takes the facts again. `follow` when
+    /// the focus moved and the overview's cursor is to go with it.
+    pub(crate) fn refresh_omnibar(&mut self, follow: bool) {
+        if !self.omnibar.open {
+            return;
+        }
+        // A binding in the switcher has only told the switcher so far.
+        self.pull_switcher_view();
+        let facts = self.omnibar_facts();
+        self.omnibar.model.set_facts(facts, follow);
+        self.flush_seen();
+        self.needs_render = true;
     }
 
     pub(crate) fn omnibar_facts(&self) -> Facts {
@@ -256,6 +303,9 @@ impl State {
 
     /// Every key while the omnibar is open lands here instead of a client.
     pub(crate) fn omnibar_key(&mut self, sym: Keysym, mods: &ModifiersState) {
+        if let Some(key) = nav_key(sym, mods.ctrl, mods.shift) {
+            return self.omnibar_nav(key);
+        }
         let field = &mut self.omnibar.model.field;
         let edited = match (mods.ctrl, sym.raw()) {
             (true, ks::KEY_w) => field.delete_word(),
@@ -276,18 +326,6 @@ impl State {
                 }
                 false
             }
-            (true, ks::KEY_d) => return self.omnibar_nav(Key::Dismiss),
-            (true, ks::KEY_j) => return self.omnibar_nav(Key::Down),
-            (true, ks::KEY_p | ks::KEY_k) => return self.omnibar_nav(Key::Up),
-            (_, ks::KEY_Escape) => return self.omnibar_nav(Key::Escape),
-            (_, ks::KEY_Return | ks::KEY_KP_Enter) if mods.shift => {
-                return self.omnibar_nav(Key::AltEnter)
-            }
-            (_, ks::KEY_Return | ks::KEY_KP_Enter) => return self.omnibar_nav(Key::Enter),
-            (_, ks::KEY_Tab) => return self.omnibar_nav(Key::Tab),
-            (_, ks::KEY_ISO_Left_Tab) => return self.omnibar_nav(Key::BackTab),
-            (_, ks::KEY_Down) => return self.omnibar_nav(Key::Down),
-            (_, ks::KEY_Up) => return self.omnibar_nav(Key::Up),
             (_, ks::KEY_BackSpace) => field.backspace(),
             (_, ks::KEY_Delete) => field.delete(),
             (_, ks::KEY_Left) => {
@@ -316,6 +354,7 @@ impl State {
             _ => false,
         };
         if edited {
+            self.omnibar.claim();
             self.omnibar.model.edited();
         }
         self.flush_seen();
@@ -333,6 +372,7 @@ impl State {
     }
 
     fn omnibar_nav(&mut self, key: Key) {
+        self.omnibar.claim();
         self.needs_render = true;
         let outcome = self.omnibar.model.key(key);
         self.flush_seen();
@@ -340,6 +380,10 @@ impl State {
             None => {}
             Some(Outcome::Close) => self.close_omnibar(),
             Some(Outcome::Dismiss(ids)) => self.dismiss_notices(ids),
+            Some(Outcome::Move { window, dy }) => {
+                self.move_workspace_of(window as usize, dy);
+                self.refresh_omnibar(false);
+            }
             Some(Outcome::Run(target)) => {
                 let side = self.omnibar.model.side();
                 self.close_omnibar();
@@ -469,6 +513,26 @@ impl State {
     }
 }
 
+/// The key a press is to the list, if it is one; the rest are the field's.
+fn nav_key(sym: Keysym, ctrl: bool, shift: bool) -> Option<Key> {
+    Some(match (ctrl, sym.raw()) {
+        (true, ks::KEY_d) => Key::Dismiss,
+        // A capital under Shift, and not when Caps Lock is on as well.
+        (true, ks::KEY_j | ks::KEY_J) if shift => Key::MoveDown,
+        (true, ks::KEY_k | ks::KEY_K) if shift => Key::MoveUp,
+        (true, ks::KEY_j) => Key::Down,
+        (true, ks::KEY_p | ks::KEY_k) => Key::Up,
+        (_, ks::KEY_Escape) => Key::Escape,
+        (_, ks::KEY_Return | ks::KEY_KP_Enter) if shift => Key::AltEnter,
+        (_, ks::KEY_Return | ks::KEY_KP_Enter) => Key::Enter,
+        (_, ks::KEY_Tab) => Key::Tab,
+        (_, ks::KEY_ISO_Left_Tab) => Key::BackTab,
+        (_, ks::KEY_Down) => Key::Down,
+        (_, ks::KEY_Up) => Key::Up,
+        _ => return None,
+    })
+}
+
 /// What `sym` going down is to a held Shift; with Super it is a binding's.
 fn shift_press(sym: Keysym, logo: bool) -> Press {
     match sym.raw() {
@@ -497,6 +561,49 @@ mod tests {
         assert_eq!(key(ks::KEY_ISO_Left_Tab, false), Press::Other);
         assert_eq!(key(ks::KEY_Return, true), Press::Other, "a binding's");
         assert_eq!(key(ks::KEY_Down, true), Press::Other, "a binding's");
+    }
+
+    #[test]
+    fn the_reorder_chords_leave_ctrl_j_and_k_the_cursors() {
+        let key = |raw, ctrl, shift| nav_key(Keysym::new(raw), ctrl, shift);
+        assert_eq!(key(ks::KEY_j, true, false), Some(Key::Down));
+        assert_eq!(key(ks::KEY_k, true, false), Some(Key::Up));
+        assert_eq!(key(ks::KEY_p, true, false), Some(Key::Up));
+        assert_eq!(key(ks::KEY_J, true, true), Some(Key::MoveDown));
+        assert_eq!(key(ks::KEY_K, true, true), Some(Key::MoveUp));
+        assert_eq!(key(ks::KEY_j, true, true), Some(Key::MoveDown), "caps on");
+        assert_eq!(key(ks::KEY_k, true, true), Some(Key::MoveUp), "caps on");
+        assert_eq!(key(ks::KEY_J, true, false), None, "caps on, no Shift");
+        // Without Ctrl they are letters for the field.
+        assert_eq!(key(ks::KEY_j, false, false), None);
+        assert_eq!(key(ks::KEY_K, false, true), None);
+        assert_eq!(key(ks::KEY_d, true, false), Some(Key::Dismiss));
+        assert_eq!(key(ks::KEY_n, true, false), None, "rename's, or down");
+    }
+
+    #[test]
+    fn enter_tab_and_the_arrows_are_the_lists_with_any_modifier() {
+        let key = |raw, ctrl, shift| nav_key(Keysym::new(raw), ctrl, shift);
+        assert_eq!(key(ks::KEY_Return, false, false), Some(Key::Enter));
+        assert_eq!(key(ks::KEY_KP_Enter, false, true), Some(Key::AltEnter));
+        assert_eq!(key(ks::KEY_Tab, false, false), Some(Key::Tab));
+        assert_eq!(key(ks::KEY_ISO_Left_Tab, false, true), Some(Key::BackTab));
+        assert_eq!(key(ks::KEY_Down, true, false), Some(Key::Down));
+        assert_eq!(key(ks::KEY_Up, false, true), Some(Key::Up));
+        assert_eq!(key(ks::KEY_Escape, false, false), Some(Key::Escape));
+        assert_eq!(key(ks::KEY_BackSpace, false, false), None);
+    }
+
+    #[test]
+    fn a_sheet_the_blank_screen_opened_goes_with_it_until_used() {
+        let mut s = OmnibarState::default();
+        assert!(s.turned_blank(true));
+        (s.open, s.unasked) = (true, true);
+        assert!(!s.outstayed(), "while the screen is blank");
+        s.turned_blank(false);
+        assert!(s.outstayed());
+        s.claim();
+        assert!(!s.outstayed());
     }
 
     #[test]

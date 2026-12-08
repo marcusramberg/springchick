@@ -584,6 +584,25 @@ impl State {
         }
     }
 
+    /// The workspace `tid` is on goes one place up or down the stack. What
+    /// is in view stays in view.
+    pub(crate) fn move_workspace_of(&mut self, tid: ToplevelId, dy: i32) {
+        self.pull_switcher_view();
+        let Some(row) = self.workspaces.row_of_any(&[tid]) else {
+            return;
+        };
+        let was = self.workspaces.marks().1 .0;
+        if !self.workspaces.move_row(row, dy) {
+            return;
+        }
+        // The same columns under another number: nothing slides.
+        if self.column_row == was {
+            self.column_row = self.workspaces.marks().1 .0;
+        }
+        self.sync_switcher();
+        self.needs_render = true;
+    }
+
     /// Puts the current workspace's focused window in front after a change
     /// of workspace from row `from`. An empty workspace shows Home.
     fn show_workspace(&mut self, moved: bool, from: usize) {

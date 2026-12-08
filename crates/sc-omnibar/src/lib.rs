@@ -253,6 +253,12 @@ pub enum Outcome {
     Run(Target),
     /// These notices go; the sheet stays.
     Dismiss(Vec<u32>),
+    /// The workspace `window` is on goes one place down the stack, or up
+    /// for a negative `dy`; the sheet stays.
+    Move {
+        window: u64,
+        dy: i32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,6 +273,11 @@ pub enum Key {
     AltEnter,
     /// Ctrl+D: a notice, or its group, goes.
     Dismiss,
+    /// Ctrl+Shift+J: in the overview, the workspace under the cursor goes
+    /// one place down the stack; elsewhere, nothing.
+    MoveDown,
+    /// Ctrl+Shift+K: as [`Key::MoveDown`], up.
+    MoveUp,
     Escape,
 }
 
@@ -468,6 +479,64 @@ impl Omnibar {
         self.select(i);
     }
 
+    /// The workspaces changed under the open sheet: a binding went to
+    /// another window, moved one or resized it. The rows follow and the
+    /// field stays. With `follow` the focus moved, and the overview's
+    /// cursor goes with it; otherwise it stays on what it was on, wherever
+    /// that row went, with the window Tab picked. Rename keeps naming its
+    /// workspace. The notices stay [`Self::set_notices`]'s: the sheet knows
+    /// of ones read that the store may not have heard of yet.
+    pub fn set_facts(&mut self, facts: Facts, follow: bool) {
+        let on = self.current().map(|r| r.target.clone());
+        let picked = self.picked();
+        let mine = (follow && self.mode == Mode::Overview)
+            .then(|| facts.focused.map(Target::Window))
+            .flatten();
+        self.renaming = self.renamed_in(&facts);
+        let notices = std::mem::take(&mut self.facts.notices);
+        self.facts = Facts { notices, ..facts };
+        self.rows = self.find();
+        let at = |t: &Option<Target>| self.rows.iter().position(|r| Some(&r.target) == t.as_ref());
+        let (followed, kept) = (at(&mine), at(&on));
+        self.select(followed.or(kept).unwrap_or(self.cursor));
+        if followed.is_none() && kept.is_some() {
+            // By the window: the order is by distance from the workspace.
+            let windows = self.instances();
+            self.instance = picked.and_then(|id| windows.iter().position(|w| w.id == id));
+        }
+    }
+
+    /// The window Tab picked on the selected app.
+    fn picked(&self) -> Option<u64> {
+        let windows = self.instances();
+        self.instance.and_then(|i| windows.get(i)).map(|w| w.id)
+    }
+
+    /// Where the workspace rename names is in `facts`. It stays where any
+    /// of its windows stayed, and goes with them when the rows above it
+    /// changed. One with no windows is the empty last one, until a window
+    /// moves in and a new empty one follows it.
+    fn renamed_in(&self, facts: &Facts) -> usize {
+        let was = self.renaming_windows();
+        if was.is_empty() {
+            return if facts.workspaces > self.facts.workspaces {
+                self.renaming
+            } else {
+                facts.workspaces.saturating_sub(1)
+            };
+        }
+        let mut now = facts
+            .windows
+            .iter()
+            .filter(|w| was.contains(&w.id))
+            .map(|w| w.workspace);
+        if now.clone().any(|ws| ws == self.renaming) {
+            self.renaming
+        } else {
+            now.next().unwrap_or(self.renaming)
+        }
+    }
+
     /// The notices the cursor landed on, to be marked read.
     pub fn take_seen(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.seen)
@@ -612,6 +681,9 @@ impl Omnibar {
                 plural(windows.len(), "window")
             };
             plan.hints.push(("tab", tab));
+        }
+        if self.mode == Mode::Overview && matches!(r.target, Target::Window(_)) {
+            plan.hints.push(("ctrl+shift+j/k", "reorder".into()));
         }
         plan.hints.push(("esc", "close".into()));
         Some(plan)
@@ -765,6 +837,14 @@ impl Omnibar {
             Key::BackTab => self.select(self.selected().saturating_sub(1)),
             Key::Escape => return Some(Outcome::Close),
             Key::Dismiss => return self.dismiss(),
+            Key::MoveDown | Key::MoveUp if self.mode != Mode::Overview => return None,
+            Key::MoveDown | Key::MoveUp => {
+                let Target::Window(window) = self.current()?.target else {
+                    return None;
+                };
+                let dy = if key == Key::MoveDown { 1 } else { -1 };
+                return Some(Outcome::Move { window, dy });
+            }
             Key::AltEnter => {
                 let Some(Target::Notice { id, .. }) = self.current().map(|r| r.target.clone())
                 else {
@@ -1281,6 +1361,30 @@ mod tests {
             used: vec!["mail".into(), "web".into()],
             ..facts()
         }
+    }
+
+    /// Workspaces of LibreWolf windows, the empty last one after them, and
+    /// the one in view.
+    fn stacked(rows: &[&[u64]], workspace: usize) -> Facts {
+        let mut f = facts();
+        f.windows.clear();
+        for (workspace, ids) in rows.iter().enumerate() {
+            for (column, &id) in ids.iter().enumerate() {
+                f.windows.push(Window {
+                    id,
+                    title: format!("tab {id}"),
+                    app_id: "librewolf".into(),
+                    workspace,
+                    column,
+                    width: 0.5,
+                });
+            }
+        }
+        f.workspaces = rows.len() + 1;
+        f.workspace = workspace;
+        f.focused = rows.get(workspace).map(|ids| ids[0]);
+        f.row_focus = vec![0; f.workspaces];
+        f
     }
 
     fn looks(cells: &[Cell]) -> Vec<(&str, Look)> {
@@ -1987,6 +2091,190 @@ mod tests {
         assert_eq!(o.mode(), Mode::Rename);
         assert_eq!(o.renaming(), 2);
         assert_eq!(o.field.text(), "chat");
+    }
+
+    #[test]
+    fn ctrl_shift_j_and_k_in_the_overview_move_the_workspace_under_the_cursor() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Overview, false);
+        o.select(2);
+        let hints = o.plan().unwrap().hints;
+        assert!(hints.contains(&("ctrl+shift+j/k", "reorder".into())));
+        assert_eq!(
+            o.key(Key::MoveUp),
+            Some(Outcome::Move { window: 3, dy: -1 })
+        );
+        assert_eq!(
+            o.key(Key::MoveDown),
+            Some(Outcome::Move { window: 3, dy: 1 })
+        );
+        assert_eq!(o.selected(), 2, "the cursor is not theirs");
+
+        // A row that is no window has no workspace to move.
+        o.open(with_sessions(), Mode::Overview, false);
+        o.select(usize::MAX);
+        assert_eq!(o.current().unwrap().name, "attach…");
+        assert_eq!(o.key(Key::MoveDown), None);
+
+        // Anywhere else they are nothing, on a window too.
+        o.open(facts(), Mode::Launch, false);
+        o.field.insert("libre");
+        o.edited();
+        o.key(Key::Tab);
+        assert!(matches!(o.plan().unwrap().target, Target::Window(_)));
+        let at = o.selected();
+        assert_eq!(o.key(Key::MoveDown), None);
+        assert_eq!(o.key(Key::MoveUp), None);
+        assert_eq!(o.selected(), at);
+    }
+
+    #[test]
+    fn the_overviews_cursor_goes_with_a_focus_that_moved_under_the_sheet() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Overview, false);
+        assert_eq!(o.current().unwrap().target, Target::Window(1));
+        let mut f = facts();
+        (f.workspace, f.focused) = (2, Some(3));
+        o.set_facts(f.clone(), true);
+        assert_eq!(o.current().unwrap().target, Target::Window(3));
+        assert_eq!(o.session(), (3, 3));
+        assert_eq!(o.plan().unwrap().hints[0].1, "stay");
+
+        // Not told to follow, the cursor keeps its row, whatever the focus
+        // did since the sheet last heard.
+        o.select(0);
+        f.windows[0].width = 1.0;
+        (f.workspace, f.focused) = (0, Some(2));
+        o.set_facts(f.clone(), false);
+        assert_eq!(o.current().unwrap().target, Target::Window(1));
+        assert_eq!(o.current().unwrap().meta, "full");
+
+        // A filter that hides your window leaves the cursor too.
+        o.field.insert("note");
+        o.edited();
+        (f.workspace, f.focused) = (0, Some(1));
+        o.set_facts(f.clone(), true);
+        assert_eq!(o.field.text(), "note");
+        assert_eq!(o.current().unwrap().target, Target::Window(2));
+
+        // Its row gone, it stays as near as there is one.
+        f.windows.retain(|w| w.id != 2);
+        o.set_facts(f, false);
+        assert!(o.rows().is_empty());
+        assert_eq!(o.selected(), 0);
+    }
+
+    #[test]
+    fn a_moved_workspace_takes_the_cursor_and_its_rename_along() {
+        // Workspace 3 went to the top: chat | browser notes.
+        let mut moved = named();
+        moved.names = vec!["chat".into(), "web".into(), String::new()];
+        for w in &mut moved.windows {
+            w.workspace = if w.id == 3 { 0 } else { 1 };
+        }
+        moved.workspace = 1;
+
+        let mut o = Omnibar::default();
+        o.open(named(), Mode::Overview, false);
+        o.select(2);
+        o.set_facts(moved.clone(), false);
+        assert_eq!(o.selected(), 0);
+        assert_eq!(o.current().unwrap().target, Target::Window(3));
+
+        o.open(named(), Mode::Overview, false);
+        o.select(2);
+        assert!(o.rename_here());
+        o.set_facts(moved, false);
+        assert_eq!(o.renaming(), 0);
+        assert_eq!(o.renaming_windows(), [3]);
+        assert_eq!(o.field.text(), "chat", "what was typed stays");
+    }
+
+    #[test]
+    fn rename_stays_on_its_workspace_when_a_window_is_carried_off_it() {
+        // 9 | 1 2, naming the second: 1 goes up.
+        let mut o = renaming(stacked(&[&[9], &[1, 2]], 1));
+        assert_eq!(o.renaming(), 1);
+        o.set_facts(stacked(&[&[9, 1], &[2]], 0), true);
+        assert_eq!((o.renaming(), o.renaming_windows()), (1, vec![2]));
+
+        // And down, onto a workspace of its own.
+        let mut o = renaming(stacked(&[&[9], &[1, 2]], 1));
+        o.set_facts(stacked(&[&[9], &[2], &[1]], 2), true);
+        assert_eq!((o.renaming(), o.renaming_windows()), (1, vec![2]));
+
+        // The workspace above it went: it is where its window is.
+        o.set_facts(stacked(&[&[2, 9], &[1]], 0), true);
+        assert_eq!((o.renaming(), o.renaming_windows()), (0, vec![2, 9]));
+    }
+
+    #[test]
+    fn rename_on_the_empty_workspace_stays_on_it_when_you_leave() {
+        let mut o = renaming(stacked(&[&[1], &[2]], 2));
+        assert!(o.renaming_windows().is_empty());
+        o.set_facts(stacked(&[&[1], &[2]], 1), true);
+        assert_eq!(o.renaming(), 2);
+        assert!(o.renaming_windows().is_empty());
+
+        // A workspace above closed: it is still the last.
+        o.set_facts(stacked(&[&[2]], 0), true);
+        assert_eq!(o.renaming(), 1);
+
+        // A window carried into it makes it a workspace like any other.
+        let mut o = renaming(stacked(&[&[1, 2]], 1));
+        o.set_facts(stacked(&[&[1], &[2]], 1), true);
+        assert_eq!((o.renaming(), o.renaming_windows()), (1, vec![2]));
+    }
+
+    #[test]
+    fn other_modes_keep_their_row_and_the_window_tab_picked() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, false);
+        o.field.insert("libre");
+        o.edited();
+        o.key(Key::Tab);
+        assert_eq!(o.plan().unwrap().target, Target::Window(1));
+        let mut f = facts();
+        (f.workspace, f.focused) = (2, Some(3));
+        o.set_facts(f, true);
+        assert_eq!(o.field.text(), "libre");
+        assert_eq!(o.plan().unwrap().target, Target::Window(1));
+        assert_eq!(o.session(), (3, 3));
+    }
+
+    #[test]
+    fn the_window_tab_picked_is_kept_as_the_nearest_one_changes() {
+        let mut o = Omnibar::default();
+        o.open(stacked(&[&[1], &[2], &[4]], 0), Mode::Launch, false);
+        o.field.insert("libre");
+        o.edited();
+        o.key(Key::Tab);
+        assert_eq!(o.plan().unwrap().target, Target::Window(1));
+        // From the last workspace it is the farthest of the three.
+        o.set_facts(stacked(&[&[1], &[2], &[4]], 2), true);
+        assert_eq!(o.plan().unwrap().target, Target::Window(1));
+        o.key(Key::Tab);
+        assert_eq!(o.plan().unwrap().target, Target::App("librewolf".into()));
+
+        // One that closed is no pick.
+        o.key(Key::Tab);
+        assert_eq!(o.plan().unwrap().target, Target::Window(4));
+        o.set_facts(stacked(&[&[1], &[2]], 1), true);
+        assert_eq!(o.plan().unwrap().target, Target::App("librewolf".into()));
+    }
+
+    #[test]
+    fn new_facts_leave_the_notices_as_the_sheet_has_them() {
+        let mut o = with_notices();
+        assert_eq!(o.take_seen(), [1]);
+        // The compositor's facts, from a store that has not heard yet.
+        let mut f = facts();
+        f.workspace = 2;
+        o.set_facts(f, true);
+        assert_eq!(o.unread(), 2, "what the cursor read stays read");
+        assert_eq!(o.current().unwrap().name, "Sigrid");
+        assert!(o.take_seen().is_empty(), "and is not read again");
+        assert_eq!(o.session(), (3, 3));
     }
 
     fn kept() -> Omnibar {

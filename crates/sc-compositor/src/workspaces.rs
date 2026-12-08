@@ -1,6 +1,7 @@
 //! Workspaces: rows of windows in spatial order, stacked vertically. Nothing
-//! reorders a row but opening, closing or moving a window. There is always
-//! exactly one empty row, at the end; a row emptied elsewhere is removed.
+//! reorders a row but opening, closing or moving a window, and nothing the
+//! rows but moving one. There is always exactly one empty row, at the end; a
+//! row emptied elsewhere is removed.
 
 use crate::ui_state::ToplevelId;
 use sc_layout::Side;
@@ -200,19 +201,21 @@ impl Workspaces {
         }
     }
 
-    /// Names the current workspace; empty takes the name away.
+    /// Names a workspace; empty takes the name away. The empty last one
+    /// takes none while you're elsewhere.
     pub fn rename_at(&mut self, row: usize, name: &str) {
         if let Some(r) = self.rows.get_mut(row) {
             r.name = name.trim().to_string();
         }
+        self.forget_left_name();
     }
 
     /// Where the row that held `windows` is now: rows before it may have
-    /// gone since. One that held none was the current one; one whose
+    /// gone since. One that held none is the empty last one; one whose
     /// windows all went is gone itself.
     pub fn row_of_any(&self, windows: &[ToplevelId]) -> Option<usize> {
         if windows.is_empty() {
-            return Some(self.current);
+            return Some(self.rows.len() - 1);
         }
         windows.iter().find_map(|&w| self.find(w).map(|(r, _)| r))
     }
@@ -352,6 +355,26 @@ impl Workspaces {
         self.put(row, id, Side::Right);
         self.current = row;
         self.normalize();
+        true
+    }
+
+    /// Swaps workspace `row` with its neighbour `dy` down the stack, windows,
+    /// name and all; the view stays on the workspace it was on. False at
+    /// the stack's ends, and the empty last workspace stays last.
+    pub fn move_row(&mut self, row: usize, dy: i32) -> bool {
+        let last = self.rows.len() - 1;
+        let Some(to) = row.checked_add_signed(dy.signum() as isize) else {
+            return false;
+        };
+        if to == row || row >= last || to >= last {
+            return false;
+        }
+        self.rows.swap(row, to);
+        if self.current == row {
+            self.current = to;
+        } else if self.current == to {
+            self.current = row;
+        }
         true
     }
 
@@ -535,6 +558,8 @@ mod tests {
         w.rename_at(0, "web");
         w.rename_at(7, "nowhere");
         assert_eq!(w.names(), ["web", "", ""]);
+        w.rename_at(2, "draft");
+        assert_eq!(w.names(), ["web", "", ""], "but the empty one you left");
     }
 
     #[test]
@@ -548,7 +573,9 @@ mod tests {
         assert_eq!(w.row_of_any(&[2]), Some(1));
         assert_eq!(w.row_of_any(&[1, 2]), Some(1));
         assert_eq!(w.row_of_any(&[1]), None);
-        assert_eq!(w.row_of_any(&[]), Some(w.current));
+        assert_eq!(w.row_of_any(&[]), Some(2), "the empty one");
+        w.go_to(0);
+        assert_eq!(w.row_of_any(&[]), Some(2), "wherever you are");
     }
 
     #[test]
@@ -689,6 +716,42 @@ mod tests {
         assert!(w.step_row(-1));
         assert_eq!(w.focused(), Some(1));
         assert!(!w.step_row(-1), "stops at the top");
+    }
+
+    #[test]
+    fn a_workspace_moves_through_the_stack_and_the_view_stays_on_its_own() {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.move_focused(1);
+        w.focus(3);
+        w.move_focused(1);
+        w.rename_at(1, "mail");
+        assert_eq!(w.describe(), "1 [2] / *4 [3] / ");
+        assert!(w.move_row(1, -1), "the one in view");
+        assert_eq!(w.describe(), "*4 [3] / 1 [2] / ");
+        assert_eq!(w.names(), ["mail", "", ""]);
+        assert!(w.move_row(1, -1), "another, past the one in view");
+        assert_eq!(w.describe(), "1 [2] / *4 [3] / ");
+        assert!(w.move_row(0, 1));
+        assert_eq!(w.describe(), "*4 [3] / 1 [2] / ");
+        assert_eq!(w.focused(), Some(3));
+        assert!(!w.move_row(0, -1), "stops at the top");
+        assert!(!w.move_row(1, 1), "the empty one stays last");
+        assert!(!w.move_row(2, -1), "and where it is");
+        assert!(!w.move_row(0, 0));
+        assert!(!w.move_row(9, -1));
+        assert_eq!(w.describe(), "*4 [3] / 1 [2] / ");
+        w.go_to(2);
+        assert!(w.move_row(0, 1));
+        assert_eq!(w.describe(), "1 [2] / 4 [3] / *", "on the empty one");
+
+        // With one workspace or none there is nowhere to go.
+        let mut w = with(&[1]);
+        assert!(!w.move_row(0, 1));
+        assert!(!w.move_row(0, -1));
+        assert_eq!(w.describe(), "*[1] / ");
+        let mut w = Workspaces::new();
+        assert!(!w.move_row(0, 1));
+        assert!(!w.move_row(0, -1));
     }
 
     #[test]

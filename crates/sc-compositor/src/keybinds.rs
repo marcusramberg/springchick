@@ -437,8 +437,9 @@ pub fn allowed_while_locked(action: &Action) -> bool {
     }
 }
 
-/// The hardware keys leave it open; every other binding, a launch
-/// included, takes over the screen and closes it.
+/// The hardware keys leave it open, and so does what only moves about the
+/// workspaces under it or takes a picture, the sheet included. Every other
+/// binding, a launch included, takes over the screen and closes it.
 fn keeps_omnibar(action: &Action) -> bool {
     matches!(
         action,
@@ -456,6 +457,21 @@ fn keeps_omnibar(action: &Action) -> bool {
             | Action::MediaNext
             | Action::MediaPrevious
             | Action::ToggleDisplay
+            | Action::WorkspaceUp
+            | Action::WorkspaceDown
+            | Action::Workspace(_)
+            | Action::WindowLeft
+            | Action::WindowRight
+            | Action::MoveWindowUp
+            | Action::MoveWindowDown
+            | Action::MoveWindowLeft
+            | Action::MoveWindowRight
+            | Action::CycleColumnWidth
+            | Action::GrowColumnWidth
+            | Action::ShrinkColumnWidth
+            | Action::MaximizeColumnWidth
+            | Action::Screenshot
+            | Action::ScreenshotRegion
     )
 }
 
@@ -471,6 +487,7 @@ pub fn run_action(state: &mut State, action: Action) {
     if !keeps_omnibar(&action) {
         state.close_omnibar();
     }
+    let focus = state.omnibar_focus();
     match action {
         Action::Command(cmd) => {
             // On a Rex session's workspace, the terminal binding opens a new
@@ -529,6 +546,9 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::PowerOff => crate::sleep::power("PowerOff"),
         Action::ClearNotices => state.clear_notices(),
     }
+    // A sheet still up shows where the binding left things.
+    let moved = state.omnibar_focus() != focus;
+    state.refresh_omnibar(moved);
 }
 
 enum VolumeChange {
@@ -688,6 +708,42 @@ mod tests {
         assert!(allowed_while_locked(&Action::BrightnessUp));
         assert!(allowed_while_locked(&Action::MediaPlayPause));
         assert!(allowed_while_locked(&Action::ToggleDisplay));
+    }
+
+    #[test]
+    fn the_omnibar_stays_up_for_moving_about_and_for_screenshots() {
+        for action in [
+            Action::WorkspaceUp,
+            Action::WorkspaceDown,
+            Action::Workspace(3),
+            Action::WindowLeft,
+            Action::WindowRight,
+            Action::MoveWindowUp,
+            Action::MoveWindowDown,
+            Action::MoveWindowLeft,
+            Action::MoveWindowRight,
+            Action::CycleColumnWidth,
+            Action::GrowColumnWidth,
+            Action::ShrinkColumnWidth,
+            Action::MaximizeColumnWidth,
+            Action::Screenshot,
+            Action::ScreenshotRegion,
+            Action::VolumeUp,
+            Action::OmnibarOverview,
+        ] {
+            assert!(keeps_omnibar(&action), "{}", action.name());
+        }
+        for action in [
+            Action::Command("foot".into()),
+            Action::CloseApp,
+            Action::Home,
+            Action::Overview,
+            Action::SwitcherNext,
+            Action::ToggleFullscreen,
+            Action::Lock,
+        ] {
+            assert!(!keeps_omnibar(&action), "{}", action.name());
+        }
     }
 
     #[test]

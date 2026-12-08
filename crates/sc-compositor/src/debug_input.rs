@@ -834,6 +834,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             let _ = reply.send("ok\n".into());
         }
         DebugCmd::Omnibar(Some(mode)) => {
+            state.omnibar.claim();
             // The toggles close a sheet already in the mode asked for.
             if !(state.omnibar.open && state.omnibar.model.mode() == mode) {
                 match mode {
