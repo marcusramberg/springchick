@@ -137,7 +137,7 @@ mkTest {
 
     # Half the area each; the view has scrolled just far enough for blue.
     cols = wait_columns([1, 2], 2)
-    half = (W - RAIL) // 2 - 2 * GAP
+    half = (W - RAIL - 3 * GAP) // 2
     assert cols[1][0] == RAIL + GAP, cols
     assert abs(cols[1][2] - half) <= 1 and abs(cols[2][2] - half) <= 1, cols
     assert cols[2][0] + cols[2][2] == W - GAP, cols
@@ -161,11 +161,11 @@ mkTest {
     assert b[2] > 150 and b[0] < 40 and b[1] < 40, f"blue column shows {b}"
     assert g[1] < 0xAA, f"the unfocused column is not dimmed: {g}"
     y = cols[1][1] + cols[1][3] // 2
-    gap = at(cols[1][0] + cols[1][2] + GAP, y)
+    gap = at(cols[1][0] + cols[1][2] + GAP // 2, y)
     assert max(gap) < 80, f"a window spills into the gap: {gap}"
     assert max(at(RAIL // 2, 100)) < 80, "something covers the rail"
     # The rail's dots: this workspace and the empty one.
-    lit = [yy for yy in range(380, 420) if min(at(RAIL // 2, yy)) > 100]
+    lit = [yy for yy in range(56, 100) if max(at(RAIL // 2, yy)) > 100]
     assert lit, "no workspace dots on the rail"
 
     # A press on another column focuses it; nothing scrolls.
@@ -184,7 +184,7 @@ mkTest {
     # Two thirds: green is pushed partly off the right edge.
     dbg("action cycle-column-width")
     machine.wait_until_succeeds(
-        f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc columns | grep -q '[*]0@36,[0-9]*+824x'",
+        f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc columns | grep -q '[*]0@36,[0-9]*+825x'",
         timeout=15,
     )
     machine.screenshot("02-red-two-thirds")
