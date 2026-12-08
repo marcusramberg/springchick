@@ -119,7 +119,7 @@ impl State {
         let pip_origin = root.as_ref().and_then(|r| self.pip_origin(r));
         let (area, root_origin) = if app_rooted {
             let (o, (w, h)) = self.app_popup_space();
-            ((o.0, o.1, w, h), o)
+            ((o.0, o.1, w, h), self.app_popup_root())
         } else if let Some(origin) = pip_origin {
             // A panel is small and may sit anywhere: the whole view.
             let (w, h) = self.output_size();
@@ -198,9 +198,35 @@ impl State {
         )
     }
 
+    /// Where the focused app's window geometry sits, which is what its popups'
+    /// positions are relative to. In columns that is its column, not the area.
+    pub(crate) fn app_popup_root(&self) -> (i32, i32) {
+        if let Some((rect, _, _)) = self
+            .front_floating_dialog()
+            .and_then(|(id, _)| self.floating_dialog(id))
+        {
+            return (rect.x as i32, rect.y as i32);
+        }
+        let (x, y) = self.app_origin();
+        let geo = self
+            .app_focus_surface()
+            .and_then(|s| {
+                smithay::wayland::compositor::with_states(&s, |states| {
+                    states
+                        .cached_state
+                        .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
+                        .current()
+                        .geometry
+                })
+            })
+            .map_or((0, 0), |g| (g.loc.x, g.loc.y));
+        let px = |v: i32| (v as f64 * self.dpi).round() as i32;
+        (x.round() as i32 + px(geo.0), y.round() as i32 + px(geo.1))
+    }
+
     fn app_popups(&self) -> Vec<PopupRect> {
         // Clamped to the whole view, so a menu may overhang the bar strip.
-        let (origin, _) = self.app_popup_space();
+        let origin = self.app_popup_root();
         let bound = self.output_size();
         let mut out = self
             .app_focus_surface()
