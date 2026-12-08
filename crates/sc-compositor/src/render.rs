@@ -1801,8 +1801,21 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
     }
 
     if let Some((x, y)) = ctx.cursor {
-        ctx.skia
-            .draw_cursor(size.w, size.h, x, y, ctx.app_scale as f32, ctx.skia_flip_y);
+        // Picking a screenshot region wants a cross, not an arrow.
+        let shape = if ctx.region_select.is_some() {
+            crate::skia_gl::CursorShape::Cross
+        } else {
+            crate::skia_gl::CursorShape::Arrow
+        };
+        ctx.skia.draw_cursor(
+            size.w,
+            size.h,
+            x,
+            y,
+            ctx.app_scale as f32,
+            ctx.skia_flip_y,
+            shape,
+        );
     }
 }
 
@@ -1979,8 +1992,15 @@ fn draw_locked(
             .draw_touches_overlay(size.w, size.h, ctx.touches, ctx.skia_flip_y);
     }
     if let Some((x, y)) = ctx.cursor {
-        ctx.skia
-            .draw_cursor(size.w, size.h, x, y, ctx.app_scale as f32, ctx.skia_flip_y);
+        ctx.skia.draw_cursor(
+            size.w,
+            size.h,
+            x,
+            y,
+            ctx.app_scale as f32,
+            ctx.skia_flip_y,
+            crate::skia_gl::CursorShape::Arrow,
+        );
     }
 
     ctx.skia.end_frame();

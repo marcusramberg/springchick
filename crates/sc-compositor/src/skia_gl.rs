@@ -1335,11 +1335,20 @@ impl SkiaGl {
         y: f32,
         scale: f32,
         flip_y: bool,
+        shape: CursorShape,
     ) {
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
-            draw_cursor_arrow(canvas, x, y, scale);
+        self.with_overlay_canvas(width, height, flip_y, |canvas| match shape {
+            CursorShape::Arrow => draw_cursor_arrow(canvas, x, y, scale),
+            CursorShape::Cross => draw_cursor_cross(canvas, x, y, scale),
         });
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CursorShape {
+    Arrow,
+    /// Region screenshot: the pointer is a pick, not a pointer.
+    Cross,
 }
 
 /// View space to panel: the inverse of [`Rotation::map_input`], then the DRM
@@ -1389,6 +1398,33 @@ fn draw_cursor_arrow(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
     fill.set_anti_alias(true);
     fill.set_color(Color::from_argb(255, 255, 255, 255));
     canvas.draw_path(&path, &fill);
+}
+
+/// A plus centred on the hotspot, outlined like the arrow.
+fn draw_cursor_cross(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
+    let s = (scale * 8.0).clamp(12.0, 48.0) / 12.0;
+    let arm = 8.0 * s;
+    let arms = [((x - arm, y), (x + arm, y)), ((x, y - arm), (x, y + arm))];
+
+    let mut outline = Paint::default();
+    outline.set_anti_alias(true);
+    outline.set_stroke(true);
+    outline.set_stroke_cap(skia_safe::PaintCap::Round);
+    outline.set_stroke_width(3.2 * s);
+    outline.set_color(Color::from_argb(230, 0, 0, 0));
+    for (from, to) in arms {
+        canvas.draw_line(from, to, &outline);
+    }
+
+    let mut line = Paint::default();
+    line.set_anti_alias(true);
+    line.set_stroke(true);
+    line.set_stroke_cap(skia_safe::PaintCap::Round);
+    line.set_stroke_width(1.6 * s);
+    line.set_color(Color::from_argb(255, 255, 255, 255));
+    for (from, to) in arms {
+        canvas.draw_line(from, to, &line);
+    }
 }
 
 /// A glass strip rounded on its inner side, with a chevron pointing back
