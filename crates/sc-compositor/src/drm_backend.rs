@@ -137,23 +137,12 @@ impl Drm {
         !self.mirrors.is_empty()
     }
 
-    /// For the rail: external when the main connector isn't a built-in
-    /// panel, or something mirrors it.
+    /// For the rail: external while a second display shows the shell.
     fn displays(&self) -> sc_status::Displays {
-        use smithay::reexports::drm::control::connector::Interface;
-        let builtin = self
-            .device
-            .get_connector(self.connector, false)
-            .is_ok_and(|c| {
-                matches!(
-                    c.interface(),
-                    Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI
-                )
-            });
-        if builtin && !self.mirroring() {
-            sc_status::Displays::BuiltIn
-        } else {
+        if self.mirroring() {
             sc_status::Displays::External
+        } else {
+            sc_status::Displays::BuiltIn
         }
     }
 }

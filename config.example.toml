@@ -160,8 +160,11 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #                  fading, and the other rail icons hold still
 #   rail           the icons at the rail's foot, top to bottom: assistant,
 #                  tailscale, displays, sound, bluetooth, cellular, wifi,
-#                  battery. Leave one out to hide it. Unset shows every one
-#                  this machine has (no battery icon without a battery)
+#                  battery. Listed ones always show. Unset, the battery shows
+#                  and the rest only while they have news: Wi-Fi offline,
+#                  weak or connecting, sound muted, a Bluetooth device or an
+#                  external display connected, Tailscale needing a login or
+#                  using an exit node
 [bar]
 lock = true
 reduce_motion = false

@@ -52,6 +52,7 @@ pub fn read(bus: &Connection) -> Status {
         wifi: wifi_on.and_then(|on| wifi_state(bus, on).ok()),
         cellular: cellular(bus).ok().flatten(),
         airplane: airplane(wifi_on, cellular_on, bluetooth_on) == Some(true),
+        offline: offline(bus).unwrap_or(false),
         bluetooth,
         ..Status::default()
     }
@@ -196,8 +197,6 @@ pub fn wifi_state(bus: &Connection, on: bool) -> Result<Wifi, dbus::Error> {
     /// NM_DEVICE_STATE_PREPARE up to _SECONDARIES, and _ACTIVATED.
     const CONNECTING: std::ops::RangeInclusive<u32> = 40..=90;
     const ACTIVATED: u32 = 100;
-    /// NM_CONNECTIVITY_NONE up to _LIMITED; 0 is unknown, as with the check off.
-    const OFFLINE: std::ops::RangeInclusive<u32> = 1..=3;
     if !on {
         return Ok(Wifi::Off);
     }
@@ -212,7 +211,7 @@ pub fn wifi_state(bus: &Connection, on: bool) -> Result<Wifi, dbus::Error> {
         }
         match device.get::<u32>("org.freedesktop.NetworkManager.Device", "State")? {
             ACTIVATED => {
-                let online = !OFFLINE.contains(&proxy(bus, NM, NM_PATH).get(NM, "Connectivity")?);
+                let online = !offline(bus)?;
                 let strength = wifi(bus)?.unwrap_or(0);
                 return Ok(Wifi::Connected { strength, online });
             }
@@ -221,6 +220,14 @@ pub fn wifi_state(bus: &Connection, on: bool) -> Result<Wifi, dbus::Error> {
         }
     }
     Ok(state)
+}
+
+/// NM_CONNECTIVITY_NONE up to _LIMITED; 0 is unknown, as with the check off.
+const OFFLINE: std::ops::RangeInclusive<u32> = 1..=3;
+
+/// Whether NetworkManager's connectivity check fails.
+pub fn offline(bus: &Connection) -> Result<bool, dbus::Error> {
+    Ok(OFFLINE.contains(&proxy(bus, NM, NM_PATH).get(NM, "Connectivity")?))
 }
 
 /// Off, on, or on with a device connected. `None` without an adapter.

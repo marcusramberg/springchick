@@ -21,6 +21,8 @@ pub struct Status {
     pub cellular: Option<u8>,
     /// Every radio there is turned off.
     pub airplane: bool,
+    /// The connectivity check fails on every connection.
+    pub offline: bool,
     pub bluetooth: Option<Bluetooth>,
     pub sound: Option<Sound>,
     pub displays: Option<Displays>,
@@ -58,8 +60,9 @@ pub struct Sound {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Displays {
+    /// One display, built in or not.
     BuiltIn,
-    /// An external display is in use.
+    /// A second display is in use.
     External,
 }
 

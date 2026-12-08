@@ -36,8 +36,9 @@ const FOOT: f32 = 11.0;
 const ICON_GAP: f32 = 12.0;
 
 /// The rail's contents, `w` × `h`. Two magnets: the clock sticks to the
-/// top, the icons to the foot, `order` top to bottom (`None`: all of them).
-/// Only what the machine has shows, closed up towards the foot. `clock` is
+/// top, the icons to the foot, `order` top to bottom. Unset, an icon shows
+/// only while it has news ([`news`]). Only what the machine has shows,
+/// closed up towards the foot. `clock` is
 /// `HH:MM`; `secs` the time the icons move by, `None` to hold them still.
 #[allow(clippy::too_many_arguments)]
 pub fn column(
@@ -64,7 +65,8 @@ pub fn column(
     let fade = secs.map_or(1.0, dots::fade);
     let t = secs.map(|s| (s / STEP_SECS).fract() as f32);
     let mut foot = h - FOOT;
-    for &icon in order.unwrap_or(&RailIcon::ALL).iter().rev() {
+    let shown = |&&icon: &&RailIcon| order.is_some() || news(icon, status);
+    for &icon in order.unwrap_or(&RailIcon::ALL).iter().rev().filter(shown) {
         let Some((iw, ih)) = size(icon, status) else {
             continue;
         };
@@ -113,6 +115,35 @@ pub fn column(
         }
         canvas.restore();
         foot = top - ICON_GAP;
+    }
+}
+
+/// Whether an icon's state is worth a glance: the battery always, the rest
+/// only when they're not as usual.
+pub fn news(icon: RailIcon, status: &Status) -> bool {
+    use crate::{Bluetooth, Displays, Tailscale, Wifi};
+    match icon {
+        RailIcon::Battery => true,
+        RailIcon::Wifi => match status.wifi {
+            Some(Wifi::Connected { strength, online }) => !online || strength < 34,
+            Some(Wifi::Connecting) => true,
+            _ => status.offline,
+        },
+        RailIcon::Cellular => status.cellular.is_some_and(|q| signal_bars(q) <= 1),
+        RailIcon::Bluetooth => status.bluetooth == Some(Bluetooth::Connected),
+        RailIcon::Sound => status
+            .sound
+            .is_some_and(|s| s.muted || (s.volume * 100.0).round() <= 0.0),
+        RailIcon::Displays => status.displays == Some(Displays::External),
+        RailIcon::Tailscale => matches!(
+            status.tailscale,
+            Some(
+                Tailscale::Starting
+                    | Tailscale::NeedsLogin
+                    | Tailscale::Running { exit_node: true }
+            )
+        ),
+        RailIcon::Assistant => false,
     }
 }
 
@@ -203,6 +234,60 @@ pub fn wifi_symbol(strength: u8) -> Symbol {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Bluetooth, Displays, Sound, Tailscale, Wifi};
+
+    #[test]
+    fn a_quiet_machine_shows_only_its_battery() {
+        let quiet = Status {
+            battery: Some((64.0, false)),
+            wifi: Some(Wifi::Connected {
+                strength: 80,
+                online: true,
+            }),
+            bluetooth: Some(Bluetooth::Idle),
+            sound: Some(Sound {
+                volume: 0.4,
+                muted: false,
+            }),
+            displays: Some(Displays::BuiltIn),
+            tailscale: Some(Tailscale::Running { exit_node: false }),
+            ..Status::default()
+        };
+        let shown = |s: &Status| {
+            RailIcon::ALL
+                .into_iter()
+                .filter(|&i| news(i, s))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&quiet), [RailIcon::Battery]);
+        let busy = Status {
+            wifi: Some(Wifi::Connected {
+                strength: 80,
+                online: false,
+            }),
+            bluetooth: Some(Bluetooth::Connected),
+            sound: Some(Sound {
+                volume: 0.4,
+                muted: true,
+            }),
+            displays: Some(Displays::External),
+            tailscale: Some(Tailscale::NeedsLogin),
+            ..quiet.clone()
+        };
+        assert_eq!(shown(&busy).len(), 6);
+        let ethernet = Status {
+            wifi: Some(Wifi::Searching),
+            ..quiet
+        };
+        assert!(!news(RailIcon::Wifi, &ethernet));
+        assert!(news(
+            RailIcon::Wifi,
+            &Status {
+                offline: true,
+                ..ethernet
+            }
+        ));
+    }
 
     #[test]
     fn wifi_lights_one_to_three_bands() {
