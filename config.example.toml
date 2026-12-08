@@ -139,6 +139,8 @@ model = ""
 layout = ""  # e.g. "no,us"
 variant = ""
 options = "" # e.g. "grp:win_space_toggle"
+repeat_delay = 500 # ms a key is held before it repeats
+repeat_rate = 25   # repeats per second; 0 turns repeat off
 
 # On-screen keyboard word completion. Words you have typed, and the pairs they
 # come in, are learned and always completed. Word lists rank everything else

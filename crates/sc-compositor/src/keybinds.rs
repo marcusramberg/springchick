@@ -201,10 +201,20 @@ pub fn xkb_config(x: &sc_config::Xkb) -> XkbConfig<'_> {
 /// Applies a changed `[xkb]` now, unless wvkbd's keymap is in use; the next
 /// physical key switches back to it then.
 pub fn set_xkb(state: &mut State, xkb: sc_config::Xkb) {
-    if state.xkb == xkb {
+    if (state.xkb.repeat_delay, state.xkb.repeat_rate) != (xkb.repeat_delay, xkb.repeat_rate) {
+        state
+            .keyboard
+            .change_repeat_info(xkb.repeat_rate as i32, xkb.repeat_delay as i32);
+    }
+    let same_keymap = sc_config::Xkb {
+        repeat_delay: xkb.repeat_delay,
+        repeat_rate: xkb.repeat_rate,
+        ..state.xkb.clone()
+    } == xkb;
+    let old = std::mem::replace(&mut state.xkb, xkb);
+    if same_keymap {
         return;
     }
-    let old = std::mem::replace(&mut state.xkb, xkb);
     if state.vk_keymap.is_some() {
         return;
     }
@@ -212,7 +222,11 @@ pub fn set_xkb(state: &mut State, xkb: sc_config::Xkb) {
     let x = state.xkb.clone();
     if let Err(e) = keyboard.set_xkb_config(state, xkb_config(&x)) {
         warn!(?e, xkb = ?x, "keymap doesn't compile; keeping the previous one");
-        state.xkb = old;
+        state.xkb = sc_config::Xkb {
+            repeat_delay: x.repeat_delay,
+            repeat_rate: x.repeat_rate,
+            ..old
+        };
     }
 }
 

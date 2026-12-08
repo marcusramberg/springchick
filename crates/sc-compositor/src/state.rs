@@ -623,7 +623,8 @@ impl State {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "springchick");
         let mut xkb = config.xkb.clone();
-        let keyboard = match seat.add_keyboard(crate::keybinds::xkb_config(&xkb), 200, 25) {
+        let (delay, rate) = (xkb.repeat_delay as i32, xkb.repeat_rate as i32);
+        let keyboard = match seat.add_keyboard(crate::keybinds::xkb_config(&xkb), delay, rate) {
             Ok(k) => k,
             Err(e) => {
                 warn!(
@@ -631,8 +632,12 @@ impl State {
                     ?xkb,
                     "keymap doesn't compile; using xkbcommon's default"
                 );
-                xkb = sc_config::Xkb::default();
-                seat.add_keyboard(XkbConfig::default(), 200, 25)
+                xkb = sc_config::Xkb {
+                    repeat_delay: xkb.repeat_delay,
+                    repeat_rate: xkb.repeat_rate,
+                    ..Default::default()
+                };
+                seat.add_keyboard(XkbConfig::default(), delay, rate)
                     .expect("add keyboard")
             }
         };

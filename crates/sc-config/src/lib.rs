@@ -586,14 +586,34 @@ fn parse_theme(raw: Option<RawTheme>) -> Theme {
 
 /// The seat keymap, as xkbcommon names it. Empty fields fall back to
 /// `XKB_DEFAULT_*`, then xkbcommon's own defaults (`us`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Xkb {
     pub model: String,
     /// Comma-separated; switch between them with a `grp:` option.
     pub layout: String,
     pub variant: String,
     pub options: String,
+    /// Milliseconds a key is held before it repeats.
+    pub repeat_delay: u32,
+    /// Repeats per second; `0` turns repeat off.
+    pub repeat_rate: u32,
 }
+
+impl Default for Xkb {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            layout: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            repeat_delay: DEFAULT_REPEAT_DELAY_MS,
+            repeat_rate: DEFAULT_REPEAT_RATE,
+        }
+    }
+}
+
+pub const DEFAULT_REPEAT_DELAY_MS: u32 = 500;
+pub const DEFAULT_REPEAT_RATE: u32 = 25;
 
 /// Focused app vs. background resource limits, applied as properties on each
 /// app's systemd scope cgroup.
@@ -1184,6 +1204,8 @@ struct RawXkb {
     layout: Option<String>,
     variant: Option<String>,
     options: Option<String>,
+    repeat_delay: Option<u32>,
+    repeat_rate: Option<u32>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1359,6 +1381,8 @@ impl Config {
             layout: x.layout.unwrap_or_default(),
             variant: x.variant.unwrap_or_default(),
             options: x.options.unwrap_or_default(),
+            repeat_delay: x.repeat_delay.unwrap_or(DEFAULT_REPEAT_DELAY_MS),
+            repeat_rate: x.repeat_rate.unwrap_or(DEFAULT_REPEAT_RATE),
         });
         let predict = file.predict.map_or_else(Predict::default, |p| Predict {
             dictionaries: p.dictionaries.unwrap_or_default(),
@@ -2437,6 +2461,15 @@ mod tests {
         assert_eq!(x.layout, "us,de");
         assert_eq!(x.options, "grp:win_space_toggle");
         assert_eq!(x.variant, "");
+        assert_eq!(x.repeat_delay, 500);
+        assert_eq!(x.repeat_rate, 25);
+    }
+
+    #[test]
+    fn xkb_repeat_is_configurable() {
+        let x = Config::parse("[xkb]\nrepeat_delay = 650\nrepeat_rate = 0\n").xkb;
+        assert_eq!((x.repeat_delay, x.repeat_rate), (650, 0));
+        assert_eq!(x.layout, "");
     }
 
     #[test]
