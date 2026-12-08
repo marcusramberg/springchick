@@ -157,10 +157,15 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #                  lock_on_blank) with the bar's lock screen; false leaves
 #                  them to another locker. Off while `[main] locker` is set
 #   reduce_motion  the rail's charging battery dot stays solid instead of
-#                  fading
+#                  fading, and the other rail icons hold still
+#   rail           the icons at the rail's foot, top to bottom: assistant,
+#                  tailscale, displays, sound, bluetooth, cellular, wifi,
+#                  battery. Leave one out to hide it. Unset shows every one
+#                  this machine has (no battery icon without a battery)
 [bar]
 lock = true
 reduce_motion = false
+# rail = ["tailscale", "displays", "sound", "bluetooth"]
 
 # A long press ([keybinds] long_press_ms) on a toggle runs its command via
 # `sh -c` and closes the sheet. Toggles: airplane, cellular, wifi, bluetooth,

@@ -1,12 +1,14 @@
 //! The rail down the left of a wide output: the clock at the top, hours over
-//! minutes, the status stacked up from the bottom. The workspace dots go
+//! minutes, the status icons stacked up from the bottom. The workspace dots go
 //! right under the clock (`style::rail`). Logical px on a scaled canvas.
 
 use skia_safe::{Canvas, Color, Font, Paint, Rect};
 
 use sc_config::style::{rail, wash};
+use sc_config::RailIcon;
 
 use crate::dots;
+use crate::icons::{self, Ink};
 use crate::symbols::Symbol;
 use crate::Status;
 
@@ -26,8 +28,17 @@ fn fill(color: Color) -> Paint {
     paint
 }
 
-/// The rail's contents, `w` × `h`. `clock` is `HH:MM`; `fade` the charging
-/// dot's opacity.
+/// How long a connection in progress takes to fill its icon, seconds.
+const STEP_SECS: f64 = 1.2;
+/// From the rail's foot to the bottom icon's.
+const FOOT: f32 = 11.0;
+/// Between one icon's visible edge and the next.
+const ICON_GAP: f32 = 12.0;
+
+/// The rail's contents, `w` × `h`. Two magnets: the clock sticks to the
+/// top, the icons to the foot, `order` top to bottom (`None`: all of them).
+/// Only what the machine has shows, closed up towards the foot. `clock` is
+/// `HH:MM`; `secs` the time the icons move by, `None` to hold them still.
 #[allow(clippy::too_many_arguments)]
 pub fn column(
     canvas: &Canvas,
@@ -36,11 +47,9 @@ pub fn column(
     status: &Status,
     theme: &sc_config::Theme,
     font: &mut Font,
-    fade: f32,
+    secs: Option<f64>,
+    order: Option<&[RailIcon]>,
 ) {
-    const STEP: f32 = 18.0;
-    let mark = rgba(theme.muted, 1.0);
-    let faint = rgba(theme.foreground, 0.35);
     let x = w / 2.0;
     // The minutes in `muted` at half, as fjordxy's rail has them.
     let inks = [rgba(theme.foreground, 1.0), rgba(theme.muted, 0.5)];
@@ -51,30 +60,73 @@ pub fn column(
         let at = (x - width / 2.0, rail::clock_y(i) + cap / 2.0);
         canvas.draw_str(part, at, font, &fill(inks[i]));
     }
-    let mut y = h - 16.0;
-    if let Some((percent, _)) = status.battery {
-        // 18 tall, its foot where the gauge's was.
-        battery_dots(
-            canvas,
-            (x, y - 4.0),
-            percent,
-            status.charging(),
-            fade,
-            theme,
-        );
-        y -= 4.0 + 9.0 + 6.0 + STEP / 2.0;
+    let ink = Ink::new(theme);
+    let fade = secs.map_or(1.0, dots::fade);
+    let t = secs.map(|s| (s / STEP_SECS).fract() as f32);
+    let mut foot = h - FOOT;
+    for &icon in order.unwrap_or(&RailIcon::ALL).iter().rev() {
+        let Some((iw, ih)) = size(icon, status) else {
+            continue;
+        };
+        let top = foot - ih;
+        canvas.save();
+        canvas.translate(((x - iw / 2.0).round(), top));
+        match icon {
+            RailIcon::Battery => {
+                if let Some((percent, _)) = status.battery {
+                    let (cx, cy) = (iw / 2.0, ih / 2.0);
+                    battery_dots(canvas, (cx, cy), percent, status.charging(), fade, theme);
+                }
+            }
+            RailIcon::Wifi => status
+                .wifi
+                .into_iter()
+                .for_each(|s| icons::wifi(canvas, s, &ink, t)),
+            RailIcon::Cellular => {
+                if let Some(quality) = status.cellular {
+                    cellular(
+                        canvas,
+                        (0.0, GAUGE / 2.0),
+                        signal_bars(quality),
+                        ink.lit,
+                        ink.idle,
+                    );
+                }
+            }
+            RailIcon::Bluetooth => status
+                .bluetooth
+                .into_iter()
+                .for_each(|s| icons::bluetooth(canvas, s, &ink)),
+            RailIcon::Sound => status
+                .sound
+                .into_iter()
+                .for_each(|s| icons::sound(canvas, s, &ink)),
+            RailIcon::Displays => status
+                .displays
+                .into_iter()
+                .for_each(|s| icons::displays(canvas, s, &ink)),
+            RailIcon::Tailscale => status
+                .tailscale
+                .into_iter()
+                .for_each(|s| icons::tailscale(canvas, s, &ink, t)),
+            RailIcon::Assistant => {}
+        }
+        canvas.restore();
+        foot = top - ICON_GAP;
     }
-    if status.airplane {
-        Symbol::Plane.draw(canvas, (x, y), 14.0, mark);
-        return;
-    }
-    if let Some(strength) = status.wifi {
-        Symbol::Wifi.draw(canvas, (x, y - 1.0), 16.0, faint);
-        wifi_symbol(strength).draw(canvas, (x, y - 1.0), 16.0, mark);
-        y -= STEP;
-    }
-    if let Some(quality) = status.cellular {
-        cellular(canvas, (x - 7.0, y), signal_bars(quality), mark, faint);
+}
+
+/// An icon's size, while the machine has what it shows.
+pub fn size(icon: RailIcon, status: &Status) -> Option<(f32, f32)> {
+    match icon {
+        RailIcon::Battery => status.battery.map(|_| (13.0, 18.0)),
+        RailIcon::Wifi => status.wifi.map(|_| icons::WIFI),
+        RailIcon::Cellular => status.cellular.map(|_| (14.0, GAUGE)),
+        RailIcon::Bluetooth => status.bluetooth.map(|_| icons::BLUETOOTH),
+        RailIcon::Sound => status.sound.map(|_| icons::SOUND),
+        RailIcon::Displays => status.displays.map(|_| icons::DISPLAYS),
+        RailIcon::Tailscale => status.tailscale.map(|_| icons::TAILSCALE),
+        RailIcon::Assistant => None,
     }
 }
 

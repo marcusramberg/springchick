@@ -553,10 +553,14 @@ fn adjust_volume(state: &mut State, change: VolumeChange) {
     match Command::new("wpctl").args(["get-volume", SINK]).output() {
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout);
-            if let Some((level, muted)) = crate::osd::parse_wpctl_volume(&text) {
+            if let Some(sound) = sc_status::sound::parse(&text) {
+                let (level, muted) = (sound.volume, sound.muted);
                 state
                     .osd
                     .show(crate::osd::Level::Volume, level, muted, Instant::now());
+                if state.rail_status.set_sound(sound) {
+                    state.needs_render = true;
+                }
             } else {
                 warn!(output = %text.trim(), "could not parse wpctl volume");
             }

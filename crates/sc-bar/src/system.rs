@@ -63,9 +63,18 @@ impl System {
     pub fn status(&self) -> sc_status::Status {
         sc_status::Status {
             battery: self.battery,
-            wifi: self.wifi,
+            wifi: match (self.wifi, Toggle::Wifi.get(&self.controls)) {
+                (Some(strength), _) => Some(sc_status::Wifi::Connected {
+                    strength,
+                    online: true,
+                }),
+                (None, Some(true)) => Some(sc_status::Wifi::Searching),
+                (None, Some(false)) => Some(sc_status::Wifi::Off),
+                (None, None) => None,
+            },
             cellular: self.cellular,
             airplane: Toggle::Airplane.get(&self.controls) == Some(true),
+            ..sc_status::Status::default()
         }
     }
 }

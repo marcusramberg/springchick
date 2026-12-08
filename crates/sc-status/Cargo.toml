@@ -8,4 +8,5 @@ license.workspace = true
 sc-config = { path = "../sc-config" }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"
+serde_json = "1"
 skia-safe = { version = "0.158", features = ["gl"] }

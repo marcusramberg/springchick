@@ -254,6 +254,8 @@ struct App {
     fade_at: Option<f64>,
     /// `[bar] reduce_motion`: the charging dot holds still.
     reduce_motion: bool,
+    /// `[bar] rail`.
+    rail: Option<Vec<sc_config::RailIcon>>,
     banner_tick: f64,
     /// Notifications' icons, by [`draw::icon_key`].
     /// `None` while the icon thread looks.
@@ -381,6 +383,7 @@ fn main() {
         banner_hide_at: None,
         fade_at: None,
         reduce_motion: config.bar.reduce_motion,
+        rail: config.bar.rail.clone(),
         banner_tick: 0.0,
         note_icons: HashMap::new(),
         icon_jobs,
@@ -930,6 +933,7 @@ impl App {
             system: &self.system,
             clock: &self.clock,
             icons: &self.icons,
+            rail: self.rail.as_deref(),
         };
         let notes = draw::Notes {
             center: &self.center,
@@ -1041,11 +1045,7 @@ impl App {
             !covered && self.vertical && !self.reduce_motion && self.system.status().charging();
         let now = self.now();
         self.fade_at = fading.then_some(now + 1.0 / 15.0);
-        let fade = if fading {
-            sc_status::dots::fade(now)
-        } else {
-            1.0
-        };
+        let secs = fading.then_some(now);
         let Some((buffer, pixels)) = buffer(&mut self.pool, &self.shm, w, h) else {
             return;
         };
@@ -1058,8 +1058,9 @@ impl App {
                 system: &self.system,
                 clock: &self.clock,
                 icons: &self.icons,
+                rail: self.rail.as_deref(),
             };
-            draw::bar(pixels, w, h, scale, self.vertical, fade, &mut scene);
+            draw::bar(pixels, w, h, scale, self.vertical, secs, &mut scene);
         }
         let surface = self.bar.wl_surface();
         surface.damage_buffer(0, 0, w, h);
@@ -1164,6 +1165,7 @@ impl App {
                 system: &self.system,
                 clock: &self.clock,
                 icons: &self.icons,
+                rail: self.rail.as_deref(),
             };
             if panel.page == Page::Notifications {
                 let notes = draw::Notes {
@@ -1195,6 +1197,7 @@ impl App {
             system: &self.system,
             clock: &self.clock,
             icons: &self.icons,
+            rail: self.rail.as_deref(),
         };
         if panel.page == Page::Notifications {
             let notes = draw::Notes {
@@ -1419,6 +1422,7 @@ impl App {
             system: &self.system,
             clock: &self.clock,
             icons: &self.icons,
+            rail: self.rail.as_deref(),
         };
         let notes = draw::Notes {
             center: &self.center,

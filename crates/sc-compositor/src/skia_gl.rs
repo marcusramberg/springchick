@@ -1071,7 +1071,10 @@ impl SkiaGl {
                 canvas.scale((scale, scale));
                 let size = (rail.width / scale, height as f32 / scale);
                 let (clock, status) = (&rail.clock, &rail.status);
-                sc_status::rail::column(canvas, size, clock, status, &theme, font, rail.fade);
+                let order = rail.order.as_deref();
+                sc_status::rail::column(
+                    canvas, size, clock, status, &theme, font, rail.secs, order,
+                );
                 canvas.restore();
             }
             let x = rail.width / 2.0;

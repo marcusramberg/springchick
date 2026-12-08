@@ -26,8 +26,10 @@ pub struct Rail {
     pub breath: f32,
     pub clock: String,
     pub status: sc_status::Status,
-    /// The charging dot's opacity.
-    pub fade: f32,
+    /// The time the icons move by, `None` while they hold still.
+    pub secs: Option<f64>,
+    /// `[bar] rail`.
+    pub order: Option<Vec<sc_config::RailIcon>>,
 }
 
 /// What a workspace that is a Rex session shows on the rail. Shape says
@@ -369,7 +371,8 @@ impl State {
             marks,
             clock: self.rail_status.clock.clone(),
             status: self.rail_status.status.clone(),
-            fade: self.rail_status.fade(now),
+            secs: self.rail_status.secs(now),
+            order: self.rail_status.order.clone(),
         })
     }
 
@@ -696,7 +699,8 @@ mod tests {
             breath: 1.0,
             clock: "08:48".into(),
             status: sc_status::Status::default(),
-            fade: 1.0,
+            secs: None,
+            order: None,
         };
         assert_eq!(rail.dot_colour(0, &theme), theme.muted);
         assert_eq!(rail.dot_colour(1, &theme), theme.accent);
@@ -729,7 +733,8 @@ mod tests {
             breath: 1.0,
             clock: "08:48".into(),
             status: sc_status::Status::default(),
-            fade: 1.0,
+            secs: None,
+            order: None,
         };
         // Attached: a square in the colours every workspace has.
         assert_eq!(rail.dot_colour(0, &theme), theme.muted);
