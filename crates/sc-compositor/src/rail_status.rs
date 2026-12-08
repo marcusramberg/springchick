@@ -1,13 +1,15 @@
-//! What the rail shows besides the workspaces: the clock, and the battery
-//! and radios from `sc_status`'s D-Bus thread, drained once a tick. The
-//! thread starts when the rail first shows, so a phone never runs it.
+//! What the rail shows besides the workspaces: the clock, the displays as
+//! the compositor drives them, and the rest from `sc_status`'s thread,
+//! drained once a tick. The thread starts when the rail first shows, so a
+//! phone never runs it.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use sc_status::Status;
+use sc_status::{Displays, Sound, Status};
 
-/// The charging dot's fade is slow; a few steps a second do.
+/// The charging dot's fade and a connection's steps are slow; a few
+/// frames a second do.
 const FADE_STEP: Duration = Duration::from_millis(1000 / 15);
 
 pub struct RailStatus {
@@ -18,12 +20,15 @@ pub struct RailStatus {
     next_minute: Instant,
     next_fade: Instant,
     epoch: Instant,
-    /// `[bar] reduce_motion`: the charging dot holds still.
+    /// `[bar] reduce_motion`: the icons hold still.
     pub reduce_motion: bool,
+    /// `[bar] rail`.
+    pub order: Option<Vec<sc_config::RailIcon>>,
+    displays: Option<Displays>,
 }
 
 impl RailStatus {
-    pub fn new(reduce_motion: bool) -> Self {
+    pub fn new(reduce_motion: bool, order: Option<Vec<sc_config::RailIcon>>) -> Self {
         let now = Instant::now();
         let (clock, left) = clock();
         RailStatus {
@@ -34,7 +39,23 @@ impl RailStatus {
             next_fade: now,
             epoch: now,
             reduce_motion,
+            order,
+            displays: None,
         }
+    }
+
+    /// The volume as the keys just set it, ahead of the next poll.
+    pub fn set_sound(&mut self, sound: Sound) -> bool {
+        let changed = self.status.sound != Some(sound);
+        self.status.sound = Some(sound);
+        changed
+    }
+
+    pub fn set_displays(&mut self, displays: Option<Displays>) -> bool {
+        self.displays = displays;
+        let changed = self.status.displays != displays;
+        self.status.displays = displays;
+        changed
     }
 
     /// Takes what changed since the last tick; `true` when the rail, if
@@ -52,6 +73,10 @@ impl RailStatus {
         });
         let mut changed = false;
         for status in updates.try_iter() {
+            let status = Status {
+                displays: self.displays,
+                ..status
+            };
             changed |= status != self.status;
             self.status = status;
         }
@@ -61,24 +86,21 @@ impl RailStatus {
             self.clock = clock;
             self.next_minute = now + left;
         }
-        if self.fading() && now >= self.next_fade {
+        if self.moving() && now >= self.next_fade {
             self.next_fade = now + FADE_STEP;
             changed = true;
         }
         changed
     }
 
-    fn fading(&self) -> bool {
-        !self.reduce_motion && self.status.charging()
+    fn moving(&self) -> bool {
+        !self.reduce_motion && self.status.moving()
     }
 
-    /// The charging dot's opacity now.
-    pub fn fade(&self, now: Instant) -> f32 {
-        if self.fading() {
-            sc_status::dots::fade(now.duration_since(self.epoch).as_secs_f64())
-        } else {
-            1.0
-        }
+    /// The time the icons move by, `None` while they hold still.
+    pub fn secs(&self, now: Instant) -> Option<f64> {
+        self.moving()
+            .then(|| now.duration_since(self.epoch).as_secs_f64())
     }
 }
 
@@ -114,6 +136,8 @@ mod tests {
             next_fade: now,
             epoch: now,
             reduce_motion: false,
+            order: None,
+            displays: None,
         };
         (rail, tx)
     }
@@ -126,7 +150,7 @@ mod tests {
         tx.send(Status::default()).unwrap();
         assert!(!rail.poll(now, true));
         let wifi = Status {
-            wifi: Some(60),
+            wifi: Some(sc_status::Wifi::Searching),
             ..Status::default()
         };
         tx.send(wifi.clone()).unwrap();
@@ -147,7 +171,18 @@ mod tests {
         assert!(rail.poll(now + FADE_STEP, true));
         rail.reduce_motion = true;
         assert!(!rail.poll(now + 2 * FADE_STEP, true));
-        assert_eq!(rail.fade(now + Duration::from_secs(1)), 1.0);
+        assert_eq!(rail.secs(now + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn the_displays_outlast_the_threads_news() {
+        let (mut rail, tx) = rail(Status::default());
+        let now = Instant::now();
+        assert!(rail.set_displays(Some(Displays::External)));
+        assert!(!rail.set_displays(Some(Displays::External)));
+        tx.send(Status::default()).unwrap();
+        assert!(!rail.poll(now, true));
+        assert_eq!(rail.status.displays, Some(Displays::External));
     }
 
     #[test]

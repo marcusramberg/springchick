@@ -59,6 +59,8 @@ pub struct Scene<'a> {
     pub clock: &'a str,
     /// The shortcuts' icons, by index.
     pub icons: &'a [Image],
+    /// `[bar] rail`.
+    pub rail: Option<&'a [sc_config::RailIcon]>,
 }
 
 /// An app icon as `sc-icons` hands it over: straight RGBA.
@@ -253,8 +255,8 @@ fn canvas_over(pixels: &mut [u8], w: i32, h: i32, scale: f32, draw: impl FnOnce(
 }
 
 /// `pixels`: ARGB8888 (little-endian BGRA), `w`×`h` buffer px at `scale`.
-/// `vertical`: down the rail instead of along the top. `fade`: the rail's
-/// charging dot's opacity.
+/// `vertical`: down the rail instead of along the top. `secs`: the time the
+/// rail's charging dot fades by, `None` to hold it still.
 #[allow(clippy::too_many_arguments)]
 pub fn bar(
     pixels: &mut [u8],
@@ -262,7 +264,7 @@ pub fn bar(
     h: i32,
     scale: f32,
     vertical: bool,
-    fade: f32,
+    secs: Option<f64>,
     look: &mut Scene,
 ) {
     canvas_for(pixels, w, h, scale, |canvas| {
@@ -276,7 +278,8 @@ pub fn bar(
                 &status,
                 look.theme,
                 look.font,
-                fade,
+                secs,
+                look.rail,
             )
         } else {
             status_row(canvas, w, BAR_H / 2.0, PAD, look)
@@ -1038,8 +1041,9 @@ mod tests {
             system: &system,
             clock: "08:48",
             icons: &[],
+            rail: None,
         };
-        bar(&mut pixels, w, h, 1.0, false, 1.0, &mut scene);
+        bar(&mut pixels, w, h, 1.0, false, None, &mut scene);
         let inked = |from: i32, to: i32| {
             (0..h).any(|y| (from..to).any(|x| pixels[((y * w + x) * 4 + 3) as usize] != 0))
         };

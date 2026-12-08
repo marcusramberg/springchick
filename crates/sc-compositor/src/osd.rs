@@ -99,48 +99,9 @@ pub fn fade_alpha(shown_at: Option<Instant>, now: Instant) -> f32 {
     }
 }
 
-/// Parses `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
-pub fn parse_wpctl_volume(output: &str) -> Option<(f32, bool)> {
-    let line = output
-        .lines()
-        .find(|l| l.trim_start().starts_with("Volume:"))?;
-    let rest = line.trim_start().strip_prefix("Volume:")?.trim();
-    let mut parts = rest.split_whitespace();
-    let level: f32 = parts.next()?.parse().ok()?;
-    let muted = rest.contains("[MUTED]");
-    Some((level, muted))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_a_plain_volume_line() {
-        assert_eq!(parse_wpctl_volume("Volume: 0.45\n"), Some((0.45, false)));
-    }
-
-    #[test]
-    fn parses_a_muted_volume_line() {
-        assert_eq!(
-            parse_wpctl_volume("Volume: 0.45 [MUTED]\n"),
-            Some((0.45, true))
-        );
-    }
-
-    #[test]
-    fn parses_amid_other_lines_and_over_100() {
-        assert_eq!(
-            parse_wpctl_volume("noise\n  Volume: 1.25\nmore"),
-            Some((1.25, false))
-        );
-    }
-
-    #[test]
-    fn rejects_junk() {
-        assert_eq!(parse_wpctl_volume("nope"), None);
-        assert_eq!(parse_wpctl_volume("Volume: abc"), None);
-    }
 
     #[test]
     fn alpha_is_zero_before_first_show() {

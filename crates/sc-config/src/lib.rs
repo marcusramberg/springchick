@@ -460,6 +460,49 @@ pub struct Bar {
     pub lock: bool,
     /// Hold still what would otherwise fade: the charging battery dot.
     pub reduce_motion: bool,
+    /// `[bar] rail`: the icons at the rail's foot, top to bottom. `None`
+    /// shows every one the machine has.
+    pub rail: Option<Vec<RailIcon>>,
+}
+
+/// An icon at the foot of the rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailIcon {
+    Assistant,
+    Tailscale,
+    Displays,
+    Sound,
+    Bluetooth,
+    Cellular,
+    Wifi,
+    Battery,
+}
+
+impl RailIcon {
+    /// Top to bottom, as the rail shows them unconfigured.
+    pub const ALL: [RailIcon; 8] = [
+        RailIcon::Assistant,
+        RailIcon::Tailscale,
+        RailIcon::Displays,
+        RailIcon::Sound,
+        RailIcon::Bluetooth,
+        RailIcon::Cellular,
+        RailIcon::Wifi,
+        RailIcon::Battery,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RailIcon::Assistant => "assistant",
+            RailIcon::Tailscale => "tailscale",
+            RailIcon::Displays => "displays",
+            RailIcon::Sound => "sound",
+            RailIcon::Bluetooth => "bluetooth",
+            RailIcon::Cellular => "cellular",
+            RailIcon::Wifi => "wifi",
+            RailIcon::Battery => "battery",
+        }
+    }
 }
 
 impl Default for Bar {
@@ -477,6 +520,7 @@ impl Default for Bar {
             long_press: long_press.map(|(k, v)| (k.into(), v.into())).into(),
             lock: true,
             reduce_motion: false,
+            rail: None,
         }
     }
 }
@@ -552,6 +596,18 @@ impl Default for OskColors {
 }
 
 /// `"#rrggbb"`; anything else keeps `default`.
+fn parse_rail(names: &[String]) -> Vec<RailIcon> {
+    let mut icons = Vec::new();
+    for name in names {
+        match RailIcon::ALL.into_iter().find(|i| i.name() == name) {
+            Some(icon) if !icons.contains(&icon) => icons.push(icon),
+            Some(_) => {}
+            None => warn!(%name, "unknown rail icon, ignored"),
+        }
+    }
+    icons
+}
+
 fn parse_color(key: &str, v: Option<&toml::Value>, default: u32) -> u32 {
     let Some(v) = v else { return default };
     v.as_str()
@@ -1194,6 +1250,7 @@ struct RawBar {
     long_press: Option<BTreeMap<String, String>>,
     lock: Option<bool>,
     reduce_motion: Option<bool>,
+    rail: Option<Vec<String>>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1393,6 +1450,7 @@ impl Config {
             bar.long_press.retain(|_, command| !command.is_empty());
             bar.lock = raw.lock.unwrap_or(true);
             bar.reduce_motion = raw.reduce_motion.unwrap_or(false);
+            bar.rail = raw.rail.map(|names| parse_rail(&names));
         }
         let theme = parse_theme(file.theme);
         let osk_haptics = file.osk.as_ref().and_then(|o| o.haptics).unwrap_or(false);
@@ -1793,6 +1851,15 @@ mod tests {
                 .bar
                 .reduce_motion
         );
+    }
+
+    #[test]
+    fn the_rail_lists_its_icons_top_to_bottom() {
+        assert_eq!(Config::parse("").bar.rail, None);
+        let rail = Config::parse("[bar]\nrail = [\"sound\", \"nope\", \"battery\", \"sound\"]")
+            .bar
+            .rail;
+        assert_eq!(rail, Some(vec![RailIcon::Sound, RailIcon::Battery]));
     }
 
     #[test]

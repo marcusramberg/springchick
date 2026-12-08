@@ -575,6 +575,7 @@ impl State {
         );
         let save_screenshots = config.save_screenshots;
         let reduce_motion = config.bar.reduce_motion;
+        let rail_order = config.bar.rail.clone();
         let prefer_no_csd = config.prefer_no_csd;
         let natural_scroll = config.natural_scroll;
         let deck_mirror = config.side == sc_config::Side::Left;
@@ -849,7 +850,7 @@ impl State {
             rotation_fade: rotation::Fade::new(config_rotation_fade_ms),
             rotation_await_size: None,
             sensor: sensor::spawn(),
-            rail_status: crate::rail_status::RailStatus::new(reduce_motion),
+            rail_status: crate::rail_status::RailStatus::new(reduce_motion, rail_order),
             haptics: sc_haptics::Haptics::new("springchick")
                 .map_err(|e| info!("no session bus ({e}); no haptics"))
                 .ok(),
@@ -982,6 +983,7 @@ impl State {
         self.show_touches = config.show_touches;
         self.save_screenshots = config.save_screenshots;
         self.rail_status.reduce_motion = config.bar.reduce_motion;
+        self.rail_status.order = config.bar.rail.clone();
         self.skia.theme = config.theme;
         self.wallpaper.set(
             config.wallpaper.clone(),

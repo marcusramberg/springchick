@@ -136,6 +136,26 @@ impl Drm {
     fn mirroring(&self) -> bool {
         !self.mirrors.is_empty()
     }
+
+    /// For the rail: external when the main connector isn't a built-in
+    /// panel, or something mirrors it.
+    fn displays(&self) -> sc_status::Displays {
+        use smithay::reexports::drm::control::connector::Interface;
+        let builtin = self
+            .device
+            .get_connector(self.connector, false)
+            .is_ok_and(|c| {
+                matches!(
+                    c.interface(),
+                    Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI
+                )
+            });
+        if builtin && !self.mirroring() {
+            sc_status::Displays::BuiltIn
+        } else {
+            sc_status::Displays::External
+        }
+    }
 }
 
 pub fn find_dpms_prop(
@@ -475,6 +495,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     // A blanked phone panel with a mirror isn't asleep; the key path needs this.
     state.external_display = drm.mirroring();
+    state.rail_status.set_displays(Some(drm.displays()));
 
     // Dup before `display`/`listener` move into `app`, so client traffic can
     // wake the loop instead of being polled.
@@ -1422,6 +1443,13 @@ impl App {
             self.drm.crtc,
         );
         self.state.external_display = self.drm.mirroring();
+        if self
+            .state
+            .rail_status
+            .set_displays(Some(self.drm.displays()))
+        {
+            self.state.needs_render = true;
+        }
         if self.drm.mirrors.len() != before {
             self.state.needs_render = true;
             self.render();
