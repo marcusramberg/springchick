@@ -402,8 +402,8 @@ pub(crate) struct State {
     pub resources: sc_config::Resources,
     /// `None` for no pinning.
     pub bg_allowed_cpus: Option<String>,
-    /// The app in the foreground tier, for demotion on focus change.
-    pub tiered: Option<resources::AppCgroup>,
+    /// The scopes in the foreground tier, for demotion once out of view.
+    pub tiers: resources::Tiers,
     pub freezer: resources::Freezer,
     /// Toplevels whose scope is frozen, as of the last freezer tick.
     pub frozen_toplevels: HashSet<usize>,
@@ -828,7 +828,7 @@ impl State {
             vrr,
             resources,
             bg_allowed_cpus,
-            tiered: None,
+            tiers: resources::Tiers::default(),
             freezer: resources::Freezer::default(),
             frozen_toplevels: HashSet::new(),
             last_fg_toplevel: None,
@@ -1006,53 +1006,65 @@ impl State {
         let keys = keybinds::Keys::from_config(config);
         self.keys.tracker = keys.tracker;
         self.keys.hints = keys.hints;
-        // Re-apply to the focused app now.
-        self.tiered = None;
+        // Re-apply to the promoted apps now.
+        if self.resources.enable {
+            for cg in self.tiers.promoted() {
+                self.apply_tier(&cg, resources::Tier::Foreground);
+            }
+        }
         self.apply_resource_tiers();
         Ok(skipped)
     }
 
-    /// Only resting states: `App` promotes, `Home` demotes. Transitions are left
-    /// alone since each tier change forks `systemctl`. Not gated on
-    /// `needs_animation`, or a stalled nested window would never tier.
+    /// Only resting states: transitions are left alone since each tier change
+    /// forks `systemctl`. Not gated on `needs_animation`, or a stalled nested
+    /// window would never tier. Demotion waits for [`Self::tick_tiers`].
     pub(crate) fn apply_resource_tiers(&mut self) {
         if !self.resources.enable {
             return;
         }
-        let want = match &self.ui {
-            UiState::App { toplevel, app_id } => {
-                if self.policy_of(app_id) == sc_config::AppPolicy::Ignore {
-                    None
-                } else {
-                    self.toplevel_unit(*toplevel)
-                }
-            }
+        let focused = match &self.ui {
+            UiState::App { toplevel, .. } => Some(*toplevel),
             UiState::Home { .. } => None,
             _ => return,
         };
-        if want == self.tiered {
-            return;
+        // A window in view is in the foreground whether or not it has focus,
+        // and so is the app whose video is in a picture-in-picture panel.
+        let tids = focused
+            .into_iter()
+            .chain(self.columns.iter().map(|(t, _)| *t))
+            .chain(self.pips.iter().map(|p| p.tid));
+        let mut want: Vec<resources::AppCgroup> = Vec::new();
+        for tid in tids {
+            let Some(tl) = self.toplevels.get(tid).and_then(|t| t.as_ref()) else {
+                continue;
+            };
+            if self.policy_of(&tl.app_id) == sc_config::AppPolicy::Ignore {
+                continue;
+            }
+            if let Some(unit) = self.toplevel_unit(tid) {
+                if !want.contains(&unit) {
+                    want.push(unit);
+                }
+            }
         }
-        let cpus = self.bg_allowed_cpus.clone();
-        if let Some(old) = self.tiered.take() {
-            let children = resources::apply(
-                &old,
-                resources::Tier::Background,
-                &self.resources,
-                cpus.as_deref(),
-            );
-            self.children.extend(children);
+        for cg in self.tiers.set_wanted(want) {
+            self.apply_tier(&cg, resources::Tier::Foreground);
         }
-        if let Some(new) = &want {
-            let children = resources::apply(
-                new,
-                resources::Tier::Foreground,
-                &self.resources,
-                cpus.as_deref(),
-            );
-            self.children.extend(children);
+    }
+
+    fn apply_tier(&mut self, cg: &resources::AppCgroup, tier: resources::Tier) {
+        let children = resources::apply(cg, tier, &self.resources, self.bg_allowed_cpus.as_deref());
+        self.children.extend(children);
+    }
+
+    /// Demotes what left the foreground, once its streams have been looked at.
+    fn tick_tiers(&mut self, now: std::time::Instant) {
+        for cg in self.tiers.tick(now) {
+            if self.resources.enable {
+                self.apply_tier(&cg, resources::Tier::Background);
+            }
         }
-        self.tiered = want;
     }
 
     pub(crate) fn policy_of(&self, app_id: &str) -> sc_config::AppPolicy {
@@ -1067,6 +1079,7 @@ impl State {
     /// candidate. Polled from the backend loop: page-flips stop on a static
     /// screen, which is exactly when this matters.
     pub(crate) fn tick_freeze(&mut self, now: std::time::Instant) {
+        self.tick_tiers(now);
         let fg_tid = self.ui.foreground_toplevel();
         if fg_tid != self.last_fg_toplevel {
             self.last_fg_toplevel = fg_tid;

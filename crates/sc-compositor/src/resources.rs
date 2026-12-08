@@ -255,7 +255,9 @@ fn cgroup_pids(path: &str) -> HashSet<i32> {
 }
 
 /// Pids with a running PipeWire stream (audio out, mic, camera). The pid is
-/// the client object's kernel credential, not the stream's self-reported one.
+/// the client object's kernel credential, not the stream's self-reported one,
+/// except for a PulseAudio client (every Chromium): its credential is
+/// pipewire-pulse's, and the self-reported pid is all there is.
 pub fn active_stream_pids(dump: &[u8]) -> HashSet<i32> {
     let Ok(serde_json::Value::Array(objs)) = serde_json::from_slice(dump) else {
         return HashSet::new();
@@ -264,7 +266,12 @@ pub fn active_stream_pids(dump: &[u8]) -> HashSet<i32> {
         .iter()
         .filter(|o| o["type"] == "PipeWire:Interface:Client")
         .filter_map(|o| {
-            let pid = o["info"]["props"]["pipewire.sec.pid"].as_i64()?;
+            let props = &o["info"]["props"];
+            let pid = if props["client.api"] == "pipewire-pulse" {
+                props["application.process.id"].as_i64()?
+            } else {
+                props["pipewire.sec.pid"].as_i64()?
+            };
             Some((o["id"].as_i64()?, pid as i32))
         })
         .collect();
@@ -295,6 +302,118 @@ fn spawn_probe() -> Receiver<HashSet<i32>> {
         let _ = tx.send(pids);
     });
     rx
+}
+
+/// A stream that started or ended shows up within this long.
+const STREAM_RECHECK: Duration = Duration::from_secs(5);
+
+struct Promoted {
+    cg: AppCgroup,
+    wanted: bool,
+    /// Logged once per stretch out of view.
+    streaming: bool,
+}
+
+/// The scopes in the foreground tier: the ones wanted there (focused or in
+/// view), and the ones that left with a PipeWire stream running. A call in a
+/// browser needs far more than `bg_cpu_quota`, and starved of it the audio
+/// breaks up, so those are only demoted once the stream has ended.
+#[derive(Default)]
+pub struct Tiers {
+    fg: HashMap<String, Promoted>,
+    probe: Option<Receiver<HashSet<i32>>>,
+    next_probe: Option<Instant>,
+}
+
+impl Tiers {
+    /// The scopes to promote. One that is no longer wanted stays promoted
+    /// until [`Self::tick`] has looked at its streams.
+    pub fn set_wanted(&mut self, want: Vec<AppCgroup>) -> Vec<AppCgroup> {
+        let mut left = false;
+        for (unit, e) in &mut self.fg {
+            let wanted = want.iter().any(|w| w.unit == *unit);
+            left |= e.wanted && !wanted;
+            e.wanted = wanted;
+            e.streaming &= !wanted;
+        }
+        if left {
+            // Look now, not on the next recheck.
+            self.next_probe = None;
+        }
+        let mut promote = Vec::new();
+        for cg in want {
+            if !self.fg.contains_key(&cg.unit) {
+                self.fg.insert(
+                    cg.unit.clone(),
+                    Promoted {
+                        cg: cg.clone(),
+                        wanted: true,
+                        streaming: false,
+                    },
+                );
+                promote.push(cg);
+            }
+        }
+        promote
+    }
+
+    /// Every promoted scope, to apply a reloaded config to.
+    pub fn promoted(&self) -> Vec<AppCgroup> {
+        self.fg.values().map(|e| e.cg.clone()).collect()
+    }
+
+    /// The scopes to demote. Polled from the backend loop like the freezer:
+    /// a call goes on while the screen is static.
+    pub fn tick(&mut self, now: Instant) -> Vec<AppCgroup> {
+        let mut demote = Vec::new();
+        if let Some(rx) = &self.probe {
+            match rx.try_recv() {
+                Ok(active) => {
+                    self.probe = None;
+                    demote = self.settle(&active, cgroup_pids);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.probe = None,
+            }
+        }
+        if self.probe.is_none()
+            && self.fg.values().any(|e| !e.wanted)
+            && self.next_probe.is_none_or(|t| now >= t)
+        {
+            self.probe = Some(spawn_probe());
+            self.next_probe = Some(now + STREAM_RECHECK);
+        }
+        demote
+    }
+
+    /// `active` is the pids with a running stream. A scope with no pids left
+    /// has closed and is only forgotten.
+    fn settle(
+        &mut self,
+        active: &HashSet<i32>,
+        pids_of: impl Fn(&str) -> HashSet<i32>,
+    ) -> Vec<AppCgroup> {
+        let mut demote = Vec::new();
+        self.fg.retain(|unit, e| {
+            if e.wanted {
+                return true;
+            }
+            let pids = pids_of(&e.cg.path);
+            if pids.is_empty() {
+                return false;
+            }
+            if pids.is_disjoint(active) {
+                demote.push(e.cg.clone());
+                return false;
+            }
+            if !e.streaming {
+                info!(unit, "streaming, not throttling");
+                e.streaming = true;
+            }
+            true
+        });
+        demote
+    }
 }
 
 struct BgApp {
@@ -553,6 +672,97 @@ mod tests {
         ]"#;
         assert_eq!(active_stream_pids(dump), HashSet::from([4210]));
         assert!(active_stream_pids(b"garbage").is_empty());
+    }
+
+    #[test]
+    fn a_pulse_client_resolves_to_its_own_pid() {
+        let dump = br#"[
+          {"id": 119, "type": "PipeWire:Interface:Client", "info": {"props": {"client.api": "pipewire-pulse", "application.process.id": 11044, "pipewire.sec.pid": 3878}}},
+          {"id": 120, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Input/Audio", "client.id": 119}}}
+        ]"#;
+        assert_eq!(active_stream_pids(dump), HashSet::from([11044]));
+    }
+
+    fn scope(unit: &str) -> AppCgroup {
+        AppCgroup {
+            unit: unit.to_string(),
+            path: format!("/app.slice/{unit}"),
+        }
+    }
+
+    fn units(mut cgs: Vec<AppCgroup>) -> Vec<String> {
+        cgs.sort_by(|a, b| a.unit.cmp(&b.unit));
+        cgs.into_iter().map(|c| c.unit).collect()
+    }
+
+    /// `browser.scope` runs pid 10, `term.scope` pid 20.
+    fn pids(path: &str) -> HashSet<i32> {
+        match path {
+            "/app.slice/browser.scope" => HashSet::from([10, 11]),
+            "/app.slice/term.scope" => HashSet::from([20]),
+            _ => HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn every_wanted_scope_is_promoted_once() {
+        let mut t = Tiers::default();
+        let both = vec![scope("browser.scope"), scope("term.scope")];
+        assert_eq!(
+            units(t.set_wanted(both.clone())),
+            ["browser.scope", "term.scope"]
+        );
+        assert!(t.set_wanted(both).is_empty());
+        assert!(t.settle(&HashSet::new(), pids).is_empty());
+    }
+
+    #[test]
+    fn a_scope_out_of_view_is_demoted_unless_it_streams() {
+        let mut t = Tiers::default();
+        t.set_wanted(vec![scope("browser.scope"), scope("term.scope")]);
+        t.set_wanted(Vec::new());
+        // The browser is in a call.
+        let active = HashSet::from([11]);
+        assert_eq!(units(t.settle(&active, pids)), ["term.scope"]);
+        assert!(t.settle(&active, pids).is_empty());
+        // The call ends.
+        assert_eq!(units(t.settle(&HashSet::new(), pids)), ["browser.scope"]);
+        assert!(t.promoted().is_empty());
+    }
+
+    #[test]
+    fn coming_back_into_view_needs_no_second_promotion() {
+        let mut t = Tiers::default();
+        t.set_wanted(vec![scope("browser.scope")]);
+        t.set_wanted(Vec::new());
+        assert!(t.settle(&HashSet::from([10]), pids).is_empty());
+        assert!(t.set_wanted(vec![scope("browser.scope")]).is_empty());
+        assert!(t.settle(&HashSet::new(), pids).is_empty());
+        // Demoted for real, it is promoted again.
+        t.set_wanted(Vec::new());
+        assert_eq!(units(t.settle(&HashSet::new(), pids)), ["browser.scope"]);
+        assert_eq!(
+            units(t.set_wanted(vec![scope("browser.scope")])),
+            ["browser.scope"]
+        );
+    }
+
+    #[test]
+    fn a_closed_scope_is_forgotten_without_a_demotion() {
+        let mut t = Tiers::default();
+        t.set_wanted(vec![scope("gone.scope")]);
+        t.set_wanted(Vec::new());
+        assert!(t.settle(&HashSet::new(), pids).is_empty());
+        assert!(t.promoted().is_empty());
+    }
+
+    #[test]
+    fn leaving_the_foreground_probes_at_once() {
+        let mut t = Tiers::default();
+        t.set_wanted(vec![scope("browser.scope")]);
+        t.next_probe = Some(Instant::now() + STREAM_RECHECK);
+        t.set_wanted(Vec::new());
+        assert!(t.next_probe.is_none());
     }
 
     const V2: &str =

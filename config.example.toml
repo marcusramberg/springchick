@@ -215,8 +215,10 @@ haptics = false # vibrate on key down, via feedbackd
 [resources]
 enable = true
 
-# CPUWeight for the focused app and for the rest. Only matters under
-# contention. The compositor itself runs at 200.
+# CPUWeight for the foreground apps and for the rest. Only matters under
+# contention. The compositor itself runs at 200. The foreground is the
+# focused app, every window in view, and an app that left with a PipeWire
+# stream running (a call, music) until the stream ends.
 fg_cpu_weight = 100
 bg_cpu_weight = 20
 
