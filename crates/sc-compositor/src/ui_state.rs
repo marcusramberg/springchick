@@ -497,11 +497,9 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 | UiState::Settling {
                     toplevel, app_id, ..
                 } => {
-                    let toplevel = *toplevel;
-                    let app_id = app_id.clone();
                     *state = UiState::AppClosing {
-                        toplevel,
-                        app_id,
+                        toplevel: *toplevel,
+                        app_id: std::mem::take(app_id),
                         progress: minimize_spring(1.0, 0.0),
                         origin,
                     };
@@ -513,15 +511,8 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             Effect::None
         }
         UiEvent::ToplevelClosed { toplevel, next } => {
-            let is_foreground = match state {
-                UiState::App { toplevel: t, .. }
-                | UiState::AppOpening { toplevel: t, .. }
-                | UiState::AppClosing { toplevel: t, .. }
-                | UiState::Grabbing { toplevel: t, .. }
-                | UiState::Settling { toplevel: t, .. }
-                | UiState::QuickSwitch { current: t, .. } => *t == toplevel,
-                _ => false,
-            };
+            let is_foreground = !matches!(state, UiState::Switcher { .. })
+                && state.foreground_toplevel() == Some(toplevel);
             if is_foreground {
                 // Already on its way Home (search exits mid-close after a drag handoff).
                 let next = next.filter(|_| !matches!(state, UiState::AppClosing { .. }));
@@ -541,11 +532,9 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 toplevel, app_id, ..
             } = state
             {
-                let toplevel = *toplevel;
-                let app_id = app_id.clone();
                 *state = UiState::Grabbing {
-                    toplevel,
-                    app_id,
+                    toplevel: *toplevel,
+                    app_id: std::mem::take(app_id),
                     tracker: Tracker::begin(point),
                     tapped: false,
                     cards: Vec::new(),
@@ -579,8 +568,6 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             {
                 let target = sc_input::classify_release(tracker);
                 debug!(target: "springchick::debug", "GrabRelease target={:?} progress={} vel={}", target, tracker.up_progress(), tracker.velocity.y);
-                let toplevel = *toplevel;
-                let app_id = app_id.clone();
                 let cards = if matches!(target, NavTarget::Switcher) {
                     std::mem::take(cards)
                 } else {
@@ -602,8 +589,8 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     progress.retarget(1.0);
                 }
                 *state = UiState::Settling {
-                    toplevel,
-                    app_id,
+                    toplevel: *toplevel,
+                    app_id: std::mem::take(app_id),
                     target,
                     progress,
                     origin: ZoomOrigin::icon((0.5, 0.5)), // overridden by the caller
@@ -620,11 +607,9 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 | UiState::AppClosing {
                     toplevel, app_id, ..
                 } => {
-                    let toplevel = *toplevel;
-                    let app_id = app_id.clone();
                     *state = UiState::Grabbing {
-                        toplevel,
-                        app_id,
+                        toplevel: *toplevel,
+                        app_id: std::mem::take(app_id),
                         tracker: Tracker::begin(point),
                         tapped: false,
                         cards: Vec::new(),
@@ -633,9 +618,10 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 UiState::AppOpening {
                     toplevel, app_id, ..
                 } => {
-                    let toplevel = *toplevel;
-                    let app_id = app_id.clone();
-                    *state = UiState::App { toplevel, app_id };
+                    *state = UiState::App {
+                        toplevel: *toplevel,
+                        app_id: std::mem::take(app_id),
+                    };
                 }
                 _ => {}
             }
@@ -651,9 +637,10 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 } => {
                     progress.step(dt);
                     if progress.is_settled() || progress.value >= OPEN_HANDOVER {
-                        let toplevel = *toplevel;
-                        let app_id = app_id.clone();
-                        *state = UiState::App { toplevel, app_id };
+                        *state = UiState::App {
+                            toplevel: *toplevel,
+                            app_id: std::mem::take(app_id),
+                        };
                     }
                 }
                 UiState::AppClosing { progress, .. } => {
@@ -682,9 +669,10 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                         debug!(target: "springchick::debug", "Settling resolved target={:?}", target);
                         match target {
                             NavTarget::BackToApp => {
-                                let toplevel = *toplevel;
-                                let app_id = app_id.clone();
-                                *state = UiState::App { toplevel, app_id };
+                                *state = UiState::App {
+                                    toplevel: *toplevel,
+                                    app_id: std::mem::take(app_id),
+                                };
                             }
                             NavTarget::Home => {
                                 *state = UiState::home(0, 1);
@@ -827,16 +815,14 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
         UiEvent::OpenSwitcherFromApp { cards, origin } => {
             if let UiState::App { toplevel, app_id } = state {
                 if !cards.is_empty() {
-                    let toplevel = *toplevel;
-                    let app_id = app_id.clone();
                     // Much stiffer than a finger's settle: the first Tab step waits for the
                     // handover.
                     let mut progress = Spring::zoom(0.0, 1.0);
                     progress.stiffness = 2000.0;
                     progress.damping = 90.0;
                     *state = UiState::Settling {
-                        toplevel,
-                        app_id,
+                        toplevel: *toplevel,
+                        app_id: std::mem::take(app_id),
                         target: NavTarget::Switcher,
                         progress,
                         origin,
@@ -926,53 +912,143 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
     }
 }
 
+/// States and events the tests here, in `scene` and in `input_dispatch`
+/// build over and over. The app id is always "x": nothing branches on it.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+    use sc_input::Pt;
+
+    pub(crate) fn app(toplevel: ToplevelId) -> UiState {
+        UiState::App {
+            toplevel,
+            app_id: "x".into(),
+        }
+    }
+
+    /// [`app`] with a finger just down on the bar at `y`.
+    pub(crate) fn grabbed(toplevel: ToplevelId, y: f32) -> UiState {
+        let mut state = app(toplevel);
+        transition(
+            &mut state,
+            UiEvent::GrabStart {
+                point: Pt { x: 0.5, y },
+            },
+        );
+        state
+    }
+
+    /// A grab placed straight above where it began, with no drag behind it:
+    /// the tracker has neither samples nor velocity.
+    pub(crate) fn grabbing(
+        toplevel: ToplevelId,
+        from_y: f32,
+        y: f32,
+        cards: Vec<ToplevelId>,
+    ) -> UiState {
+        let mut tracker = Tracker::begin(Pt { x: 0.5, y: from_y });
+        tracker.current = Pt { x: 0.5, y };
+        UiState::Grabbing {
+            toplevel,
+            app_id: "x".into(),
+            tapped: false,
+            tracker,
+            cards,
+        }
+    }
+
+    pub(crate) fn opening(
+        toplevel: ToplevelId,
+        progress: Spring,
+        origin: ZoomOrigin,
+        open_mode: OpenMode,
+    ) -> UiState {
+        UiState::AppOpening {
+            toplevel,
+            app_id: "x".into(),
+            progress,
+            origin,
+            open_mode,
+        }
+    }
+
+    pub(crate) fn closing(toplevel: ToplevelId, progress: Spring, origin: ZoomOrigin) -> UiState {
+        UiState::AppClosing {
+            toplevel,
+            app_id: "x".into(),
+            progress,
+            origin,
+        }
+    }
+
+    /// One workspace (plus the empty one), front card first.
+    pub(crate) fn deck(cards: Vec<ToplevelId>, enter: Spring) -> UiState {
+        UiState::switcher(vec![(cards, 0), (vec![], 0)], 0, enter)
+    }
+
+    /// `AppMapped` from an icon.
+    pub(crate) fn map(state: &mut UiState, toplevel: ToplevelId, open_mode: OpenMode) {
+        transition(
+            state,
+            UiEvent::AppMapped {
+                toplevel,
+                app_id: "x".into(),
+                origin: ZoomOrigin::icon((100.0, 200.0)),
+                open_mode,
+            },
+        );
+    }
+
+    /// `ReturnHome` to an icon.
+    pub(crate) fn go_home(state: &mut UiState) {
+        transition(
+            state,
+            UiEvent::ReturnHome {
+                origin: ZoomOrigin::icon((200.0, 400.0)),
+            },
+        );
+    }
+
+    /// `ToplevelClosed`.
+    pub(crate) fn closed(
+        state: &mut UiState,
+        toplevel: ToplevelId,
+        next: Option<(ToplevelId, &str)>,
+    ) {
+        transition(
+            state,
+            UiEvent::ToplevelClosed {
+                toplevel,
+                next: next.map(|(t, app_id)| (t, app_id.to_string())),
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixtures::*;
     use super::*;
     use sc_input::Pt;
 
     #[test]
     fn app_mapped_starts_opening_animation() {
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 1,
-                app_id: "foo".into(),
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-                open_mode: OpenMode::Zoom,
-            },
-        );
+        map(&mut state, 1, OpenMode::Zoom);
         assert!(matches!(state, UiState::AppOpening { toplevel: 1, .. }));
     }
 
     #[test]
     fn opening_settles_to_app() {
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 1,
-                app_id: "foo".into(),
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-                open_mode: OpenMode::Zoom,
-            },
-        );
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if matches!(state, UiState::App { .. }) {
-                break;
-            }
-        }
+        map(&mut state, 1, OpenMode::Zoom);
+        settle(&mut state);
         assert!(matches!(state, UiState::App { toplevel: 1, .. }));
     }
 
     #[test]
     fn grab_start_from_app() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "x".into(),
-        };
+        let mut state = app(1);
         transition(
             &mut state,
             UiEvent::GrabStart {
@@ -984,16 +1060,7 @@ mod tests {
 
     #[test]
     fn grab_release_back_to_app() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "x".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::GrabStart {
-                point: Pt { x: 0.5, y: 0.95 },
-            },
-        );
+        let mut state = grabbed(1, 0.95);
         transition(
             &mut state,
             UiEvent::GrabMove {
@@ -1006,12 +1073,7 @@ mod tests {
         if let UiState::Settling { target, .. } = &state {
             assert_eq!(*target, NavTarget::BackToApp);
         }
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if matches!(state, UiState::App { .. }) {
-                break;
-            }
-        }
+        settle(&mut state);
         assert!(matches!(state, UiState::App { toplevel: 1, .. }));
     }
 
@@ -1019,16 +1081,7 @@ mod tests {
     /// motion events must not eat the flick's velocity.
     #[test]
     fn grab_lift_then_flick_goes_home() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "x".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::GrabStart {
-                point: Pt { x: 0.5, y: 0.95 },
-            },
-        );
+        let mut state = grabbed(1, 0.95);
         let dt = 1.0 / 60.0;
         let mut y = 0.95;
         for step in [0.002; 25].into_iter().chain([0.0; 30]).chain([0.018; 8]) {
@@ -1051,16 +1104,7 @@ mod tests {
 
     #[test]
     fn grab_release_home_on_flick() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "x".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::GrabStart {
-                point: Pt { x: 0.5, y: 0.95 },
-            },
-        );
+        let mut state = grabbed(1, 0.95);
         if let UiState::Grabbing { tracker, .. } = &mut state {
             tracker.current = Pt { x: 0.5, y: 0.70 };
             tracker.velocity = Pt { x: 0.0, y: -3.0 };
@@ -1069,35 +1113,17 @@ mod tests {
         if let UiState::Settling { target, .. } = &state {
             assert_eq!(*target, NavTarget::Home);
         }
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if matches!(state, UiState::Home { .. }) {
-                break;
-            }
-        }
+        settle(&mut state);
         assert!(matches!(state, UiState::Home { .. }));
     }
 
     #[test]
     fn grab_crossing_the_switcher_line_taps_once() {
-        let start = |state: &mut UiState| {
-            *state = UiState::App {
-                toplevel: 1,
-                app_id: "x".into(),
-            };
-            transition(
-                state,
-                UiEvent::GrabStart {
-                    point: Pt { x: 0.5, y: 0.95 },
-                },
-            );
-        };
         let mv = |y, dt| UiEvent::GrabMove {
             point: Pt { x: 0.5, y },
             dt,
         };
-        let mut state = UiState::home(0, 1);
-        start(&mut state);
+        let mut state = grabbed(1, 0.95);
         assert!(matches!(
             transition(&mut state, mv(0.90, 0.3)),
             Effect::None
@@ -1120,7 +1146,7 @@ mod tests {
         );
 
         // A flick Home passes through the band without a tap.
-        start(&mut state);
+        state = grabbed(1, 0.95);
         for y in [0.85, 0.75, 0.65, 0.55, 0.45] {
             assert!(matches!(transition(&mut state, mv(y, 0.008)), Effect::None));
         }
@@ -1128,16 +1154,7 @@ mod tests {
 
     #[test]
     fn interrupt_settling_returns_to_grab() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "x".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::GrabStart {
-                point: Pt { x: 0.5, y: 0.95 },
-            },
-        );
+        let mut state = grabbed(1, 0.95);
         if let UiState::Grabbing { tracker, .. } = &mut state {
             tracker.current = Pt { x: 0.5, y: 0.70 };
             tracker.velocity = Pt { x: 0.0, y: -3.0 };
@@ -1156,15 +1173,7 @@ mod tests {
     #[test]
     fn interrupt_opening_jumps_to_app() {
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 1,
-                app_id: "foo".into(),
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-                open_mode: OpenMode::Zoom,
-            },
-        );
+        map(&mut state, 1, OpenMode::Zoom);
         assert!(matches!(state, UiState::AppOpening { .. }));
         transition(
             &mut state,
@@ -1177,37 +1186,16 @@ mod tests {
 
     #[test]
     fn toplevel_closed_during_grab() {
-        let mut state = UiState::Grabbing {
-            toplevel: 3,
-            app_id: "x".into(),
-            tapped: false,
-            tracker: Tracker::begin(Pt { x: 0.5, y: 0.9 }),
-            cards: Vec::new(),
-        };
-        transition(
-            &mut state,
-            UiEvent::ToplevelClosed {
-                toplevel: 3,
-                next: None,
-            },
-        );
+        let mut state = grabbing(3, 0.9, 0.9, Vec::new());
+        closed(&mut state, 3, None);
         assert!(matches!(state, UiState::Home { .. }));
     }
 
     /// The portal file chooser case: closing it returns to the app that asked.
     #[test]
     fn toplevel_closed_returns_to_previous_app() {
-        let mut state = UiState::App {
-            toplevel: 7,
-            app_id: "org.example.Picker".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::ToplevelClosed {
-                toplevel: 7,
-                next: Some((2, "org.example.Editor".into())),
-            },
-        );
+        let mut state = app(7);
+        closed(&mut state, 7, Some((2, "org.example.Editor")));
         match state {
             UiState::App { toplevel, app_id } => {
                 assert_eq!(toplevel, 2);
@@ -1219,76 +1207,32 @@ mod tests {
 
     #[test]
     fn toplevel_closed_while_closing_still_goes_home() {
-        let mut state = UiState::App {
-            toplevel: 7,
-            app_id: "search".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::ReturnHome {
-                origin: ZoomOrigin::icon((200.0, 400.0)),
-            },
-        );
+        let mut state = app(7);
+        go_home(&mut state);
         assert!(matches!(state, UiState::AppClosing { .. }));
-        transition(
-            &mut state,
-            UiEvent::ToplevelClosed {
-                toplevel: 7,
-                next: Some((2, "org.example.Editor".into())),
-            },
-        );
+        closed(&mut state, 7, Some((2, "org.example.Editor")));
         assert!(matches!(state, UiState::Home { .. }));
     }
 
     #[test]
     fn toplevel_closed_without_next_goes_home() {
-        let mut state = UiState::App {
-            toplevel: 7,
-            app_id: "org.example.Picker".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::ToplevelClosed {
-                toplevel: 7,
-                next: None,
-            },
-        );
+        let mut state = app(7);
+        closed(&mut state, 7, None);
         assert!(matches!(state, UiState::Home { .. }));
     }
 
     #[test]
     fn return_home_starts_closing() {
-        let mut state = UiState::App {
-            toplevel: 2,
-            app_id: "x".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::ReturnHome {
-                origin: ZoomOrigin::icon((200.0, 400.0)),
-            },
-        );
+        let mut state = app(2);
+        go_home(&mut state);
         assert!(matches!(state, UiState::AppClosing { toplevel: 2, .. }));
     }
 
     #[test]
     fn closing_settles_to_home() {
-        let mut state = UiState::App {
-            toplevel: 2,
-            app_id: "x".into(),
-        };
-        transition(
-            &mut state,
-            UiEvent::ReturnHome {
-                origin: ZoomOrigin::icon((200.0, 400.0)),
-            },
-        );
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if matches!(state, UiState::Home { .. }) {
-                break;
-            }
-        }
+        let mut state = app(2);
+        go_home(&mut state);
+        settle(&mut state);
         assert!(matches!(state, UiState::Home { .. }));
     }
 
@@ -1309,10 +1253,7 @@ mod tests {
 
     #[test]
     fn super_tab_from_an_app_settles_into_the_deck() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
+        let mut state = app(1);
         transition(
             &mut state,
             UiEvent::OpenSwitcherFromApp {
@@ -1326,23 +1267,16 @@ mod tests {
         assert!(matches!(target, NavTarget::Switcher));
         assert_eq!(cards, &vec![1, 2], "the fan is carried through the settle");
 
-        for _ in 0..500 {
-            if matches!(
-                transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 }),
-                Effect::EnterSwitcher
-            ) {
-                return;
-            }
-        }
-        panic!("settle never reached the switcher");
+        assert_eq!(
+            settle(&mut state),
+            Effect::EnterSwitcher,
+            "settle never reached the switcher"
+        );
     }
 
     #[test]
     fn super_tab_reaches_the_deck_within_a_few_frames() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
+        let mut state = app(1);
         transition(
             &mut state,
             UiEvent::OpenSwitcherFromApp {
@@ -1365,10 +1299,7 @@ mod tests {
 
     #[test]
     fn super_tab_from_an_app_needs_cards() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
+        let mut state = app(1);
         transition(
             &mut state,
             UiEvent::OpenSwitcherFromApp {
@@ -1382,25 +1313,18 @@ mod tests {
     #[test]
     fn home_from_the_switcher_sinks_the_deck_instead_of_cutting() {
         let mut state = deck(vec![1, 2], Spring::new(1.0));
-        transition(
-            &mut state,
-            UiEvent::ReturnHome {
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-            },
-        );
+        go_home(&mut state);
         assert!(
             matches!(state, UiState::Switcher { .. }),
             "the deck plays its exit first"
         );
         assert!(state.needs_animation());
 
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if matches!(state, UiState::Home { .. }) {
-                return;
-            }
-        }
-        panic!("the deck never landed on Home");
+        settle(&mut state);
+        assert!(
+            matches!(state, UiState::Home { .. }),
+            "the deck never landed on Home"
+        );
     }
 
     #[test]
@@ -1458,15 +1382,7 @@ mod tests {
     #[test]
     fn home_bar_swipe_right_slides_in_from_the_side() {
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 3,
-                app_id: "x".into(),
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-                open_mode: OpenMode::SlideFromLeft,
-            },
-        );
+        map(&mut state, 3, OpenMode::SlideFromLeft);
         assert!(matches!(
             state,
             UiState::AppOpening {
@@ -1475,12 +1391,7 @@ mod tests {
                 ..
             }
         ));
-        for _ in 0..500 {
-            transition(&mut state, UiEvent::Tick { dt: 1.0 / 90.0 });
-            if matches!(state, UiState::App { .. }) {
-                break;
-            }
-        }
+        settle(&mut state);
         assert!(matches!(state, UiState::App { toplevel: 3, .. }));
     }
 
@@ -1559,31 +1470,18 @@ mod tests {
 
     #[test]
     fn keyboard_focus_leads_the_opening_app_in() {
-        let opening = UiState::AppOpening {
-            toplevel: 3,
-            app_id: "foot".into(),
-            progress: Spring::zoom(0.0, 1.0),
-            origin: ZoomOrigin::icon((0.5, 0.5)),
-            open_mode: OpenMode::Zoom,
-        };
+        let origin = ZoomOrigin::icon((0.5, 0.5));
+        let opening = opening(3, Spring::zoom(0.0, 1.0), origin, OpenMode::Zoom);
         assert_eq!(keyboard_focus(&opening), Some(3));
         assert_eq!(desired_focus(&opening), None);
-        let app = UiState::App {
-            toplevel: 3,
-            app_id: "foot".into(),
-        };
+        let app = app(3);
         assert_eq!(keyboard_focus(&app), Some(3));
     }
 
     #[test]
     fn opening_hands_over_a_pixel_from_fullscreen() {
-        let mut state = UiState::AppOpening {
-            toplevel: 1,
-            app_id: "foot".into(),
-            progress: Spring::zoom(0.0, 1.0),
-            origin: ZoomOrigin::icon((0.5, 0.5)),
-            open_mode: OpenMode::Zoom,
-        };
+        let origin = ZoomOrigin::icon((0.5, 0.5));
+        let mut state = opening(1, Spring::zoom(0.0, 1.0), origin, OpenMode::Zoom);
         let mut frames = 0;
         while matches!(state, UiState::AppOpening { .. }) {
             transition(&mut state, UiEvent::Tick { dt: 1.0 / 120.0 });
@@ -1592,11 +1490,6 @@ mod tests {
         }
         // The spring alone takes 87 frames at 120 Hz.
         assert!((55..70).contains(&frames), "frames={frames}");
-    }
-
-    /// One workspace (plus the empty one), front card first.
-    fn deck(cards: Vec<ToplevelId>, enter: Spring) -> UiState {
-        UiState::switcher(vec![(cards, 0), (vec![], 0)], 0, enter)
     }
 
     fn two_rows() -> UiState {
@@ -1619,10 +1512,7 @@ mod tests {
 
     #[test]
     fn entering_the_deck_keeps_the_focused_window_in_front() {
-        let mut state = UiState::App {
-            toplevel: 1,
-            app_id: "a".into(),
-        };
+        let mut state = app(1);
         let decks = vec![(vec![2, 1, 0], 1), (vec![], 0)];
         transition(&mut state, UiEvent::EnterSwitcher { decks, row: 0 });
         let UiState::Switcher { rows, enter, .. } = &state else {

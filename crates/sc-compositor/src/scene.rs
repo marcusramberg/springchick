@@ -120,24 +120,26 @@ impl WindowTransform {
         let center_x = finger_x;
         let center_y = finger_y - card_h / 2.0;
 
-        // From the screen's own corners (or rounded from lift-off on a square
-        // one), approaching the deck's radius at full travel so the hand-off is
-        // seamless.
-        let lift = if corners.screen > 0.0 {
-            corners.screen
-        } else {
-            corners.card * 0.6
-        };
-        let corner_radius = lift + (1.0 - scale) * corners.card * 0.7;
-
         Self {
             scale,
             center_x,
             center_y,
-            corner_radius,
+            corner_radius: drag_radius(scale, corners),
             alpha: 1.0,
         }
     }
+}
+
+/// A dragged card's radius at `scale`: from the screen's own corners (or
+/// rounded from lift-off on a square one), approaching the deck's radius at
+/// full travel so the hand-off is seamless.
+fn drag_radius(scale: f32, corners: Corners) -> f32 {
+    let lift = if corners.screen > 0.0 {
+        corners.screen
+    } else {
+        corners.card * 0.6
+    };
+    lift + (1.0 - scale) * corners.card * 0.7
 }
 
 /// Pixels; the same eased curve as [`WindowTransform::slide_in_from_left`].
@@ -198,6 +200,53 @@ impl Scene {
     }
 }
 
+/// Home at rest with nothing over it; each state names what it adds.
+fn over_home() -> Scene {
+    Scene {
+        window: None,
+        show_home: true,
+        home_page: 0,
+        cards: Vec::new(),
+        home_lift: 0.0,
+        home_shift: 0.0,
+        home_recede: None,
+        backdrop_blur: 0.0,
+        ghost: None,
+        dots: None,
+    }
+}
+
+/// The live fan with its front card at `t`, back to front. `alpha` fades the
+/// neighbours only.
+fn fan_with_front(
+    front: ToplevelId,
+    t: &WindowTransform,
+    cards: &[ToplevelId],
+    alpha: f32,
+    size: (f32, f32),
+    mirror: bool,
+) -> Vec<switcher::CardRect> {
+    let mut card_rects = switcher::fan_around(
+        t.center_x,
+        t.center_y,
+        t.scale,
+        cards,
+        alpha,
+        t.corner_radius,
+        size,
+        mirror,
+    );
+    card_rects.push(switcher::CardRect::at(
+        front,
+        (t.center_x, t.center_y),
+        t.scale,
+        t.corner_radius,
+        1000,
+    ));
+    card_rects.sort_by_key(|r| r.z);
+    card_rects
+}
+
 /// `usable_origin` is the physical top-left of the usable area; full-height
 /// cards shift by it to sit where the real app sits.
 pub fn compute_scene(
@@ -210,28 +259,14 @@ pub fn compute_scene(
     let (w, h) = (output_size.0 as f32, output_size.1 as f32);
     match state {
         UiState::Home { page, bounce, .. } => Scene {
-            window: None,
-            show_home: true,
             home_lift: bounce.value * h,
-            home_shift: 0.0,
-            home_recede: None,
             home_page: *page,
-            ghost: None,
-            dots: None,
-            backdrop_blur: 0.0,
-            cards: Vec::new(),
+            ..over_home()
         },
         UiState::App { toplevel, .. } => Scene {
             window: Some((*toplevel, WindowTransform::fullscreen(w, h))),
             show_home: false,
-            home_lift: 0.0,
-            home_shift: 0.0,
-            home_recede: None,
-            home_page: 0,
-            ghost: None,
-            dots: None,
-            backdrop_blur: 0.0,
-            cards: Vec::new(),
+            ..over_home()
         },
         UiState::AppOpening {
             toplevel,
@@ -262,18 +297,13 @@ pub fn compute_scene(
             let from_deck = zoom && origin.is_card();
             Scene {
                 window: Some((*toplevel, transform)),
-                show_home: true,
-                home_lift: 0.0,
                 home_shift,
                 home_recede: (zoom && !from_deck).then_some(HomeRecede {
                     pivot: origin.center,
                     amount: p,
                 }),
-                home_page: 0,
-                ghost: None,
-                dots: None,
                 backdrop_blur: if from_deck { 1.0 } else { 0.0 },
-                cards: Vec::new(),
+                ..over_home()
             }
         }
         UiState::AppClosing {
@@ -286,18 +316,11 @@ pub fn compute_scene(
                 *toplevel,
                 WindowTransform::from_zoom_progress(progress.value, *origin, w, h, corners),
             )),
-            show_home: true,
-            home_lift: 0.0,
-            home_shift: 0.0,
             home_recede: Some(HomeRecede {
                 pivot: origin.center,
                 amount: progress.value.clamp(0.0, 1.0),
             }),
-            home_page: 0,
-            ghost: None,
-            dots: None,
-            backdrop_blur: 0.0,
-            cards: Vec::new(),
+            ..over_home()
         },
         UiState::Grabbing {
             toplevel,
@@ -320,53 +343,16 @@ pub fn compute_scene(
                 let a_in = ((up - th::SWITCHER_REVEAL_PROGRESS) / FADE).clamp(0.0, 1.0);
                 let a_out = ((th::HOME_MIN_PROGRESS - up) / FADE).clamp(0.0, 1.0);
                 let alpha = a_in.min(a_out);
-                let mut card_rects = switcher::fan_around(
-                    t.center_x,
-                    t.center_y,
-                    t.scale,
-                    cards,
-                    alpha,
-                    t.corner_radius,
-                    (w, h),
-                    corners.mirror,
-                );
-                card_rects.push(switcher::CardRect {
-                    toplevel: *toplevel,
-                    center_x: t.center_x,
-                    center_y: t.center_y,
-                    scale: t.scale,
-                    corner_radius: t.corner_radius,
-                    z: 1000,
-                    alpha: 1.0,
-                    dim: 0.0,
-                    row: 0,
-                    span: 1.0,
-                });
-                card_rects.sort_by_key(|r| r.z);
                 Scene {
-                    window: None,
-                    show_home: true,
-                    home_lift: 0.0,
-                    home_shift: 0.0,
-                    home_recede: None,
-                    home_page: 0,
-                    ghost: None,
-                    dots: None,
                     backdrop_blur: blur,
-                    cards: card_rects,
+                    cards: fan_with_front(*toplevel, &t, cards, alpha, (w, h), corners.mirror),
+                    ..over_home()
                 }
             } else {
                 Scene {
                     window: Some((*toplevel, t)),
-                    show_home: true,
-                    home_lift: 0.0,
-                    home_shift: 0.0,
-                    home_recede: None,
-                    home_page: 0,
-                    ghost: None,
-                    dots: None,
                     backdrop_blur: blur,
-                    cards: Vec::new(),
+                    ..over_home()
                 }
             }
         }
@@ -379,97 +365,48 @@ pub fn compute_scene(
             ..
         } => {
             use sc_input::NavTarget;
-            let transform = match target {
+            // `from_zoom_progress` clamps, so an overshooting spring stays in range.
+            let mut transform =
+                WindowTransform::from_zoom_progress(1.0 - progress.value, *origin, w, h, corners);
+            match target {
                 NavTarget::BackToApp => {
                     // From the release pose in `origin`, with `from_tracker`'s radius.
                     let p = progress.value.clamp(0.0, 1.0);
-                    let mut t =
-                        WindowTransform::from_zoom_progress(1.0 - p, *origin, w, h, corners);
-                    let lift = if corners.screen > 0.0 {
-                        corners.screen
-                    } else {
-                        card_radius * 0.6
-                    };
-                    let drag = lift + (1.0 - t.scale) * card_radius * 0.7;
-                    t.corner_radius = lerp(corners.screen, drag, p);
-                    t
+                    let drag = drag_radius(transform.scale, corners);
+                    transform.corner_radius = lerp(corners.screen, drag, p);
                 }
                 NavTarget::Switcher => {
                     // Hold the deck's radius the whole way; `from_zoom_progress` would flash
                     // the card square before the deck rounds it again.
-                    let mut t = WindowTransform::from_zoom_progress(
-                        1.0 - progress.value,
-                        *origin,
-                        w,
-                        h,
-                        corners,
-                    );
-                    t.corner_radius = card_radius;
-                    t
+                    transform.corner_radius = card_radius;
                 }
-                NavTarget::Home | NavTarget::QuickSwitch(_) => WindowTransform::from_zoom_progress(
-                    1.0 - progress.value,
-                    *origin,
-                    w,
-                    h,
-                    corners,
-                ),
-            };
+                NavTarget::Home | NavTarget::QuickSwitch(_) => {}
+            }
             // Keep the fan while settling so it ends exactly at the switcher layout
             // (fan_around and layout share the peek gap).
             if matches!(target, NavTarget::Switcher) && cards.len() > 1 {
-                let mut card_rects = switcher::fan_around(
-                    transform.center_x,
-                    transform.center_y,
-                    transform.scale,
-                    cards,
-                    1.0,
-                    transform.corner_radius,
-                    (w, h),
-                    corners.mirror,
-                );
-                card_rects.push(switcher::CardRect {
-                    toplevel: *toplevel,
-                    center_x: transform.center_x,
-                    center_y: transform.center_y,
-                    scale: transform.scale,
-                    corner_radius: transform.corner_radius,
-                    z: 1000,
-                    alpha: 1.0,
-                    dim: 0.0,
-                    row: 0,
-                    span: 1.0,
-                });
-                card_rects.sort_by_key(|r| r.z);
                 return Scene {
-                    window: None,
-                    show_home: true,
-                    home_lift: 0.0,
-                    home_shift: 0.0,
-                    home_recede: None,
-                    home_page: 0,
-                    ghost: None,
-                    dots: None,
                     // Hold full blur so the hand-off doesn't flash a sharp Home.
                     backdrop_blur: 1.0,
-                    cards: card_rects,
+                    cards: fan_with_front(
+                        *toplevel,
+                        &transform,
+                        cards,
+                        1.0,
+                        (w, h),
+                        corners.mirror,
+                    ),
+                    ..over_home()
                 };
             }
             Scene {
                 window: Some((*toplevel, transform)),
-                show_home: true,
-                home_lift: 0.0,
-                home_shift: 0.0,
-                home_recede: None,
-                home_page: 0,
-                ghost: None,
-                dots: None,
                 backdrop_blur: match target {
                     NavTarget::Home => grab_backdrop_blur(progress.value),
                     NavTarget::Switcher | NavTarget::BackToApp => 1.0,
                     _ => 0.0,
                 },
-                cards: Vec::new(),
+                ..over_home()
             }
         }
         UiState::QuickSwitch {
@@ -497,42 +434,24 @@ pub fn compute_scene(
                 None
             };
             if let Some((tid, cx)) = neighbor {
-                cards.push(switcher::CardRect {
-                    toplevel: tid,
-                    center_x: cx,
-                    center_y: cy,
-                    scale: QS_SCALE,
-                    corner_radius: card_radius,
-                    z: 0,
-                    alpha: 1.0,
-                    dim: 0.0,
-                    row: 0,
-                    span: 1.0,
-                });
+                cards.push(switcher::CardRect::at(
+                    tid,
+                    (cx, cy),
+                    QS_SCALE,
+                    card_radius,
+                    0,
+                ));
             }
-            cards.push(switcher::CardRect {
-                toplevel: *current,
-                center_x: cur_cx,
-                center_y: cy,
-                scale: QS_SCALE,
-                corner_radius: card_radius,
-                z: 1,
-                alpha: 1.0,
-                dim: 0.0,
-                row: 0,
-                span: 1.0,
-            });
+            cards.push(switcher::CardRect::at(
+                *current,
+                (cur_cx, cy),
+                QS_SCALE,
+                card_radius,
+                1,
+            ));
             Scene {
-                window: None,
-                show_home: true,
-                home_lift: 0.0,
-                home_shift: 0.0,
-                home_recede: None,
-                home_page: 0,
-                ghost: None,
-                dots: None,
-                backdrop_blur: 0.0,
                 cards,
+                ..over_home()
             }
         }
         UiState::Switcher {
@@ -582,12 +501,6 @@ pub fn compute_scene(
             }
             card_rects.sort_by_key(|r| r.z);
             Scene {
-                window: None,
-                show_home: true,
-                home_lift: 0.0,
-                home_shift: 0.0,
-                home_recede: None,
-                home_page: 0,
                 ghost,
                 // The overview shows every row; the dots would say it twice.
                 dots: Some(Dots {
@@ -597,6 +510,7 @@ pub fn compute_scene(
                 }),
                 backdrop_blur: enter.value.clamp(0.0, 1.0),
                 cards: card_rects,
+                ..over_home()
             }
         }
     }
@@ -605,6 +519,7 @@ pub fn compute_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_state::fixtures::{app, closing, deck, grabbing, map, opening};
     use crate::ui_state::{OpenMode, UiState, ZoomOrigin};
     use sc_anim::Spring;
 
@@ -614,15 +529,6 @@ mod tests {
         screen: 0.0,
         mirror: false,
     };
-
-    /// One workspace (plus the empty one), front card first.
-    fn deck(cards: Vec<usize>, enter: Spring, exit_left: bool) -> UiState {
-        let mut state = UiState::switcher(vec![(cards, 0), (vec![], 0)], 0, enter);
-        if let UiState::Switcher { exit_left: e, .. } = &mut state {
-            *e = exit_left;
-        }
-        state
-    }
 
     #[test]
     fn home_state_no_window() {
@@ -637,49 +543,26 @@ mod tests {
         let origin = ZoomOrigin::icon((100.0, 200.0));
         let mut progress = Spring::zoom(0.0, 1.0);
         progress.value = 0.4;
-        let opening = UiState::AppOpening {
-            toplevel: 0,
-            app_id: String::new(),
-            progress,
-            origin,
-            open_mode: OpenMode::Zoom,
-        };
-        let r = compute_scene(&opening, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
+        let zoom = opening(0, progress, origin, OpenMode::Zoom);
+        let r = compute_scene(&zoom, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
             .home_recede
             .unwrap();
         assert_eq!(r.pivot, (100.0, 200.0));
         assert!((r.amount - 0.4).abs() < 1e-6);
 
-        let slide = UiState::AppOpening {
-            toplevel: 0,
-            app_id: String::new(),
-            progress,
-            origin,
-            open_mode: OpenMode::SlideUp,
-        };
+        let slide = opening(0, progress, origin, OpenMode::SlideUp);
         assert!(compute_scene(&slide, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
             .home_recede
             .is_none());
 
-        let over = UiState::AppOpening {
-            toplevel: 0,
-            app_id: String::new(),
-            progress,
-            origin,
-            open_mode: OpenMode::Fade,
-        };
+        let over = opening(0, progress, origin, OpenMode::Fade);
         let scene = compute_scene(&over, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert!(scene.home_recede.is_none());
         assert!(scene.show_home && scene.window_covers_screen());
         let alpha = scene.window.unwrap().1.alpha;
         assert!(alpha > 0.0 && alpha < 1.0);
 
-        let closing = UiState::AppClosing {
-            toplevel: 0,
-            app_id: String::new(),
-            progress,
-            origin,
-        };
+        let closing = closing(0, progress, origin);
         let r = compute_scene(&closing, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
             .home_recede
             .unwrap();
@@ -690,18 +573,10 @@ mod tests {
     fn app_opening_stops_covering_home_once_fullscreen() {
         // The window reaches fullscreen scale while still AppOpening with
         // show_home true; window_covers_screen() must say home is occluded.
-        use crate::ui_state::{transition, UiEvent, ZoomOrigin};
+        use crate::ui_state::{transition, UiEvent};
 
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 0,
-                app_id: "x".into(),
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-                open_mode: crate::ui_state::OpenMode::Zoom,
-            },
-        );
+        map(&mut state, 0, OpenMode::Zoom);
         assert!(matches!(state, UiState::AppOpening { .. }));
 
         let mut scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
@@ -722,17 +597,9 @@ mod tests {
 
     #[test]
     fn sideways_slide_drags_home_out_to_the_right() {
-        use crate::ui_state::{transition, OpenMode, UiEvent, ZoomOrigin};
+        use crate::ui_state::{transition, UiEvent};
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 1,
-                app_id: "x".into(),
-                origin: ZoomOrigin::icon((0.0, 0.0)),
-                open_mode: OpenMode::SlideFromLeft,
-            },
-        );
+        map(&mut state, 1, OpenMode::SlideFromLeft);
         transition(&mut state, UiEvent::Tick { dt: 1.0 / 30.0 });
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert!(scene.show_home);
@@ -747,17 +614,9 @@ mod tests {
 
     #[test]
     fn zoom_open_leaves_home_where_it_is() {
-        use crate::ui_state::{transition, OpenMode, UiEvent, ZoomOrigin};
+        use crate::ui_state::{transition, UiEvent};
         let mut state = UiState::home(0, 1);
-        transition(
-            &mut state,
-            UiEvent::AppMapped {
-                toplevel: 1,
-                app_id: "x".into(),
-                origin: ZoomOrigin::icon((100.0, 200.0)),
-                open_mode: OpenMode::Zoom,
-            },
-        );
+        map(&mut state, 1, OpenMode::Zoom);
         transition(&mut state, UiEvent::Tick { dt: 1.0 / 30.0 });
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert_eq!(scene.home_shift, 0.0, "only the sideways slide moves home");
@@ -780,13 +639,7 @@ mod tests {
 
     #[test]
     fn opening_from_a_card_keeps_the_frosted_backdrop() {
-        let mk = |origin| UiState::AppOpening {
-            toplevel: 0,
-            app_id: "foot".into(),
-            progress: sc_anim::Spring::zoom(0.0, 1.0),
-            origin,
-            open_mode: crate::ui_state::OpenMode::Zoom,
-        };
+        let mk = |origin| opening(0, Spring::zoom(0.0, 1.0), origin, OpenMode::Zoom);
         let card = crate::ui_state::ZoomOrigin::card((200.0, 400.0), 0.62);
         let from_card = compute_scene(&mk(card), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert_eq!(from_card.backdrop_blur, 1.0);
@@ -799,7 +652,7 @@ mod tests {
 
     #[test]
     fn switcher_backdrop_blur_ramps_with_the_entrance() {
-        let mk = |enter: f32| deck(vec![0, 1], sc_anim::Spring::new(enter), false);
+        let mk = |enter: f32| deck(vec![0, 1], sc_anim::Spring::new(enter));
         let opening = compute_scene(&mk(0.0), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let settled = compute_scene(&mk(1.0), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert_eq!(opening.backdrop_blur, 0.0);
@@ -830,10 +683,10 @@ mod tests {
     fn switcher_deck_rises_from_below_while_entering() {
         let mut entering = sc_anim::Spring::new(0.0);
         entering.retarget(1.0);
-        let state = deck(vec![0, 1], entering, false);
+        let state = deck(vec![0, 1], entering);
         let rising = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let at_rest = compute_scene(
-            &deck(vec![0, 1], sc_anim::Spring::new(1.0), false),
+            &deck(vec![0, 1], sc_anim::Spring::new(1.0)),
             TEST_SIZE,
             (0.0, 0.0),
             TEST_RADIUS,
@@ -880,10 +733,7 @@ mod tests {
 
     #[test]
     fn app_state_fullscreen() {
-        let state = UiState::App {
-            toplevel: 0,
-            app_id: "x".into(),
-        };
+        let state = app(0);
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let (_, transform) = scene.window.unwrap();
         assert!((transform.scale - 1.0).abs() < 0.001);
@@ -903,15 +753,7 @@ mod tests {
 
     #[test]
     fn grabbing_shows_blurred_home_immediately() {
-        let mut tracker = Tracker::begin(sc_input::Pt { x: 0.5, y: 0.99 });
-        tracker.current = sc_input::Pt { x: 0.5, y: 0.96 };
-        let state = UiState::Grabbing {
-            toplevel: 0,
-            app_id: "x".into(),
-            tapped: false,
-            tracker,
-            cards: Vec::new(),
-        };
+        let state = grabbing(0, 0.99, 0.96, Vec::new());
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert!(scene.show_home);
         assert!(scene.backdrop_blur > 0.0);
@@ -1000,15 +842,7 @@ mod tests {
 
     #[test]
     fn grabbing_band_b_unfolds_live_fan() {
-        let mut tracker = Tracker::begin(sc_input::Pt { x: 0.5, y: 0.95 });
-        tracker.current = sc_input::Pt { x: 0.5, y: 0.75 }; // band B
-        let state = UiState::Grabbing {
-            toplevel: 7,
-            app_id: "x".into(),
-            tapped: false,
-            tracker,
-            cards: vec![7, 3, 1],
-        };
+        let state = grabbing(7, 0.95, 0.75, vec![7, 3, 1]); // band B
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert!(scene.window.is_none(), "fan uses the card path, not window");
         assert_eq!(scene.cards.len(), 3, "front + two neighbours");
@@ -1021,18 +855,7 @@ mod tests {
     }
 
     fn fan_neighbour_alpha(up: f32) -> Option<f32> {
-        let mut tracker = Tracker::begin(sc_input::Pt { x: 0.5, y: 0.95 });
-        tracker.current = sc_input::Pt {
-            x: 0.5,
-            y: 0.95 - up,
-        };
-        let state = UiState::Grabbing {
-            toplevel: 7,
-            app_id: "x".into(),
-            tapped: false,
-            tracker,
-            cards: vec![7, 3, 1],
-        };
+        let state = grabbing(7, 0.95, 0.95 - up, vec![7, 3, 1]);
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         scene
             .cards
@@ -1053,15 +876,7 @@ mod tests {
 
     #[test]
     fn grabbing_band_a_keeps_single_window() {
-        let mut tracker = Tracker::begin(sc_input::Pt { x: 0.5, y: 0.95 });
-        tracker.current = sc_input::Pt { x: 0.5, y: 0.92 };
-        let state = UiState::Grabbing {
-            toplevel: 7,
-            app_id: "x".into(),
-            tapped: false,
-            tracker,
-            cards: vec![7, 3, 1],
-        };
+        let state = grabbing(7, 0.95, 0.92, vec![7, 3, 1]);
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert!(scene.window.is_some());
         assert!(scene.cards.is_empty());
@@ -1096,10 +911,15 @@ mod tests {
 
     #[test]
     fn dismissed_deck_slides_off_the_left_edge() {
-        let mk =
-            |enter: f32, exit_left: bool| deck(vec![0, 1], sc_anim::Spring::new(enter), exit_left);
-        let at_rest = compute_scene(&mk(1.0, true), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
-        let gone = compute_scene(&mk(0.0, true), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
+        let mk = |enter: f32| {
+            let mut state = deck(vec![0, 1], sc_anim::Spring::new(enter));
+            if let UiState::Switcher { exit_left, .. } = &mut state {
+                *exit_left = true;
+            }
+            state
+        };
+        let at_rest = compute_scene(&mk(1.0), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
+        let gone = compute_scene(&mk(0.0), TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         let w = TEST_SIZE.0 as f32;
         for (a, b) in at_rest.cards.iter().zip(&gone.cards) {
             assert!(b.center_x < a.center_x, "cards travel left");
@@ -1111,7 +931,7 @@ mod tests {
 
     #[test]
     fn switcher_scene_has_cards_back_to_front() {
-        let state = deck(vec![0, 1, 2], sc_anim::Spring::new(1.0), false);
+        let state = deck(vec![0, 1, 2], sc_anim::Spring::new(1.0));
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert_eq!(scene.cards.len(), 3);
         assert!(scene.show_home);
@@ -1131,7 +951,7 @@ mod tests {
 
     #[test]
     fn a_carried_card_rides_above_the_rest_by_its_offset() {
-        let mut state = deck(vec![0, 1, 2], Spring::new(1.0), false);
+        let mut state = deck(vec![0, 1, 2], Spring::new(1.0));
         let rest = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         if let UiState::Switcher { carry, .. } = &mut state {
             let mut c = crate::ui_state::Carry::held(1);
@@ -1150,7 +970,7 @@ mod tests {
 
     #[test]
     fn dots_fade_out_into_the_overview() {
-        let mut state = deck(vec![0, 1], Spring::new(1.0), false);
+        let mut state = deck(vec![0, 1], Spring::new(1.0));
         if let UiState::Switcher { zoom, .. } = &mut state {
             zoom.value = 1.0;
         }
@@ -1164,7 +984,10 @@ mod tests {
             mirror: true,
             ..TEST_RADIUS
         };
-        let state = deck(vec![0, 1], Spring::new(0.0), true);
+        let mut state = deck(vec![0, 1], Spring::new(0.0));
+        if let UiState::Switcher { exit_left, .. } = &mut state {
+            *exit_left = true;
+        }
         let gone = compute_scene(&state, TEST_SIZE, (0.0, 0.0), mirrored);
         let w = TEST_SIZE.0 as f32;
         assert!(gone

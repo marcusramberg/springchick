@@ -543,18 +543,17 @@ impl State {
             .chain(&leaving)
             .filter(|(t, _)| Some(*t) != front)
             .map(|&(toplevel, r)| CardRect {
-                toplevel,
+                dim: UNFOCUSED_DIM,
+                span: r.w / w,
                 // A card's slot is the whole view; its window draws from the
                 // slot's top-left.
-                center_x: r.x + w / 2.0,
-                center_y: r.y + h / 2.0,
-                scale: 1.0,
-                corner_radius,
-                z: 0,
-                alpha: 1.0,
-                dim: UNFOCUSED_DIM,
-                row: 0,
-                span: r.w / w,
+                ..CardRect::at(
+                    toplevel,
+                    (r.x + w / 2.0, r.y + h / 2.0),
+                    1.0,
+                    corner_radius,
+                    0,
+                )
             })
             .collect()
     }

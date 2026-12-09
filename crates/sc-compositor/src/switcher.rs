@@ -27,6 +27,28 @@ pub struct CardRect {
 }
 
 impl CardRect {
+    /// A whole, opaque, undimmed card in row 0.
+    pub fn at(
+        toplevel: ToplevelId,
+        (center_x, center_y): (f32, f32),
+        scale: f32,
+        corner_radius: f32,
+        z: usize,
+    ) -> Self {
+        Self {
+            toplevel,
+            center_x,
+            center_y,
+            scale,
+            corner_radius,
+            z,
+            alpha: 1.0,
+            dim: 0.0,
+            row: 0,
+            span: 1.0,
+        }
+    }
+
     pub fn contains(&self, x: f32, y: f32, (w, h): (f32, f32)) -> bool {
         let left = self.center_x - w * self.scale / 2.0;
         (left..=left + w * self.scale * self.span).contains(&x)
@@ -391,16 +413,14 @@ pub fn layout(
             };
 
             CardRect {
-                toplevel,
-                center_x,
-                center_y: cy - close_progress * h,
-                scale: front_scale,
-                corner_radius,
-                z,
-                alpha: 1.0,
                 dim: depth_dim(rel),
-                row: 0,
-                span: 1.0,
+                ..CardRect::at(
+                    toplevel,
+                    (center_x, cy - close_progress * h),
+                    front_scale,
+                    corner_radius,
+                    z,
+                )
             }
         })
         .collect()
@@ -427,16 +447,15 @@ pub fn fan_around(
         .enumerate()
         .skip(1)
         .map(|(i, &toplevel)| CardRect {
-            toplevel,
-            center_x: front_cx - i as f32 * gap,
-            center_y: front_cy,
-            scale,
-            corner_radius: corner,
-            z: 100usize.saturating_sub(i),
             alpha,
             dim: depth_dim(i as f32),
-            row: 0,
-            span: 1.0,
+            ..CardRect::at(
+                toplevel,
+                (front_cx - i as f32 * gap, front_cy),
+                scale,
+                corner,
+                100usize.saturating_sub(i),
+            )
         })
         .collect()
 }
