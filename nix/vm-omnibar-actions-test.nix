@@ -61,7 +61,7 @@ mkTest {
 
     # One list of names: the completion offers the new ones with the
     # omnibar's word for them, and the socket takes them.
-    names = machine.succeed("springchick --bpaf-complete-rev=9 run ''")
+    names = machine.succeed('springchick --bpaf-complete-rev=9 run ""')
     for name in ["lock\tlock", "power-off\tpower off", "sleep\tsleep", "restart\trestart", "volume-up"]:
         assert name in names.splitlines(), f"{name!r} not in {names!r}"
     dbg("run clear-notices")
