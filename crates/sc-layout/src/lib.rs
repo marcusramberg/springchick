@@ -2,7 +2,6 @@
 
 //! Home screen geometry and hit-testing: (output size, page, model) → rects.
 
-pub mod layer;
 pub mod library;
 pub mod menu;
 pub mod pip;
