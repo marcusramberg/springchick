@@ -18,6 +18,7 @@ use skia_safe::{
     images, BlurStyle, ClipOp, Color, ColorType, Font, FontMgr, FontStyle, Image, ImageInfo,
     MaskFilter, Matrix, Paint, RRect, Rect, Surface, TextBlob, TileMode,
 };
+use smithay::utils::{Physical, Size};
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -51,8 +52,14 @@ pub struct SkiaGl {
     /// IBM Plex Mono at 13 logical px, for the omnibar.
     mono: Option<Font>,
     draws: u64,
-    /// Every draw takes view-space sizes; set per frame by [`Self::set_view`].
+    /// Every draw lays out in view space; set per frame by [`Self::begin_frame`].
     view: Rotation,
+    /// The render target's size.
+    panel: (i32, i32),
+    /// `panel` turned by `view`.
+    view_size: (i32, i32),
+    /// DRM scanout is Y-flipped vs Skia's BottomLeft surface; winit is not.
+    flip_y: bool,
 }
 
 /// A switcher card's rect in physical px (top-left origin, y down), plus its
@@ -132,8 +139,24 @@ pub(crate) fn argb(alpha: u8, rgb: u32) -> Color {
 }
 
 /// `rgb` at one of the [`wash`] steps.
-fn washed(rgb: u32, alpha: f32) -> Color {
+pub(crate) fn washed(rgb: u32, alpha: f32) -> Color {
     argb((alpha * 255.0).round() as u8, rgb)
+}
+
+/// An anti-aliased fill.
+pub(crate) fn fill(c: Color) -> Paint {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_color(c);
+    paint
+}
+
+/// An anti-aliased stroke, `width` wide.
+pub(crate) fn stroke(c: Color, width: f32) -> Paint {
+    let mut paint = fill(c);
+    paint.set_style(skia_safe::PaintStyle::Stroke);
+    paint.set_stroke_width(width);
+    paint
 }
 
 /// `t` of the way to white, for the paler rim and glow around `highlight`.
@@ -163,16 +186,7 @@ struct IconCues {
 fn draw_card_icon_image(canvas: &skia_safe::Canvas, card: &CardDecor, image: &Image, alpha: f32) {
     let dst = card_icon_rect(card);
     let side = dst.width();
-    let mut shadow = Paint::default();
-    shadow.set_anti_alias(true);
-    shadow.set_color(Color::from_argb(
-        (CARD_ICON_SHADOW_ALPHA * alpha * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8,
-        0,
-        0,
-        0,
-    ));
+    let mut shadow = fill(washed(0, CARD_ICON_SHADOW_ALPHA * alpha));
     shadow.set_mask_filter(MaskFilter::blur(
         BlurStyle::Normal,
         (side * CARD_ICON_SHADOW_SIGMA_FRAC).max(1.0),
@@ -237,16 +251,7 @@ fn draw_card_title_text(
     canvas.save_layer_alpha_f(bounds, 1.0);
     canvas.clip_rect(bounds, None, true);
 
-    let mut shadow = Paint::default();
-    shadow.set_anti_alias(true);
-    shadow.set_color(Color::from_argb(
-        (CARD_ICON_SHADOW_ALPHA * alpha * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8,
-        0,
-        0,
-        0,
-    ));
+    let mut shadow = fill(washed(0, CARD_ICON_SHADOW_ALPHA * alpha));
     shadow.set_mask_filter(MaskFilter::blur(
         BlurStyle::Normal,
         (font.size() * 0.12).max(1.0),
@@ -254,9 +259,7 @@ fn draw_card_title_text(
     ));
     canvas.draw_text_blob(&blob, (x0, baseline + font.size() * 0.06), &shadow);
 
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(argb(255, foreground));
+    let mut paint = fill(argb(255, foreground));
     paint.set_alpha_f(alpha);
     canvas.draw_text_blob(&blob, (x0, baseline), &paint);
 
@@ -309,20 +312,14 @@ fn draw_card_close(canvas: &skia_safe::Canvas, card: &CardDecor, alpha: f32, for
     let hit = card_chrome_rects(card).1;
     let (cx, cy) = (hit.center_x(), hit.center_y());
     let r = hit.width() * CARD_CLOSE_DISC_FRAC / 2.0;
-    let mut disc = Paint::default();
-    disc.set_anti_alias(true);
-    disc.set_color(washed(foreground, wash::FILL * alpha));
+    let disc = fill(washed(foreground, wash::FILL * alpha));
     canvas.draw_circle((cx, cy), r, &disc);
-    let mut stroke = Paint::default();
-    stroke.set_anti_alias(true);
-    stroke.set_style(skia_safe::PaintStyle::Stroke);
-    stroke.set_stroke_cap(skia_safe::PaintCap::Round);
-    stroke.set_stroke_width((r * 0.1).max(1.0));
-    stroke.set_color(argb(255, foreground));
-    stroke.set_alpha_f(alpha);
+    let mut cross = stroke(argb(255, foreground), (r * 0.1).max(1.0));
+    cross.set_stroke_cap(skia_safe::PaintCap::Round);
+    cross.set_alpha_f(alpha);
     let arm = r * 0.3;
-    canvas.draw_line((cx - arm, cy - arm), (cx + arm, cy + arm), &stroke);
-    canvas.draw_line((cx - arm, cy + arm), (cx + arm, cy - arm), &stroke);
+    canvas.draw_line((cx - arm, cy - arm), (cx + arm, cy + arm), &cross);
+    canvas.draw_line((cx - arm, cy + arm), (cx + arm, cy - arm), &cross);
 }
 
 /// An outlined card with a plus: the empty workspace.
@@ -338,11 +335,7 @@ fn draw_ghost(
     if alpha <= 0.0 || rect.w <= 0.0 {
         return;
     }
-    let mut outline = Paint::default();
-    outline.set_anti_alias(true);
-    outline.set_style(skia_safe::PaintStyle::Stroke);
-    outline.set_stroke_width(1.5 * scale);
-    outline.set_color(washed(foreground, wash::HAIRLINE * alpha));
+    let outline = stroke(washed(foreground, wash::HAIRLINE * alpha), 1.5 * scale);
     canvas.draw_rrect(
         RRect::new_rect_xy(
             Rect::from_xywh(rect.x, rect.y, rect.w, rect.h),
@@ -353,16 +346,10 @@ fn draw_ghost(
     );
     let (cx, cy) = (rect.center_x(), rect.center_y());
     let r = rect.w * 0.115;
-    let mut disc = Paint::default();
-    disc.set_anti_alias(true);
-    disc.set_color(washed(foreground, wash::PRESSED * alpha));
+    let disc = fill(washed(foreground, wash::PRESSED * alpha));
     canvas.draw_circle((cx, cy), r, &disc);
-    let mut plus = Paint::default();
-    plus.set_anti_alias(true);
-    plus.set_style(skia_safe::PaintStyle::Stroke);
+    let mut plus = stroke(argb(255, foreground), (r * 0.13).max(1.0));
     plus.set_stroke_cap(skia_safe::PaintCap::Round);
-    plus.set_stroke_width((r * 0.13).max(1.0));
-    plus.set_color(argb(255, foreground));
     plus.set_alpha_f(alpha);
     let arm = r * 0.45;
     canvas.draw_line((cx - arm, cy), (cx + arm, cy), &plus);
@@ -394,11 +381,19 @@ impl SkiaGl {
             mono: None,
             draws: 0,
             view: Rotation::None,
+            panel: (0, 0),
+            view_size: (0, 0),
+            flip_y: false,
         }
     }
 
-    pub fn set_view(&mut self, view: Rotation) {
+    /// Before any draw of a frame: a capture draws the scene again at another
+    /// size or flip.
+    pub fn begin_frame(&mut self, view: Rotation, panel: Size<i32, Physical>, flip_y: bool) {
         self.view = view;
+        self.panel = (panel.w, panel.h);
+        self.view_size = view.app_size(self.panel);
+        self.flip_y = flip_y;
     }
 
     fn ensure_context(&mut self) -> bool {
@@ -518,18 +513,12 @@ impl SkiaGl {
 
     /// Manual surface acquisition, not `with_overlay_canvas`: the rows need
     /// `&self.font` while the canvas borrows `&mut self.cached_surface`.
-    pub fn draw_icon_menu(
-        &mut self,
-        width: i32,
-        height: i32,
-        menu: &crate::render::MenuView,
-        flip_y: bool,
-    ) {
+    pub fn draw_icon_menu(&mut self, menu: &crate::render::MenuView) {
         self.ensure_font();
-        if !self.ensure_surface(width, height) {
+        if !self.ensure_surface() {
             return;
         }
-        let view = self.view;
+        let (view, (width, height), flip_y) = (self.view, self.view_size, self.flip_y);
         let surface = &mut self.cached_surface.as_mut().unwrap().surface;
         let canvas = surface.canvas();
 
@@ -549,19 +538,16 @@ impl SkiaGl {
     /// Manual surface acquisition, as in `draw_icon_menu`.
     pub fn draw_folder_panel(
         &mut self,
-        width: i32,
-        height: i32,
         folder: &crate::render::FolderView,
         icon_cache: &HashMap<String, IconPixels>,
         app_catalog: &HashMap<String, AppEntry>,
-        flip_y: bool,
     ) {
         self.ensure_font();
         self.upload_missing_icons(icon_cache);
-        if !self.ensure_surface(width, height) {
+        if !self.ensure_surface() {
             return;
         }
-        let view = self.view;
+        let (view, (width, height), flip_y) = (self.view, self.view_size, self.flip_y);
         let surface = &mut self.cached_surface.as_mut().unwrap().surface;
         let canvas = surface.canvas();
 
@@ -583,9 +569,7 @@ impl SkiaGl {
         let p = folder.layout.panel;
         let card = Rect::new(p.x, p.y, p.x + p.w, p.y + p.h);
         let radius = p.w * 0.06;
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(argb(235, self.theme.surface));
+        let paint = fill(argb(235, self.theme.surface));
         canvas.draw_rrect(RRect::new_rect_xy(card, radius, radius), &paint);
 
         if let Some(f) = &self.font {
@@ -674,7 +658,7 @@ impl SkiaGl {
 
     /// Grid icons are drawn from `grid_positions`, so paging and reflow are icon
     /// motion.
-    pub fn draw_home(&mut self, width: i32, height: i32, flip_y: bool, view: &HomeView<'_>) {
+    pub fn draw_home(&mut self, view: &HomeView<'_>) {
         let &HomeView {
             page,
             model,
@@ -696,11 +680,11 @@ impl SkiaGl {
         self.upload_missing_icons(icon_cache);
 
         // Manual acquisition: the body needs `&self.icon_images` and `&self.font`.
-        if !self.ensure_surface(width, height) {
+        if !self.ensure_surface() {
             return;
         }
 
-        let view = self.view;
+        let (view, (width, height), flip_y) = (self.view, self.view_size, self.flip_y);
         let surface = &mut self.cached_surface.as_mut().unwrap().surface;
         let canvas = surface.canvas();
 
@@ -792,14 +776,7 @@ impl SkiaGl {
         // Zoomed past the edges above, so the screen rect covers everything.
         if let Some(r) = recede.filter(|r| r.amount > 0.0) {
             let mut paint = Paint::default();
-            paint.set_color(Color::from_argb(
-                (r.amount * HOME_RECEDE_DIM * 255.0)
-                    .round()
-                    .clamp(0.0, 255.0) as u8,
-                0,
-                0,
-                0,
-            ));
+            paint.set_color(washed(0, r.amount * HOME_RECEDE_DIM));
             canvas.draw_rect(
                 skia_safe::Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
                 &paint,
@@ -811,17 +788,17 @@ impl SkiaGl {
         self.flush_draws();
     }
 
-    /// Takes the view size; the render target is the panel's. On false,
-    /// `cached_surface` must not be touched.
     /// Every draw goes through `ensure_surface`, so a change across a frame
     /// means an overlay was painted.
     pub fn draw_count(&self) -> u64 {
         self.draws
     }
 
-    fn ensure_surface(&mut self, width: i32, height: i32) -> bool {
+    /// The render target is the panel's size, not the view's. On false,
+    /// `cached_surface` must not be touched.
+    fn ensure_surface(&mut self) -> bool {
         self.draws += 1;
-        let (width, height) = self.view.app_size((width, height));
+        let (width, height) = self.panel;
         if width <= 0 || height <= 0 {
             return false;
         }
@@ -868,18 +845,12 @@ impl SkiaGl {
         true
     }
 
-    fn with_overlay_canvas<F: FnOnce(&skia_safe::Canvas)>(
-        &mut self,
-        width: i32,
-        height: i32,
-        flip_y: bool,
-        f: F,
-    ) {
-        if !self.ensure_surface(width, height) {
+    fn with_overlay_canvas<F: FnOnce(&skia_safe::Canvas)>(&mut self, f: F) {
+        if !self.ensure_surface() {
             return;
         }
 
-        let view = self.view;
+        let (view, (width, height), flip_y) = (self.view, self.view_size, self.flip_y);
         let surface = &mut self.cached_surface.as_mut().unwrap().surface;
         let canvas = surface.canvas();
 
@@ -892,42 +863,29 @@ impl SkiaGl {
     }
 
     /// `card` is the drawn rect the pill rides; `None` puts it in the bar band.
-    pub fn draw_bar_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        alpha: f32,
-        flip_y: bool,
-        card: Option<sc_layout::Rect>,
-    ) {
+    pub fn draw_bar_overlay(&mut self, alpha: f32, card: Option<sc_layout::Rect>) {
         if alpha <= 0.0 {
             return;
         }
+        let (width, height) = self.view_size;
         let pill = match card {
             Some(c) => sc_layout::pill_under(c, width as f32, height as f32),
             None => sc_layout::pill_rect(width as f32, height as f32),
         };
         let foreground = self.theme.foreground;
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
-            draw_pill(canvas, pill, alpha, foreground)
-        });
+        self.with_overlay_canvas(|canvas| draw_pill(canvas, pill, alpha, foreground));
     }
 
     /// Right edge, top third, next to the physical rockers. For outputs
     /// without a rail, and over the lock screen.
-    pub fn draw_osd_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        osd: &crate::osd::View,
-        flip_y: bool,
-    ) {
+    pub fn draw_osd_overlay(&mut self, osd: &crate::osd::View) {
         if osd.alpha <= 0.0 {
             return;
         }
+        let (width, height) = self.view_size;
         let theme = self.theme;
         let osd = *osd;
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             draw_volume_osd(
                 canvas,
                 width as f32,
@@ -942,14 +900,7 @@ impl SkiaGl {
 
     /// The level meter in the rail's free middle, its foot above the rail's
     /// icons, its top kept under the workspace dots.
-    pub fn draw_rail_level(
-        &mut self,
-        width: i32,
-        height: i32,
-        rail: &crate::columns::Rail,
-        osd: &crate::osd::View,
-        flip_y: bool,
-    ) {
+    pub fn draw_rail_level(&mut self, rail: &crate::columns::Rail, osd: &crate::osd::View) {
         use sc_config::style::rail::{
             dot_y, DOT, LEVEL_FOOT, LEVEL_H, LEVEL_LABEL, LEVEL_LABEL_GAP, LEVEL_W, LINE,
         };
@@ -959,12 +910,12 @@ impl SkiaGl {
         let Some(font) = self.mono_font() else {
             return;
         };
-        let (theme, s) = (self.theme, self.scale);
+        let (theme, s, height) = (self.theme, self.scale, self.view_size.1);
         let font = font.with_size(11.0 * s).unwrap_or(font);
         let osd = *osd;
         let label = osd.label();
         let dots_end = dot_y(rail.occupied.len().max(1) - 1) + DOT / 2.0;
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             let foot = height as f32 - LEVEL_FOOT * s;
             let ceiling = (dots_end + LINE / 2.0 + LEVEL_LABEL + LEVEL_LABEL_GAP) * s;
             let track_h = (LEVEL_H * s).min(foot - ceiling);
@@ -975,36 +926,30 @@ impl SkiaGl {
             let top = foot - track_h;
             let radius = 2.0 * s;
             let over = osd.kind == crate::osd::Level::Volume && !osd.muted && osd.level > 1.0;
-            let a = |opacity: f32| (opacity * osd.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-            let paint = |colour| {
-                let mut p = Paint::default();
-                p.set_anti_alias(true);
-                p.set_color(colour);
-                p
-            };
+            let tint = |rgb: u32, opacity: f32| washed(rgb, opacity * osd.alpha);
             let track = Rect::new(x, top, x + LEVEL_W * s, foot);
             canvas.draw_rrect(
                 RRect::new_rect_xy(track, radius, radius),
-                &paint(argb(a(wash::FILL), theme.foreground)),
+                &fill(tint(theme.foreground, wash::FILL)),
             );
-            let fill = if osd.muted {
-                argb(a(wash::FILL), theme.foreground)
+            let level = if osd.muted {
+                tint(theme.foreground, wash::FILL)
             } else if over {
-                argb(a(1.0), theme.warning)
+                tint(theme.warning, 1.0)
             } else {
-                argb(a(wash::LIT), theme.foreground)
+                tint(theme.foreground, wash::LIT)
             };
             let fill_h = track_h * osd.level.clamp(0.0, 1.0);
             if fill_h > 0.5 {
                 let r = Rect::new(x, foot - fill_h, x + LEVEL_W * s, foot);
-                canvas.draw_rrect(RRect::new_rect_xy(r, radius, radius), &paint(fill));
+                canvas.draw_rrect(RRect::new_rect_xy(r, radius, radius), &fill(level));
             }
             let ink = if osd.muted {
-                argb(a(1.0), theme.muted)
+                tint(theme.muted, 1.0)
             } else if over {
-                argb(a(1.0), theme.warning)
+                tint(theme.warning, 1.0)
             } else {
-                argb(a(1.0), theme.foreground)
+                tint(theme.foreground, 1.0)
             };
             let text_w = font.measure_str(&label, None).0;
             let baseline = top - (LEVEL_LABEL_GAP + 3.0) * s;
@@ -1012,7 +957,7 @@ impl SkiaGl {
                 &label,
                 ((rail.width - text_w) / 2.0, baseline),
                 &font,
-                &paint(ink),
+                &fill(ink),
             );
         });
     }
@@ -1033,21 +978,15 @@ impl SkiaGl {
         self.mono.clone()
     }
 
-    pub fn draw_omnibar_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        view: &crate::omnibar::OmnibarView,
-        flip_y: bool,
-    ) {
+    pub fn draw_omnibar_overlay(&mut self, view: &crate::omnibar::OmnibarView) {
         if view.shown <= 0.0 && view.banner.is_none() {
             return;
         }
         let Some(font) = self.mono_font() else {
             return;
         };
-        let (theme, scale) = (self.theme, self.scale);
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        let (theme, scale, width) = (self.theme, self.scale, self.view_size.0);
+        self.with_overlay_canvas(|canvas| {
             crate::omnibar_draw::draw(canvas, width as f32, view, &font, theme, scale);
         });
     }
@@ -1055,17 +994,11 @@ impl SkiaGl {
     /// The rail down the left of a wide output: the clock, one dot per
     /// workspace under it, and the status at the foot. A Rex session on
     /// another machine is a square, hollow while its link is down.
-    pub fn draw_rail_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        rail: &crate::columns::Rail,
-        flip_y: bool,
-    ) {
+    pub fn draw_rail_overlay(&mut self, rail: &crate::columns::Rail) {
         use sc_config::style::rail::{dot_y, DOT};
-        let (theme, scale) = (self.theme, self.scale);
+        let (theme, scale, height) = (self.theme, self.scale, self.view_size.1);
         let mut font = self.mono_font();
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             if let Some(font) = &mut font {
                 canvas.save();
                 canvas.scale((scale, scale));
@@ -1086,10 +1019,7 @@ impl SkiaGl {
                 } else {
                     1.0
                 };
-                let mut paint = Paint::default();
-                paint.set_anti_alias(true);
-                let alpha = (breath * 255.0).round().clamp(0.0, 255.0) as u8;
-                paint.set_color(argb(alpha, rail.dot_colour(i, &theme)));
+                let mut paint = fill(washed(rail.dot_colour(i, &theme), breath));
                 // A stroke is centred on its outline: inset, it stays the
                 // dot's size.
                 let line = 1.5 * scale;
@@ -1109,11 +1039,7 @@ impl SkiaGl {
                 };
                 shape(canvas, half, &paint);
                 if rail.ringed(i) {
-                    let mut ring = Paint::default();
-                    ring.set_anti_alias(true);
-                    ring.set_style(skia_safe::paint::Style::Stroke);
-                    ring.set_stroke_width(scale);
-                    ring.set_color(argb((wash::LIT * 255.0) as u8, theme.foreground));
+                    let ring = stroke(argb((wash::LIT * 255.0) as u8, theme.foreground), scale);
                     shape(canvas, (DOT / 2.0 + 2.5) * scale, &ring);
                 }
             }
@@ -1121,38 +1047,25 @@ impl SkiaGl {
     }
 
     /// What Rex sessions draw over their workspace; see [`crate::rex_draw`].
-    pub fn draw_rex_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        view: &crate::rex::RexView,
-        flip_y: bool,
-    ) {
+    pub fn draw_rex_overlay(&mut self, view: &crate::rex::RexView) {
         let Some(font) = self.mono_font() else {
             return;
         };
         let (theme, scale) = (self.theme, self.scale);
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             crate::rex_draw::draw(canvas, view, &font, theme, scale);
         });
     }
 
-    pub fn draw_minimap_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        map: &crate::minimap::Minimap,
-        alpha: f32,
-        flip_y: bool,
-    ) {
+    pub fn draw_minimap_overlay(&mut self, map: &crate::minimap::Minimap, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
-        let (theme, scale) = (self.theme, self.scale);
+        let (theme, scale, (width, height)) = (self.theme, self.scale, self.view_size);
         let Some(layout) = map.layout(width as f32, height as f32, scale) else {
             return;
         };
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             draw_minimap(canvas, &layout, alpha, theme, scale);
         });
     }
@@ -1168,12 +1081,9 @@ impl SkiaGl {
     /// The shadow and scrim are [`crate::gles_fx`]'s.
     pub fn draw_cards_decor(
         &mut self,
-        width: i32,
-        height: i32,
         cards: &[CardDecorItem<'_>],
         deck: DeckChrome,
         icon_cache: &HashMap<String, IconPixels>,
-        flip_y: bool,
     ) {
         let chrome =
             |c: &CardDecorItem<'_>| c.decor.alpha * c.decor.chrome > 0.0 || c.title.is_some();
@@ -1188,10 +1098,10 @@ impl SkiaGl {
                 self.get_or_upload_icon(c.app_id, pixels);
             }
         }
-        if !self.ensure_surface(width, height) {
+        if !self.ensure_surface() {
             return;
         }
-        let view = self.view;
+        let (view, (width, height), flip_y) = (self.view, self.view_size, self.flip_y);
         let (foreground, scale) = (self.theme.foreground, self.scale);
         let surface = &mut self.cached_surface.as_mut().unwrap().surface;
         let canvas = surface.canvas();
@@ -1244,18 +1154,14 @@ impl SkiaGl {
     }
 
     /// The rotation dip, drawn over everything.
-    pub fn draw_screen_dim(&mut self, width: i32, height: i32, alpha: f32, flip_y: bool) {
+    pub fn draw_screen_dim(&mut self, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        let (width, height) = self.view_size;
+        self.with_overlay_canvas(|canvas| {
             let mut paint = Paint::default();
-            paint.set_color(Color::from_argb(
-                (alpha * 255.0).round().clamp(0.0, 255.0) as u8,
-                0,
-                0,
-                0,
-            ));
+            paint.set_color(washed(0, alpha));
             canvas.draw_rect(
                 skia_safe::Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
                 &paint,
@@ -1266,77 +1172,46 @@ impl SkiaGl {
     /// The region-screenshot scrim: everything outside the marked rectangle
     /// dims; the rectangle itself stays live behind an accent border. With no
     /// rectangle yet the whole screen dims lightly.
-    pub fn draw_region_select(
-        &mut self,
-        width: i32,
-        height: i32,
-        overlay: &crate::region_select::Overlay,
-        flip_y: bool,
-    ) {
-        let (accent, scale) = (self.theme.accent, self.scale);
+    pub fn draw_region_select(&mut self, overlay: &crate::region_select::Overlay) {
+        let (accent, scale, (width, height)) = (self.theme.accent, self.scale, self.view_size);
         let rect = overlay.rect;
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             draw_region_select(canvas, width as f32, height as f32, rect, accent, scale);
         });
     }
 
     /// Copier-style capture flash over the captured rect, gone by `t` = 1.
-    pub fn draw_screenshot_flash(
-        &mut self,
-        width: i32,
-        height: i32,
-        flash: crate::screenshot::FlashView,
-        flip_y: bool,
-    ) {
+    pub fn draw_screenshot_flash(&mut self, flash: crate::screenshot::FlashView) {
         let (highlight, scale) = (self.theme.highlight, self.scale);
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        let (width, height) = self.view_size;
+        self.with_overlay_canvas(|canvas| {
             draw_screenshot_flash(canvas, width as f32, height as f32, flash, highlight, scale);
         });
     }
 
-    pub fn draw_touches_overlay(
-        &mut self,
-        width: i32,
-        height: i32,
-        marks: &[crate::touch_viz::TouchMark],
-        flip_y: bool,
-    ) {
+    pub fn draw_touches_overlay(&mut self, marks: &[crate::touch_viz::TouchMark]) {
         if marks.is_empty() {
             return;
         }
         let (highlight, scale) = (self.theme.highlight, self.scale);
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             draw_touch_marks(canvas, marks, highlight, scale);
         });
     }
 
     /// The tabs stashed picture-in-picture panels leave at the view's edges.
-    pub fn draw_pip_tabs(
-        &mut self,
-        width: i32,
-        height: i32,
-        tabs: &[crate::pip::PipTab],
-        flip_y: bool,
-    ) {
+    pub fn draw_pip_tabs(&mut self, tabs: &[crate::pip::PipTab]) {
         let (theme, scale) = (self.theme, self.scale);
-        self.with_overlay_canvas(width, height, flip_y, |canvas| {
+        self.with_overlay_canvas(|canvas| {
             for tab in tabs {
                 draw_pip_tab(canvas, tab, theme, scale);
             }
         });
     }
 
-    pub fn draw_cursor(
-        &mut self,
-        width: i32,
-        height: i32,
-        x: f32,
-        y: f32,
-        flip_y: bool,
-        shape: CursorShape,
-    ) {
+    pub fn draw_cursor(&mut self, x: f32, y: f32, shape: CursorShape) {
         let scale = self.scale;
-        self.with_overlay_canvas(width, height, flip_y, |canvas| match shape {
+        self.with_overlay_canvas(|canvas| match shape {
             CursorShape::Arrow => draw_cursor_arrow(canvas, x, y, scale),
             CursorShape::Cross => draw_cursor_cross(canvas, x, y, scale),
         });
@@ -1386,17 +1261,10 @@ fn draw_cursor_arrow(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
     let path = skia_safe::Path::polygon(&pts, true, None, None);
 
     // Black outline under white fill, visible on dark and light.
-    let mut outline = Paint::default();
-    outline.set_anti_alias(true);
-    outline.set_stroke(true);
-    outline.set_stroke_width(1.6 * s);
-    outline.set_color(Color::from_argb(230, 0, 0, 0));
+    let outline = stroke(Color::from_argb(230, 0, 0, 0), 1.6 * s);
     canvas.draw_path(&path, &outline);
 
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(Color::from_argb(255, 255, 255, 255));
-    canvas.draw_path(&path, &fill);
+    canvas.draw_path(&path, &fill(Color::from_argb(255, 255, 255, 255)));
 }
 
 /// A plus centred on the hotspot, outlined like the arrow.
@@ -1405,22 +1273,14 @@ fn draw_cursor_cross(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
     let arm = 8.0 * s;
     let arms = [((x - arm, y), (x + arm, y)), ((x, y - arm), (x, y + arm))];
 
-    let mut outline = Paint::default();
-    outline.set_anti_alias(true);
-    outline.set_stroke(true);
+    let mut outline = stroke(Color::from_argb(230, 0, 0, 0), 3.2 * s);
     outline.set_stroke_cap(skia_safe::PaintCap::Round);
-    outline.set_stroke_width(3.2 * s);
-    outline.set_color(Color::from_argb(230, 0, 0, 0));
     for (from, to) in arms {
         canvas.draw_line(from, to, &outline);
     }
 
-    let mut line = Paint::default();
-    line.set_anti_alias(true);
-    line.set_stroke(true);
+    let mut line = stroke(Color::from_argb(255, 255, 255, 255), 1.6 * s);
     line.set_stroke_cap(skia_safe::PaintCap::Round);
-    line.set_stroke_width(1.6 * s);
-    line.set_color(Color::from_argb(255, 255, 255, 255));
     for (from, to) in arms {
         canvas.draw_line(from, to, &line);
     }
@@ -1437,15 +1297,11 @@ fn draw_pip_tab(canvas: &skia_safe::Canvas, tab: &crate::pip::PipTab, theme: The
     // Square against the edge: the rounding there is pushed off the view.
     let x = if tab.left { r.x - radius } else { r.x };
     let strip = RRect::new_rect_xy(Rect::from_xywh(x, r.y, r.w + radius, r.h), radius, radius);
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(washed(theme.surface, tab.alpha));
-    canvas.draw_rrect(strip, &fill);
-    let mut line = Paint::default();
-    line.set_anti_alias(true);
-    line.set_stroke(true);
-    line.set_stroke_width(scale.max(1.0));
-    line.set_color(washed(theme.foreground, wash::HAIRLINE * tab.alpha));
+    canvas.draw_rrect(strip, &fill(washed(theme.surface, tab.alpha)));
+    let mut line = stroke(
+        washed(theme.foreground, wash::HAIRLINE * tab.alpha),
+        scale.max(1.0),
+    );
     canvas.draw_rrect(strip, &line);
 
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -1482,11 +1338,7 @@ fn draw_region_select(
     ] {
         canvas.draw_rect(r, &scrim);
     }
-    let mut border = Paint::default();
-    border.set_anti_alias(true);
-    border.set_stroke(true);
-    border.set_stroke_width((1.5 * scale).max(2.0));
-    border.set_color(argb(230, accent));
+    let border = stroke(argb(230, accent), (1.5 * scale).max(2.0));
     canvas.draw_rect(Rect::from_xywh(x, y, rw, rh), &border);
 }
 
@@ -1501,7 +1353,6 @@ fn draw_screenshot_flash(
     highlight: u32,
     scale: f32,
 ) {
-    let a = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u8;
     let t = flash.t;
     let (x, y, rw, rh) = flash.rect.unwrap_or((0.0, 0.0, w, h));
     let rect = Rect::from_xywh(x, y, rw, rh);
@@ -1509,7 +1360,7 @@ fn draw_screenshot_flash(
     let pop = (1.0 - t / 0.15).max(0.0) * 0.3;
     if pop > 0.0 {
         let mut paint = Paint::default();
-        paint.set_color(Color::from_argb(a(pop), 255, 255, 255));
+        paint.set_color(washed(0xffffff, pop));
         canvas.draw_rect(rect, &paint);
     }
 
@@ -1538,11 +1389,10 @@ fn draw_screenshot_flash(
         canvas.restore();
     }
 
-    let mut border = Paint::default();
-    border.set_anti_alias(true);
-    border.set_stroke(true);
-    border.set_stroke_width((1.5 * scale).max(2.0));
-    border.set_color(argb(a((1.0 - t).powi(2) * 0.9), lighten(highlight, 0.85)));
+    let border = stroke(
+        washed(lighten(highlight, 0.85), (1.0 - t).powi(2) * 0.9),
+        (1.5 * scale).max(2.0),
+    );
     canvas.draw_rect(rect, &border);
 }
 
@@ -1557,25 +1407,14 @@ fn draw_touch_marks(
             radius: m.radius * scale,
             ..*m
         };
-        let a = |x: f32| (x * m.alpha).round().clamp(0.0, 255.0) as u8;
         if m.filled {
-            let mut fill = Paint::default();
-            fill.set_anti_alias(true);
-            fill.set_color(argb(a(255.0), highlight));
-            canvas.draw_circle((m.x, m.y), m.radius, &fill);
+            let disc = fill(washed(highlight, m.alpha));
+            canvas.draw_circle((m.x, m.y), m.radius, &disc);
 
-            let mut rim = Paint::default();
-            rim.set_anti_alias(true);
-            rim.set_stroke(true);
-            rim.set_stroke_width(m.radius * 0.10);
-            rim.set_color(argb(a(255.0), lighten(highlight, 0.55)));
+            let rim = stroke(washed(lighten(highlight, 0.55), m.alpha), m.radius * 0.10);
             canvas.draw_circle((m.x, m.y), m.radius, &rim);
         } else {
-            let mut ring = Paint::default();
-            ring.set_anti_alias(true);
-            ring.set_stroke(true);
-            ring.set_stroke_width(m.radius * 0.12);
-            ring.set_color(argb(a(255.0), highlight));
+            let ring = stroke(washed(highlight, m.alpha), m.radius * 0.12);
             canvas.draw_circle((m.x, m.y), m.radius, &ring);
         }
     }
@@ -1604,36 +1443,26 @@ fn draw_minimap(
         );
         RRect::new_rect_xy(rect, r, r)
     };
-    let paint = |colour: Color, stroke: f32| {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(colour);
-        if stroke > 0.0 {
-            paint.set_stroke(true);
-            paint.set_stroke_width(stroke);
-        }
-        paint
-    };
 
     canvas.draw_rrect(
         rounded(layout.panel, PANEL_RADIUS, 0.0),
-        &paint(washed(theme.surface, PANEL_FILL * alpha), 0.0),
+        &fill(washed(theme.surface, PANEL_FILL * alpha)),
     );
     canvas.draw_rrect(
         rounded(layout.panel, PANEL_RADIUS, scale),
-        &paint(washed(theme.foreground, PANEL_HAIRLINE * alpha), scale),
+        &stroke(washed(theme.foreground, PANEL_HAIRLINE * alpha), scale),
     );
     for mark in &layout.marks {
         canvas.draw_rrect(
             rounded(mark.rect, MARK_RADIUS, 0.0),
-            &paint(washed(theme.foreground, mark.wash * alpha), 0.0),
+            &fill(washed(theme.foreground, mark.wash * alpha)),
         );
     }
     if let Some(bracket) = layout.bracket {
-        let stroke = BRACKET_STROKE * scale;
+        let width = BRACKET_STROKE * scale;
         canvas.draw_rrect(
-            rounded(bracket, BRACKET_RADIUS, stroke),
-            &paint(washed(theme.foreground, alpha), stroke),
+            rounded(bracket, BRACKET_RADIUS, width),
+            &stroke(washed(theme.foreground, alpha), width),
         );
     }
 }
@@ -1658,18 +1487,14 @@ fn draw_volume_osd(
 
     // Without it the white fill vanishes over a light app.
     let pad = track_w * 0.35;
-    let mut backing = Paint::default();
-    backing.set_anti_alias(true);
-    backing.set_color(argb(a(170.0), theme.surface));
+    let backing = fill(argb(a(170.0), theme.surface));
     let backing_rect = Rect::new(x - pad, y - pad, x + track_w + pad, y + track_h + pad);
     canvas.draw_rrect(
         RRect::new_rect_xy(backing_rect, radius + pad, radius + pad),
         &backing,
     );
 
-    let mut track = Paint::default();
-    track.set_anti_alias(true);
-    track.set_color(argb(a(10.0), theme.foreground));
+    let track = fill(argb(a(10.0), theme.foreground));
     let track_rect = Rect::new(x, y, x + track_w, y + track_h);
     canvas.draw_rrect(RRect::new_rect_xy(track_rect, radius, radius), &track);
 
@@ -1683,20 +1508,16 @@ fn draw_volume_osd(
     } else {
         theme.foreground
     };
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(argb(a(235.0), level_color));
     if fill_h > 0.5 {
         let fill_rect = Rect::new(x, fill_top, x + track_w, y + track_h);
-        canvas.draw_rrect(RRect::new_rect_xy(fill_rect, radius, radius), &fill);
+        canvas.draw_rrect(
+            RRect::new_rect_xy(fill_rect, radius, radius),
+            &fill(argb(a(235.0), level_color)),
+        );
     }
 
     if muted {
-        let mut slash = Paint::default();
-        slash.set_anti_alias(true);
-        slash.set_color(argb(a(235.0), theme.danger));
-        slash.set_stroke_width(track_w * 0.22);
-        slash.set_stroke(true);
+        let slash = stroke(argb(a(235.0), theme.danger), track_w * 0.22);
         let cx = x + track_w / 2.0;
         let cy = y + track_h / 2.0;
         let r = track_w * 1.1;
@@ -1741,9 +1562,7 @@ fn draw_icon_slot(
     });
     let icon_scale = 1.0 - breath.unwrap_or(0.0) * LAUNCH_SHRINK;
     if pressed && launching.is_none() {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(washed(theme.foreground, wash::PRESSED));
+        let paint = fill(washed(theme.foreground, wash::PRESSED));
         let pad = slot.icon_rect.w * 0.12;
         let rect = Rect::new(
             slot.icon_rect.x - pad,
@@ -1765,9 +1584,8 @@ fn draw_icon_slot(
     if let Some(image) = icon_images.get(&slot.app_id) {
         let mut paint = Paint::default();
         if let Some(b) = breath {
-            let a = (b * LAUNCH_DIM * 255.0).round().clamp(0.0, 255.0) as u8;
             paint.set_color_filter(skia_safe::color_filters::blend(
-                Color::from_argb(a, 0, 0, 0),
+                washed(0, b * LAUNCH_DIM),
                 skia_safe::BlendMode::SrcATop,
             ));
         }
@@ -1781,9 +1599,7 @@ fn draw_icon_slot(
     }
 
     if running {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(argb(200, theme.foreground));
+        let paint = fill(argb(200, theme.foreground));
         let d = slot.dot_rect;
         canvas.draw_circle((d.center_x(), d.center_y()), d.w / 2.0, &paint);
     }
@@ -1807,9 +1623,7 @@ fn draw_icon_slot(
 /// Mirrors sc-search's field: pill, magnifier, hint.
 fn draw_library_search(canvas: &skia_safe::Canvas, bar: sc_layout::Rect, assets: IconAssets<'_>) {
     let theme = assets.theme;
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(washed(theme.foreground, wash::FILL));
+    let mut paint = fill(washed(theme.foreground, wash::FILL));
     let rect = Rect::new(bar.x, bar.y, bar.x + bar.w, bar.y + bar.h);
     canvas.draw_rrect(RRect::new_rect_xy(rect, bar.h / 2.0, bar.h / 2.0), &paint);
 
@@ -1848,9 +1662,7 @@ fn draw_folder_tile(
     } = assets;
     let t = slot.tile_rect;
     let rect = Rect::new(t.x, t.y, t.x + t.w, t.y + t.h);
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(washed(theme.foreground, wash::FILL));
+    let paint = fill(washed(theme.foreground, wash::FILL));
     let r = t.w * radius::CONTAINER;
     canvas.draw_rrect(RRect::new_rect_xy(rect, r, r), &paint);
 
@@ -1921,9 +1733,7 @@ fn draw_menu_panel(
     let panel_rect = Rect::new(panel.x, panel.y, panel.x + panel.w, panel.y + panel.h);
     let radius = radius::PANEL * scale;
 
-    let mut shadow = Paint::default();
-    shadow.set_anti_alias(true);
-    shadow.set_color(Color::from_argb(a(90.0), 0, 0, 0));
+    let mut shadow = fill(Color::from_argb(a(90.0), 0, 0, 0));
     shadow.set_mask_filter(skia_safe::MaskFilter::blur(
         skia_safe::BlurStyle::Normal,
         6.0 * scale,
@@ -1932,17 +1742,13 @@ fn draw_menu_panel(
     canvas.draw_rrect(RRect::new_rect_xy(panel_rect, radius, radius), &shadow);
 
     // Fully opaque: any bleed-through ghosts the icon labels across the rows.
-    let mut bg = Paint::default();
-    bg.set_anti_alias(true);
-    bg.set_color(argb(a(255.0), theme.surface));
+    let bg = fill(argb(a(255.0), theme.surface));
     canvas.draw_rrect(RRect::new_rect_xy(panel_rect, radius, radius), &bg);
 
     for (i, row) in menu.layout.items.iter().enumerate() {
         let rect = Rect::new(row.x, row.y, row.x + row.w, row.y + row.h);
         if menu.pressed == Some(i) {
-            let mut hl = Paint::default();
-            hl.set_anti_alias(true);
-            hl.set_color(argb(a(255.0 * wash::PRESSED), theme.foreground));
+            let hl = fill(argb(a(255.0 * wash::PRESSED), theme.foreground));
             canvas.draw_rect(rect, &hl);
         }
         if i > 0 {
@@ -1963,9 +1769,7 @@ fn draw_menu_panel(
         let Some(blob) = TextBlob::new(&label, f) else {
             continue;
         };
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(argb(
+        let paint = fill(argb(
             a(255.0),
             if *destructive {
                 theme.danger
@@ -2015,18 +1819,14 @@ fn draw_dot_run(canvas: &skia_safe::Canvas, run: DotRun, foreground: u32, scale:
         } else {
             (run.center.0 + along, run.center.1)
         };
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(argb(if i == run.current { 255 } else { 128 }, foreground));
+        let mut paint = fill(argb(if i == run.current { 255 } else { 128 }, foreground));
         paint.set_alpha_f(paint.alpha_f() * alpha.clamp(0.0, 1.0));
         canvas.draw_circle(at, dot_radius, &paint);
     }
 }
 
 fn draw_pill(canvas: &skia_safe::Canvas, pill: sc_layout::Rect, alpha: f32, foreground: u32) {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(washed(foreground, wash::PILL * alpha.clamp(0.0, 1.0)));
+    let paint = fill(washed(foreground, wash::PILL * alpha.clamp(0.0, 1.0)));
 
     let rect = Rect::new(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
     let radius = pill.h / 2.0;
@@ -2040,14 +1840,9 @@ fn draw_remove_badge(canvas: &skia_safe::Canvas, slot: &IconSlot, theme: Theme) 
     let cy = r.center_y();
     let radius = r.w.min(r.h) / 2.0;
 
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(argb(255, theme.badge));
-    canvas.draw_circle((cx, cy), radius, &fill);
+    canvas.draw_circle((cx, cy), radius, &fill(argb(255, theme.badge)));
 
-    let mut stroke = Paint::default();
-    stroke.set_anti_alias(true);
-    stroke.set_color(argb(255, theme.foreground));
+    let mut stroke = fill(argb(255, theme.foreground));
     stroke.set_stroke_width((radius * 0.22).max(1.5));
     let half = radius * 0.5;
     canvas.draw_line((cx - half, cy), (cx + half, cy), &stroke);
@@ -2060,17 +1855,12 @@ fn draw_arrange_buttons(
     font: Option<&Font>,
     foreground: u32,
 ) {
-    let mut fill = Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_color(washed(foreground, wash::PRESSED));
     let add = &layout.add_button;
     let radius = add.h * 0.3;
     let (cx, cy) = (add.x + radius, add.center_y());
-    canvas.draw_circle((cx, cy), radius, &fill);
+    canvas.draw_circle((cx, cy), radius, &fill(washed(foreground, wash::PRESSED)));
 
-    let mut stroke = Paint::default();
-    stroke.set_anti_alias(true);
-    stroke.set_color(argb(255, foreground));
+    let mut stroke = fill(argb(255, foreground));
     stroke.set_stroke_width((radius * 0.14).max(1.5));
     stroke.set_stroke_cap(skia_safe::paint::Cap::Round);
     let half = radius * 0.5;
@@ -2085,9 +1875,7 @@ fn draw_arrange_buttons(
     let (_, metrics) = f.metrics();
     // Baseline that centers the cap height.
     let y = done.center_y() - (metrics.ascent + metrics.descent) / 2.0;
-    let mut text = Paint::default();
-    text.set_anti_alias(true);
-    text.set_color(argb(255, foreground));
+    let text = fill(argb(255, foreground));
     canvas.draw_str("Done", (done.x + done.w - width, y), f, &text);
 }
 
@@ -2095,9 +1883,7 @@ fn draw_dock_highlight(canvas: &skia_safe::Canvas, layout: &Layout, foreground: 
     let z = &layout.dock_zone;
     let rect = Rect::new(z.x, z.y, z.x + z.w, z.y + z.h);
 
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(washed(foreground, wash::PRESSED));
+    let paint = fill(washed(foreground, wash::PRESSED));
     canvas.draw_rect(rect, &paint);
 }
 
@@ -2107,11 +1893,7 @@ fn draw_dock_frame(canvas: &skia_safe::Canvas, layout: &Layout, foreground: u32)
     let inset = z.h * 0.16;
     let rect = Rect::new(z.x + inset, z.y, z.x + z.w - inset, z.y + z.h);
 
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(skia_safe::paint::Style::Stroke);
-    paint.set_stroke_width((z.h * 0.012).max(1.0));
-    paint.set_color(washed(foreground, wash::HAIRLINE));
+    let paint = stroke(washed(foreground, wash::HAIRLINE), (z.h * 0.012).max(1.0));
     let r = z.h * radius::CONTAINER;
     canvas.draw_round_rect(rect, r, r, &paint);
 }

@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::background_effect::BlurRect;
 use crate::gles_fx::BackdropKey;
-use crate::scene::Scene;
 use crate::skia_gl::SkiaGl;
 use smithay::wayland::presentation::PresentationFeedbackCallback;
 
@@ -202,8 +201,9 @@ pub struct FrameSinks {
 }
 
 pub struct DrawCtx<'a> {
-    pub scene: &'a Scene,
-    pub app_surface: Option<&'a WlSurface>,
+    /// The frame's snapshot. The rest is derived per draw, borrowed from
+    /// `State`, or written by the passes.
+    pub prep: &'a crate::FramePrep,
     pub skia: &'a mut SkiaGl,
     /// The blur and the cards' shadow and scrim.
     pub fx: &'a mut crate::gles_fx::GlesFx,
@@ -227,66 +227,22 @@ pub struct DrawCtx<'a> {
     /// winit = Flipped180; DRM = connector transform.
     pub transform: Transform,
     /// Composed on `transform` for every pass; Skia gets it via
-    /// [`SkiaGl::set_view`].
+    /// [`SkiaGl::begin_frame`].
     pub rotation: crate::rotation::Rotation,
     /// DRM scanout is Y-flipped vs Skia's BottomLeft surface; winit is not.
     pub skia_flip_y: bool,
-    pub frame_time: u32,
-    pub osd: Option<crate::osd::View>,
-    pub omnibar: Option<&'a crate::omnibar::OmnibarView>,
-    pub bare_home: bool,
-    pub minimap: Option<&'a (crate::minimap::Minimap, f32)>,
-    pub rail: Option<&'a crate::columns::Rail>,
-    pub rex: Option<&'a crate::rex::RexView>,
-    pub screenshot_flash: Option<crate::screenshot::FlashView>,
-    pub region_select: Option<crate::region_select::Overlay>,
-    pub home_arrival: Option<(f32, f32)>,
-    /// Physical coords.
-    pub touches: &'a [crate::touch_viz::TouchMark],
-    /// Physical px.
-    pub cursor: Option<(f32, f32)>,
-    /// Anything but `Unlocked` replaces the scene; see [`draw_locked`].
-    pub lock_view: crate::session_lock::LockView,
-    pub lock_surface: Option<&'a WlSurface>,
-    pub layers_below: &'a [(WlSurface, (i32, i32))],
-    pub layers_above: &'a [(WlSurface, (i32, i32))],
-    /// Docked members of `layers_above` and the app whose card carries them.
-    pub card_layers: (&'a [WlSurface], Option<&'a WlSurface>),
-    /// Set once a card pass drew them, so the overlay pass skips them.
+    /// Set once a card pass drew `prep.card_layers`, so the overlay pass
+    /// skips them.
     pub card_layers_drawn: bool,
-    /// The held buffer, its physical rect this frame, and where it rests.
-    pub closing: Option<(
-        &'a smithay::backend::renderer::utils::Buffer,
-        sc_layout::Rect,
-        sc_layout::Rect,
-    )>,
-    /// Root→leaf, clamped physical origins. Above the app, below top layers.
-    pub app_popups: &'a [(WlSurface, (i32, i32))],
-    /// A floating dialog, its buffer origin and draw scale: the app is
-    /// frosted under it.
-    pub dialog: Option<(&'a WlSurface, (i32, i32), f64, f32)>,
-    /// Picture-in-picture panels, back to front: over the apps, the deck and
-    /// Home, under the top layers.
-    pub pips: &'a [crate::pip::PipView],
-    pub pip_tabs: &'a [crate::pip::PipTab],
-    /// Root→leaf. Above the layers, below springchick chrome.
-    pub layer_popups: &'a [(WlSurface, (i32, i32))],
-    pub bar_alpha: f32,
     /// Drawn rect of the card the pill rides, set by the card passes. Drawn
     /// bounds, not the slot: with a top bar the client's pixels end short of the
     /// slot bottom.
     pub pill_anchor: Option<sc_layout::Rect>,
-    /// The rotation dip.
-    pub dim: f32,
     pub pressed_app: Option<&'a str>,
     /// `(app_id, seconds since spawn)`.
     pub launch_pulses: &'a [(String, f32)],
     pub running_apps: &'a HashSet<String>,
     pub arrange: Option<ArrangeView<'a>>,
-    pub icon_menu: Option<&'a MenuView>,
-    pub library: Option<&'a LibraryView>,
-    pub folder: Option<&'a FolderView>,
-    pub card_chrome: &'a CardChromeView,
     pub deck_mirror: bool,
     /// Screen-space centers from `State.grid_anim`.
     pub grid_positions: &'a HashMap<String, (f32, f32)>,
@@ -374,6 +330,19 @@ fn frost_cached(
         .blur_backdrop_cached(renderer, framebuffer, size, key, sigma, region.as_deref());
 }
 
+type SurfaceElements = Vec<WaylandSurfaceRenderElement<GlesRenderer>>;
+
+/// `surface`'s tree, front-to-back, its buffer origin at `origin`.
+fn surface_elements(
+    renderer: &mut GlesRenderer,
+    surface: &WlSurface,
+    origin: (i32, i32),
+    scale: f64,
+    alpha: f32,
+) -> SurfaceElements {
+    render_elements_from_surface_tree(renderer, surface, origin, scale, alpha, Kind::Unspecified)
+}
+
 fn draw_layer(
     renderer: &mut GlesRenderer,
     framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
@@ -383,26 +352,16 @@ fn draw_layer(
     origin: (i32, i32),
     (scale, alpha): (f64, f32),
 ) -> Result<(), SwapBuffersError> {
-    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        render_elements_from_surface_tree(
-            renderer,
-            surface,
-            origin,
-            scale,
-            alpha,
-            Kind::Unspecified,
-        );
+    let elements = surface_elements(renderer, surface, origin, scale, alpha);
     if elements.is_empty() {
         return Ok(());
     }
-    let mut frame = renderer
-        .render(framebuffer, size, ctx.base())
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.base())?;
     let damage = Rectangle::from_size(ctx.view(size));
     if let Err(e) = draw_render_elements(&mut frame, scale, &elements, &[damage]) {
         warn!(?e, "failed to draw layer surface");
     }
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    let _sync = frame.finish()?;
     Ok(())
 }
 
@@ -532,22 +491,12 @@ impl Card {
             g.size.h as f32 * self.scale,
         )
     }
-
-    /// The drawn rect in `gl_FragCoord` terms (origin bottom-left), via the same
-    /// projection `GlesFrame::render` builds. Hand-rolling "transform then flip"
-    /// is right on winit and upside-down on DRM.
-    fn fb_rect(
-        &self,
-        bounds: Bounds,
-        pass_transform: Transform,
-        fb_size: Size<i32, Physical>,
-    ) -> [f32; 4] {
-        fb_rect(bounds, pass_transform, fb_size)
-    }
 }
 
-/// See [`Card::fb_rect`]; `bounds` is in the space of a pass drawn with
-/// `pass_transform`.
+/// The drawn rect in `gl_FragCoord` terms (origin bottom-left), via the same
+/// projection `GlesFrame::render` builds. Hand-rolling "transform then flip"
+/// is right on winit and upside-down on DRM. `bounds` is in the space of a
+/// pass drawn with `pass_transform`.
 pub(crate) fn fb_rect(
     (x, y, w, h): Bounds,
     pass_transform: Transform,
@@ -593,24 +542,18 @@ fn card_layer_elements(
     ctx: &mut DrawCtx<'_>,
     host: &WlSurface,
     alpha: f32,
-) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
-    if ctx.card_layers.1 != Some(host) {
+) -> SurfaceElements {
+    if ctx.prep.card_layers.1.as_ref() != Some(host) {
         return Vec::new();
     }
     let (ox, oy) = ctx.app_origin;
     let elements: Vec<_> = ctx
+        .prep
         .layers_above
         .iter()
-        .filter(|(s, _)| ctx.card_layers.0.contains(s))
+        .filter(|(s, _)| ctx.prep.card_layers.0.contains(s))
         .flat_map(|(s, (x, y))| {
-            render_elements_from_surface_tree(
-                renderer,
-                s,
-                (x - ox, y - oy),
-                ctx.app_scale,
-                alpha,
-                Kind::Unspecified,
-            )
+            surface_elements(renderer, s, (x - ox, y - oy), ctx.app_scale, alpha)
         })
         .collect();
     ctx.card_layers_drawn |= !elements.is_empty();
@@ -622,7 +565,7 @@ type ScaledTexture = RescaleRenderElement<RelocateRenderElement<TextureRenderEle
 /// Everything a card draws under one mask: the app tree (front-to-back, with
 /// any docked layers first), the OSK slide-out, and the mask's bounds.
 struct CardContent {
-    elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    elements: SurfaceElements,
     closing: Option<ScaledTexture>,
     bounds: Bounds,
 }
@@ -663,10 +606,10 @@ fn card_closing(
     host: &WlSurface,
     card: Card,
 ) -> Option<(ScaledTexture, Bounds)> {
-    if ctx.card_layers.1 != Some(host) {
+    if ctx.prep.card_layers.1.as_ref() != Some(host) {
         return None;
     }
-    let (buffer, rect, rest) = ctx.closing?;
+    let &(ref buffer, rect, rest) = ctx.prep.closing.as_ref()?;
     let (ox, oy) = (ctx.app_origin.0 as f32, ctx.app_origin.1 as f32);
     let local = sc_layout::Rect {
         x: rect.x - ox,
@@ -713,7 +656,7 @@ fn draw_card_in_frame(
         return;
     }
     let app_scale = ctx.app_scale;
-    let card_rect = card.fb_rect(bounds, pass_transform, size);
+    let card_rect = fb_rect(bounds, pass_transform, size);
     let damage = Rectangle::from_size(pass_transform.transform_size(size));
     let scaled: Vec<
         RescaleRenderElement<RelocateRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
@@ -737,12 +680,7 @@ fn draw_card_in_frame(
         } else {
             (card_rect[2].min(card_rect[3]) * 0.004).max(0.5)
         };
-        let uniforms = vec![
-            Uniform::new("corner_radius", card.corner_radius),
-            Uniform::new("card_rect", card_rect),
-            Uniform::new("aa", aa),
-        ];
-        frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
+        mask_rounded(frame, ctx, card.corner_radius, card_rect, aa);
     }
     if let Err(e) = draw_render_elements(frame, app_scale, &scaled, &[damage]) {
         warn!(?e, "failed to draw scaled card elements");
@@ -764,8 +702,8 @@ fn draw_card_in_frame(
 
 /// Element collection borrows the renderer, so it happens before any pass.
 struct ScenePlan {
-    app_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
-    below_elements: Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>>,
+    app_elements: SurfaceElements,
+    below_elements: Vec<SurfaceElements>,
     /// `None` when fullscreen or absent.
     window_transform: Option<crate::scene::WindowTransform>,
     is_fullscreen: bool,
@@ -779,47 +717,34 @@ struct ScenePlan {
 }
 
 fn plan_scene(renderer: &mut GlesRenderer, ctx: &DrawCtx<'_>) -> ScenePlan {
-    let scene = ctx.scene;
+    let scene = &ctx.prep.scene;
     let is_fullscreen = scene.window_covers_screen();
     let app_alpha = scene.window.as_ref().map_or(1.0, |(_, t)| t.alpha);
 
-    let app_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        if let Some(wl_surface) = ctx.app_surface {
-            render_elements_from_surface_tree(
-                renderer,
-                wl_surface,
-                if is_fullscreen {
-                    ctx.app_origin
-                } else {
-                    (0, 0)
-                },
-                ctx.app_scale,
-                app_alpha,
-                Kind::Unspecified,
-            )
+    let app_elements = if let Some(wl_surface) = &ctx.prep.app_surface {
+        let origin = if is_fullscreen {
+            ctx.app_origin
         } else {
-            Vec::new()
+            (0, 0)
         };
+        surface_elements(renderer, wl_surface, origin, ctx.app_scale, app_alpha)
+    } else {
+        Vec::new()
+    };
 
-    let below_elements: Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>> = ctx
+    let below_elements: Vec<SurfaceElements> = ctx
+        .prep
         .layers_below
         .iter()
-        .map(|(surface, origin)| {
-            render_elements_from_surface_tree(
-                renderer,
-                surface,
-                *origin,
-                ctx.app_scale,
-                1.0,
-                Kind::Unspecified,
-            )
-        })
+        .map(|(surface, origin)| surface_elements(renderer, surface, *origin, ctx.app_scale, 1.0))
         .filter(|e| !e.is_empty())
         .collect();
 
     let app_fills_screen = is_fullscreen && !app_elements.is_empty();
     let app_blur = ctx
+        .prep
         .app_surface
+        .as_ref()
         .map(|s| crate::background_effect::blur_rects(s, ctx.app_origin, ctx.app_scale))
         .unwrap_or_default();
 
@@ -845,24 +770,25 @@ fn flip_damage(
 ) -> Vec<Rectangle<i32, Physical>> {
     let full_damage = Rectangle::from_size(size);
     let any_blur = plan.app_blurred
-        || ctx.scene.backdrop_blur > 0.0
-        || ctx.minimap.is_some()
+        || ctx.prep.scene.backdrop_blur > 0.0
+        || ctx.prep.minimap_view.is_some()
         || ctx
+            .prep
             .layers_above
             .iter()
-            .chain(ctx.app_popups)
-            .chain(ctx.layer_popups)
+            .chain(&ctx.prep.app_popups)
+            .chain(&ctx.prep.layer_popups)
             .any(|(surface, _)| crate::background_effect::has_blur_region(surface));
 
-    let only_app = ctx.scene.cards.is_empty()
-        && ctx.scene.ghost.is_none()
-        && ctx.layers_below.is_empty()
-        && ctx.layers_above.is_empty()
-        && ctx.app_popups.is_empty()
-        && ctx.layer_popups.is_empty()
-        && ctx.dialog.is_none()
-        && ctx.pips.is_empty()
-        && ctx.closing.is_none();
+    let only_app = ctx.prep.scene.cards.is_empty()
+        && ctx.prep.scene.ghost.is_none()
+        && ctx.prep.layers_below.is_empty()
+        && ctx.prep.layers_above.is_empty()
+        && ctx.prep.app_popups.is_empty()
+        && ctx.prep.layer_popups.is_empty()
+        && ctx.prep.dialog.is_none()
+        && ctx.prep.pips.is_empty()
+        && ctx.prep.closing.is_none();
     if !(ctx.report_partial_damage
         && only_app
         && !any_blur
@@ -873,7 +799,9 @@ fn flip_damage(
     }
 
     let app_wl = ctx
+        .prep
         .app_surface
+        .as_ref()
         .expect("app_fills_screen implies app_surface");
     let elem = &plan.app_elements[0];
     let same_surface = ctx.last_present.as_ref().is_some_and(|(s, _)| s == app_wl);
@@ -895,6 +823,23 @@ fn flip_damage(
     }
 }
 
+/// Masks textures to a rounded rect ([`fb_rect`]) until
+/// `clear_tex_program_override`.
+fn mask_rounded(
+    frame: &mut GlesFrame<'_, '_>,
+    ctx: &DrawCtx<'_>,
+    radius: f32,
+    card_rect: [f32; 4],
+    aa: f32,
+) {
+    let uniforms = vec![
+        Uniform::new("corner_radius", radius),
+        Uniform::new("card_rect", card_rect),
+        Uniform::new("aa", aa),
+    ];
+    frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
+}
+
 /// Masks the app to its rounded column until `clear_tex_program_override`.
 fn round_app(frame: &mut GlesFrame<'_, '_>, size: Size<i32, Physical>, ctx: &DrawCtx<'_>) {
     let Some((r, radius)) = ctx.app_rounded else {
@@ -906,12 +851,34 @@ fn round_app(frame: &mut GlesFrame<'_, '_>, size: Size<i32, Physical>, ctx: &Dra
         r.size.w as f32,
         r.size.h as f32,
     );
-    let uniforms = vec![
-        Uniform::new("corner_radius", radius),
-        Uniform::new("card_rect", fb_rect(bounds, ctx.base(), size)),
-        Uniform::new("aa", 0.5f32),
-    ];
-    frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
+    let card_rect = fb_rect(bounds, ctx.base(), size);
+    mask_rounded(frame, ctx, radius, card_rect, 0.5);
+}
+
+/// `rgb` as an opaque clear colour.
+fn opaque(rgb: u32) -> Color32F {
+    let [_, r, g, b] = rgb.to_be_bytes().map(|c| c as f32 / 255.0);
+    Color32F::new(r, g, b, 1.0)
+}
+
+/// The wallpaper, cropped to cover `dst`.
+fn draw_wallpaper(
+    frame: &mut GlesFrame<'_, '_>,
+    tex: &GlesTexture,
+    dst: Rectangle<i32, Physical>,
+) -> Result<(), GlesError> {
+    let src = crate::wallpaper::cover_src(tex.size(), dst.size);
+    frame.render_texture_from_to(
+        tex,
+        src,
+        dst,
+        &[dst],
+        &[],
+        Transform::Normal,
+        1.0,
+        None,
+        &[],
+    )
 }
 
 /// Pass 1: clear, below-app layers, and the app if opaquely fullscreen.
@@ -927,36 +894,14 @@ fn pass_background(
     // is drawn there.
     let damage = Rectangle::from_size(ctx.view(size));
     let app_covers = plan.app_fills_screen && !plan.app_blurred;
-    let mut frame = renderer
-        .render(framebuffer, size, ctx.base())
-        .map_err(SwapBuffersError::from)?;
-    let [_, r, g, b] = ctx
-        .skia
-        .theme
-        .background
-        .to_be_bytes()
-        .map(|c| c as f32 / 255.0);
-    frame
-        .clear(Color32F::new(r, g, b, 1.0), &[damage])
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.base())?;
+    frame.clear(opaque(ctx.skia.theme.background), &[damage])?;
     // Columns cover the view only up to their gaps: with the rail shown,
     // `wallpaper_behind_windows` fills those with the wallpaper.
-    let wallpaper_shows = !app_covers || (ctx.rail.is_some() && ctx.wallpaper.behind_windows());
+    let wallpaper_shows =
+        !app_covers || (ctx.prep.rail.is_some() && ctx.wallpaper.behind_windows());
     if let Some(tex) = ctx.wallpaper.texture().filter(|_| wallpaper_shows) {
-        let src = crate::wallpaper::cover_src(tex.size(), damage.size);
-        frame
-            .render_texture_from_to(
-                tex,
-                src,
-                damage,
-                &[damage],
-                &[],
-                Transform::Normal,
-                1.0,
-                None,
-                &[],
-            )
-            .map_err(SwapBuffersError::from)?;
+        draw_wallpaper(&mut frame, tex, damage)?;
     }
 
     for elements in &plan.below_elements {
@@ -978,7 +923,7 @@ fn pass_background(
         frame.clear_tex_program_override();
     }
 
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    let _sync = frame.finish()?;
     Ok(())
 }
 
@@ -986,8 +931,8 @@ fn pass_background(
 /// over it before the state settles. Gating on scale alone blanks the app
 /// before its first frame. A blurred app needs Home even in `App`.
 fn pass_home(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
-    let scene = ctx.scene;
-    if ctx.bare_home || !(plan.app_blurred || (scene.show_home && !plan.app_fills_screen)) {
+    let scene = &ctx.prep.scene;
+    if ctx.prep.bare_home || !(plan.app_blurred || (scene.show_home && !plan.app_fills_screen)) {
         return;
     }
     if backdrop_key(size, ctx, plan).is_some_and(|k| ctx.fx.backdrop_cached(k)) {
@@ -1004,39 +949,35 @@ fn pass_home(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan)
         arrange: ctx.arrange.as_ref(),
         grid_positions: ctx.grid_positions,
         dock_positions: ctx.dock_positions,
-        library: ctx.library,
+        library: ctx.prep.library.as_ref(),
         lift: scene.home_lift,
         shift: scene.home_shift,
         recede: scene.home_recede,
-        arrival: ctx.home_arrival,
+        arrival: ctx.prep.home_arrival,
     };
-    let v = ctx.view(size);
-    ctx.skia.draw_home(v.w, v.h, ctx.skia_flip_y, &view);
+    ctx.skia.draw_home(&view);
 }
 
 /// Only when Home itself is drawn.
-fn pass_icon_menu(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
-    let Some(menu) = ctx.icon_menu else {
+fn pass_icon_menu(ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
+    let Some(menu) = &ctx.prep.icon_menu else {
         return;
     };
-    if ctx.bare_home || !ctx.scene.show_home || plan.app_fills_screen {
+    if ctx.prep.bare_home || !ctx.prep.scene.show_home || plan.app_fills_screen {
         return;
     }
-    let v = ctx.view(size);
-    ctx.skia.draw_icon_menu(v.w, v.h, menu, ctx.skia_flip_y);
+    ctx.skia.draw_icon_menu(menu);
 }
 
-fn pass_folder(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
-    let Some(folder) = ctx.folder else {
+fn pass_folder(ctx: &mut DrawCtx<'_>, plan: &ScenePlan) {
+    let Some(folder) = &ctx.prep.folder else {
         return;
     };
-    if ctx.bare_home || !ctx.scene.show_home || plan.app_fills_screen {
+    if ctx.prep.bare_home || !ctx.prep.scene.show_home || plan.app_fills_screen {
         return;
     }
     let (icon_cache, app_catalog) = (ctx.icon_cache, ctx.app_catalog);
-    let v = ctx.view(size);
-    ctx.skia
-        .draw_folder_panel(v.w, v.h, folder, icon_cache, app_catalog, ctx.skia_flip_y);
+    ctx.skia.draw_folder_panel(folder, icon_cache, app_catalog);
 }
 
 fn pass_blurred_app(
@@ -1063,15 +1004,13 @@ fn pass_blurred_app(
         ),
     }
     let damage = Rectangle::from_size(ctx.view(size));
-    let mut frame = renderer
-        .render(framebuffer, size, ctx.base())
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.base())?;
     round_app(&mut frame, size, ctx);
     if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &plan.app_elements, &[damage]) {
         warn!(?e, "failed to draw blurred app elements");
     }
     frame.clear_tex_program_override();
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    let _sync = frame.finish()?;
     Ok(())
 }
 
@@ -1142,7 +1081,9 @@ fn pass_app_card(
     // The card follows the window's orientation, not necessarily the view's.
     let card_t = card_transform(
         ctx,
-        ctx.app_surface
+        ctx.prep
+            .app_surface
+            .as_ref()
             .map(|s| surface_rotation(ctx, s))
             .unwrap_or_default(),
         &plan.app_elements,
@@ -1160,7 +1101,7 @@ fn pass_app_card(
     );
     // Skipped for a card turned against the view: its rect isn't in view
     // space.
-    if let (Some(surface), true) = (ctx.app_surface, upright) {
+    if let (Some(surface), true) = (&ctx.prep.app_surface, upright) {
         let scale = ctx.app_scale * t.scale as f64;
         let origin = (card.x, card.y);
         let key = card_frost_key(size, ctx, plan).filter(|k| ctx.fx.backdrop_cached(*k));
@@ -1168,14 +1109,14 @@ fn pass_app_card(
             let rects = crate::background_effect::blur_rects(surface, origin, scale);
             let sigma = BLUR_SIGMA_LOGICAL * ctx.app_scale as f32;
             frost_cached(renderer, framebuffer, size, ctx, (key, sigma), Some(&rects));
-        } else if ctx.scene.backdrop_blur < 1.0 {
+        } else if ctx.prep.scene.backdrop_blur < 1.0 {
             // Over the full deck frost a second blur shows nothing.
             blur_behind(renderer, framebuffer, size, ctx, surface, origin, scale);
         }
     }
     let mut bounds = card.drawn_bounds(&plan.app_elements, ctx.app_scale);
     // Docked layers sit in view space, so only an upright card carries them.
-    let host = ctx.app_surface.filter(|_| upright);
+    let host = ctx.prep.app_surface.as_ref().filter(|_| upright);
     let mut elements = host
         .map(|host| card_layer_elements(renderer, ctx, host, 1.0))
         .unwrap_or_default();
@@ -1193,16 +1134,14 @@ fn pass_app_card(
         ctx.pill_anchor = Some(sc_layout::Rect { x, y, w, h });
     }
     elements.append(&mut plan.app_elements);
-    let mut frame = renderer
-        .render(framebuffer, size, card_t)
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, card_t)?;
     let content = CardContent {
         elements,
         closing,
         bounds,
     };
     draw_card_in_frame(&mut frame, size, ctx, content, card, card_t);
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    let _sync = frame.finish()?;
     Ok(())
 }
 
@@ -1216,7 +1155,7 @@ fn pass_backdrop_blur(
     ctx: &mut DrawCtx<'_>,
     plan: &ScenePlan,
 ) {
-    let strength = ctx.scene.backdrop_blur.clamp(0.0, 1.0);
+    let strength = ctx.prep.scene.backdrop_blur.clamp(0.0, 1.0);
     let key = backdrop_key(size, ctx, plan);
     if strength <= 0.0 || plan.app_fills_screen {
         ctx.fx.drop_backdrop(true);
@@ -1249,7 +1188,7 @@ fn backdrop_key(
     ctx: &DrawCtx<'_>,
     plan: &ScenePlan,
 ) -> Option<BackdropKey> {
-    let scene = ctx.scene;
+    let scene = &ctx.prep.scene;
     let deck = scene.backdrop_blur >= 1.0 && !plan.app_fills_screen;
     // A fade ramps the blur, which the cache can't.
     let app = plan.app_blurred && scene.backdrop_blur <= 0.0 && plan.app_alpha >= 1.0;
@@ -1268,7 +1207,7 @@ fn card_frost_key(
 }
 
 fn home_static(ctx: &DrawCtx<'_>) -> bool {
-    let scene = ctx.scene;
+    let scene = &ctx.prep.scene;
     scene.home_lift == 0.0
         && scene.home_shift == 0.0
         && scene.home_recede.is_none()
@@ -1279,12 +1218,12 @@ fn home_static(ctx: &DrawCtx<'_>) -> bool {
 
 fn frost_key(size: Size<i32, Physical>, ctx: &DrawCtx<'_>, deck: bool) -> BackdropKey {
     BackdropKey {
-        page: ctx.scene.home_page,
+        page: ctx.prep.scene.home_page,
         catalog_gen: ctx.catalog_gen,
         running: ctx.running_apps.len(),
         size: (size.w, size.h),
         view: ctx.rotation,
-        library: ctx.library.is_some(),
+        library: ctx.prep.library.is_some(),
         deck,
     }
 }
@@ -1334,21 +1273,19 @@ fn pass_switcher_cards(
     ctx: &mut DrawCtx<'_>,
 ) -> Result<(), SwapBuffersError> {
     let view = ctx.view(size);
-    let mut deck: Vec<DeckCard> = Vec::with_capacity(ctx.scene.cards.len());
-    for card in &ctx.scene.cards {
+    let mut deck: Vec<DeckCard> = Vec::with_capacity(ctx.prep.scene.cards.len());
+    for card in &ctx.prep.scene.cards {
         let Some(Some(tl)) = ctx.toplevels.get(card.toplevel) else {
             continue;
         };
         // Whether a card is turned depends on its buffer, so collect first.
-        let app_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            render_elements_from_surface_tree(
-                renderer,
-                tl.surface.wl_surface(),
-                (0, 0),
-                ctx.app_scale,
-                card.alpha,
-                Kind::Unspecified,
-            );
+        let app_elements = surface_elements(
+            renderer,
+            tl.surface.wl_surface(),
+            (0, 0),
+            ctx.app_scale,
+            card.alpha,
+        );
         if app_elements.is_empty() {
             continue;
         }
@@ -1403,7 +1340,7 @@ fn pass_switcher_cards(
         };
         // The overview's cards are too small to carry it, and beside an app
         // the pill is the app's.
-        if upright && card.scale > 0.5 && ctx.scene.window.is_none() {
+        if upright && card.scale > 0.5 && ctx.prep.scene.window.is_none() {
             // Ascending z: the front card's rect is what's left for the pill.
             ctx.pill_anchor = Some(sc_layout::Rect { x, y, w, h });
         }
@@ -1423,7 +1360,7 @@ fn pass_switcher_cards(
                 radius: placement.corner_radius,
                 alpha: card.alpha,
                 dim: card.dim,
-                chrome: ctx.card_chrome.icon_alpha,
+                chrome: ctx.prep.card_chrome.icon_alpha,
                 dpi: ctx.app_scale as f32,
                 mirror: ctx.deck_mirror,
                 shown: w,
@@ -1448,9 +1385,7 @@ fn pass_switcher_cards(
     let mut i = 0;
     while i < deck.len() {
         let t = deck[i].card_t;
-        let mut frame = renderer
-            .render(framebuffer, size, t)
-            .map_err(SwapBuffersError::from)?;
+        let mut frame = renderer.render(framebuffer, size, t)?;
         while i < deck.len() && deck[i].card_t == t {
             let content = std::mem::replace(
                 &mut deck[i].content,
@@ -1479,7 +1414,7 @@ fn pass_switcher_cards(
             ctx.fx.card_dim(&mut frame, &decor);
             i += 1;
         }
-        let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+        let _sync = frame.finish()?;
     }
 
     let items: Vec<crate::skia_gl::CardDecorItem<'_>> = deck
@@ -1488,16 +1423,17 @@ fn pass_switcher_cards(
             decor: c.decor,
             app_id: &c.app_id,
             title: ctx
+                .prep
                 .card_chrome
                 .title
                 .as_ref()
                 .filter(|(tid, _)| *tid == c.toplevel)
-                .map(|(_, title)| (title.as_str(), c.alpha * ctx.card_chrome.title_alpha)),
+                .map(|(_, title)| (title.as_str(), c.alpha * ctx.prep.card_chrome.title_alpha)),
         })
         .collect();
     let (vw, vh) = (view.w as f32, view.h as f32);
     let deck = crate::skia_gl::DeckChrome {
-        ghost: ctx.scene.ghost.map(|g| {
+        ghost: ctx.prep.scene.ghost.map(|g| {
             let (w, h) = (vw * g.scale, vh * g.scale);
             let rect = sc_layout::Rect {
                 x: g.center_x - w / 2.0,
@@ -1505,23 +1441,20 @@ fn pass_switcher_cards(
                 w,
                 h,
             };
-            (rect, g.corner_radius, g.alpha * ctx.card_chrome.icon_alpha)
+            (
+                rect,
+                g.corner_radius,
+                g.alpha * ctx.prep.card_chrome.icon_alpha,
+            )
         }),
         // Fades in with the rest of the chrome when the deck arrives.
-        dots: ctx.scene.dots.map(|d| crate::scene::Dots {
-            alpha: d.alpha * ctx.card_chrome.icon_alpha,
+        dots: ctx.prep.scene.dots.map(|d| crate::scene::Dots {
+            alpha: d.alpha * ctx.prep.card_chrome.icon_alpha,
             ..d
         }),
         mirror: ctx.deck_mirror,
     };
-    ctx.skia.draw_cards_decor(
-        view.w,
-        view.h,
-        &items,
-        deck,
-        ctx.icon_cache,
-        ctx.skia_flip_y,
-    );
+    ctx.skia.draw_cards_decor(&items, deck, ctx.icon_cache);
     Ok(())
 }
 
@@ -1532,7 +1465,7 @@ fn pass_dialog(
     size: Size<i32, Physical>,
     ctx: &mut DrawCtx<'_>,
 ) -> Result<(), SwapBuffersError> {
-    let Some((surface, origin, scale, alpha)) = ctx.dialog else {
+    let Some(&(ref surface, origin, scale, alpha)) = ctx.prep.dialog.as_ref() else {
         return Ok(());
     };
     let full = [whole_view(ctx.view(size))];
@@ -1558,43 +1491,27 @@ fn pass_pips(
     ctx: &mut DrawCtx<'_>,
 ) -> Result<(), SwapBuffersError> {
     let damage = Rectangle::from_size(ctx.view(size));
-    for pip in ctx.pips {
-        let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            render_elements_from_surface_tree(
-                renderer,
-                &pip.surface,
-                pip.origin,
-                pip.scale,
-                pip.alpha,
-                Kind::Unspecified,
-            );
+    for pip in &ctx.prep.pips {
+        let elements = surface_elements(renderer, &pip.surface, pip.origin, pip.scale, pip.alpha);
         if elements.is_empty() {
             continue;
         }
         let r = pip.rect;
         let bounds = (r.x.round(), r.y.round(), r.w.round(), r.h.round());
-        let mut frame = renderer
-            .render(framebuffer, size, ctx.base())
-            .map_err(SwapBuffersError::from)?;
+        let mut frame = renderer.render(framebuffer, size, ctx.base())?;
         let dpi = ctx.app_scale as f32;
         ctx.fx
             .panel_shadow(&mut frame, bounds, pip.radius, dpi, pip.alpha);
-        let uniforms = vec![
-            Uniform::new("corner_radius", pip.radius),
-            Uniform::new("card_rect", fb_rect(bounds, ctx.base(), size)),
-            Uniform::new("aa", 0.5f32),
-        ];
-        frame.override_default_tex_program(ctx.rounded_tex_shader.clone(), uniforms);
+        let card_rect = fb_rect(bounds, ctx.base(), size);
+        mask_rounded(&mut frame, ctx, pip.radius, card_rect, 0.5);
         if let Err(e) = draw_render_elements(&mut frame, pip.scale, &elements, &[damage]) {
             warn!(?e, "failed to draw picture-in-picture panel");
         }
         frame.clear_tex_program_override();
-        let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+        let _sync = frame.finish()?;
     }
-    if !ctx.pip_tabs.is_empty() {
-        let view = ctx.view(size);
-        ctx.skia
-            .draw_pip_tabs(view.w, view.h, ctx.pip_tabs, ctx.skia_flip_y);
+    if !ctx.prep.pip_tabs.is_empty() {
+        ctx.skia.draw_pip_tabs(&ctx.prep.pip_tabs);
     }
     Ok(())
 }
@@ -1608,23 +1525,22 @@ fn pass_overlays(
     size: Size<i32, Physical>,
     ctx: &mut DrawCtx<'_>,
 ) -> Result<(), SwapBuffersError> {
-    let (app_popups, layers_above, layer_popups) =
-        (ctx.app_popups, ctx.layers_above, ctx.layer_popups);
-    for (surface, origin) in app_popups {
+    let prep = ctx.prep;
+    for (surface, origin) in &prep.app_popups {
         draw_overlay(renderer, framebuffer, size, ctx, surface, *origin)?;
     }
-    for (surface, origin) in layers_above {
-        if ctx.card_layers_drawn && ctx.card_layers.0.contains(surface) {
+    for (surface, origin) in &prep.layers_above {
+        if ctx.card_layers_drawn && prep.card_layers.0.contains(surface) {
             continue;
         }
         draw_overlay(renderer, framebuffer, size, ctx, surface, *origin)?;
     }
     // The hidden OSK is gone from the render lists; draw its held buffer
     // unless a card took it.
-    if let (Some((buffer, rect, _)), false) = (ctx.closing, ctx.card_layers_drawn) {
-        draw_closing(renderer, framebuffer, size, ctx, buffer, rect)?;
+    if let (Some((buffer, rect, _)), false) = (&prep.closing, ctx.card_layers_drawn) {
+        draw_closing(renderer, framebuffer, size, ctx, buffer, *rect)?;
     }
-    for (surface, origin) in layer_popups {
+    for (surface, origin) in &prep.layer_popups {
         draw_overlay(renderer, framebuffer, size, ctx, surface, *origin)?;
     }
     Ok(())
@@ -1667,16 +1583,14 @@ fn draw_closing(
         return Ok(());
     };
     let elements = [element];
-    let mut frame = renderer
-        .render(framebuffer, size, ctx.base())
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.base())?;
     let damage = [Rectangle::from_size(ctx.view(size))];
     if let Err(e) = draw_render_elements::<GlesRenderer, f64, TextureRenderElement<GlesTexture>>(
         &mut frame, 1.0, &elements, &damage,
     ) {
         warn!(?e, "failed to draw closing layer surface");
     }
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    let _sync = frame.finish()?;
     Ok(())
 }
 
@@ -1689,25 +1603,15 @@ fn pass_rail(
     ctx: &mut DrawCtx<'_>,
     plan: &ScenePlan,
 ) -> Result<(), SwapBuffersError> {
-    let Some(rail) = ctx.rail else {
+    let Some(rail) = &ctx.prep.rail else {
         return Ok(());
     };
     let width = rail.width;
     let view = ctx.view(size);
     let strip: Rectangle<i32, Physical> =
         Rectangle::new((0, 0).into(), (width.ceil() as i32, view.h).into());
-    let mut frame = renderer
-        .render(framebuffer, size, ctx.base())
-        .map_err(SwapBuffersError::from)?;
-    let [_, r, g, b] = ctx
-        .skia
-        .theme
-        .background
-        .to_be_bytes()
-        .map(|c| c as f32 / 255.0);
-    frame
-        .clear(Color32F::new(r, g, b, 1.0), &[strip])
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.base())?;
+    frame.clear(opaque(ctx.skia.theme.background), &[strip])?;
     let scale = Scale::from(ctx.app_scale);
     for elements in &plan.below_elements {
         // Only what is docked in the strip: a wallpaper client stays under the ground.
@@ -1721,9 +1625,8 @@ fn pass_rail(
             warn!(?e, "failed to draw the rail's layer surface");
         }
     }
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
-    ctx.skia
-        .draw_rail_overlay(view.w, view.h, rail, ctx.skia_flip_y);
+    let _sync = frame.finish()?;
+    ctx.skia.draw_rail_overlay(rail);
     Ok(())
 }
 
@@ -1735,7 +1638,7 @@ fn pass_minimap_frost(
     size: Size<i32, Physical>,
     ctx: &mut DrawCtx<'_>,
 ) {
-    let Some((map, alpha)) = ctx.minimap else {
+    let Some((map, alpha)) = &ctx.prep.minimap_view else {
         return;
     };
     let (view, scale) = (ctx.view(size), ctx.skia.scale());
@@ -1754,61 +1657,44 @@ fn pass_minimap_frost(
     frost_live(renderer, framebuffer, size, ctx, &[rect], sigma);
 }
 
-fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
-    let size = ctx.view(size);
+fn pass_chrome(ctx: &mut DrawCtx<'_>) {
     // Always on top: it's the only way out of a fullscreen app.
-    ctx.skia.draw_bar_overlay(
-        size.w,
-        size.h,
-        ctx.bar_alpha,
-        ctx.skia_flip_y,
-        ctx.pill_anchor,
-    );
-    if let Some(view) = ctx.omnibar {
-        ctx.skia
-            .draw_omnibar_overlay(size.w, size.h, view, ctx.skia_flip_y);
+    ctx.skia
+        .draw_bar_overlay(ctx.prep.bar_alpha, ctx.pill_anchor);
+    if let Some(view) = &ctx.prep.omnibar_view {
+        ctx.skia.draw_omnibar_overlay(view);
     }
 
     // Beside the rail's sound and displays icons where there is a rail.
-    match (ctx.osd, ctx.rail) {
-        (Some(osd), Some(rail)) => {
-            ctx.skia
-                .draw_rail_level(size.w, size.h, rail, &osd, ctx.skia_flip_y)
-        }
-        (Some(osd), None) => ctx
-            .skia
-            .draw_osd_overlay(size.w, size.h, &osd, ctx.skia_flip_y),
+    match (ctx.prep.osd_view, &ctx.prep.rail) {
+        (Some(osd), Some(rail)) => ctx.skia.draw_rail_level(rail, &osd),
+        (Some(osd), None) => ctx.skia.draw_osd_overlay(&osd),
         (None, _) => {}
     }
-    if let Some((map, alpha)) = ctx.minimap {
-        ctx.skia
-            .draw_minimap_overlay(size.w, size.h, map, *alpha, ctx.skia_flip_y);
+    if let Some((map, alpha)) = &ctx.prep.minimap_view {
+        ctx.skia.draw_minimap_overlay(map, *alpha);
     }
 
-    if let Some(overlay) = ctx.region_select {
-        ctx.skia
-            .draw_region_select(size.w, size.h, &overlay, ctx.skia_flip_y);
+    if let Some(overlay) = ctx.prep.region_select {
+        ctx.skia.draw_region_select(&overlay);
     }
 
-    if let Some(flash) = ctx.screenshot_flash {
-        ctx.skia
-            .draw_screenshot_flash(size.w, size.h, flash, ctx.skia_flip_y);
+    if let Some(flash) = ctx.prep.screenshot_flash {
+        ctx.skia.draw_screenshot_flash(flash);
     }
 
-    if !ctx.touches.is_empty() {
-        ctx.skia
-            .draw_touches_overlay(size.w, size.h, ctx.touches, ctx.skia_flip_y);
+    if !ctx.prep.touch_marks.is_empty() {
+        ctx.skia.draw_touches_overlay(&ctx.prep.touch_marks);
     }
 
-    if let Some((x, y)) = ctx.cursor {
+    if let Some((x, y)) = ctx.prep.cursor {
         // Picking a screenshot region wants a cross, not an arrow.
-        let shape = if ctx.region_select.is_some() {
+        let shape = if ctx.prep.region_select.is_some() {
             crate::skia_gl::CursorShape::Cross
         } else {
             crate::skia_gl::CursorShape::Arrow
         };
-        ctx.skia
-            .draw_cursor(size.w, size.h, x, y, ctx.skia_flip_y, shape);
+        ctx.skia.draw_cursor(x, y, shape);
     }
 }
 
@@ -1817,29 +1703,30 @@ fn pass_chrome(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>) {
 /// surfaces have their presentation feedback taken.
 fn send_frame_callbacks(ctx: &mut DrawCtx<'_>) {
     let mut drawn: Vec<&WlSurface> = Vec::new();
-    if let Some(wl_surface) = ctx.app_surface {
+    if let Some(wl_surface) = &ctx.prep.app_surface {
         drawn.push(wl_surface);
     }
-    if let Some((surface, _, _, _)) = ctx.dialog {
+    if let Some((surface, _, _, _)) = &ctx.prep.dialog {
         drawn.push(surface);
     }
-    drawn.extend(ctx.pips.iter().map(|pip| &pip.surface));
-    for card in &ctx.scene.cards {
+    drawn.extend(ctx.prep.pips.iter().map(|pip| &pip.surface));
+    for card in &ctx.prep.scene.cards {
         if let Some(Some(tl)) = ctx.toplevels.get(card.toplevel) {
             drawn.push(tl.surface.wl_surface());
         }
     }
     drawn.extend(
-        ctx.layers_below
+        ctx.prep
+            .layers_below
             .iter()
-            .chain(ctx.layers_above)
-            .chain(ctx.app_popups)
-            .chain(ctx.layer_popups)
+            .chain(&ctx.prep.layers_above)
+            .chain(&ctx.prep.app_popups)
+            .chain(&ctx.prep.layer_popups)
             .map(|(surface, _)| surface),
     );
 
     for surface in drawn {
-        send_frames_surface_tree(surface, ctx.frame_time);
+        send_frames_surface_tree(surface, ctx.prep.frame_time);
         crate::presentation::take_feedback(surface, &mut ctx.sinks.presented);
         // Its content is in this frame, so the fifo barrier is honoured.
         crate::pacing::signal_fifo(surface, &mut ctx.sinks.unblocked);
@@ -1860,12 +1747,12 @@ pub fn draw_scene(
         ctx.fx.drop_backdrop(false);
     }
     // Before planning, so no client content can reach the framebuffer.
-    if ctx.lock_view != crate::session_lock::LockView::Unlocked {
+    if ctx.prep.lock_view != crate::session_lock::LockView::Unlocked {
         return draw_locked(renderer, framebuffer, size, ctx);
     }
 
     ctx.skia.sync_catalog_gen(ctx.catalog_gen);
-    ctx.skia.set_view(ctx.rotation);
+    ctx.skia.begin_frame(ctx.rotation, size, ctx.skia_flip_y);
     ctx.fx.prepare(renderer);
 
     let mut plan = plan_scene(renderer, ctx);
@@ -1875,8 +1762,8 @@ pub fn draw_scene(
 
     pass_background(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_home(size, ctx, &plan);
-    pass_folder(size, ctx, &plan);
-    pass_icon_menu(size, ctx, &plan);
+    pass_folder(ctx, &plan);
+    pass_icon_menu(ctx, &plan);
     pass_prime_card_frost(renderer, &mut *framebuffer, size, ctx, &plan);
     // Before any card pass, or a dragged card gets blurred too.
     pass_backdrop_blur(renderer, &mut *framebuffer, size, ctx, &plan);
@@ -1885,17 +1772,15 @@ pub fn draw_scene(
     pass_switcher_cards(renderer, &mut *framebuffer, size, ctx)?;
     pass_dialog(renderer, &mut *framebuffer, size, ctx)?;
     // Under the rail, as the columns a band belongs to are.
-    if let Some(rex) = ctx.rex {
-        let v = ctx.view(size);
-        ctx.skia.draw_rex_overlay(v.w, v.h, rex, ctx.skia_flip_y);
+    if let Some(rex) = &ctx.prep.rex_view {
+        ctx.skia.draw_rex_overlay(rex);
     }
     pass_rail(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_pips(renderer, &mut *framebuffer, size, ctx)?;
     pass_overlays(renderer, &mut *framebuffer, size, ctx)?;
     pass_minimap_frost(renderer, &mut *framebuffer, size, ctx);
-    pass_chrome(size, ctx);
-    let v = ctx.view(size);
-    ctx.skia.draw_screen_dim(v.w, v.h, ctx.dim, ctx.skia_flip_y);
+    pass_chrome(ctx);
+    ctx.skia.draw_screen_dim(ctx.prep.dim);
 
     send_frame_callbacks(ctx);
     ctx.skia.end_frame();
@@ -1915,89 +1800,56 @@ fn draw_locked(
     ctx: &mut DrawCtx<'_>,
 ) -> Result<Vec<Rectangle<i32, Physical>>, SwapBuffersError> {
     let damage = Rectangle::from_size(size);
-    ctx.skia.set_view(crate::rotation::Rotation::None);
+    ctx.skia
+        .begin_frame(crate::rotation::Rotation::None, size, ctx.skia_flip_y);
 
     // Configured at the output's logical size, so drawn from the origin.
-    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = ctx
+    let elements = ctx
+        .prep
         .lock_surface
-        .map(|surface| {
-            render_elements_from_surface_tree(
-                renderer,
-                surface,
-                (0, 0),
-                ctx.app_scale,
-                1.0,
-                Kind::Unspecified,
-            )
-        })
+        .as_ref()
+        .map(|surface| surface_elements(renderer, surface, (0, 0), ctx.app_scale, 1.0))
         .unwrap_or_default();
 
-    let mut frame = renderer
-        .render(framebuffer, size, ctx.transform)
-        .map_err(SwapBuffersError::from)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.transform)?;
     // Black without a surface: an idle-looking backdrop would hide a dead
     // lock client. Under one, what Home has, for a locker that leaves it
     // showing (`sc-bar`).
-    let [_, r, g, b] = match ctx.lock_surface {
-        Some(_) => ctx.skia.theme.background.to_be_bytes(),
-        None => [0; 4],
-    }
-    .map(|c| c as f32 / 255.0);
-    frame
-        .clear(Color32F::new(r, g, b, 1.0), &[damage])
-        .map_err(SwapBuffersError::from)?;
+    let ground = match ctx.prep.lock_surface {
+        Some(_) => ctx.skia.theme.background,
+        None => 0,
+    };
+    frame.clear(opaque(ground), &[damage])?;
     if let Some(tex) = ctx
         .wallpaper
         .texture()
-        .filter(|_| ctx.lock_surface.is_some())
+        .filter(|_| ctx.prep.lock_surface.is_some())
     {
-        let src = crate::wallpaper::cover_src(tex.size(), size);
-        frame
-            .render_texture_from_to(
-                tex,
-                src,
-                damage,
-                &[damage],
-                &[],
-                Transform::Normal,
-                1.0,
-                None,
-                &[],
-            )
-            .map_err(SwapBuffersError::from)?;
+        draw_wallpaper(&mut frame, tex, damage)?;
     }
     if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &elements, &[damage]) {
         warn!(?e, "failed to draw lock surface");
     }
-    let _sync = frame.finish().map_err(SwapBuffersError::from)?;
+    let _sync = frame.finish()?;
 
     // The lock surface covers the rail.
-    if let Some(osd) = ctx.osd {
-        ctx.skia
-            .draw_osd_overlay(size.w, size.h, &osd, ctx.skia_flip_y);
+    if let Some(osd) = ctx.prep.osd_view {
+        ctx.skia.draw_osd_overlay(&osd);
     }
-    if let Some((map, alpha)) = ctx.minimap {
-        ctx.skia
-            .draw_minimap_overlay(size.w, size.h, map, *alpha, ctx.skia_flip_y);
+    if let Some((map, alpha)) = &ctx.prep.minimap_view {
+        ctx.skia.draw_minimap_overlay(map, *alpha);
     }
-    if !ctx.touches.is_empty() {
-        ctx.skia
-            .draw_touches_overlay(size.w, size.h, ctx.touches, ctx.skia_flip_y);
+    if !ctx.prep.touch_marks.is_empty() {
+        ctx.skia.draw_touches_overlay(&ctx.prep.touch_marks);
     }
-    if let Some((x, y)) = ctx.cursor {
-        ctx.skia.draw_cursor(
-            size.w,
-            size.h,
-            x,
-            y,
-            ctx.skia_flip_y,
-            crate::skia_gl::CursorShape::Arrow,
-        );
+    if let Some((x, y)) = ctx.prep.cursor {
+        ctx.skia
+            .draw_cursor(x, y, crate::skia_gl::CursorShape::Arrow);
     }
 
     ctx.skia.end_frame();
-    if let Some(surface) = ctx.lock_surface {
-        send_frames_surface_tree(surface, ctx.frame_time);
+    if let Some(surface) = &ctx.prep.lock_surface {
+        send_frames_surface_tree(surface, ctx.prep.frame_time);
     }
     Ok(vec![damage])
 }

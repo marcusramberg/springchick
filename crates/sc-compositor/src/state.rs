@@ -146,8 +146,11 @@ pub(crate) struct FramePrep {
     /// Docked members of `layers_above` (the OSK) and the app whose card they
     /// ride; drawn scaled into that card instead of over the view.
     pub card_layers: (Vec<WlSurface>, Option<WlSurface>),
+    /// Root→leaf, clamped physical origins. Above the app, below top layers.
     pub app_popups: layer_shell::RenderList,
+    /// Root→leaf. Above the layers, below springchick chrome.
     pub layer_popups: layer_shell::RenderList,
+    /// Physical coords.
     pub touch_marks: Vec<touch_viz::TouchMark>,
     /// Physical px. `None` until a pointer moves, or after a finger takes over.
     pub cursor: Option<(f32, f32)>,

@@ -5,12 +5,12 @@
 
 use sc_config::style::{radius, wash};
 use sc_config::Theme;
-use skia_safe::{paint::Style, Canvas, ClipOp, Font, Paint, RRect, Rect};
+use skia_safe::{Canvas, ClipOp, Font, Paint, RRect, Rect};
 
 use crate::columns::tone_colour;
 use crate::omnibar_draw::{measure, text};
 use crate::rex::{Band, Notice, RexView};
-use crate::skia_gl::argb;
+use crate::skia_gl::{argb, fill, stroke, washed};
 
 const LINE: f32 = 20.0;
 /// From a band's or a notice's edge to its text.
@@ -71,17 +71,8 @@ fn skia(r: sc_layout::Rect) -> Rect {
     Rect::from_xywh(r.x, r.y, r.w, r.h)
 }
 
-fn solid(rgb: u32, alpha: f32) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(argb((alpha * 255.0).round() as u8, rgb));
-    paint
-}
-
 fn outline(canvas: &Canvas, r: Rect, corner: f32, theme: Theme, scale: f32) {
-    let mut paint = solid(theme.foreground, wash::HAIRLINE);
-    paint.set_style(Style::Stroke);
-    paint.set_stroke_width(scale);
+    let paint = stroke(washed(theme.foreground, wash::HAIRLINE), scale);
     let r = r.with_inset((scale / 2.0, scale / 2.0));
     canvas.draw_rrect(RRect::new_rect_xy(r, corner, corner), &paint);
 }
@@ -106,11 +97,11 @@ fn draw_band(canvas: &Canvas, band: &Band, font: &Font, theme: Theme, scale: f32
     let square = skia_safe::Point::new(0.0, 0.0);
     canvas.draw_rrect(
         RRect::new_rect_radii(ground, &[round, round, square, square]),
-        &solid(theme.surface, 1.0),
+        &fill(washed(theme.surface, 1.0)),
     );
     canvas.restore();
     let rule = Rect::from_xywh(r.left, r.bottom - s(1.0), r.width(), s(1.0));
-    canvas.draw_rect(rule, &solid(theme.dim, 0.5));
+    canvas.draw_rect(rule, &fill(washed(theme.dim, 0.5)));
     if r.width() < s(BAND_MIN) {
         return;
     }
@@ -139,7 +130,7 @@ fn draw_band(canvas: &Canvas, band: &Band, font: &Font, theme: Theme, scale: f32
     let mark = Rect::from_xywh(x, r.center_y() - s(SQUARE) / 2.0, s(SQUARE), s(SQUARE));
     canvas.draw_rrect(
         RRect::new_rect_xy(mark, scale, scale),
-        &solid(theme.muted, 1.0),
+        &fill(washed(theme.muted, 1.0)),
     );
     x += s(SQUARE + 6.0);
     x = text(
@@ -182,7 +173,7 @@ fn pill(
     );
     canvas.draw_rrect(
         RRect::new_rect_xy(r, s(corner), s(corner)),
-        &solid(theme.background, 1.0),
+        &fill(washed(theme.background, 1.0)),
     );
     outline(canvas, r, s(corner), theme, scale);
     let mut x = r.left + s(12.0);
@@ -239,7 +230,7 @@ fn card(
     let corner = s(radius::WINDOW);
     canvas.draw_rrect(
         RRect::new_rect_xy(r, corner, corner),
-        &solid(theme.surface, 1.0),
+        &fill(washed(theme.surface, 1.0)),
     );
     outline(canvas, r, corner, theme, scale);
 
@@ -248,7 +239,7 @@ fn card(
     canvas.draw_circle(
         (left + s(SQUARE) / 2.0, y + s(LINE) / 2.0),
         s(SQUARE) / 2.0,
-        &solid(theme.danger, 1.0),
+        &fill(washed(theme.danger, 1.0)),
     );
     let title = format!("{host} isn't answering");
     text(
@@ -270,7 +261,7 @@ fn card(
     }
     canvas.draw_rect(
         Rect::from_xywh(left, y - s(4.0), inner, s(1.0)),
-        &solid(theme.foreground, wash::HAIRLINE),
+        &fill(washed(theme.foreground, wash::HAIRLINE)),
     );
     let x = text(
         canvas,
