@@ -3048,6 +3048,7 @@ dependencies = [
  "sc-rex",
  "sc-shell-model",
  "sc-status",
+ "sc-ui",
  "sd-notify",
  "serde_json",
  "skia-safe",
@@ -3231,6 +3232,16 @@ dependencies = [
  "sc-config",
  "serde_json",
  "skia-safe",
+]
+
+[[package]]
+name = "sc-ui"
+version = "0.1.0"
+dependencies = [
+ "sc-anim",
+ "sc-input",
+ "sc-layout",
+ "tracing",
 ]
 
 [[package]]

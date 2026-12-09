@@ -91,9 +91,11 @@ screenshots:
 
 # Run all VM checks
 vm-all:
-	for check in vm-boot vm-switcher vm-dialog vm-rotation vm-arrange vm-lock vm-capture vm-portal; do \
-		just "$$check" || exit 1; \
-	done
+	#!/usr/bin/env bash
+	set -euo pipefail
+	nix eval --json '.#checks.{{NIX_SYSTEM}}' --apply 'checks: builtins.attrNames checks' | \
+		jq -r '.[] | select(startswith("vm-"))' | \
+		while read -r check; do nix build ".#checks.{{NIX_SYSTEM}}.$$check" -L || exit 1; done
 
 # -- Distro packages -------------------------------------------------
 

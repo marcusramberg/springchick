@@ -20,6 +20,7 @@ sc-notices = { path = "../sc-notices", default-features = false }
 sc-rex = { path = "../sc-rex" }
 sc-status = { path = "../sc-status" }
 sc-layout = { path = "../sc-layout" }
+sc-ui = { path = "../sc-ui" }
 sc-panel = { path = "../sc-panel" }
 sc-fonts = { path = "../sc-fonts", features = ["skia"] }
 sc-icons = { path = "../sc-icons" }

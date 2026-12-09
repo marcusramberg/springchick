@@ -342,7 +342,7 @@ fn render_frame(
 
     let (renderer, mut framebuffer) = backend.bind()?;
     let mut sinks = render::FrameSinks::default();
-    {
+    let draw = {
         // winit presents an already-correct framebuffer with full damage.
         let mut ctx = state.draw_ctx(
             &prep,
@@ -352,9 +352,13 @@ fn render_frame(
             rounded_tex_shader,
             &mut sinks,
         );
-        render::draw_scene(renderer, &mut framebuffer, size, &mut ctx)?;
-    }
+        render::draw_scene(renderer, &mut framebuffer, size, &mut ctx)
+    };
     crate::pacing::clear_blockers(state, sinks.unblocked);
+    if let Err(e) = draw {
+        crate::presentation::discard(sinks.presented);
+        return Err(e);
+    }
 
     drop(framebuffer);
     let result = backend.submit(Some(&[damage]));

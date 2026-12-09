@@ -41,30 +41,6 @@ impl SwitcherDrag {
     }
 }
 
-impl UiState {
-    /// The switcher's geometry, without the entrance travel or a carried
-    /// card's offset.
-    pub(crate) fn deck_view(&self, mirror: bool, corner_radius: f32) -> Option<DeckView<'_>> {
-        let UiState::Switcher {
-            rows,
-            row_pos,
-            zoom,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        Some(DeckView {
-            rows,
-            row_pos: row_pos.value,
-            zoom: zoom.value,
-            mirror,
-            close: None,
-            corner_radius,
-        })
-    }
-}
-
 /// Holds a spring at `value` while a finger drives it.
 fn pin(spring: &mut sc_anim::Spring, value: f32) {
     spring.value = value;

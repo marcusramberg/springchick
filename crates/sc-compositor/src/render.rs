@@ -1726,12 +1726,16 @@ fn send_frame_callbacks(ctx: &mut DrawCtx<'_>) {
     );
 
     for surface in drawn {
-        send_frames_surface_tree(surface, ctx.prep.frame_time);
-        crate::presentation::take_feedback(surface, &mut ctx.sinks.presented);
-        // Its content is in this frame, so the fifo barrier is honoured.
-        crate::pacing::signal_fifo(surface, &mut ctx.sinks.unblocked);
-        crate::pacing::signal_commit_timers(surface, ctx.frame_target, &mut ctx.sinks.unblocked);
+        collect_surface_obligations(surface, ctx);
     }
+}
+
+/// Collect all obligations for a surface whose contents were drawn.
+fn collect_surface_obligations(surface: &WlSurface, ctx: &mut DrawCtx<'_>) {
+    send_frames_surface_tree(surface, ctx.prep.frame_time);
+    crate::presentation::take_feedback(surface, &mut ctx.sinks.presented);
+    crate::pacing::signal_fifo(surface, &mut ctx.sinks.unblocked);
+    crate::pacing::signal_commit_timers(surface, ctx.frame_target, &mut ctx.sinks.unblocked);
 }
 
 /// Returns the KMS damage hint; presenting is the caller's job. Passes run
@@ -1849,7 +1853,7 @@ fn draw_locked(
 
     ctx.skia.end_frame();
     if let Some(surface) = &ctx.prep.lock_surface {
-        send_frames_surface_tree(surface, ctx.prep.frame_time);
+        collect_surface_obligations(surface, ctx);
     }
     Ok(vec![damage])
 }

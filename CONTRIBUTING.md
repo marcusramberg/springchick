@@ -18,6 +18,7 @@ crates/
   sc-config/       config.toml parsing (sections, include, [theme])
   sc-catalog/      .desktop scan/parse, field-code stripping, search ranking
   sc-keys/         Short/long key-press timing rules (pure; types live in sc-config)
+  sc-ui/           Pure UI state, scene and switcher geometry
   sc-layout/       Pure geometry: (size, page, model) → icon rects + hit-testing
   sc-icons/        Icon resolution (filesystem IO + resvg). Returns raw RGBA pixels.
   sc-search/       Standalone pull-down search app (eframe client, not the compositor)
@@ -40,8 +41,8 @@ backend from `SPRINGCHICK_BACKEND`.
 | `state.rs` | The central `State`: protocol state objects, shell model, input bookkeeping, `FramePrep` render snapshot |
 | `handlers.rs` | Smithay protocol handler impls and the `delegate_dispatch2!` call |
 | `toplevel.rs` | App window lifecycle, focus, decoration, rotation |
-| `ui_state.rs` | Pure state machine: `transition(&mut state, event) -> Effect` |
-| `scene.rs` | Pure `compute_scene(state, output_size) -> Scene` (window transforms) |
+| `sc-ui/src/ui_state.rs` | Pure state machine: `transition(&mut state, event) -> Effect` |
+| `sc-ui/src/scene.rs` | Pure `compute_scene(state, output_size) -> Scene` (window transforms) |
 | `input_dispatch.rs`, `input_common.rs`, `touch.rs`, `keybinds.rs`, `kbd_switch.rs` | Input normalization and routing by `UiState`; held-modifier (Super+Tab) switching |
 | `arrange.rs`, `icon_menu.rs` | Home-grid reflow springs; arrange mode (long-press wiggle, drag to reorder/pin/unpin); the long-press icon menu |
 | `library.rs` | The app library: a derived last home page of category folders |
@@ -51,7 +52,7 @@ backend from `SPRINGCHICK_BACKEND`.
 | `winit_backend.rs` / `drm_backend.rs` | The two ways to present |
 | `session.rs`, `mirror.rs` | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM |
 | `debug_input.rs` | The control socket: synthetic input, queries, the omnibar's verbs. Its client is `sc-ipc`, and `sc-cli` the command line over it |
-| `workspaces.rs`, `switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
+| `workspaces.rs`, `sc-ui/src/switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
 | `launcher.rs`, `provenance.rs`, `resources.rs` | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers |
 | `catalog_watch.rs` | inotify watch on the XDG `applications/` dirs |
 | `layer_shell.rs`, `popups.rs`, `idle_notify.rs`, `idle_inhibit.rs`, `gamma_control.rs`, `output_power.rs`, `background_effect.rs`, `content_type.rs`, `session_lock.rs`, `presentation.rs`, `pacing.rs` | Protocol extras |

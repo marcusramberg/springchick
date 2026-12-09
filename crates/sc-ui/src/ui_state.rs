@@ -1,6 +1,6 @@
 //! Pure UI state machine: `transition(state, event) -> Effect`.
 
-use crate::switcher::DeckRow;
+use crate::switcher::{DeckRow, DeckView};
 use sc_anim::Spring;
 use sc_input::{NavTarget, Tracker};
 use tracing::debug;
@@ -221,7 +221,7 @@ fn bounce_spring() -> Spring {
 }
 
 impl UiState {
-    pub(crate) fn switcher(decks: Decks, row: usize, enter: Spring) -> Self {
+    pub fn switcher(decks: Decks, row: usize, enter: Spring) -> Self {
         let row = row.min(decks.len().saturating_sub(1));
         UiState::Switcher {
             rows: decks
@@ -1693,5 +1693,29 @@ mod tests {
     fn switcher_foreground_is_the_current_rows_focused_card() {
         let state = two_rows();
         assert_eq!(state.foreground_toplevel(), Some(1));
+    }
+}
+
+impl UiState {
+    /// The switcher's geometry, without the entrance travel or a carried
+    /// card's offset.
+    pub fn deck_view(&self, mirror: bool, corner_radius: f32) -> Option<DeckView<'_>> {
+        let UiState::Switcher {
+            rows,
+            row_pos,
+            zoom,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(DeckView {
+            rows,
+            row_pos: row_pos.value,
+            zoom: zoom.value,
+            mirror,
+            close: None,
+            corner_radius,
+        })
     }
 }

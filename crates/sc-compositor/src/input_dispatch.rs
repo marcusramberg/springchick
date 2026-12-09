@@ -168,8 +168,6 @@ pub fn on_move(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_state::fixtures::closing;
-    use sc_anim::Spring;
     use sc_shell_model::ShellModel;
 
     fn model() -> ShellModel {
@@ -215,7 +213,12 @@ mod tests {
         let m = model();
         let out = (1224, 2700);
         let (cx, cy) = icon_center(&m, out);
-        let closing = closing(7, Spring::zoom(1.0, 0.0), ZoomOrigin::icon((0.5, 0.5)));
+        let closing = UiState::AppClosing {
+            toplevel: 7,
+            app_id: "other".into(),
+            progress: sc_anim::Spring::zoom(1.0, 0.0),
+            origin: ZoomOrigin::icon((0.5, 0.5)),
+        };
         match on_press(&closing, cx, cy, &m, out) {
             DownAction::PressIcon { app_id, .. } => assert_eq!(app_id, "app0"),
             other => panic!("expected PressIcon, got {other:?}"),
@@ -245,7 +248,12 @@ mod tests {
     fn press_off_icon_while_closing_interrupts() {
         let m = model();
         let out = (1224, 2700);
-        let closing = closing(7, Spring::zoom(1.0, 0.0), ZoomOrigin::icon((0.5, 0.5)));
+        let closing = UiState::AppClosing {
+            toplevel: 7,
+            app_id: "other".into(),
+            progress: sc_anim::Spring::zoom(1.0, 0.0),
+            origin: ZoomOrigin::icon((0.5, 0.5)),
+        };
         assert!(matches!(
             on_press(&closing, 5.0, 5.0, &m, out),
             DownAction::Event(UiEvent::Interrupt { .. })

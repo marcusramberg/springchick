@@ -24,6 +24,7 @@ SC_PID=""
 PASS=0
 FAIL=0
 QUICK=0
+TEST_RUNTIME=""
 
 [[ "${1:-}" == "--quick" ]] && QUICK=1
 
@@ -45,6 +46,7 @@ cleanup() {
     # Kill any stray foot processes we spawned.
     jobs -p | xargs -r kill 2>/dev/null || true
     wait 2>/dev/null || true
+    [[ -z "$TEST_RUNTIME" ]] || rm -rf "$TEST_RUNTIME"
 }
 trap cleanup EXIT
 
@@ -53,10 +55,13 @@ start_compositor() {
     SC_PID=$!
     # Wait for socket to appear.
     for i in $(seq 1 30); do
-        if ls "$XDG_RUNTIME_DIR"/springchick-* 1>/dev/null 2>&1; then
-            SOCKET_NAME=$(basename "$XDG_RUNTIME_DIR"/springchick-*.lock | sed 's/.lock$//')
+        for lock in "$XDG_RUNTIME_DIR"/springchick-*.lock; do
+            [[ -e "$lock" ]] || continue
+            SOCKET_NAME=$(basename "$lock" .lock)
             break
-        fi
+        done
+        [[ -z "$SOCKET_NAME" ]] || break
+        kill -0 "$SC_PID" 2>/dev/null || break
         sleep 0.1
     done
     if [[ -z "$SOCKET_NAME" ]]; then
@@ -91,6 +96,13 @@ if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
     red "No WAYLAND_DISPLAY set. Run inside a Wayland session."
     exit 1
 fi
+
+# Keep the host display reachable while isolating sockets created by the test.
+if [[ "$WAYLAND_DISPLAY" != /* ]]; then
+    export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+fi
+TEST_RUNTIME=$(mktemp -d)
+export XDG_RUNTIME_DIR="$TEST_RUNTIME"
 
 # --- Test 1: Compositor starts and creates socket ---
 
@@ -300,9 +312,8 @@ fi
 
 bold "Test 6: Socket cleanup"
 sleep 0.3
-if ls "$XDG_RUNTIME_DIR"/springchick-* 1>/dev/null 2>&1; then
-    # Socket files may linger (OS handles cleanup) — just note it.
-    pass "socket files present (OS cleanup expected)"
+if ls "$XDG_RUNTIME_DIR"/springchick-*.lock 1>/dev/null 2>&1; then
+    fail "socket cleanup" "Wayland lock file remains after shutdown"
 else
     pass "socket files cleaned up"
 fi

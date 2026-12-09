@@ -381,6 +381,7 @@ pub struct ActiveTouch {
 
 pub struct DebugChannel {
     rx: Receiver<Job>,
+    immediate: Receiver<Job>,
 }
 
 pub fn spawn(path: &str, w: f32, h: f32) -> std::io::Result<DebugChannel> {
@@ -388,12 +389,13 @@ pub fn spawn(path: &str, w: f32, h: f32) -> std::io::Result<DebugChannel> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    let (immediate_tx, immediate) = std::sync::mpsc::channel::<Job>();
 
     std::thread::Builder::new()
         .name("debug-input".into())
-        .spawn(move || reader_loop(listener, tx, w, h))?;
+        .spawn(move || reader_loop(listener, tx, immediate_tx, w, h))?;
 
-    Ok(DebugChannel { rx })
+    Ok(DebugChannel { rx, immediate })
 }
 
 /// Bind failure is logged and non-fatal.
@@ -415,37 +417,63 @@ pub fn spawn_listener(output_size: (i32, i32)) -> Option<DebugChannel> {
     }
 }
 
-fn reader_loop(listener: UnixListener, tx: Sender<Job>, w: f32, h: f32) {
+fn reader_loop(listener: UnixListener, tx: Sender<Job>, immediate: Sender<Job>, w: f32, h: f32) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let mut writer = match stream.try_clone() {
-            Ok(w) => w,
-            Err(_) => continue,
-        };
-        let reader = BufReader::new(stream);
-        for line in reader.lines() {
-            let Ok(line) = line else { break };
-            let reply = match parse_line(&line, w, h) {
-                Err(e) => format!("err {e}\n"),
-                // Block on the reply: one command in flight at a time.
-                Ok(cmd) => {
-                    let (rtx, rrx) = std::sync::mpsc::sync_channel::<Reply>(1);
-                    if tx.send((cmd, rtx)).is_err() {
-                        break;
-                    }
-                    rrx.recv().unwrap_or_else(|_| "err loop-gone\n".into())
+        let tx = tx.clone();
+        let immediate = immediate.clone();
+        std::thread::spawn(move || serve_connection(stream, tx, immediate, w, h));
+    }
+}
+
+fn serve_connection(
+    stream: std::os::unix::net::UnixStream,
+    tx: Sender<Job>,
+    immediate: Sender<Job>,
+    w: f32,
+    h: f32,
+) {
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        let reply = match parse_line(&line, w, h) {
+            Err(e) => format!("err {e}\n"),
+            Ok(cmd) => {
+                let (rtx, rrx) = std::sync::mpsc::sync_channel::<Reply>(1);
+                let sender = if immediate_command(&cmd) {
+                    &immediate
+                } else {
+                    &tx
+                };
+                if sender.send((cmd, rtx)).is_err() {
+                    break;
                 }
-            };
-            if writer.write_all(reply.as_bytes()).is_err() {
-                break;
+                rrx.recv().unwrap_or_else(|_| "err loop-gone\n".into())
             }
+        };
+        if writer.write_all(reply.as_bytes()).is_err() {
+            break;
         }
     }
+}
+
+// Shell requests that do not occupy an in-flight input/settle slot can run
+// while another connection waits for one. Per-connection ordering is retained.
+fn immediate_command(cmd: &DebugCmd) -> bool {
+    matches!(
+        cmd,
+        DebugCmd::Busy | DebugCmd::Layout(_) | DebugCmd::Launch { .. } | DebugCmd::Shortcuts(_)
+    )
 }
 
 /// Call once per tick, before rendering. An in-flight swipe/key/settle holds
 /// the slot; otherwise one command is popped.
 pub fn drain(state: &mut State, chan: &DebugChannel) {
+    if let Ok((cmd, reply)) = chan.immediate.try_recv() {
+        dispatch(state, cmd, reply);
+    }
     if state.active_gesture.is_some() {
         advance_gesture(state);
         return;
@@ -1009,6 +1037,58 @@ mod tests {
 
     fn p(line: &str) -> Result<DebugCmd, String> {
         parse_line(line, W, H)
+    }
+
+    #[test]
+    fn idle_connection_does_not_block_another_client() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (immediate, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || reader_loop(listener, tx, immediate, W, H));
+        let _idle = UnixStream::connect(&path).unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        writeln!(client, "busy").unwrap();
+        let (cmd, reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cmd, DebugCmd::Busy);
+        reply.send("ok idle\n".into()).unwrap();
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        assert_eq!(line, "ok idle\n");
+    }
+
+    #[test]
+    fn shell_queries_are_accepted_while_another_command_waits() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (immediate, fast_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || reader_loop(listener, tx, immediate, W, H));
+        let mut slow = UnixStream::connect(&path).unwrap();
+        writeln!(slow, "settle 10000").unwrap();
+        let (_cmd, _pending_reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut fast = UnixStream::connect(&path).unwrap();
+        fast.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        writeln!(fast, "layout").unwrap();
+        let (cmd, reply) = fast_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cmd, DebugCmd::Layout(None));
+        reply.send("ok 0 us\n".into()).unwrap();
+        let mut line = String::new();
+        BufReader::new(fast).read_line(&mut line).unwrap();
+        assert_eq!(line, "ok 0 us\n");
     }
 
     #[test]

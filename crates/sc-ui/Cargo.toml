@@ -1,0 +1,11 @@
+[package]
+name = "sc-ui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sc-anim = { path = "../sc-anim" }
+sc-input = { path = "../sc-input" }
+sc-layout = { path = "../sc-layout" }
+tracing = "0.1"

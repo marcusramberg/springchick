@@ -490,6 +490,12 @@ pub struct CardChrome {
 /// Below this a title counts as gone.
 const TITLE_SWAP_ALPHA: f32 = 0.02;
 
+impl Default for CardChrome {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CardChrome {
     pub fn new() -> Self {
         Self {
