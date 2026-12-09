@@ -108,7 +108,7 @@ pub enum DebugCmd {
 /// (`parse ...`, `range`).
 pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
     let mut tok = line.split_whitespace();
-    let verb = tok.next().ok_or_else(|| "parse: empty".to_string())?;
+    let verb = tok.next().ok_or("parse: empty")?;
 
     fn num<'a>(t: &mut impl Iterator<Item = &'a str>) -> Result<f32, String> {
         t.next()
@@ -137,8 +137,30 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
         t.collect::<Vec<_>>().join(" ")
     }
 
+    /// The verbs that take no argument.
+    fn bare(verb: &str) -> Option<DebugCmd> {
+        Some(match verb {
+            "up" => DebugCmd::Up,
+            "reload" => DebugCmd::Reload,
+            "layers" => DebugCmd::Layers,
+            "busy" => DebugCmd::Busy,
+            "pill" => DebugCmd::Pill,
+            "workspaces" => DebugCmd::Workspaces,
+            "columns" => DebugCmd::Columns,
+            "pip" => DebugCmd::Pip,
+            "home" => DebugCmd::Home,
+            "quit" => DebugCmd::Quit,
+            "windows" => DebugCmd::Windows,
+            _ => return None,
+        })
+    }
+    if let Some(cmd) = bare(verb) {
+        done(tok)?;
+        return Ok(cmd);
+    }
+
     let cmd = match verb {
-        "down" | "move" => {
+        "down" | "move" | "tap" | "touch" => {
             let x = num(&mut tok)?;
             let y = num(&mut tok)?;
             done(tok)?;
@@ -147,22 +169,12 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             }
             match verb {
                 "down" => DebugCmd::Down(x, y),
-                _ => DebugCmd::Move(x, y),
+                "move" => DebugCmd::Move(x, y),
+                _ => DebugCmd::Touch(x, y),
             }
-        }
-        "tap" | "touch" => {
-            let x = num(&mut tok)?;
-            let y = num(&mut tok)?;
-            done(tok)?;
-            if !in_bounds(x, y) {
-                return Err("range".to_string());
-            }
-            DebugCmd::Touch(x, y)
         }
         "orientation" => {
-            let name = tok
-                .next()
-                .ok_or_else(|| "parse: missing orientation".to_string())?;
+            let name = tok.next().ok_or("parse: missing orientation")?;
             done(tok)?;
             // Same spelling as iio-sensor-proxy.
             let o = crate::rotation::DeviceOrientation::from_sensor(name);
@@ -181,51 +193,15 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             done(tok)?;
             DebugCmd::Rotation(on)
         }
-        "up" => {
-            done(tok)?;
-            DebugCmd::Up
-        }
-        "reload" => {
-            done(tok)?;
-            DebugCmd::Reload
-        }
         "haptic" => {
             let event = tok.next().unwrap_or("button-pressed").to_string();
             done(tok)?;
             DebugCmd::Haptic(event)
         }
-        "layers" => {
-            done(tok)?;
-            DebugCmd::Layers
-        }
         "shortcuts" => {
             let app_id = tok.next().map(str::to_string);
             done(tok)?;
             DebugCmd::Shortcuts(app_id)
-        }
-        "busy" => {
-            done(tok)?;
-            DebugCmd::Busy
-        }
-        "pill" => {
-            done(tok)?;
-            DebugCmd::Pill
-        }
-        "workspaces" => {
-            done(tok)?;
-            DebugCmd::Workspaces
-        }
-        "columns" => {
-            done(tok)?;
-            DebugCmd::Columns
-        }
-        "pip" => {
-            done(tok)?;
-            DebugCmd::Pip
-        }
-        "home" => {
-            done(tok)?;
-            DebugCmd::Home
         }
         "layout" => {
             let n = match tok.next() {
@@ -251,10 +227,6 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             done(tok)?;
             DebugCmd::Record(cmd)
         }
-        "quit" => {
-            done(tok)?;
-            DebugCmd::Quit
-        }
         "swipe" | "tswipe" => {
             let x1 = num(&mut tok)?;
             let y1 = num(&mut tok)?;
@@ -273,19 +245,13 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             }
         }
         "key" => {
-            let name = tok
-                .next()
-                .ok_or_else(|| "parse: missing key name".to_string())?
-                .to_string();
+            let name = tok.next().ok_or("parse: missing key name")?.to_string();
             let hold_ms = opt_u32(&mut tok, 0)?;
             done(tok)?;
             DebugCmd::Key { name, hold_ms }
         }
         "keydown" | "keyup" => {
-            let name = tok
-                .next()
-                .ok_or_else(|| "parse: missing key name".to_string())?
-                .to_string();
+            let name = tok.next().ok_or("parse: missing key name")?.to_string();
             done(tok)?;
             DebugCmd::KeyHold {
                 name,
@@ -298,10 +264,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             DebugCmd::Settle { timeout_ms }
         }
         "launch" | "open" => {
-            let app_id = tok
-                .next()
-                .ok_or_else(|| "parse: missing app id".to_string())?
-                .to_string();
+            let app_id = tok.next().ok_or("parse: missing app id")?.to_string();
             let new_window = match tok.next() {
                 None => false,
                 Some("new") => true,
@@ -311,10 +274,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             DebugCmd::Launch { app_id, new_window }
         }
         "drag" => {
-            let app_id = tok
-                .next()
-                .ok_or_else(|| "parse: missing app id".to_string())?
-                .to_string();
+            let app_id = tok.next().ok_or("parse: missing app id")?.to_string();
             let at = match tok.next() {
                 None => None,
                 Some(sx) => {
@@ -330,9 +290,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             DebugCmd::Drag { app_id, at }
         }
         "action" | "run" => {
-            let name = tok
-                .next()
-                .ok_or_else(|| "parse: missing action name".to_string())?;
+            let name = tok.next().ok_or("parse: missing action name")?;
             done(tok)?;
             let action = sc_config::Action::from_name(name)
                 .ok_or_else(|| format!("parse: unknown action {name}"))?;
@@ -341,9 +299,9 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
         "focus" => {
             let id = tok
                 .next()
-                .ok_or_else(|| "parse: missing window id".to_string())?
+                .ok_or("parse: missing window id")?
                 .parse::<usize>()
-                .map_err(|_| "parse: not an integer".to_string())?;
+                .map_err(|_| "parse: not an integer")?;
             done(tok)?;
             DebugCmd::Focus(id)
         }
@@ -367,10 +325,6 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             };
             done(tok)?;
             DebugCmd::Omnibar(mode)
-        }
-        "windows" => {
-            done(tok)?;
-            DebugCmd::Windows
         }
         "screenshot" => {
             let path = tok.next().map(str::to_string);
@@ -1010,6 +964,7 @@ fn busy(state: &State) -> String {
     if state.ui.needs_animation() {
         why.push("ui".to_string());
     }
+    // `needs_animation` can't see the grid springs on `State`.
     for (app, (x, y)) in &state.grid_anim {
         if !x.is_settled() || !y.is_settled() {
             why.push(format!(
@@ -1019,6 +974,7 @@ fn busy(state: &State) -> String {
         }
     }
     let flags = [
+        // Mid-dip screenshots are black.
         (state.orientation_settle.is_pending(), "orientation"),
         (state.rotation_fade.is_active(), "rotation-fade"),
         (!state.column_scroll.is_settled(), "columns"),
@@ -1031,24 +987,9 @@ fn busy(state: &State) -> String {
     why.join("; ")
 }
 
+/// Safe to screenshot.
 fn idle(state: &State) -> bool {
-    // `needs_animation` can't see the grid springs on `State`.
-    let grid_settled = state
-        .grid_anim
-        .values()
-        .all(|(x, y)| x.is_settled() && y.is_settled());
-    is_idle(
-        state.ui.needs_animation()
-            || !grid_settled
-            || !state.column_scroll.is_settled()
-            // Mid-dip screenshots are black.
-            || state.orientation_settle.is_pending()
-            || state.rotation_fade.is_active(),
-        state.active_gesture.is_some()
-            || state.active_key.is_some()
-            || state.active_touch.is_some(),
-        state.pointer_down,
-    )
+    busy(state).is_empty()
 }
 
 /// Clamped to `[0,1]`; zero duration is `1.0`.
@@ -1059,17 +1000,16 @@ pub fn swipe_t(elapsed_ms: f32, dur_ms: u32) -> f32 {
     (elapsed_ms / dur_ms as f32).clamp(0.0, 1.0)
 }
 
-/// Safe to screenshot.
-pub fn is_idle(needs_animation: bool, gesture_active: bool, pointer_down: bool) -> bool {
-    !needs_animation && !gesture_active && !pointer_down
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const W: f32 = 1224.0;
     const H: f32 = 2700.0;
+
+    fn p(line: &str) -> Result<DebugCmd, String> {
+        parse_line(line, W, H)
+    }
 
     #[test]
     fn everything_the_command_line_can_send_parses() {
@@ -1081,7 +1021,7 @@ mod tests {
             .chain(ORIENTATIONS.iter().map(|o| format!("orientation {o}")))
             .chain(OMNIBAR_MODES.iter().map(|m| format!("omnibar {m}")));
         for line in lines {
-            assert!(parse_line(&line, W, H).is_ok(), "{line}");
+            assert!(p(&line).is_ok(), "{line}");
         }
         for c in COMMANDS {
             assert!(c
@@ -1093,7 +1033,6 @@ mod tests {
 
     #[test]
     fn the_omnibars_verbs_parse() {
-        let p = |line| parse_line(line, W, H);
         assert_eq!(p("open org.gnome.Maps new"), p("launch org.gnome.Maps new"));
         assert_eq!(p("run home"), p("action home"));
         assert_eq!(p("focus 3"), Ok(DebugCmd::Focus(3)));
@@ -1163,67 +1102,44 @@ mod tests {
     }
 
     #[test]
-    fn idle_only_when_all_quiet() {
-        assert!(is_idle(false, false, false));
-        assert!(!is_idle(true, false, false));
-        assert!(!is_idle(false, true, false));
-        assert!(!is_idle(false, false, true));
-    }
-
-    #[test]
     fn parses_down() {
-        assert_eq!(
-            parse_line("down 10 20", W, H),
-            Ok(DebugCmd::Down(10.0, 20.0))
-        );
+        assert_eq!(p("down 10 20"), Ok(DebugCmd::Down(10.0, 20.0)));
     }
 
     #[test]
     fn parses_drag_with_and_without_position() {
         assert_eq!(
-            parse_line("drag foo", W, H),
+            p("drag foo"),
             Ok(DebugCmd::Drag {
                 app_id: "foo".into(),
                 at: None
             })
         );
         assert_eq!(
-            parse_line("drag foo 10 20", W, H),
+            p("drag foo 10 20"),
             Ok(DebugCmd::Drag {
                 app_id: "foo".into(),
                 at: Some((10.0, 20.0))
             })
         );
-        assert_eq!(
-            parse_line("drag", W, H),
-            Err("parse: missing app id".into())
-        );
-        assert_eq!(
-            parse_line("drag foo 10", W, H),
-            Err("parse: missing arg".into())
-        );
-        assert_eq!(
-            parse_line("drag foo 1 2 3", W, H),
-            Err("parse: trailing tokens".into())
-        );
-        assert_eq!(parse_line("drag foo 10 99999", W, H), Err("range".into()));
+        assert_eq!(p("drag"), Err("parse: missing app id".into()));
+        assert_eq!(p("drag foo 10"), Err("parse: missing arg".into()));
+        assert_eq!(p("drag foo 1 2 3"), Err("parse: trailing tokens".into()));
+        assert_eq!(p("drag foo 10 99999"), Err("range".into()));
     }
 
     #[test]
     fn parses_move_up_tap() {
-        assert_eq!(parse_line("move 5 6", W, H), Ok(DebugCmd::Move(5.0, 6.0)));
-        assert_eq!(parse_line("up", W, H), Ok(DebugCmd::Up));
+        assert_eq!(p("move 5 6"), Ok(DebugCmd::Move(5.0, 6.0)));
+        assert_eq!(p("up"), Ok(DebugCmd::Up));
         // `tap` is `touch`: a client-routed contact, not a funnel-only press.
-        assert_eq!(
-            parse_line("tap 100 200", W, H),
-            Ok(DebugCmd::Touch(100.0, 200.0))
-        );
+        assert_eq!(p("tap 100 200"), Ok(DebugCmd::Touch(100.0, 200.0)));
     }
 
     #[test]
     fn parses_swipe_with_and_without_duration() {
         assert_eq!(
-            parse_line("swipe 1 2 3 4 500", W, H),
+            p("swipe 1 2 3 4 500"),
             Ok(DebugCmd::Swipe {
                 from: (1.0, 2.0),
                 to: (3.0, 4.0),
@@ -1232,7 +1148,7 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_line("swipe 1 2 3 4", W, H),
+            p("swipe 1 2 3 4"),
             Ok(DebugCmd::Swipe {
                 from: (1.0, 2.0),
                 to: (3.0, 4.0),
@@ -1245,7 +1161,7 @@ mod tests {
     #[test]
     fn parses_tswipe_as_touch_swipe() {
         assert_eq!(
-            parse_line("tswipe 1 2 3 4 300", W, H),
+            p("tswipe 1 2 3 4 300"),
             Ok(DebugCmd::Swipe {
                 from: (1.0, 2.0),
                 to: (3.0, 4.0),
@@ -1257,186 +1173,159 @@ mod tests {
 
     #[test]
     fn parses_touch() {
-        assert_eq!(
-            parse_line("touch 10 20", W, H),
-            Ok(DebugCmd::Touch(10.0, 20.0))
-        );
-        assert!(parse_line("touch 10", W, H).is_err());
-        assert!(parse_line("touch -1 20", W, H).is_err());
-        assert!(parse_line("touch 10 20 30", W, H).is_err());
+        assert_eq!(p("touch 10 20"), Ok(DebugCmd::Touch(10.0, 20.0)));
+        assert!(p("touch 10").is_err());
+        assert!(p("touch -1 20").is_err());
+        assert!(p("touch 10 20 30").is_err());
     }
 
     #[test]
     fn parses_held_key_verbs() {
         assert_eq!(
-            parse_line("keydown Super_L", W, H).unwrap(),
+            p("keydown Super_L").unwrap(),
             DebugCmd::KeyHold {
                 name: "Super_L".into(),
                 down: true
             }
         );
         assert_eq!(
-            parse_line("keyup Super_L", W, H).unwrap(),
+            p("keyup Super_L").unwrap(),
             DebugCmd::KeyHold {
                 name: "Super_L".into(),
                 down: false
             }
         );
-        assert!(parse_line("keydown", W, H).is_err());
-        assert!(parse_line("keyup Super_L extra", W, H).is_err());
+        assert!(p("keydown").is_err());
+        assert!(p("keyup Super_L extra").is_err());
     }
 
     #[test]
     fn parses_key_with_and_without_hold() {
         assert_eq!(
-            parse_line("key XF86PowerOff", W, H),
+            p("key XF86PowerOff"),
             Ok(DebugCmd::Key {
                 name: "XF86PowerOff".into(),
                 hold_ms: 0
             })
         );
         assert_eq!(
-            parse_line("key XF86PowerOff 600", W, H),
+            p("key XF86PowerOff 600"),
             Ok(DebugCmd::Key {
                 name: "XF86PowerOff".into(),
                 hold_ms: 600
             })
         );
-        assert!(parse_line("key", W, H).is_err());
-        assert!(parse_line("key A 600 extra", W, H).is_err());
+        assert!(p("key").is_err());
+        assert!(p("key A 600 extra").is_err());
     }
 
     #[test]
     fn parses_settle_with_and_without_timeout() {
-        assert_eq!(
-            parse_line("settle 1000", W, H),
-            Ok(DebugCmd::Settle { timeout_ms: 1000 })
-        );
-        assert_eq!(
-            parse_line("settle", W, H),
-            Ok(DebugCmd::Settle { timeout_ms: 2000 })
-        );
+        assert_eq!(p("settle 1000"), Ok(DebugCmd::Settle { timeout_ms: 1000 }));
+        assert_eq!(p("settle"), Ok(DebugCmd::Settle { timeout_ms: 2000 }));
     }
 
     #[test]
     fn parses_launch() {
         assert_eq!(
-            parse_line("launch org.gnome.Maps", W, H),
+            p("launch org.gnome.Maps"),
             Ok(DebugCmd::Launch {
                 app_id: "org.gnome.Maps".into(),
                 new_window: false,
             })
         );
         assert_eq!(
-            parse_line("launch foot new", W, H),
+            p("launch foot new"),
             Ok(DebugCmd::Launch {
                 app_id: "foot".into(),
                 new_window: true,
             })
         );
-        assert!(parse_line("launch", W, H).is_err());
-        assert!(parse_line("launch foot copy", W, H).is_err());
+        assert!(p("launch").is_err());
+        assert!(p("launch foot copy").is_err());
     }
 
     #[test]
     fn parses_action() {
         assert_eq!(
-            parse_line("action screenshot", W, H),
+            p("action screenshot"),
             Ok(DebugCmd::Action(sc_config::Action::Screenshot))
         );
-        assert!(parse_line("action", W, H).is_err());
-        assert!(parse_line("action nope", W, H).is_err());
-        assert!(parse_line("action command", W, H).is_err());
+        assert!(p("action").is_err());
+        assert!(p("action nope").is_err());
+        assert!(p("action command").is_err());
     }
 
     #[test]
     fn parses_layers() {
-        assert_eq!(parse_line("layers", W, H), Ok(DebugCmd::Layers));
-        assert_eq!(parse_line("pill", W, H), Ok(DebugCmd::Pill));
+        assert_eq!(p("layers"), Ok(DebugCmd::Layers));
+        assert_eq!(p("pill"), Ok(DebugCmd::Pill));
         assert_eq!(
-            parse_line("shortcuts foot", W, H),
+            p("shortcuts foot"),
             Ok(DebugCmd::Shortcuts(Some("foot".into())))
         );
-        assert_eq!(parse_line("layout", W, H), Ok(DebugCmd::Layout(None)));
-        assert_eq!(parse_line("layout 1", W, H), Ok(DebugCmd::Layout(Some(1))));
+        assert_eq!(p("layout"), Ok(DebugCmd::Layout(None)));
+        assert_eq!(p("layout 1"), Ok(DebugCmd::Layout(Some(1))));
         assert_eq!(
-            parse_line("record start /tmp/a.h264", W, H),
+            p("record start /tmp/a.h264"),
             Ok(DebugCmd::Record(Some(("/tmp/a.h264".into(), 1.0))))
         );
         assert_eq!(
-            parse_line("record start /tmp/a.h264 0.5", W, H),
+            p("record start /tmp/a.h264 0.5"),
             Ok(DebugCmd::Record(Some(("/tmp/a.h264".into(), 0.5))))
         );
-        assert_eq!(parse_line("record stop", W, H), Ok(DebugCmd::Record(None)));
-        assert!(parse_line("record", W, H).is_err());
-        assert!(parse_line("record start", W, H).is_err());
-        assert!(parse_line("record start a half", W, H).is_err());
-        assert!(parse_line("record stop now", W, H).is_err());
-        assert!(parse_line("layout x", W, H).is_err());
-        assert_eq!(parse_line("home", W, H), Ok(DebugCmd::Home));
-        assert!(parse_line("home now", W, H).is_err());
-        assert!(parse_line("layers all", W, H).is_err());
+        assert_eq!(p("record stop"), Ok(DebugCmd::Record(None)));
+        assert!(p("record").is_err());
+        assert!(p("record start").is_err());
+        assert!(p("record start a half").is_err());
+        assert!(p("record stop now").is_err());
+        assert!(p("layout x").is_err());
+        assert_eq!(p("home"), Ok(DebugCmd::Home));
+        assert!(p("home now").is_err());
+        assert!(p("layers all").is_err());
     }
 
     #[test]
     fn parses_quit() {
-        assert_eq!(parse_line("quit", W, H), Ok(DebugCmd::Quit));
-        assert!(parse_line("quit now", W, H).is_err());
+        assert_eq!(p("quit"), Ok(DebugCmd::Quit));
+        assert!(p("quit now").is_err());
     }
 
     #[test]
     fn parses_reload() {
-        assert_eq!(parse_line("reload", W, H), Ok(DebugCmd::Reload));
+        assert_eq!(p("reload"), Ok(DebugCmd::Reload));
+        assert_eq!(p("haptic"), Ok(DebugCmd::Haptic("button-pressed".into())));
         assert_eq!(
-            parse_line("haptic", W, H),
-            Ok(DebugCmd::Haptic("button-pressed".into()))
-        );
-        assert_eq!(
-            parse_line("haptic window-close", W, H),
+            p("haptic window-close"),
             Ok(DebugCmd::Haptic("window-close".into()))
         );
-        assert_eq!(parse_line("rotation", W, H), Ok(DebugCmd::Rotation(None)));
-        assert_eq!(
-            parse_line("rotation enable", W, H),
-            Ok(DebugCmd::Rotation(Some(true)))
-        );
-        assert_eq!(
-            parse_line("rotation off", W, H),
-            Ok(DebugCmd::Rotation(Some(false)))
-        );
-        assert!(parse_line("rotation sideways", W, H).is_err());
-        assert!(parse_line("reload now", W, H).is_err());
+        assert_eq!(p("rotation"), Ok(DebugCmd::Rotation(None)));
+        assert_eq!(p("rotation enable"), Ok(DebugCmd::Rotation(Some(true))));
+        assert_eq!(p("rotation off"), Ok(DebugCmd::Rotation(Some(false))));
+        assert!(p("rotation sideways").is_err());
+        assert!(p("reload now").is_err());
     }
 
     #[test]
     fn coord_bounds_are_inclusive() {
-        assert_eq!(parse_line("down 0 0", W, H), Ok(DebugCmd::Down(0.0, 0.0)));
-        assert_eq!(
-            parse_line("down 1224 2700", W, H),
-            Ok(DebugCmd::Down(1224.0, 2700.0))
-        );
+        assert_eq!(p("down 0 0"), Ok(DebugCmd::Down(0.0, 0.0)));
+        assert_eq!(p("down 1224 2700"), Ok(DebugCmd::Down(1224.0, 2700.0)));
     }
 
     #[test]
     fn out_of_range_coords_rejected() {
-        assert_eq!(parse_line("down -1 0", W, H), Err("range".into()));
-        assert_eq!(parse_line("down 1225 0", W, H), Err("range".into()));
-        assert_eq!(parse_line("down 0 2701", W, H), Err("range".into()));
-        assert!(parse_line("swipe 0 0 9999 0", W, H).is_err());
+        assert_eq!(p("down -1 0"), Err("range".into()));
+        assert_eq!(p("down 1225 0"), Err("range".into()));
+        assert_eq!(p("down 0 2701"), Err("range".into()));
+        assert!(p("swipe 0 0 9999 0").is_err());
     }
 
     #[test]
     fn bad_input_rejected() {
-        assert!(parse_line("", W, H).unwrap_err().starts_with("parse"));
-        assert!(parse_line("wobble 1 2", W, H)
-            .unwrap_err()
-            .starts_with("parse"));
-        assert!(parse_line("down 1", W, H).unwrap_err().starts_with("parse"));
-        assert!(parse_line("down x y", W, H)
-            .unwrap_err()
-            .starts_with("parse"));
-        assert!(parse_line("up extra", W, H)
-            .unwrap_err()
-            .starts_with("parse"));
+        assert!(p("").unwrap_err().starts_with("parse"));
+        assert!(p("wobble 1 2").unwrap_err().starts_with("parse"));
+        assert!(p("down 1").unwrap_err().starts_with("parse"));
+        assert!(p("down x y").unwrap_err().starts_with("parse"));
+        assert!(p("up extra").unwrap_err().starts_with("parse"));
     }
 }
