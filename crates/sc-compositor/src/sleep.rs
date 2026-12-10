@@ -33,6 +33,8 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum Event {
     /// Blank, then ack; the suspend waits for the ack or [`ACK_TIMEOUT`].
     AboutToSleep,
+    /// Back from suspend: displays may have come or gone while asleep.
+    Resumed,
 }
 
 pub struct Sleep {
@@ -194,6 +196,9 @@ fn worker(tx: &calloop::channel::Sender<Event>, rx_ack: &Receiver<()>) {
         } else {
             // Resumed. The inhibitor was consumed; re-arm for the next suspend.
             debug!(target: "springchick::debug", "resumed; re-arming the sleep inhibitor");
+            if tx.send(Event::Resumed).is_err() {
+                return;
+            }
             inhibitor = inhibit(&conn);
         }
     }

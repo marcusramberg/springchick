@@ -32,6 +32,51 @@ pub struct MirrorOutput {
     /// A mirror still waiting is skipped, so a 60Hz external panel can't drag
     /// the phone to 60.
     pub pending_flip: bool,
+    /// False while its DPMS is off (suspend). A dark CRTC refuses flips, so it
+    /// gets no frames and isn't a reason to keep rendering.
+    pub lit: bool,
+    pub health: FlipHealth,
+}
+
+/// Consecutive refused flips before a mirror is torn down and rescanned. A
+/// display unplugged while suspended sends no usable hotplug, and its CRTC
+/// rejects every flip; half a second of that is not a glitch.
+pub const GIVE_UP_AFTER: u32 = 30;
+
+/// Counts a mirror's consecutive failed frames. Pure, so the policy is testable.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FlipHealth {
+    failures: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Fine,
+    /// The first failure of a run; worth one warning.
+    Failing,
+    /// Further failures of the same run; stay quiet.
+    StillFailing,
+    /// Drop the mirror and rescan.
+    GiveUp,
+}
+
+impl FlipHealth {
+    pub fn record(&mut self, ok: bool) -> Verdict {
+        if ok {
+            self.failures = 0;
+            return Verdict::Fine;
+        }
+        self.failures = self.failures.saturating_add(1);
+        match self.failures {
+            1 => Verdict::Failing,
+            n if n >= GIVE_UP_AFTER => Verdict::GiveUp,
+            _ => Verdict::StillFailing,
+        }
+    }
+
+    pub fn given_up(&self) -> bool {
+        self.failures >= GIVE_UP_AFTER
+    }
 }
 
 impl MirrorOutput {
@@ -63,6 +108,8 @@ impl MirrorOutput {
             surface,
             dpms,
             pending_flip: false,
+            lit: true,
+            health: FlipHealth::default(),
         })
     }
 
@@ -153,9 +200,15 @@ pub fn is_connected(drm: &DrmDevice, conn: connector::Handle) -> bool {
         .unwrap_or(false)
 }
 
-/// Called from the udev hotplug handler.
+/// Called from the udev hotplug handler and on resume. Drops mirrors that are
+/// unplugged or have given up, then picks up anything newly connected.
+///
+/// A mirror that gave up goes into `refused` and isn't re-created until the
+/// caller clears it on a real hotplug: an MST connector whose dock vanished
+/// can keep reporting itself connected while our CRTC still holds it.
 pub fn refresh(
     mirrors: &mut Vec<MirrorOutput>,
+    refused: &mut Vec<connector::Handle>,
     drm: &mut DrmDevice,
     gbm: &GbmDevice<DrmDeviceFd>,
     renderer: &GlesRenderer,
@@ -163,17 +216,23 @@ pub fn refresh(
     primary_crtc: crtc::Handle,
 ) {
     mirrors.retain(|m| {
-        let alive = is_connected(drm, m.connector);
-        if !alive {
+        if !is_connected(drm, m.connector) {
             info!(connector = ?m.connector, "external display disconnected");
+            return false;
         }
-        alive
+        if m.health.given_up() {
+            warn!(connector = ?m.connector, "external display keeps refusing frames; dropping it until the next hotplug");
+            refused.push(m.connector);
+            return false;
+        }
+        true
     });
 
     let mut taken = vec![primary_crtc];
     taken.extend(mirrors.iter().map(|m| m.crtc));
     let mut skip = vec![primary_conn];
     skip.extend(mirrors.iter().map(|m| m.connector));
+    skip.extend(refused.iter().copied());
 
     let candidates = match scan(drm, &taken, &skip) {
         Ok(c) => c,
@@ -191,5 +250,41 @@ pub fn refresh(
             }
             Err(e) => warn!(connector = ?cand.connector, "mirror setup failed: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_warning_per_run_of_failures() {
+        let mut h = FlipHealth::default();
+        assert_eq!(h.record(false), Verdict::Failing);
+        assert_eq!(h.record(false), Verdict::StillFailing);
+        assert_eq!(h.record(true), Verdict::Fine);
+        assert_eq!(h.record(false), Verdict::Failing);
+    }
+
+    #[test]
+    fn gives_up_after_a_sustained_run() {
+        let mut h = FlipHealth::default();
+        for _ in 1..GIVE_UP_AFTER {
+            assert_ne!(h.record(false), Verdict::GiveUp);
+        }
+        assert!(!h.given_up());
+        assert_eq!(h.record(false), Verdict::GiveUp);
+        assert!(h.given_up());
+    }
+
+    #[test]
+    fn a_good_frame_resets_the_count() {
+        let mut h = FlipHealth::default();
+        for _ in 1..GIVE_UP_AFTER {
+            h.record(false);
+        }
+        h.record(true);
+        assert_eq!(h.record(false), Verdict::Failing);
+        assert!(!h.given_up());
     }
 }

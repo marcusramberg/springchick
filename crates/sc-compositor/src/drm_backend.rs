@@ -62,6 +62,10 @@ struct Drm {
     /// See [`crate::mirror`]. Empty on a bare phone, which must stay free of
     /// extra work.
     mirrors: Vec<crate::mirror::MirrorOutput>,
+    /// A mirror gave up on flips; rescan outside the render path.
+    mirrors_stale: bool,
+    /// Connectors whose mirror gave up; skipped until the next udev hotplug.
+    refused_mirrors: Vec<connector::Handle>,
     rounded_tex_shader: GlesTexProgram,
     nv12_shader: GlesTexProgram,
     /// Allocates the recorder's buffers where the renderer draws.
@@ -126,15 +130,19 @@ impl Drm {
         self.set_connector_dpms(self.connector, self.dpms_prop, on);
     }
 
-    fn set_mirror_dpms(&self, on: bool) {
+    fn set_mirror_dpms(&mut self, on: bool) {
         for m in &self.mirrors {
             self.set_connector_dpms(m.connector, m.dpms, on);
         }
+        for m in &mut self.mirrors {
+            m.lit = on;
+        }
     }
 
-    /// Blanking the phone still leaves something needing frames.
+    /// Blanking the phone still leaves something needing frames. A mirror
+    /// powered down for suspend doesn't count: its CRTC refuses flips.
     fn mirroring(&self) -> bool {
-        !self.mirrors.is_empty()
+        self.mirrors.iter().any(|m| m.lit)
     }
 
     /// For the rail: external when the main connector isn't a built-in
@@ -459,6 +467,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut mirrors = Vec::new();
     crate::mirror::refresh(
         &mut mirrors,
+        &mut Vec::new(),
         &mut drm_device,
         &gbm,
         &renderer,
@@ -472,6 +481,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         gbm_surface,
         gbm,
         mirrors,
+        mirrors_stale: false,
+        refused_mirrors: Vec::new(),
         renderer,
         rounded_tex_shader,
         nv12_shader,
@@ -582,6 +593,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if gpu_dev_id.is_some_and(|id| id != device_id) {
                     return;
                 }
+                // A real hotplug: a refused display may have come back properly.
+                app.drm.refused_mirrors.clear();
                 app.refresh_outputs();
             }
         })
@@ -639,21 +652,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         event_loop
             .handle()
             .insert_source(sleep.events, move |event, _, app| {
-                if !matches!(
-                    event,
-                    calloop::channel::Event::Msg(crate::sleep::Event::AboutToSleep)
-                ) {
+                let calloop::channel::Event::Msg(event) = event else {
                     return;
+                };
+                match event {
+                    crate::sleep::Event::AboutToSleep => {
+                        // Blank here: the ack releases the inhibitor, so the commit must be done.
+                        app.state.blank.set(true);
+                        app.apply_blanking();
+                        // Everything goes dark for suspend, external displays included.
+                        app.drm.set_mirror_dpms(false);
+                        for m in &mut app.drm.mirrors {
+                            m.pending_flip = false;
+                        }
+                        app.state.external_display = app.drm.mirroring();
+                        let _ = acks.send(());
+                    }
+                    crate::sleep::Event::Resumed => app.resume_mirrors(),
                 }
-                // Blank here: the ack releases the inhibitor, so the commit must be done.
-                app.state.blank.set(true);
-                app.apply_blanking();
-                // Everything goes dark for suspend, external displays included.
-                app.drm.set_mirror_dpms(false);
-                for m in &mut app.drm.mirrors {
-                    m.pending_flip = false;
-                }
-                let _ = acks.send(());
             })
             .map_err(|e| format!("insert sleep source: {e}"))?;
     }
@@ -716,6 +732,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Err(e) = event_loop.dispatch(Some(timeout), &mut app) {
             error!("event loop dispatch error: {e}");
             break;
+        }
+
+        // A mirror that keeps refusing flips is dropped here, not mid-render.
+        if app.drm.mirrors_stale {
+            app.refresh_outputs();
         }
 
         // Before housekeeping so a synthetic gesture lands this tick.
@@ -787,6 +808,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.shutdown();
 
     Ok(())
+}
+
+/// One warning per run of failures; the frame loop would otherwise log each one.
+fn note_mirror_failure(
+    connector: connector::Handle,
+    verdict: crate::mirror::Verdict,
+    what: &str,
+    e: &dyn std::fmt::Display,
+) {
+    use crate::mirror::Verdict;
+    match verdict {
+        Verdict::Failing => warn!(?connector, "mirror {what} failed: {e}"),
+        Verdict::GiveUp => warn!(
+            ?connector,
+            failures = crate::mirror::GIVE_UP_AFTER,
+            "mirror {what} still failing; dropping it: {e}"
+        ),
+        Verdict::Fine | Verdict::StillFailing => {}
+    }
 }
 
 /// Dark with no mirror: nothing can be shown, and `render` returns before
@@ -1115,7 +1155,7 @@ impl App {
         if self.state.blank.is_blanked() {
             // No primary flip to rate-limit while dark; if every mirror is still
             // waiting, the frame would be dropped anyway.
-            if !self.drm.mirroring() || self.drm.mirrors.iter().all(|m| m.pending_flip) {
+            if !self.drm.mirrors.iter().any(|m| m.lit && !m.pending_flip) {
                 // Clear the request, or `is_animating` pins the loop at 2ms while dark.
                 self.state.needs_render = false;
                 return;
@@ -1368,13 +1408,21 @@ impl App {
         let size = self.drm.output_size;
         let rotation = self.state.view_rotation();
         let mut drawn = false;
-        for i in 0..self.drm.mirrors.len() {
-            if self.drm.mirrors[i].pending_flip {
+        let mut ready = vec![false; self.drm.mirrors.len()];
+        for (i, m) in self.drm.mirrors.iter_mut().enumerate() {
+            if m.pending_flip || !m.lit {
                 continue;
             }
-            match self.drm.mirrors[i].render_into(&mut self.drm.renderer, src, size, rotation) {
-                Ok(()) => drawn = true,
-                Err(e) => warn!("mirror render failed: {e}"),
+            match m.render_into(&mut self.drm.renderer, src, size, rotation) {
+                Ok(()) => {
+                    ready[i] = true;
+                    drawn = true;
+                }
+                Err(e) => {
+                    let verdict = m.health.record(false);
+                    note_mirror_failure(m.connector, verdict, "render", &*e);
+                    self.drm.mirrors_stale |= verdict == crate::mirror::Verdict::GiveUp;
+                }
             }
         }
         if !drawn {
@@ -1384,14 +1432,40 @@ impl App {
         if sync.is_none() {
             self.state.skia.finish_gpu();
         }
-        for m in &mut self.drm.mirrors {
-            if m.pending_flip {
+        for (m, ready) in self.drm.mirrors.iter_mut().zip(ready) {
+            if !ready {
                 continue;
             }
-            if let Err(e) = m.queue(sync.clone()) {
-                warn!("mirror queue_buffer failed: {e}");
+            match m.queue(sync.clone()) {
+                Ok(()) => {
+                    if m.health != Default::default() {
+                        info!(connector = ?m.connector, "external display accepting frames again");
+                    }
+                    m.health.record(true);
+                }
+                Err(e) => {
+                    let verdict = m.health.record(false);
+                    note_mirror_failure(m.connector, verdict, "queue_buffer", &*e);
+                    self.drm.mirrors_stale |= verdict == crate::mirror::Verdict::GiveUp;
+                }
             }
         }
+    }
+
+    /// Back from suspend: the mirrors were powered down for it, and a display
+    /// unplugged while asleep may have left no hotplug behind. Rescan, then
+    /// light whatever is still there; the phone panel stays as it was.
+    fn resume_mirrors(&mut self) {
+        info!("resumed; rescanning external displays");
+        for m in &mut self.drm.mirrors {
+            m.surface.reset_buffers();
+            m.pending_flip = false;
+        }
+        self.refresh_outputs();
+        self.drm.set_mirror_dpms(true);
+        self.state.external_display = self.drm.mirroring();
+        self.state.needs_render = true;
+        self.render();
     }
 
     /// Uses the kernel's timestamp and sequence when they're on a monotonic
@@ -1433,9 +1507,11 @@ impl App {
     /// Re-derive the mirrors after hotplug and repaint, so a new panel doesn't
     /// stay black until something animates.
     fn refresh_outputs(&mut self) {
+        self.drm.mirrors_stale = false;
         let before = self.drm.mirrors.len();
         crate::mirror::refresh(
             &mut self.drm.mirrors,
+            &mut self.drm.refused_mirrors,
             &mut self.drm.device,
             &self.drm.gbm,
             &self.drm.renderer,
