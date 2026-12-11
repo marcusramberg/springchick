@@ -125,9 +125,11 @@ uclamp_min = "auto"
 #   <n>     MHz
 gpu_min_mhz = "auto"
 
-# Variable refresh rate: a static screen lets the panel slow down. Only
-# applies when the log shows "connector supports VRR" at startup.
-vrr = true
+# Variable refresh rate. Only applies when the log shows "connector supports
+# VRR" at startup. "on-demand" turns it on only while a fullscreen app is in
+# front: a static screen at the panel's lowest rate can flicker. true keeps it
+# on always.
+vrr = "on-demand"
 
 # Seat keymap, applied live on reload. Empty fields fall back to the
 # XKB_DEFAULT_* environment, then "us". Several layouts switch with a grp:

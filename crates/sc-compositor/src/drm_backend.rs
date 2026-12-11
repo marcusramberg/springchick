@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sc_config::Vrr;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Fourcc, Modifier};
@@ -95,6 +96,8 @@ struct Drm {
         smithay::utils::Time<Monotonic>,
     )>,
     refresh_mhz: i32,
+    /// VRR follows [`wants_vrr`] each frame.
+    vrr_on_demand: bool,
     device_fd: DrmDeviceFd,
     /// `None` means blanking falls back to freezing the last frame.
     connector: connector::Handle,
@@ -457,18 +460,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     state.cursor_overlay = true;
 
     // With render-on-demand the panel would keep scanning out a frozen frame at
-    // the mode's rate; VRR lets it stretch the vblank.
+    // the mode's rate; VRR lets it stretch the vblank. On demand only switches
+    // where that needs no modeset.
+    let mut vrr_on_demand = false;
     match gbm_surface.vrr_supported(connector_handle) {
         Ok(VrrSupport::NotSupported) => info!("connector does not support VRR"),
         Ok(support) => {
-            info!(?support, want = state.vrr, "connector supports VRR");
-            if state.vrr {
+            info!(?support, want = ?state.vrr, "connector supports VRR");
+            match state.vrr {
                 // `RequiresModeset` only stages it; the modeset rides the first
                 // `queue_buffer`.
-                match gbm_surface.use_vrr(true) {
+                Vrr::On => match gbm_surface.use_vrr(true) {
                     Ok(()) => info!("VRR enabled"),
                     Err(e) => warn!("enabling VRR failed: {e}"),
+                },
+                Vrr::OnDemand if support == VrrSupport::Supported => {
+                    info!("VRR on demand, for fullscreen apps");
+                    vrr_on_demand = true;
                 }
+                Vrr::OnDemand => info!("VRR needs a modeset to toggle; leaving it off"),
+                Vrr::Off => {}
             }
         }
         Err(e) => warn!("VRR probe failed: {e}"),
@@ -553,6 +564,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         pending_presentation: Vec::new(),
         wlr_readbacks: Vec::new(),
         refresh_mhz: mode_refresh_mhz(&mode),
+        vrr_on_demand,
         device_fd: device_fd.clone(),
         connector: connector_handle,
         dpms_prop,
@@ -884,6 +896,11 @@ fn note_mirror_failure(
         ),
         Verdict::Fine | Verdict::StillFailing => {}
     }
+}
+
+/// Only a settled fullscreen app: a static desktop at the panel's floor flickers.
+fn wants_vrr(fullscreen: bool, covers_screen: bool) -> bool {
+    fullscreen && covers_screen
 }
 
 /// Dark with no mirror: nothing can be shown, and `render` returns before
@@ -1288,6 +1305,7 @@ impl App {
             // Panel off: no vblank to time this frame.
             crate::presentation::discard(presented);
         } else {
+            self.follow_vrr(&prep);
             match self
                 .drm
                 .gbm_surface
@@ -1321,6 +1339,27 @@ impl App {
         self.capture_pending_frames(&prep, drawn.as_ref());
         self.wlr_capture_pending_frames(&prep, drawn.as_ref());
         self.take_screenshot(&prep);
+    }
+
+    fn follow_vrr(&mut self, prep: &crate::FramePrep) {
+        if !self.drm.vrr_on_demand {
+            return;
+        }
+        let want = wants_vrr(
+            self.state.foreground_is_fullscreen(),
+            prep.scene.window.is_some() && prep.scene.window_covers_screen(),
+        );
+        if want == self.drm.gbm_surface.vrr_enabled() {
+            return;
+        }
+        match self.drm.gbm_surface.use_vrr(want) {
+            Ok(()) => debug!(target: "springchick::debug", want, "VRR switched"),
+            Err(e) => {
+                warn!("switching VRR failed, leaving it off: {e}");
+                self.drm.vrr_on_demand = false;
+                let _ = self.drm.gbm_surface.use_vrr(false);
+            }
+        }
     }
 
     fn record_cmd(&mut self, cmd: Option<(String, f64)>) -> String {
@@ -1980,7 +2019,15 @@ fn find_output(
 
 #[cfg(test)]
 mod tick_tests {
-    use super::active_tick;
+    use super::{active_tick, wants_vrr};
+
+    #[test]
+    fn vrr_only_for_a_settled_fullscreen_app() {
+        assert!(wants_vrr(true, true));
+        assert!(!wants_vrr(true, false));
+        assert!(!wants_vrr(false, true));
+        assert!(!wants_vrr(false, false));
+    }
 
     #[test]
     fn dark_panel_never_takes_the_tight_timeout() {

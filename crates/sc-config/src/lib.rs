@@ -368,7 +368,7 @@ pub struct Config {
     pub uclamp_min: UclampMin,
     pub gpu_min_mhz: GpuMinMhz,
     /// Only where the connector reports `vrr_capable`.
-    pub vrr: bool,
+    pub vrr: Vrr,
     /// How long an accelerometer reading must hold before turning. `0` turns
     /// immediately.
     pub rotation_settle_ms: u64,
@@ -776,8 +776,17 @@ pub const DEFAULT_UCLAMP_MIN: UclampMin = UclampMin::Auto;
 
 pub const DEFAULT_GPU_MIN_MHZ: GpuMinMhz = GpuMinMhz::Auto;
 
+/// Variable refresh. A static screen at the panel's floor (30 Hz on the
+/// Framework 13 Pro) flickers, so by default only a fullscreen app gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vrr {
+    Off,
+    On,
+    OnDemand,
+}
+
 /// Still a no-op unless the connector reports `vrr_capable`.
-pub const DEFAULT_VRR: bool = true;
+pub const DEFAULT_VRR: Vrr = Vrr::OnDemand;
 
 pub const DEFAULT_ROTATION_SETTLE_MS: u64 = 400;
 
@@ -943,6 +952,20 @@ fn parse_gpu_min_mhz(v: Option<&toml::Value>) -> GpuMinMhz {
     }
 }
 
+/// `true`, `false`, or `"on-demand"`.
+fn parse_vrr(v: Option<&toml::Value>) -> Vrr {
+    match v {
+        None => DEFAULT_VRR,
+        Some(toml::Value::Boolean(true)) => Vrr::On,
+        Some(toml::Value::Boolean(false)) => Vrr::Off,
+        Some(toml::Value::String(s)) if s.eq_ignore_ascii_case("on-demand") => Vrr::OnDemand,
+        Some(other) => {
+            warn!(value = %other, "vrr must be true, false, or \"on-demand\"");
+            DEFAULT_VRR
+        }
+    }
+}
+
 /// `"auto"`, `"off"`, or 0..=1024 (`0` = off).
 fn parse_uclamp_min(v: Option<&toml::Value>) -> UclampMin {
     let Some(v) = v else {
@@ -1094,7 +1117,7 @@ struct RawMain {
     prefer_no_csd: Option<bool>,
     uclamp_min: Option<toml::Value>,
     gpu_min_mhz: Option<toml::Value>,
-    vrr: Option<bool>,
+    vrr: Option<toml::Value>,
     rotation_settle_ms: Option<u64>,
     rotation_fade_ms: Option<u64>,
     rotate_ui: Option<bool>,
@@ -1215,7 +1238,7 @@ impl Config {
         let prefer_no_csd = main.prefer_no_csd.unwrap_or(DEFAULT_PREFER_NO_CSD);
         let uclamp_min = parse_uclamp_min(main.uclamp_min.as_ref());
         let gpu_min_mhz = parse_gpu_min_mhz(main.gpu_min_mhz.as_ref());
-        let vrr = main.vrr.unwrap_or(DEFAULT_VRR);
+        let vrr = parse_vrr(main.vrr.as_ref());
         let rotation_settle_ms = main
             .rotation_settle_ms
             .unwrap_or(DEFAULT_ROTATION_SETTLE_MS);
@@ -2374,10 +2397,16 @@ mod tests {
     }
 
     #[test]
-    fn vrr_defaults_on_and_parses() {
-        assert!(Config::parse("[main]\n").vrr);
-        assert!(Config::defaults().vrr);
-        assert!(!Config::parse("[main]\nvrr = false\n").vrr);
+    fn vrr_defaults_on_demand_and_parses() {
+        assert_eq!(Config::parse("[main]\n").vrr, Vrr::OnDemand);
+        assert_eq!(Config::defaults().vrr, Vrr::OnDemand);
+        assert_eq!(Config::parse("[main]\nvrr = false\n").vrr, Vrr::Off);
+        assert_eq!(Config::parse("[main]\nvrr = true\n").vrr, Vrr::On);
+        assert_eq!(
+            Config::parse("[main]\nvrr = \"on-demand\"\n").vrr,
+            Vrr::OnDemand
+        );
+        assert_eq!(Config::parse("[main]\nvrr = 3\n").vrr, Vrr::OnDemand);
     }
 
     #[test]

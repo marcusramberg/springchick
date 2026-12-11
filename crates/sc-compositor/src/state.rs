@@ -411,7 +411,7 @@ pub(crate) struct State {
     pub uclamp_min: sc_config::UclampMin,
     pub gpu_min_mhz: sc_config::GpuMinMhz,
     /// DRM only, startup only.
-    pub vrr: bool,
+    pub vrr: sc_config::Vrr,
     pub resources: sc_config::Resources,
     /// `None` for no pinning.
     pub bg_allowed_cpus: Option<String>,
