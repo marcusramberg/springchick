@@ -364,6 +364,17 @@ struct CachedSurface {
 }
 
 impl SkiaGl {
+    /// The dpi changed; text is re-shaped at the new size on next use.
+    pub fn set_scale(&mut self, scale: f32) {
+        if self.scale == scale {
+            return;
+        }
+        self.scale = scale;
+        self.font = None;
+        self.bold = None;
+        self.mono = None;
+    }
+
     pub fn new(theme: Theme, scale: f32) -> Self {
         Self {
             theme,

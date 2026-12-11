@@ -98,6 +98,13 @@ pub struct ZoomOrigin {
 }
 
 impl ZoomOrigin {
+    /// Its center moved into a space `k` times finer.
+    pub fn scaled(self, k: f32) -> Self {
+        Self {
+            center: (self.center.0 * k, self.center.1 * k),
+            scale: self.scale,
+        }
+    }
     pub fn icon(center: (f32, f32)) -> Self {
         Self { center, scale: 0.1 }
     }
@@ -221,6 +228,17 @@ fn bounce_spring() -> Spring {
 }
 
 impl UiState {
+    /// The zoom origins an animation in flight holds, moved into a space `k`
+    /// times finer (the render scale changed).
+    pub fn scale_origins(&mut self, k: f32) {
+        match self {
+            UiState::AppOpening { origin, .. }
+            | UiState::AppClosing { origin, .. }
+            | UiState::Settling { origin, .. } => *origin = origin.scaled(k),
+            _ => {}
+        }
+    }
+
     pub fn switcher(decks: Decks, row: usize, enter: Spring) -> Self {
         let row = row.min(decks.len().saturating_sub(1));
         UiState::Switcher {
@@ -1717,5 +1735,17 @@ impl UiState {
             close: None,
             corner_radius,
         })
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_origin_scales_its_center_not_its_size() {
+        let o = ZoomOrigin::card((100.0, 50.0), 0.62).scaled(1.5);
+        assert_eq!(o.center, (150.0, 75.0));
+        assert_eq!(o.scale, 0.62);
     }
 }

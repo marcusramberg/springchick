@@ -71,6 +71,13 @@ impl Blank {
     }
 }
 
+/// The last lit mirror went away (unplugged, or dropped for refusing frames)
+/// while the panel was dark. Nothing shows anything any more, and the keyboard
+/// that would wake the panel may have been on the dock, so wake it.
+pub fn wake_for_lost_mirror(was_mirroring: bool, mirroring: bool, blanked: bool) -> bool {
+    was_mirroring && !mirroring && blanked
+}
+
 /// Idle-blank timer. Acting on it is the backend's job.
 #[derive(Clone, Copy, Debug)]
 pub struct Idle {
@@ -199,5 +206,24 @@ mod tests {
         let t0 = Instant::now();
         let idle = Idle::new(0, t0);
         assert!(!idle.should_blank(t0 + Duration::from_secs(100_000)));
+    }
+}
+
+#[cfg(test)]
+mod lost_mirror_tests {
+    use super::wake_for_lost_mirror;
+
+    #[test]
+    fn unplugging_the_last_mirror_wakes_a_dark_panel() {
+        assert!(wake_for_lost_mirror(true, false, true));
+    }
+
+    #[test]
+    fn otherwise_the_panel_is_left_alone() {
+        // Lit panel, or another mirror still showing, or none to begin with
+        // (a mirror powered down for suspend doesn't count as mirroring).
+        assert!(!wake_for_lost_mirror(true, false, false));
+        assert!(!wake_for_lost_mirror(true, true, true));
+        assert!(!wake_for_lost_mirror(false, false, true));
     }
 }

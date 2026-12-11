@@ -48,6 +48,10 @@ pub enum DebugCmd {
     /// Whole-UI rotation (`rotate_ui`): `Some` sets it, `None` just queries.
     /// Answers `ok enabled|disabled ROTATION`.
     Rotation(Option<bool>),
+    /// Supersampling for mirrors: `Some(Some(s))` forces `s`, `Some(None)`
+    /// returns to following the mirrors, `None` just queries.
+    /// Answers `ok SCALE WxH`.
+    RenderScale(Option<Option<f64>>),
     /// Re-read `config.toml` (live settings only) and rescan the catalog.
     Reload,
     /// Fire a feedbackd event (default `button-pressed`), as the shell's own
@@ -192,6 +196,26 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             };
             done(tok)?;
             DebugCmd::Rotation(on)
+        }
+        "render-scale" => {
+            let want = match tok.next() {
+                None => None,
+                Some("auto") => Some(None),
+                Some(v) => {
+                    let s: f64 = v
+                        .parse()
+                        .map_err(|_| format!("parse: bad render scale {v}"))?;
+                    if !(1.0..=crate::render_scale::MAX).contains(&s) {
+                        return Err(format!(
+                            "parse: render scale must be 1..={}",
+                            crate::render_scale::MAX
+                        ));
+                    }
+                    Some(Some(s))
+                }
+            };
+            done(tok)?;
+            DebugCmd::RenderScale(want)
         }
         "haptic" => {
             let event = tok.next().unwrap_or("button-pressed").to_string();
@@ -652,6 +676,15 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 "disabled"
             };
             let _ = reply.send(format!("ok {flag} {:?}\n", state.view_rotation()));
+        }
+        DebugCmd::RenderScale(want) => {
+            if let Some(want) = want {
+                state.forced_render_scale = want;
+                state.needs_render = true;
+            }
+            // The backend applies a change on its next tick; this is what's live now.
+            let (w, h) = state.panel_size;
+            let _ = reply.send(format!("ok {} {w}x{h}\n", state.render_scale));
         }
         DebugCmd::Reload => {
             let config = state.reload_config();
@@ -1383,6 +1416,17 @@ mod tests {
         assert_eq!(p("rotation enable"), Ok(DebugCmd::Rotation(Some(true))));
         assert_eq!(p("rotation off"), Ok(DebugCmd::Rotation(Some(false))));
         assert!(p("rotation sideways").is_err());
+        assert_eq!(p("render-scale"), Ok(DebugCmd::RenderScale(None)));
+        assert_eq!(
+            p("render-scale auto"),
+            Ok(DebugCmd::RenderScale(Some(None)))
+        );
+        assert_eq!(
+            p("render-scale 1.2"),
+            Ok(DebugCmd::RenderScale(Some(Some(1.2))))
+        );
+        assert!(p("render-scale 0.5").is_err());
+        assert!(p("render-scale big").is_err());
         assert!(p("reload now").is_err());
     }
 

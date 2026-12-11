@@ -383,8 +383,21 @@ pub(crate) struct State {
     pub panel_size: (i32, i32),
     /// Surfaces `enter` it to learn the scale.
     pub output: Output,
-    /// May be fractional. Client buffers are `logical * dpi`.
+    /// May be fractional. Client buffers are `logical * dpi`. `base_dpi`
+    /// times the render scale.
     pub dpi: f64,
+    /// The configured dpi: `dpi` at render scale 1.
+    pub base_dpi: f64,
+    /// How much finer than the panel the shell renders, so a larger mirror
+    /// gets its pixels 1:1; see [`crate::render_scale`]. `panel_size` and
+    /// `dpi` are both multiplied by it, so the logical layout never moves.
+    pub render_scale: f64,
+    /// `render-scale` debug verb; `None` follows the mirrors.
+    pub forced_render_scale: Option<f64>,
+    /// The panel at render scale 1, before fitting; `panel` is refitted from it.
+    pub panel_detected: Option<sc_panel::Panel>,
+    /// `[main] card_radius`, kept to rescale it.
+    pub card_radius_config: Option<f32>,
     pub card_radius: f32,
     /// Fitted to `panel_size`; `None` off the database or on another display.
     pub panel: Option<sc_panel::Panel>,
@@ -560,7 +573,8 @@ impl State {
         let config = sc_config::load();
         let dpi = config.dpi.max(1.0);
         let idle_blank_secs = config.idle_blank_secs;
-        let panel = sc_panel::detect().and_then(|p| {
+        let panel_detected = sc_panel::detect();
+        let panel = panel_detected.clone().and_then(|p| {
             let fitted = p.fit(out_w, out_h);
             match &fitted {
                 Some(f) => info!(name = %f.name, radius = f.corner_radius, cutouts = ?f.cutouts, "display panel"),
@@ -568,7 +582,8 @@ impl State {
             }
             fitted
         });
-        let card_radius = resolve_card_radius(config.card_radius, panel.as_ref());
+        let card_radius_config = config.card_radius;
+        let card_radius = resolve_card_radius(config.card_radius, panel.as_ref(), 1.0);
         let show_touches = config.show_touches;
         let mut wallpaper = crate::wallpaper::Wallpaper::default();
         wallpaper.set(
@@ -817,6 +832,11 @@ impl State {
             panel_size: output_size,
             output,
             dpi,
+            base_dpi: dpi,
+            render_scale: 1.0,
+            forced_render_scale: None,
+            panel_detected,
+            card_radius_config,
             card_radius,
             panel,
             prefer_no_csd,
@@ -975,7 +995,9 @@ impl State {
     pub(crate) fn reload_config(&mut self) -> Result<Vec<String>, String> {
         let config = sc_config::try_load().inspect_err(|e| warn!(%e, "config not reloaded"))?;
         let skipped = config.skipped.clone();
-        self.card_radius = resolve_card_radius(config.card_radius, self.panel.as_ref());
+        self.card_radius_config = config.card_radius;
+        self.card_radius =
+            resolve_card_radius(config.card_radius, self.panel.as_ref(), self.render_scale);
         self.prefer_no_csd = config.prefer_no_csd;
         self.natural_scroll = config.natural_scroll;
         self.deck_mirror = config.side == sc_config::Side::Left;
@@ -1306,7 +1328,15 @@ impl State {
     }
 }
 
-fn resolve_card_radius(cfg: Option<f32>, panel: Option<&sc_panel::Panel>) -> f32 {
-    cfg.or(panel.map(|p| p.corner_radius).filter(|r| *r > 0.0))
-        .unwrap_or(sc_config::DEFAULT_CARD_RADIUS)
+/// `panel` is already fitted to the render size; the configured and default
+/// radii are panel pixels, so they take the render scale.
+pub(crate) fn resolve_card_radius(
+    cfg: Option<f32>,
+    panel: Option<&sc_panel::Panel>,
+    scale: f64,
+) -> f32 {
+    let scale = scale as f32;
+    cfg.map(|r| r * scale)
+        .or(panel.map(|p| p.corner_radius).filter(|r| *r > 0.0))
+        .unwrap_or(sc_config::DEFAULT_CARD_RADIUS * scale)
 }

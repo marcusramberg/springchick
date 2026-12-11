@@ -212,6 +212,11 @@ fn flapped(events: &mut Vec<f32>, now: f32) -> bool {
 }
 
 impl LayerShell {
+    /// A layer sliding out (the OSK) was captured in the old space; drop it.
+    pub fn drop_closing(&mut self) {
+        self.closing = None;
+    }
+
     pub fn new(output: Output, output_w: f32, output_h: f32) -> Self {
         LayerShell {
             output,

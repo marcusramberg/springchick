@@ -203,6 +203,11 @@ impl Default for RowSlide {
 }
 
 impl RowSlide {
+    /// The windows sliding out were captured in the old space; let them go.
+    pub fn drop_leaving(&mut self) {
+        self.leaving.clear();
+    }
+
     /// `dir` is +1 going down a workspace, -1 going up.
     pub fn start(&mut self, leaving: Vec<(ToplevelId, Rect)>, dir: f32) {
         self.leaving = leaving;

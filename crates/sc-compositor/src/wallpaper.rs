@@ -38,6 +38,12 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
+    /// Reload at the next frame: the texture was fitted to the old size.
+    pub fn invalidate(&mut self) {
+        self.loaded = None;
+        self.texture = None;
+    }
+
     /// Also on reload: the files are read again.
     pub fn set(&mut self, dark: Option<PathBuf>, light: Option<PathBuf>, behind_windows: bool) {
         self.dark = dark.map(expand_home);

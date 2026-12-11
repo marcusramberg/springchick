@@ -793,7 +793,7 @@ impl State {
 
     /// `all`: the whole shell turned, so the windows behind are resized too
     /// and their cards stay upright.
-    fn reconfigure_toplevels(&mut self, usable: sc_layout::Rect, all: bool) {
+    pub(crate) fn reconfigure_toplevels(&mut self, usable: sc_layout::Rect, all: bool) {
         let sizes: Vec<(i32, i32)> = (0..self.toplevels.len())
             .map(|tid| self.window_logical(Some(tid), usable))
             .collect();

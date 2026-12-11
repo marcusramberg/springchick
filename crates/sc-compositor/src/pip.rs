@@ -58,6 +58,25 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    /// Physical values into a space `k` times finer; snapped, not animated.
+    pub(crate) fn rescale(&mut self, k: f32) {
+        self.width *= k;
+        for s in [&mut self.x, &mut self.y] {
+            s.value *= k;
+            s.target *= k;
+            s.velocity *= k;
+        }
+        self.rest = match self.rest {
+            sc_layout::pip::Rest::Free { x, y } => {
+                sc_layout::pip::Rest::Free { x: x * k, y: y * k }
+            }
+            sc_layout::pip::Rest::Stashed { side, y } => {
+                sc_layout::pip::Rest::Stashed { side, y: y * k }
+            }
+            corner => corner,
+        };
+    }
+
     fn size(&self, dpi: f64) -> Option<(f32, f32)> {
         let (w, h) = self.logical?;
         Some(((w as f64 * dpi) as f32, (h as f64 * dpi) as f32))

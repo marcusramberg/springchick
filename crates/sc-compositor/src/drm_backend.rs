@@ -64,6 +64,8 @@ struct Drm {
     mirrors: Vec<crate::mirror::MirrorOutput>,
     /// A mirror gave up on flips; rescan outside the render path.
     mirrors_stale: bool,
+    /// A render size whose offscreen couldn't be allocated; not retried.
+    refused_size: Option<(i32, i32)>,
     /// Connectors whose mirror gave up; skipped until the next udev hotplug.
     refused_mirrors: Vec<connector::Handle>,
     rounded_tex_shader: GlesTexProgram,
@@ -71,8 +73,14 @@ struct Drm {
     /// Allocates the recorder's buffers where the renderer draws.
     render_gbm: GbmDevice<DrmDeviceFd>,
     recorder: Option<crate::record::Recorder>,
-    /// What the shell lays out in: the mode turned upright by `panel`.
+    /// What the shell lays out in: the mode turned upright by `panel`, times
+    /// the render scale while supersampling for a mirror.
     output_size: Size<i32, Physical>,
+    /// The mode turned upright: `output_size` at render scale 1.
+    base_size: Size<i32, Physical>,
+    mode_size: Size<i32, Physical>,
+    /// How the panel is mounted; see [`PanelTurn`].
+    turn: Transform,
     transform: Transform,
     panel: Option<PanelTurn>,
     /// False while VT-switched away.
@@ -99,9 +107,11 @@ struct Drm {
     _session: LibSeatSession,
 }
 
-/// A panel mounted sideways (Steam Deck) scans out portrait but is held
-/// landscape. The scene is drawn upright into `scene`, then turned onto the
-/// scanout buffer.
+/// The scene drawn offscreen, then put on the scanout buffer. For a panel
+/// mounted sideways (Steam Deck), which scans out portrait but is held
+/// landscape, the scene is drawn upright and turned. While supersampling for a
+/// mirror the scene is larger than the panel and is scaled down; the mirrors
+/// read it at full size.
 struct PanelTurn {
     transform: Transform,
     mode_size: Size<i32, Physical>,
@@ -113,6 +123,41 @@ const DPMS_ON: property::RawValue = 0;
 const DPMS_OFF: property::RawValue = 3;
 
 impl Drm {
+    /// Allocates, resizes or drops the offscreen scene to match `output_size`.
+    fn sync_offscreen(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.turn == Transform::Normal && self.output_size == self.base_size {
+            self.panel = None;
+            return Ok(());
+        }
+        let want = self.output_size;
+        if let Some(p) = &self.panel {
+            let have = smithay::backend::renderer::Texture::size(&p.scene);
+            if (have.w, have.h) == (want.w, want.h) {
+                return Ok(());
+            }
+        }
+        let scene = crate::capture::offscreen(
+            &mut self.renderer,
+            Fourcc::Xrgb8888,
+            (want.w, want.h).into(),
+        )
+        .ok_or("offscreen scene: alloc failed")?;
+        self.panel = Some(PanelTurn {
+            transform: self.turn,
+            mode_size: self.mode_size,
+            scene,
+        });
+        Ok(())
+    }
+
+    /// Panel input (in the mode's pixels) to the shell's space.
+    fn input_to_view(&self, x: f64, y: f64) -> (f32, f32) {
+        let (vx, vy) = panel_to_view(self.turn, self.mode_size, x, y);
+        let kx = self.output_size.w as f32 / self.base_size.w as f32;
+        let ky = self.output_size.h as f32 / self.base_size.h as f32;
+        (vx * kx, vy * ky)
+    }
+
     fn set_connector_dpms(
         &self,
         conn: connector::Handle,
@@ -433,7 +478,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let main_device = render_node.map(|n| n.dev_id());
     state.init_dmabuf_global(&display.handle(), renderer.dmabuf_formats(), main_device);
 
-    let debug_chan = crate::debug_input::spawn_listener(state.panel_size);
+    // Bounds for synthetic input; the render scale can grow the view to this.
+    let max = crate::render_scale::MAX;
+    let (pw, ph) = state.panel_size;
+    let debug_chan = crate::debug_input::spawn_listener((
+        (f64::from(pw) * max).round() as i32,
+        (f64::from(ph) * max).round() as i32,
+    ));
     let catalog_dirty = crate::catalog_watch::spawn();
 
     // Recorders allocate capture buffers against this; shm-only without a node.
@@ -483,12 +534,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         mirrors,
         mirrors_stale: false,
         refused_mirrors: Vec::new(),
+        refused_size: None,
         renderer,
         rounded_tex_shader,
         nv12_shader,
         render_gbm,
         recorder: None,
         output_size,
+        base_size: output_size,
+        mode_size,
+        turn,
         // The GBM scanout buffer is Y-flipped vs winit's framebuffer, so apps
         // composite with Normal while Skia gets flip_y.
         transform: Transform::Normal,
@@ -738,6 +793,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if app.drm.mirrors_stale {
             app.refresh_outputs();
         }
+        // After hotplug and debug verbs, before anything lays out this tick.
+        app.sync_render_scale();
 
         // Before housekeeping so a synthetic gesture lands this tick.
         if let Some(chan) = &debug_chan {
@@ -888,14 +945,7 @@ impl App {
         let now = Instant::now();
         self.state.idle.activity(now);
         self.state.idle_notify.activity(now);
-        let (turn, mode) = self
-            .drm
-            .panel
-            .as_ref()
-            .map_or((Transform::Normal, self.drm.output_size), |p| {
-                (p.transform, p.mode_size)
-            });
-        let (w, h) = (mode.w, mode.h);
+        let (w, h) = (self.drm.mode_size.w, self.drm.mode_size.h);
         self.track_keyboards(&event);
         if self.pointer_woke_panel(&event) {
             return;
@@ -903,15 +953,17 @@ impl App {
         match event {
             InputEvent::TouchDown { event } => {
                 use smithay::backend::input::{Event as _, TouchEvent as _};
-                let (x, y) =
-                    panel_to_view(turn, mode, event.x_transformed(w), event.y_transformed(h));
+                let (x, y) = self
+                    .drm
+                    .input_to_view(event.x_transformed(w), event.y_transformed(h));
                 let slot = event.slot();
                 crate::touch::down(&mut self.state, x, y, slot, event.time());
             }
             InputEvent::TouchMotion { event } => {
                 use smithay::backend::input::{Event as _, TouchEvent as _};
-                let (x, y) =
-                    panel_to_view(turn, mode, event.x_transformed(w), event.y_transformed(h));
+                let (x, y) = self
+                    .drm
+                    .input_to_view(event.x_transformed(w), event.y_transformed(h));
                 let slot = event.slot();
                 crate::touch::motion(&mut self.state, x, y, slot, event.time());
             }
@@ -952,13 +1004,18 @@ impl App {
                 );
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let (x, y) =
-                    panel_to_view(turn, mode, event.x_transformed(w), event.y_transformed(h));
+                let (x, y) = self
+                    .drm
+                    .input_to_view(event.x_transformed(w), event.y_transformed(h));
                 trace!(target: "springchick::debug", "pointer motion: abs x={x} y={y}");
                 crate::touch::pointer_motion(&mut self.state, x, y, event.time());
             }
             InputEvent::PointerMotion { event } => {
+                // Device units are panel pixels; keep the speed when the shell renders finer.
                 let d = event.delta();
+                let k = self.state.render_scale;
+                let d =
+                    smithay::utils::Point::<f64, smithay::utils::Logical>::from((d.x * k, d.y * k));
                 trace!(target: "springchick::debug", "pointer motion: dx={} dy={}", d.x, d.y);
                 crate::touch::pointer_motion_relative(&mut self.state, d.x, d.y, event.time());
             }
@@ -1205,8 +1262,10 @@ impl App {
             return;
         };
         if let (Some(panel), Some(tex)) = (&self.drm.panel, &scene) {
-            let (turn, mode) = (panel.transform, panel.mode_size);
-            if let Err(e) = turn_onto_panel(&mut self.drm.renderer, &mut dmabuf, tex, turn, mode) {
+            let (turn, mode, src) = (panel.transform, panel.mode_size, self.drm.output_size);
+            if let Err(e) =
+                turn_onto_panel(&mut self.drm.renderer, &mut dmabuf, tex, src, turn, mode)
+            {
                 warn!("panel turn failed: {e}");
                 crate::presentation::discard(presented);
                 return;
@@ -1452,6 +1511,42 @@ impl App {
         }
     }
 
+    /// Renders finer than the panel while a larger mirror is attached (or a
+    /// debug verb forces it), so the mirror gets its pixels 1:1.
+    fn sync_render_scale(&mut self) {
+        let base = (self.drm.base_size.w, self.drm.base_size.h);
+        let want = self.state.forced_render_scale.unwrap_or_else(|| {
+            crate::render_scale::for_mirrors(
+                base,
+                self.drm.mirrors.iter().map(|m| (m.size.w, m.size.h)),
+            )
+        });
+        let r = crate::render_scale::resolve(self.state.base_dpi, base, want);
+        let current =
+            r.size == (self.drm.output_size.w, self.drm.output_size.h) && r.dpi == self.state.dpi;
+        if current || self.drm.refused_size == Some(r.size) {
+            return;
+        }
+        let before = self.drm.output_size;
+        self.drm.output_size = r.size.into();
+        if let Err(e) = self.drm.sync_offscreen() {
+            warn!("render scale {:.3}: {e}; staying at {before:?}", r.scale);
+            self.drm.output_size = before;
+            // Don't retry every tick; a different size gets a fresh try.
+            self.drm.refused_size = Some(r.size);
+            return;
+        }
+        info!(
+            scale = r.scale,
+            dpi = r.dpi,
+            w = r.size.0,
+            h = r.size.1,
+            "render scale"
+        );
+        self.state.set_render_scale(r);
+        self.state.needs_render = true;
+    }
+
     /// Back from suspend: the mirrors were powered down for it, and a display
     /// unplugged while asleep may have left no hotplug behind. Rescan, then
     /// light whatever is still there; the phone panel stays as it was.
@@ -1509,6 +1604,7 @@ impl App {
     fn refresh_outputs(&mut self) {
         self.drm.mirrors_stale = false;
         let before = self.drm.mirrors.len();
+        let was_mirroring = self.drm.mirroring();
         crate::mirror::refresh(
             &mut self.drm.mirrors,
             &mut self.drm.refused_mirrors,
@@ -1519,6 +1615,16 @@ impl App {
             self.drm.crtc,
         );
         self.state.external_display = self.drm.mirroring();
+        if crate::blank::wake_for_lost_mirror(
+            was_mirroring,
+            self.drm.mirroring(),
+            self.state.blank.is_blanked(),
+        ) {
+            info!("last external display gone while the panel was dark; waking it");
+            self.state.blank.set(false);
+            self.state.idle.activity(Instant::now());
+            self.apply_blanking();
+        }
         if self
             .state
             .rail_status
@@ -1773,10 +1879,13 @@ enum FrameSrc {
     Buf(Dmabuf),
 }
 
+/// `src` is the scene's size: the view's, or larger while supersampling, when
+/// it is scaled down.
 fn turn_onto_panel(
     renderer: &mut GlesRenderer,
     scanout: &mut Dmabuf,
     scene: &GlesTexture,
+    src: Size<i32, Physical>,
     turn: Transform,
     mode: Size<i32, Physical>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1785,7 +1894,7 @@ fn turn_onto_panel(
     let mut frame = renderer.render(&mut fb, mode, turn)?;
     frame.render_texture_from_to(
         scene,
-        Rectangle::from_size((view.size.w as f64, view.size.h as f64).into()),
+        Rectangle::from_size((src.w as f64, src.h as f64).into()),
         view,
         &[view],
         &[],

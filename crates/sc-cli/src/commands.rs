@@ -356,6 +356,17 @@ pub const COMMANDS: &[Command] = &[
         examples: &["rotation", "rotation enable", "rotation disable"],
     },
     Command {
+        name: "render-scale",
+        group: Group::Session,
+        args: &[opt(
+            "SCALE",
+            Kind::Text,
+            "Force it (1 or more); `auto` follows the mirrors again",
+        )],
+        help: "How much finer than the panel the shell renders, for a mirror",
+        examples: &["render-scale", "render-scale 1.2", "render-scale auto"],
+    },
+    Command {
         name: "shortcuts",
         group: Group::Session,
         args: &[opt("APP", Kind::App, "Add it, or take it off")],
