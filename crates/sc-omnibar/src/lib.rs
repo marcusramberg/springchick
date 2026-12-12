@@ -496,7 +496,7 @@ impl Omnibar {
     /// workspace. The notices stay [`Self::set_notices`]'s: the sheet knows
     /// of ones read that the store may not have heard of yet.
     pub fn set_facts(&mut self, facts: Facts, follow: bool) {
-        let on = self.current().and_then(|r| self.kept(r, &facts));
+        let on = self.current().and_then(|r| self.kept(r, &facts.sessions));
         let picked = self.picked();
         let mine = (follow && self.mode == Mode::Overview)
             .then(|| facts.focused.map(Target::Window))
@@ -515,15 +515,16 @@ impl Omnibar {
         }
     }
 
-    /// Where `r` is in `facts`: a session's row goes with its workspace.
-    fn kept(&self, r: &Row, facts: &Facts) -> Option<Target> {
+    /// Where `r` is among `sessions`: a session's row goes with its
+    /// workspace.
+    fn kept(&self, r: &Row, sessions: &[Session]) -> Option<Target> {
         let ws = match r.target {
             Target::Workspace(ws) if r.kind == Kind::Session => ws,
             ref t => return Some(t.clone()),
         };
         let here = |s: &&Session| s.workspace == Some(ws) && s.name == r.name;
         let was = self.facts.sessions.iter().find(here)?;
-        let now = facts.sessions.iter().find(|s| s.id == was.id)?;
+        let now = sessions.iter().find(|s| s.id == was.id)?;
         now.workspace.map(Target::Workspace)
     }
 
@@ -818,7 +819,7 @@ impl Omnibar {
     /// search finishes. The rows follow; the cursor stays on what it was on,
     /// wherever that row went, with the window Tab picked.
     pub fn set_sessions(&mut self, sessions: Vec<Session>) {
-        let on = self.current().map(|r| r.target.clone());
+        let on = self.current().and_then(|r| self.kept(r, &sessions));
         let (instance, armed) = (self.instance, self.armed);
         self.facts.sessions = sessions;
         self.rows = self.find();
@@ -2585,42 +2586,49 @@ mod tests {
         f
     }
 
-    #[test]
-    fn ctrl_shift_j_and_k_move_a_session_s_workspace_from_its_row() {
+    /// `build` on workspace 2 under the cursor, `bench` on 1; then the
+    /// facts once the two have swapped.
+    fn on_build_above_bench() -> (Omnibar, Facts) {
         let mut f = in_the_stack();
+        f.windows.push(Window {
+            id: 4,
+            workspace: 1,
+            ..f.windows[0].clone()
+        });
         f.sessions[0].workspace = Some(2);
+        f.sessions[1].attached = true;
+        f.sessions[1].workspace = Some(1);
         let mut o = Omnibar::default();
         o.open(f.clone(), Mode::Overview, false);
-        let at = o.rows().iter().position(|r| r.kind == Kind::Session);
+        let at = o.rows().iter().position(|r| r.name == "build");
         o.select(at.unwrap());
+        f.windows[2].workspace = 1;
+        f.windows[3].workspace = 2;
+        f.sessions[0].workspace = Some(1);
+        f.sessions[1].workspace = Some(2);
+        (o, f)
+    }
+
+    #[test]
+    fn ctrl_shift_j_and_k_move_a_session_s_workspace_from_its_row() {
+        let (mut o, f) = on_build_above_bench();
         let hints = o.plan().unwrap().hints;
         assert!(hints.contains(&("ctrl+shift+j/k", "reorder".into())));
         assert_eq!(
             o.key(Key::MoveUp),
             Some(Outcome::Move { window: 3, dy: -1 })
         );
-
-        f.windows[2].workspace = 1;
-        f.sessions[0].workspace = Some(1);
-        o.set_facts(f.clone(), false);
-        assert_eq!(o.current().unwrap().name, "build");
-        assert_eq!(o.current().unwrap().target, Target::Workspace(1));
-
-        f.windows.push(Window {
-            id: 4,
-            ..f.windows[0].clone()
-        });
-        f.sessions.insert(
-            0,
-            Session {
-                id: "s3".into(),
-                name: "deploy".into(),
-                workspace: Some(0),
-                ..f.sessions[0].clone()
-            },
-        );
         o.set_facts(f, false);
         assert_eq!(o.current().unwrap().name, "build");
+        assert_eq!(o.current().unwrap().target, Target::Workspace(1));
+    }
+
+    #[test]
+    fn a_session_s_row_keeps_the_cursor_when_a_poll_renumbers_it() {
+        let (mut o, f) = on_build_above_bench();
+        o.set_sessions(f.sessions);
+        assert_eq!(o.current().unwrap().name, "build");
+        assert_eq!(o.current().unwrap().target, Target::Workspace(1));
     }
 
     #[test]
