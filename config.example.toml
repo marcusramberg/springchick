@@ -295,6 +295,9 @@ long_press_ms = 800
 # logout (end the session), lock (`[main] locker`, else sc-bar's lock
 # screen via logind), sleep, restart, power-off (through logind),
 # clear-notices (every notice, screenshot and copy goes),
+# wifi (the Wi-Fi drawer by the rail, or away again),
+# drawer:NAME (the drawer of any fjordxy/controls tool installed, the same
+# way: by its id, such as drawer:org.example.mpd, or its short name),
 # none (frees a built-in trigger).
 #
 # `springchick run NAME` runs one by the same name, and the omnibar

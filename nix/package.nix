@@ -132,6 +132,10 @@ rustPlatform.buildRustPackage {
     # Upstream smithay git (xkbcommon 0.9 fixes wvkbd keymaps).
     outputHashes = {
       "smithay-0.7.0" = "sha256-s5PFS0TQd+5ueI9AKRFloa3e5jir1GtwH+dckZ6e7yA=";
+      # fjordxy/controls, the drawers by the rail: one hash for the repo,
+      # whichever of its crates is named. Bump it with the rev in
+      # crates/sc-compositor/Cargo.toml.
+      "controls-model-0.1.0" = "sha256-9/ftCa+dWwuv8DRSl6s9lgnK20x2sipSETP4bIMPaZ8=";
     };
   };
 

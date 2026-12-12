@@ -11,6 +11,7 @@ mod columns;
 mod content_type;
 mod cpu_boost;
 mod debug_input;
+mod drawer;
 mod drm_backend;
 mod foreign_toplevel;
 mod frame;

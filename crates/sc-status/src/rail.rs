@@ -63,14 +63,16 @@ pub fn column(
     let ink = Ink::new(theme);
     let fade = secs.map_or(1.0, dots::fade);
     let t = secs.map(|s| (s / STEP_SECS).fract() as f32);
-    let mut foot = h - FOOT;
-    for &icon in order.unwrap_or(&RailIcon::ALL).iter().rev() {
-        let Some((iw, ih)) = size(icon, status) else {
-            continue;
-        };
-        let top = foot - ih;
+    for Slot {
+        icon,
+        x: left,
+        y: top,
+        w: iw,
+        h: ih,
+    } in slots((w, h), status, order)
+    {
         canvas.save();
-        canvas.translate(((x - iw / 2.0).round(), top));
+        canvas.translate((left, top));
         match icon {
             RailIcon::Battery => {
                 if let Some((percent, _)) = status.battery {
@@ -112,8 +114,38 @@ pub fn column(
             RailIcon::Assistant => {}
         }
         canvas.restore();
+    }
+}
+
+/// An icon's place on the rail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    pub icon: RailIcon,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Where the icons sit on a rail `w` × `h`, from the foot up.
+pub fn slots((w, h): (f32, f32), status: &Status, order: Option<&[RailIcon]>) -> Vec<Slot> {
+    let mut slots = Vec::new();
+    let mut foot = h - FOOT;
+    for &icon in order.unwrap_or(&RailIcon::ALL).iter().rev() {
+        let Some((iw, ih)) = size(icon, status) else {
+            continue;
+        };
+        let top = foot - ih;
+        slots.push(Slot {
+            icon,
+            x: (w / 2.0 - iw / 2.0).round(),
+            y: top,
+            w: iw,
+            h: ih,
+        });
         foot = top - ICON_GAP;
     }
+    slots
 }
 
 /// An icon's size, while the machine has what it shows.

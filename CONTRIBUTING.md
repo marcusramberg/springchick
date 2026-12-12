@@ -52,6 +52,7 @@ backend from `SPRINGCHICK_BACKEND`.
 | `winit_backend.rs` / `drm_backend.rs` | The two ways to present |
 | `session.rs`, `mirror.rs` | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM |
 | `debug_input.rs` | The control socket: synthetic input, queries, the omnibar's verbs. Its client is `sc-ipc`, and `sc-cli` the command line over it |
+| `drawer.rs` | The drawers by the rail: finds fjordxy/controls tools by their manifests, connects to each one's socket as a client, draws the model it is sent and sends back what was picked |
 | `workspaces.rs`, `sc-ui/src/switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
 | `launcher.rs`, `provenance.rs`, `resources.rs` | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers |
 | `catalog_watch.rs` | inotify watch on the XDG `applications/` dirs |

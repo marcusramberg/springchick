@@ -447,7 +447,7 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
             }
             return;
         }
-        if state.omnibar_press(x, y) {
+        if state.drawer_press(x, y) || state.omnibar_press(x, y) {
             return;
         }
         if button == BTN_LEFT && pip_press(state, x, y, DragInput::Pointer) {
@@ -678,7 +678,7 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
         }
         return;
     }
-    if state.omnibar_press(x, y) {
+    if state.drawer_press(x, y) || state.omnibar_press(x, y) {
         return;
     }
     if pip_press(state, x, y, DragInput::Touch(slot)) {

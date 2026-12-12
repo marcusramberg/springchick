@@ -1,0 +1,634 @@
+//! The drawers by the rail. A drawer's tool is a service of its own, found
+//! by its manifest and reached over its socket; this is one more client of
+//! it, drawing the model it is sent and sending back what was picked.
+//! fjordxy/controls' own tools and anyone else's come in by the same door:
+//! nothing of a tool is linked here. Drawn by
+//! `skia_gl::draw_drawer_overlay`.
+
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use controls_client::{Client, Event, Model};
+use controls_model::{manifest, Manifest, Message, Scope, Status, Tone, Verb};
+use controls_shell::{metrics, Key, Layout, Shell, DESK_DIM};
+use controls_skia::Fonts;
+use sc_config::style::wash;
+use sc_config::RailIcon;
+use sc_layout::Rect;
+use skia_safe::{Canvas, FontMgr, RRect};
+use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
+use tracing::{info, warn};
+
+use crate::skia_gl::{fill, washed};
+use crate::state::State;
+
+/// The lit patch behind the icon of an open drawer, logical px.
+const LIT: (f32, f32) = (22.0, 19.0);
+const LIT_RADIUS: f32 = 3.0;
+/// A press this far above or below an icon is still on it: half the gap to
+/// the next.
+const REACH: f32 = 6.0;
+
+/// The tool whose icon the rail has had all along.
+pub(crate) const WIFI: &str = "org.fjordxy.wifi";
+
+/// A drawer asked for as its tool was being connected to opens if the
+/// model comes this soon.
+const WANTED: Duration = Duration::from_secs(3);
+/// A socket that has gone is tried again after this long, and then after
+/// twice as long each time, up to the longest.
+const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// Where things stand with a tool's socket.
+enum Link {
+    /// Not asked for yet.
+    Idle,
+    Up {
+        client: Client,
+        events: Receiver<Event>,
+    },
+    /// Gone, or never there: when to try again, and how long to leave it
+    /// after that.
+    Down { retry: Instant, wait: Duration },
+}
+
+struct Tool {
+    manifest: Manifest,
+    link: Link,
+    /// `None` with nothing to control, or no tool.
+    model: Option<Model>,
+    /// What its drawer shows while the socket is gone: that, and why.
+    absent: Option<Model>,
+}
+
+/// A drawer that says its tool is absent and why, with the way out.
+fn absent(name: &str, reason: &str) -> Model {
+    Model {
+        title: name.into(),
+        icon: Default::default(),
+        switch: None,
+        sections: Vec::new(),
+        verbs: vec![Verb {
+            id: "close".into(),
+            key: "esc".into(),
+            label: "close".into(),
+            scope: Scope::Drawer,
+        }],
+        status: Some(Status {
+            text: format!("{name} isn't there: {reason}"),
+            tone: Some(Tone::Failed),
+        }),
+        prompt: None,
+        confirm: None,
+    }
+}
+
+impl Tool {
+    fn new(manifest: Manifest) -> Tool {
+        Tool {
+            manifest,
+            link: Link::Idle,
+            model: None,
+            absent: None,
+        }
+    }
+
+    fn lost(&mut self, reason: &str, now: Instant) {
+        let wait = match self.link {
+            Link::Down { wait, .. } => (wait * 2).min(RETRY_MAX),
+            // Said once, not at every try.
+            _ => {
+                warn!(tool = self.manifest.id, reason, "drawer's tool is gone");
+                RETRY
+            }
+        };
+        self.link = Link::Down {
+            retry: now + wait,
+            wait,
+        };
+        self.model = None;
+        self.absent = Some(absent(&self.manifest.name, reason));
+    }
+
+    /// Connects, which is also what starts a tool systemd has a socket for.
+    fn connect(&mut self, now: Instant) {
+        let (tx, events) = mpsc::channel();
+        let connected = controls_client::connect(&self.manifest.socket_path(), move |event| {
+            let _ = tx.send(event);
+        });
+        match connected {
+            Ok(client) => {
+                info!(tool = self.manifest.id, "drawer's tool connected");
+                self.link = Link::Up { client, events };
+                self.absent = None;
+            }
+            Err(e) => {
+                use std::io::ErrorKind::{ConnectionRefused, NotFound};
+                let reason = match e.kind() {
+                    NotFound | ConnectionRefused => "nothing is listening on its socket".into(),
+                    _ => e.to_string(),
+                };
+                self.lost(&reason, now)
+            }
+        }
+    }
+
+    /// Takes the tool's news, and tries a socket that went again when it
+    /// is due and `wanted`. True when what its drawer shows has changed.
+    fn poll(&mut self, now: Instant, wanted: bool) -> bool {
+        let mut changed = false;
+        let mut gone = None;
+        if let Link::Up { events, .. } = &self.link {
+            // Only the last model matters: a tool that sends them faster
+            // than frames come is not drawn any faster.
+            for event in events.try_iter() {
+                changed = true;
+                match event {
+                    Event::Model(model) => self.model = model.map(|model| *model),
+                    Event::Gone(reason) => gone = Some(reason),
+                }
+            }
+        }
+        if let Some(reason) = gone {
+            self.lost(&reason, now);
+        }
+        if matches!(self.link, Link::Down { retry, .. } if wanted && now >= retry) {
+            self.connect(now);
+            changed = true;
+        }
+        changed
+    }
+
+    /// What its drawer shows: its model, or that it is absent.
+    fn shown(&self) -> Option<&Model> {
+        self.model.as_ref().or(self.absent.as_ref())
+    }
+
+    fn send(&self, messages: Vec<Message>) {
+        if let Link::Up { client, .. } = &self.link {
+            messages
+                .into_iter()
+                .for_each(|message| client.send(message));
+        }
+    }
+
+    fn visible(&self, open: bool) {
+        if let Link::Up { client, .. } = &self.link {
+            client.visible(open);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DrawerState {
+    /// The tools installed, from when the rail first shows.
+    tools: Vec<Tool>,
+    started: bool,
+    /// The open drawer: whose it is by id, and its selection, keys and
+    /// typing.
+    open: Option<(String, Shell)>,
+    /// Asked for before its tool had said anything.
+    wanted: Option<(String, Instant)>,
+    fonts: Option<Fonts>,
+    ticked: Option<Instant>,
+    moving: bool,
+}
+
+impl DrawerState {
+    /// Reads the manifests again: a tool installed since is found, one
+    /// removed is let go, and the rest keep their sockets.
+    pub fn rescan(&mut self) {
+        if !self.started {
+            return;
+        }
+        let mut found = manifest::manifests();
+        self.tools.retain(|tool| found.contains(&tool.manifest));
+        found.retain(|m| !self.tools.iter().any(|tool| tool.manifest.id == m.id));
+        self.tools.extend(found.into_iter().map(Tool::new));
+    }
+
+    /// The tools whose drawers the omnibar lists by name: every one but
+    /// those with a row of their own.
+    pub fn rows(&self) -> Vec<(String, String)> {
+        let listed = |tool: &&Tool| tool.manifest.id != WIFI;
+        let row = |tool: &Tool| (tool.manifest.id.clone(), tool.manifest.name.to_lowercase());
+        self.tools.iter().filter(listed).map(row).collect()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Opening, or its switch's knob on the way over.
+    pub fn is_moving(&self) -> bool {
+        self.is_open() && self.moving
+    }
+
+    /// The tool called `name`: by id, short name or its name as read.
+    fn find(&self, name: &str) -> Option<usize> {
+        self.tools.iter().position(|tool| tool.manifest.is(name))
+    }
+
+    fn tool(&self, id: &str) -> Option<&Tool> {
+        self.tools.iter().find(|tool| tool.manifest.id == id)
+    }
+
+    /// The open drawer's shell and what it shows.
+    fn parts(&mut self) -> Option<(&mut Shell, &Model)> {
+        let (id, shell) = self.open.as_mut()?;
+        let tool = self.tools.iter().find(|tool| tool.manifest.id == *id)?;
+        Some((shell, tool.shown()?))
+    }
+
+    /// Sends the open drawer's tool what was picked.
+    fn send(&mut self, messages: Vec<Message>) {
+        if let Some(tool) = self.open.as_ref().and_then(|(id, _)| self.tool(id)) {
+            tool.send(messages);
+        }
+    }
+
+    /// Plex Mono for the drawer's text; Inter where the design has Plex
+    /// Sans, which springchick does not carry.
+    fn fonts(&mut self) -> Option<Fonts> {
+        if self.fonts.is_none() {
+            let mgr = FontMgr::default();
+            self.fonts = Some(Fonts {
+                mono: mgr.new_from_bytes(sc_fonts::PLEX_MONO, None)?,
+                sans: mgr.new_from_bytes(sc_fonts::INTER, None)?,
+                sans_semibold: mgr.new_from_bytes(sc_fonts::INTER_SEMIBOLD, None)?,
+            });
+        }
+        self.fonts.clone()
+    }
+}
+
+/// What the renderer needs for one frame.
+pub(crate) struct DrawerView {
+    layout: Layout,
+    fonts: Fonts,
+    /// The drawer's top left, physical px.
+    at: (f32, f32),
+    /// The opening's offset and opacity.
+    entering: (f32, f32),
+    /// Where the desktop starts, right of the rail.
+    left: f32,
+    /// The patch behind the icon that opened it.
+    lit: Option<Rect>,
+}
+
+fn theme(theme: &sc_config::Theme) -> controls_skia::Theme {
+    controls_skia::Theme {
+        bg: theme.background,
+        surface: theme.surface,
+        border_strong: theme.dim,
+        fg: theme.foreground,
+        fg_muted: theme.muted,
+        primary: theme.accent,
+        positive: theme.positive,
+        amber: theme.warning,
+        blue: theme.charging,
+        red: theme.danger,
+    }
+}
+
+/// The desktop dimmed beside a rail that stays lit, the icon's patch, and
+/// the drawer. `size` is the output's, physical px.
+pub(crate) fn draw(
+    canvas: &Canvas,
+    view: &DrawerView,
+    colours: &sc_config::Theme,
+    scale: f32,
+    size: (f32, f32),
+) {
+    let (_, shown) = view.entering;
+    let desk = skia_safe::Rect::from_ltrb(view.left, 0.0, size.0, size.1);
+    canvas.draw_rect(desk, &fill(washed(0, (1.0 - DESK_DIM) * shown)));
+    if let Some(lit) = view.lit {
+        let patch = skia_safe::Rect::from_xywh(lit.x, lit.y, lit.w, lit.h);
+        let radius = LIT_RADIUS * scale;
+        let paint = fill(washed(colours.foreground, wash::HAIRLINE));
+        canvas.draw_rrect(RRect::new_rect_xy(patch, radius, radius), &paint);
+    }
+    canvas.save();
+    canvas.translate(view.at);
+    let theme = theme(colours);
+    controls_skia::drawer(
+        canvas,
+        &view.layout,
+        &view.fonts,
+        &theme,
+        scale,
+        view.entering,
+    );
+    canvas.restore();
+}
+
+/// A keysym as a drawer takes it: its own few keys, and characters.
+fn key(sym: Keysym, mods: &ModifiersState) -> Option<Key> {
+    match sym.raw() {
+        ks::KEY_Escape => Some(Key::Escape),
+        ks::KEY_Return | ks::KEY_KP_Enter => Some(Key::Enter),
+        ks::KEY_Up => Some(Key::Up),
+        ks::KEY_Down => Some(Key::Down),
+        ks::KEY_BackSpace => Some(Key::Backspace),
+        _ if mods.ctrl || mods.alt => None,
+        _ => sym.key_char().filter(|c| !c.is_control()).map(Key::Char),
+    }
+}
+
+impl State {
+    /// Finds the tools when the rail first shows, so a phone never looks,
+    /// and takes their news.
+    pub(crate) fn poll_drawer(&mut self, rail_shown: bool) {
+        let now = Instant::now();
+        let drawer = &mut self.drawer;
+        if !drawer.started {
+            if !rail_shown {
+                return;
+            }
+            drawer.started = true;
+            drawer.rescan();
+            // The one tool with an icon on the rail is kept in touch with,
+            // so its drawer is there the moment the icon is pressed.
+            if let Some(at) = drawer.find(WIFI) {
+                drawer.tools[at].connect(now);
+            }
+        }
+        let open = drawer.open.as_ref().map(|(id, _)| id.clone());
+        let wanted = drawer.wanted.as_ref().map(|(id, _)| id.clone());
+        let mut changed = false;
+        for tool in &mut drawer.tools {
+            let is = |id: &Option<String>| id.as_ref() == Some(&tool.manifest.id);
+            let (opened, kept) = (
+                is(&open),
+                is(&open) || is(&wanted) || tool.manifest.id == WIFI,
+            );
+            changed |= tool.poll(now, kept) && opened;
+        }
+        // Nothing to control any more, the rail gone or the screen locked:
+        // an open drawer closes. A tool that went stays, to say so.
+        let shown = |id: &String| drawer.tool(id).is_some_and(|tool| tool.shown().is_some());
+        let gone = open.as_ref().is_some_and(|id| !shown(id));
+        if open.is_some() && (gone || !rail_shown || self.session_lock.is_locked()) {
+            self.close_drawer();
+        } else if changed {
+            self.needs_render = true;
+        }
+        // A tool connected to by the press that asked for its drawer has
+        // said what it shows by now, or never will.
+        if let Some((id, at)) = self.drawer.wanted.take() {
+            let ready = self
+                .drawer
+                .tool(&id)
+                .is_some_and(|tool| tool.shown().is_some());
+            if ready {
+                self.toggle_drawer(&id);
+            } else if at.elapsed() < WANTED {
+                self.drawer.wanted = Some((id, at));
+            }
+        }
+    }
+
+    /// Opens the drawer of the tool called `name` by the rail, in place of
+    /// any other, or closes it when it is the one open.
+    pub(crate) fn toggle_drawer(&mut self, name: &str) {
+        self.drawer.wanted = None;
+        let was = self.drawer.open.as_ref().map(|(id, _)| id.clone());
+        self.close_drawer();
+        if self.rail_rect().is_none() || self.session_lock.is_locked() {
+            return;
+        }
+        // A tool installed since the last look is looked for once more.
+        if self.drawer.find(name).is_none() {
+            self.drawer.rescan();
+        }
+        let Some(at) = self.drawer.find(name) else {
+            info!(name, "no tool by that name has a drawer");
+            return;
+        };
+        let tool = &mut self.drawer.tools[at];
+        let id = tool.manifest.id.clone();
+        if was.as_ref() == Some(&id) {
+            return;
+        }
+        if !matches!(tool.link, Link::Up { .. }) {
+            tool.connect(Instant::now());
+        }
+        if tool.shown().is_none() {
+            // Just connected: its model is on its way.
+            self.drawer.wanted = Some((id, Instant::now()));
+            return;
+        }
+        tool.visible(true);
+        self.close_omnibar();
+        self.drawer.open = Some((id, Shell::default()));
+        self.drawer.ticked = None;
+        self.drawer.moving = true;
+        self.needs_render = true;
+    }
+
+    /// Closes the drawer; what was open in it is cancelled, and nothing
+    /// typed is kept.
+    pub(crate) fn close_drawer(&mut self) {
+        if let Some((shell, model)) = self.drawer.parts() {
+            let messages = shell.close(model);
+            self.drawer.send(messages);
+        }
+        if let Some((id, _)) = self.drawer.open.take() {
+            if let Some(tool) = self.drawer.tool(&id) {
+                tool.visible(false);
+            }
+            self.needs_render = true;
+        }
+    }
+
+    /// Every key while a drawer is open lands here instead of a client.
+    pub(crate) fn drawer_key(&mut self, sym: Keysym, mods: &ModifiersState) {
+        let Some(key) = key(sym, mods) else {
+            return;
+        };
+        let Some((shell, model)) = self.drawer.parts() else {
+            return;
+        };
+        let outcome = shell.key(model, key);
+        self.drawer.send(outcome.messages);
+        if outcome.close {
+            self.close_drawer();
+        }
+        self.needs_render = true;
+    }
+
+    /// While open every press is the drawer's: a row acts, the switch
+    /// flips, and anywhere else closes it without reaching beneath, but
+    /// for a workspace's dot.
+    pub(crate) fn drawer_press(&mut self, x: f32, y: f32) -> bool {
+        let Some(view) = self.drawer_view(Instant::now()) else {
+            return false;
+        };
+        let scale = self.dpi as f32;
+        let hit = view
+            .layout
+            .hit((x - view.at.0) / scale, (y - view.at.1) / scale);
+        let Some((shell, model)) = self.drawer.parts() else {
+            return false;
+        };
+        let outcome = shell.click(model, &hit);
+        self.drawer.send(outcome.messages);
+        self.needs_render = true;
+        if outcome.close {
+            self.close_drawer();
+            return self.rail_dot_at(x, y).is_none();
+        }
+        true
+    }
+
+    /// The icon the drawer of the tool `id` opens from, physical px, while
+    /// the rail shows one. Only Wi-Fi has an icon there so far.
+    fn drawer_icon(&self, id: &str) -> Option<Rect> {
+        if id != WIFI {
+            return None;
+        }
+        let rail = self.rail_rect()?;
+        let scale = self.dpi as f32;
+        let size = (rail.w / scale, rail.h / scale);
+        let status = &self.rail_status.status;
+        let order = self.rail_status.order.as_deref();
+        let slots = sc_status::rail::slots(size, status, order);
+        let slot = slots.into_iter().find(|s| s.icon == RailIcon::Wifi)?;
+        Some(Rect {
+            x: slot.x * scale,
+            y: slot.y * scale,
+            w: slot.w * scale,
+            h: slot.h * scale,
+        })
+    }
+
+    /// A press here opens the Wi-Fi drawer, or closes it: on its icon,
+    /// across the rail's width, when the tool is installed.
+    pub(crate) fn on_drawer_icon(&self, x: f32, y: f32) -> bool {
+        let reach = REACH * self.dpi as f32;
+        let on_rail = self.rail_rect().is_some_and(|r| r.contains(x, y));
+        let icon = self
+            .drawer_icon(WIFI)
+            .filter(|_| self.drawer.find(WIFI).is_some());
+        on_rail && icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
+    }
+
+    /// The open drawer this frame: its foot level with its icon, or the
+    /// rail's foot without one, growing up to a margin under the output's
+    /// top.
+    pub(crate) fn drawer_view(&mut self, now: Instant) -> Option<DrawerView> {
+        let (id, _) = self.drawer.open.as_ref()?;
+        let rail = self.rail_rect()?;
+        let icon = self.drawer_icon(id);
+        let fonts = self.drawer.fonts()?;
+        let scale = self.dpi as f32;
+        let (_, height) = self.output_size_f();
+        let margin = metrics::MARGIN * scale;
+        let lit = icon.map(|i| {
+            let (w, h) = (LIT.0 * scale, LIT.1 * scale);
+            Rect {
+                x: (i.x + i.w / 2.0 - w / 2.0).round(),
+                y: (i.y + i.h / 2.0 - h / 2.0).round(),
+                w,
+                h,
+            }
+        });
+        let foot = lit.map_or(height - margin, |l| (l.y + l.h).min(height - margin));
+
+        let ticked = self.drawer.ticked.replace(now);
+        let dt = ticked.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        let (shell, model) = self.drawer.parts()?;
+        let moving = shell.tick(dt);
+        let layout = shell.layout(model, &fonts, (foot - margin) / scale);
+        let entering = shell.entering();
+        self.drawer.moving = moving;
+        let at = (rail.w + margin, (foot - layout.height * scale).round());
+        Some(DrawerView {
+            entering,
+            layout,
+            fonts,
+            at,
+            left: rail.w,
+            lit,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawer_takes_its_few_keys_and_characters() {
+        let plain = ModifiersState::default();
+        let sym = |raw| Keysym::new(raw);
+        assert_eq!(key(sym(ks::KEY_Escape), &plain), Some(Key::Escape));
+        assert_eq!(key(sym(ks::KEY_Return), &plain), Some(Key::Enter));
+        assert_eq!(key(sym(ks::KEY_KP_Enter), &plain), Some(Key::Enter));
+        assert_eq!(key(sym(ks::KEY_Up), &plain), Some(Key::Up));
+        assert_eq!(key(sym(ks::KEY_Down), &plain), Some(Key::Down));
+        assert_eq!(key(sym(ks::KEY_BackSpace), &plain), Some(Key::Backspace));
+        assert_eq!(key(sym(ks::KEY_j), &plain), Some(Key::Char('j')));
+        assert_eq!(key(sym(ks::KEY_aring), &plain), Some(Key::Char('å')));
+        assert_eq!(key(sym(ks::KEY_Shift_L), &plain), None);
+        assert_eq!(key(sym(ks::KEY_Tab), &plain), None);
+
+        // A password is typed with Shift, but nothing is with Ctrl or Alt.
+        let ctrl = ModifiersState {
+            ctrl: true,
+            ..plain
+        };
+        assert_eq!(key(sym(ks::KEY_j), &ctrl), None);
+        assert_eq!(key(sym(ks::KEY_Escape), &ctrl), Some(Key::Escape));
+    }
+
+    #[test]
+    fn the_drawer_wears_the_shell_s_colours() {
+        let ours = sc_config::Theme::default();
+        let theirs = theme(&ours);
+        assert_eq!(theirs.surface, ours.surface);
+        assert_eq!(theirs.fg, ours.foreground);
+        assert_eq!(theirs.primary, ours.accent);
+        // The design's own dark palette is springchick's default theme.
+        assert_eq!(theirs.primary, controls_skia::Theme::DARK.primary);
+        assert_eq!(theirs.red, controls_skia::Theme::DARK.red);
+        assert_eq!(theirs.blue, controls_skia::Theme::DARK.blue);
+    }
+
+    #[test]
+    fn a_tool_that_has_gone_still_has_a_drawer_that_says_so() {
+        let manifest = Manifest::parse(
+            "id = \"org.example.mpd\"\nname = \"mpd\"\nsocket = \"sc-test-nobody-home.sock\"\n",
+        )
+        .unwrap();
+        let mut tool = Tool::new(manifest);
+        assert!(tool.shown().is_none());
+        let now = Instant::now();
+        tool.connect(now);
+        let shown = tool.shown().expect("an absent tool is shown as absent");
+        assert_eq!(shown.title, "mpd");
+        let status = shown.status.as_ref().unwrap();
+        assert_eq!(
+            status.text,
+            "mpd isn't there: nothing is listening on its socket"
+        );
+        assert_eq!(status.tone, Some(Tone::Failed));
+        assert_eq!(shown.verbs.len(), 1);
+
+        // It is tried again, but only while someone wants it, and less
+        // and less often.
+        assert!(!tool.poll(now + RETRY * 2, false));
+        assert!(!tool.poll(now, true));
+        assert!(tool.poll(now + RETRY, true));
+        let Link::Down { wait, .. } = tool.link else {
+            panic!("nobody is listening there");
+        };
+        assert_eq!(wait, RETRY * 2);
+        for _ in 0..8 {
+            tool.lost("still gone", now);
+        }
+        assert!(matches!(tool.link, Link::Down { wait, .. } if wait == RETRY_MAX));
+    }
+}

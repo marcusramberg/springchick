@@ -109,6 +109,11 @@ pub enum Action {
     PowerOff,
     /// Every notice, screenshot and copy goes.
     ClearNotices,
+    /// The Wi-Fi drawer by the rail, or away again.
+    Wifi,
+    /// The drawer of any tool that is installed, the same way:
+    /// `drawer:NAME`, by its id or short name.
+    Drawer(String),
 }
 
 /// An action by name: what a binding's `action`, `springchick run`
@@ -211,18 +216,25 @@ pub const ACTIONS: &[Named] = &[
         "clear-notices",
         "clear notice history",
     ),
+    named(Action::Wifi, "wifi", "wi-fi"),
 ];
 
 impl Action {
     pub fn from_name(name: &str) -> Option<Action> {
+        if let Some(drawer) = name.strip_prefix("drawer:") {
+            return drawer_name(drawer).then(|| Action::Drawer(drawer.into()));
+        }
         ACTIONS
             .iter()
             .find(|a| a.name == name)
             .map(|a| a.action.clone())
     }
 
-    /// `command` for a `Command`.
+    /// `command` for a `Command`, `drawer` for a `Drawer`.
     pub fn name(&self) -> &'static str {
+        if let Action::Drawer(_) = self {
+            return "drawer";
+        }
         ACTIONS
             .iter()
             .find(|a| &a.action == self)
@@ -448,6 +460,13 @@ pub struct Predict {
     /// `scripts/aosp-wordlist.py` writes them. Several make the keyboard
     /// bilingual.
     pub dictionaries: Vec<String>,
+}
+
+/// A drawer's tool can be called this in `drawer:NAME`: its id, such as
+/// `org.example.mpd`, or its short name.
+pub fn drawer_name(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    !name.is_empty() && name.chars().all(plain)
 }
 
 /// `sc-bar`'s control sheet.
@@ -2294,6 +2313,31 @@ mod tests {
         assert_eq!(Config::parse(&own).osk.selected, 0x000002);
         assert!(!Config::parse("").osk_haptics);
         assert!(Config::parse("[osk]\nhaptics = true\n").osk_haptics);
+    }
+
+    #[test]
+    fn a_drawer_is_an_action_by_its_name() {
+        assert_eq!(
+            Action::from_name("drawer:tailscale"),
+            Some(Action::Drawer("tailscale".into()))
+        );
+        assert_eq!(
+            Action::from_name("drawer:org.example.mpd"),
+            Some(Action::Drawer("org.example.mpd".into()))
+        );
+        assert_eq!(Action::from_name("drawer:"), None);
+        assert_eq!(Action::from_name("drawer:not a name"), None);
+        assert_eq!(Action::from_name("drawer:../etc"), None);
+        assert_eq!(Action::Drawer("tailscale".into()).name(), "drawer");
+        assert_eq!(Action::from_name("wifi"), Some(Action::Wifi));
+        let config = Config::parse(
+            "[[keybinds.binding]]\nkey = \"t\"\nmods = [\"Super\"]\naction = \"drawer:tailscale\"\n",
+        );
+        let bound = config
+            .bindings
+            .iter()
+            .any(|b| b.action == Action::Drawer("tailscale".into()));
+        assert!(bound && config.skipped.is_empty());
     }
 
     #[test]

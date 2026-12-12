@@ -1664,6 +1664,9 @@ fn pass_chrome(ctx: &mut DrawCtx<'_>) {
     if let Some(view) = &ctx.prep.omnibar_view {
         ctx.skia.draw_omnibar_overlay(view);
     }
+    if let Some(view) = &ctx.prep.drawer_view {
+        ctx.skia.draw_drawer_overlay(view);
+    }
 
     // Beside the rail's sound and displays icons where there is a rail.
     match (ctx.prep.osd_view, &ctx.prep.rail) {

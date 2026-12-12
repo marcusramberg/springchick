@@ -292,6 +292,12 @@ fn key_input(
                 state.keys.swallowed.insert(keysym);
                 return FilterResult::Intercept(());
             }
+            // An open drawer has the keys, as the omnibar does below.
+            if pressed && state.drawer.is_open() && !mods.logo && !state.session_lock.is_locked() {
+                state.drawer_key(handle.modified_sym(), mods);
+                state.keys.swallowed.insert(keysym);
+                return FilterResult::Intercept(());
+            }
             if state.omnibar.open {
                 state.omnibar_shift(mods, pressed.then(|| handle.modified_sym()));
             }
@@ -433,7 +439,9 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Lock
         | Action::Restart
         | Action::PowerOff
-        | Action::ClearNotices => false,
+        | Action::ClearNotices
+        | Action::Wifi
+        | Action::Drawer(_) => false,
     }
 }
 
@@ -545,6 +553,8 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::Restart => crate::sleep::power("Reboot"),
         Action::PowerOff => crate::sleep::power("PowerOff"),
         Action::ClearNotices => state.clear_notices(),
+        Action::Wifi => state.toggle_drawer(crate::drawer::WIFI),
+        Action::Drawer(name) => state.toggle_drawer(&name),
     }
     // A sheet still up shows where the binding left things.
     let moved = state.omnibar_focus() != focus;

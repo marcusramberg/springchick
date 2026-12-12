@@ -336,8 +336,9 @@ impl State {
     /// bar docked there has the rest.
     pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
         let docked = self.layers.usable(self.dpi).x > 0.0;
+        let shell = |s: &Self| s.rail_dot_at(x, y).is_some() || s.on_drawer_icon(x, y);
         self.rail_rect()
-            .is_some_and(|r| r.contains(x, y) && (!docked || self.rail_dot_at(x, y).is_some()))
+            .is_some_and(|r| r.contains(x, y) && (!docked || shell(self)))
     }
 
     /// The workspace whose dot's line is under (`x`, `y`).
@@ -357,6 +358,8 @@ impl State {
         }
         if let Some(row) = self.rail_dot_at(x, y) {
             self.workspace_go(row);
+        } else if self.on_drawer_icon(x, y) {
+            self.toggle_drawer(crate::drawer::WIFI);
         }
         true
     }
@@ -387,6 +390,7 @@ impl State {
         if self.rail_status.poll(std::time::Instant::now(), shown) {
             self.needs_render = true;
         }
+        self.poll_drawer(shown);
     }
 
     /// The rail, while it is shown: beside columns, over the overview, and

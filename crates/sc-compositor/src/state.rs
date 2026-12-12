@@ -126,6 +126,7 @@ pub(crate) struct FramePrep {
     pub frame_time: u32,
     pub osd_view: Option<osd::View>,
     pub omnibar_view: Option<crate::omnibar::OmnibarView>,
+    pub drawer_view: Option<crate::drawer::DrawerView>,
     /// A wide output has no Home: an empty workspace is the wallpaper,
     /// and the omnibar opens on it.
     pub bare_home: bool,
@@ -453,6 +454,7 @@ pub(crate) struct State {
     /// `None` without an accelerometer (dev box, VM).
     pub sensor: Option<sensor::Sensor>,
     pub rail_status: crate::rail_status::RailStatus,
+    pub drawer: crate::drawer::DrawerState,
     /// `None` without a session bus.
     pub haptics: Option<sc_haptics::Haptics>,
     /// Foreground app is fullscreen landscape content
@@ -874,6 +876,7 @@ impl State {
             rotation_await_size: None,
             sensor: sensor::spawn(),
             rail_status: crate::rail_status::RailStatus::new(reduce_motion, rail_order),
+            drawer: Default::default(),
             haptics: sc_haptics::Haptics::new("springchick")
                 .map_err(|e| info!("no session bus ({e}); no haptics"))
                 .ok(),
@@ -1009,6 +1012,7 @@ impl State {
         self.save_screenshots = config.save_screenshots;
         self.rail_status.reduce_motion = config.bar.reduce_motion;
         self.rail_status.order = config.bar.rail.clone();
+        self.drawer.rescan();
         self.skia.theme = config.theme;
         self.wallpaper.set(
             config.wallpaper.clone(),

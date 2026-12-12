@@ -18,6 +18,15 @@ nix develop --command bash -c 'cargo check --tests'              # fast compile 
 
 A cold skia build is long, so build in the background or with a large timeout.
 
+The rail's drawers are drawn with crates from fjordxy/controls (the model, the client of a tool's socket, the layout and the Skia drawing), a git dependency pinned by rev in `crates/sc-compositor/Cargo.toml` with its hash in `nix/package.nix`. To build against a checkout beside this repo instead, add this to an untracked `.cargo/config.toml`, one line per crate:
+
+```toml
+[patch."https://code.bas.es/fjordxy/controls"]
+controls-model = { path = "../fjordxy-controls/crates/controls-model" }
+```
+
+The tools themselves are services of their own and nothing of theirs is linked here.
+
 VM checks exercise the real DRM path headless. They are listed in `flake.nix`:
 
 ```bash

@@ -1002,6 +1002,12 @@ impl SkiaGl {
         });
     }
 
+    pub fn draw_drawer_overlay(&mut self, view: &crate::drawer::DrawerView) {
+        let (theme, scale, size) = (self.theme, self.scale, self.view_size);
+        let size = (size.0 as f32, size.1 as f32);
+        self.with_overlay_canvas(|canvas| crate::drawer::draw(canvas, view, &theme, scale, size));
+    }
+
     /// The rail down the left of a wide output: the clock, one dot per
     /// workspace under it, and the status at the foot. A Rex session on
     /// another machine is a square, hollow while its link is down.

@@ -136,6 +136,9 @@ pub struct Facts {
     pub keys: Vec<(Action, String)>,
     /// The session ended last that Rex still holds, by name.
     pub held: Option<String>,
+    /// The drawers of the tools installed besides the built-in rows': each
+    /// one's id, and its name as a row says it.
+    pub drawers: Vec<(String, String)>,
 }
 
 impl Facts {
@@ -1100,6 +1103,19 @@ fn everything(f: &Facts) -> Vec<Row> {
             0.0,
         ));
     }
+    for (id, name) in &f.drawers {
+        let action = Action::Drawer(id.clone());
+        let keys = f.keys.iter().find(|(bound, _)| *bound == action);
+        let keys = keys.map_or("", |(_, keys)| keys);
+        rows.push(row(
+            Kind::Action,
+            name,
+            keys,
+            "run",
+            Target::Action(action),
+            0.0,
+        ));
+    }
     rows
 }
 
@@ -1360,6 +1376,23 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_installed_tool_s_drawer_is_a_row_that_runs_its_action() {
+        let mut f = facts();
+        f.drawers = vec![("org.example.tailscale".into(), "tailscale".into())];
+        let action = Action::Drawer("org.example.tailscale".into());
+        f.keys.push((action.clone(), "Super+t".into()));
+        let rows = search(&f, "tailsc");
+        let row = rows.iter().find(|r| r.name == "tailscale").unwrap();
+        assert_eq!(row.target, Target::Action(action));
+        assert_eq!(row.meta, "Super+t");
+        // And the one built in is a row of its own.
+        let rows = search(&f, "wi-fi");
+        assert!(rows
+            .iter()
+            .any(|r| r.target == Target::Action(Action::Wifi)));
+    }
+
     fn facts() -> Facts {
         let app = |id: &str, name: &str, frecency| App {
             id: id.into(),
@@ -1400,6 +1433,7 @@ mod tests {
             sessions: Vec::new(),
             keys: vec![(Action::Lock, "Super+l".into())],
             held: None,
+            drawers: Vec::new(),
         }
     }
 

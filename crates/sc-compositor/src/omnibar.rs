@@ -142,6 +142,7 @@ impl State {
     pub(crate) fn toggle_omnibar_in(&mut self, mode: Mode) {
         self.omnibar.claim();
         if !self.omnibar.open {
+            self.close_drawer();
             // The sheet opens on the last search's answer and takes the new
             // one when it lands (`poll_rex`).
             self.rex_search();
@@ -298,6 +299,7 @@ impl State {
             now,
             sessions: self.rex_sessions(),
             keys: self.keys.hints.clone(),
+            drawers: self.drawer.rows(),
             held: self.rex_held(),
         }
     }

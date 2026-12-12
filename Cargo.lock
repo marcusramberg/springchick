@@ -516,6 +516,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "controls-client"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+dependencies = [
+ "controls-model",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "controls-model"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+dependencies = [
+ "secrecy",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+ "zeroize",
+]
+
+[[package]]
+name = "controls-shell"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+dependencies = [
+ "controls-model",
+ "zeroize",
+]
+
+[[package]]
+name = "controls-skia"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+dependencies = [
+ "controls-model",
+ "controls-shell",
+ "controls-wifi",
+ "skia-safe",
+]
+
+[[package]]
+name = "controls-wifi"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+dependencies = [
+ "controls-model",
+ "serde",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3026,6 +3077,10 @@ name = "sc-compositor"
 version = "0.1.0"
 dependencies = [
  "calloop 0.14.5",
+ "controls-client",
+ "controls-model",
+ "controls-shell",
+ "controls-skia",
  "dbus",
  "image-webp",
  "libc",
@@ -3263,6 +3318,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b943eadf71d8b69e661330cb0e2656e31040acf21ee7708e2c238a0ec6af2bf4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "secrecy"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
+dependencies = [
+ "zeroize",
 ]
 
 [[package]]
