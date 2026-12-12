@@ -498,9 +498,9 @@ pub fn run_action(state: &mut State, action: Action) {
     let focus = state.omnibar_focus();
     match action {
         Action::Command(cmd) => {
-            // On a Rex session's workspace, the terminal binding opens a new
-            // shell block in the session, on its machine.
-            if sc_catalog::is_bare_terminal(&cmd) && state.rex_new_terminal() {
+            // The terminal binding opens a Rex block: in the session in
+            // view, or in a new session here.
+            if sc_catalog::is_bare_terminal(&cmd) && state.rex_terminal(&cmd) {
                 return;
             }
             let mut children = std::mem::take(&mut state.keys.children);

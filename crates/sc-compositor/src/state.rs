@@ -603,7 +603,7 @@ impl State {
         let (layout, center_focused_column) = (config.layout, config.center_focused_column);
         let lock_on_blank = config.lock_on_blank;
         let locker = config.locker.clone();
-        let rex = crate::rex::Rex::with_hosts(&config.rex.hosts);
+        let rex = crate::rex::Rex::with_config(&config.rex);
         let uclamp_min = config.uclamp_min;
         let gpu_min_mhz = config.gpu_min_mhz;
         let vrr = config.vrr;
@@ -1010,7 +1010,7 @@ impl State {
         self.center_focused_column = config.center_focused_column;
         self.lock_on_blank = config.lock_on_blank;
         self.locker = config.locker.clone();
-        self.rex.set_hosts(&config.rex.hosts);
+        self.rex.set_config(&config.rex);
         self.show_touches = config.show_touches;
         self.save_screenshots = config.save_screenshots;
         self.rail_status.reduce_motion = config.bar.reduce_motion;

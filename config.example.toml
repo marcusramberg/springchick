@@ -160,8 +160,13 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          "NAME:PORT", which means https; or a bare "NAME", tried on 443 and
 #          then on 7297. NAME is the one on the server's certificate, such as
 #          its full MagicDNS name
+#   local_terminals  the terminal key makes a Rex session on this machine,
+#          named after the empty workspace it opens on, instead of a plain
+#          terminal. Without a server answering here it opens a plain one.
+#          On start, every session on this machine comes back as a workspace
 [rex]
 hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
+local_terminals = true
 
 # sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
 # set here: a long press on a Home icon adds or removes one.

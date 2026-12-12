@@ -471,10 +471,22 @@ pub fn drawer_name(name: &str) -> bool {
 }
 
 /// Rex servers to ask for sessions beside the ones that are found.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rex {
     /// `https://NAME:PORT`, `NAME:PORT` or `NAME`, as the file wrote them.
     pub hosts: Vec<String>,
+    /// The terminal key makes a session on this machine's server rather
+    /// than a plain terminal, and that server's sessions come back on start.
+    pub local_terminals: bool,
+}
+
+impl Default for Rex {
+    fn default() -> Self {
+        Self {
+            hosts: Vec::new(),
+            local_terminals: true,
+        }
+    }
 }
 
 /// `sc-bar`'s control sheet.
@@ -1066,6 +1078,7 @@ struct RawPredict {
 #[derive(Deserialize, Default)]
 struct RawRex {
     hosts: Option<Vec<String>>,
+    local_terminals: Option<bool>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1274,6 +1287,7 @@ impl Config {
         });
         let rex = file.rex.map_or_else(Rex::default, |r| Rex {
             hosts: r.hosts.unwrap_or_default(),
+            local_terminals: r.local_terminals.unwrap_or(true),
         });
         let mut bar = Bar::default();
         if let Some(raw) = file.bar {
@@ -2335,6 +2349,17 @@ mod tests {
         );
         let keys = unknown_keys(&toml::from_str("[rex]\nhost = [\"fox\"]\n").unwrap());
         assert_eq!(keys, ["rex.host"]);
+    }
+
+    #[test]
+    fn rex_local_terminals_are_on_unless_turned_off() {
+        assert!(Config::parse("").rex.local_terminals);
+        assert!(Config::parse("[rex]\nhosts = []\n").rex.local_terminals);
+        assert!(
+            !Config::parse("[rex]\nlocal_terminals = false\n")
+                .rex
+                .local_terminals
+        );
     }
 
     #[test]

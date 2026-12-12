@@ -49,6 +49,14 @@ const ATTACH: &str = "sc-rex-attach";
 /// The host of a session on this machine.
 const HERE: &str = "here";
 
+/// What a new block runs.
+const SHELL: &str = "com.superlogical.terminal.shell";
+
+/// How often, and how many times, the sessions here are asked for on start:
+/// the server may come up after the compositor.
+const RESTORE_EVERY: Duration = Duration::from_secs(2);
+const RESTORE_TRIES: u32 = 15;
+
 /// The band across a remote block's top, logical px.
 pub(crate) const BAND: f32 = 28.0;
 
@@ -185,6 +193,16 @@ pub(crate) struct Rex {
     memory: Arc<Mutex<Memory>>,
     /// The blocks being made on a server, one receiver per ask.
     making: Vec<Receiver<Made>>,
+    /// The terminal key makes a session on this machine's server.
+    local_terminals: bool,
+    /// Sessions being made here for the terminal key, each with the
+    /// command that runs instead when none comes.
+    creating: Vec<(Receiver<Result<Found, String>>, String)>,
+    /// That no server answers here was said, and none has since.
+    said_no_server: bool,
+    /// This machine's sessions, asked for once on start.
+    restoring: Option<Receiver<Vec<Found>>>,
+    restore_asked: bool,
     /// By session id.
     attached: HashMap<String, Attached>,
     /// By endpoint.
@@ -202,13 +220,14 @@ pub(crate) struct Rex {
 impl Rex {
     /// With the servers `[rex] hosts` names; an entry that names none is
     /// left out, with a warning.
-    pub(crate) fn with_hosts(hosts: &[String]) -> Rex {
+    pub(crate) fn with_config(config: &sc_config::Rex) -> Rex {
         let mut rex = Rex::default();
-        rex.set_hosts(hosts);
+        rex.set_config(config);
         rex
     }
 
-    pub(crate) fn set_hosts(&mut self, hosts: &[String]) {
+    pub(crate) fn set_config(&mut self, config: &sc_config::Rex) {
+        self.local_terminals = config.local_terminals;
         let configured = |entry: &String| {
             let server = probe::configured(entry);
             if server.is_none() {
@@ -216,7 +235,7 @@ impl Rex {
             }
             server
         };
-        self.hosts = hosts.iter().filter_map(configured).collect();
+        self.hosts = config.hosts.iter().filter_map(configured).collect();
     }
 }
 
@@ -253,15 +272,44 @@ pub(crate) enum Notice {
 
 type Failure = Box<dyn Error + Send + Sync>;
 
-/// Every session on the server at `endpoint`.
-fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
+/// A connection to the server at `endpoint` that reads every session
+/// without joining any as a client other clients would see, and what it
+/// listed.
+fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Error> {
     let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
     link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
     let mut control = Control::open(link, "springchick", None)?;
-    // Lets this connection read every session without joining any as a
-    // client other clients would see.
     let (all, _) = control.call("session.attach_all", json!({"event_scope": "session"}))?;
-    let mut found = Vec::new();
+    Ok((control, all))
+}
+
+/// The session `id` as its `view` shows it; `None` when nothing of it could
+/// be shown.
+fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
+    let blocks = sc_rex::view::terminals(view);
+    if blocks.is_empty() {
+        return None;
+    }
+    Some(Found {
+        session: Session {
+            id: id.to_owned(),
+            name: view["label"].as_str().unwrap_or_default().to_owned(),
+            host: host.to_owned(),
+            blocks: blocks.len(),
+            attached: false,
+            workspace: None,
+            says: String::new(),
+            tone: None,
+        },
+        endpoint: endpoint.to_owned(),
+        blocks,
+    })
+}
+
+/// Every session on the server at `endpoint`.
+fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
+    let (mut control, all) = reader(endpoint)?;
+    let mut found_here = Vec::new();
     for session in all["sessions"].as_array().into_iter().flatten() {
         let Some(id) = session["session_id"].as_str() else {
             continue;
@@ -279,28 +327,27 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
                 break;
             }
         };
-        let blocks = sc_rex::view::terminals(&view);
-        // Nothing of it could be shown.
-        if blocks.is_empty() {
-            continue;
-        }
-        found.push(Found {
-            session: Session {
-                id: id.to_owned(),
-                name: view["label"].as_str().unwrap_or_default().to_owned(),
-                host: host.to_owned(),
-                blocks: blocks.len(),
-                attached: false,
-                workspace: None,
-                says: String::new(),
-                tone: None,
-            },
-            endpoint: endpoint.to_owned(),
-            blocks,
-        });
+        found_here.extend(found(host, endpoint, id, &view));
     }
     control.close();
-    Ok(found)
+    Ok(found_here)
+}
+
+/// A new session on the server at `endpoint`, with one shell block, and
+/// labelled `label` or by the server.
+fn create_session(endpoint: &str, label: Option<&str>) -> Result<Found, sc_rex::Error> {
+    let (mut control, _) = reader(endpoint)?;
+    let mut ask = json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]});
+    if let Some(label) = label {
+        ask["label"] = json!(label);
+    }
+    let (made, _) = control.call("session.create", ask)?;
+    let id = made["session_id"].as_str().map(str::to_owned);
+    let id = id.ok_or_else(|| sc_rex::Error::Protocol("no session id".into()))?;
+    let (view, _) = control.call("session.view", json!({"session_id": id}))?;
+    control.close();
+    found(HERE, endpoint, &id, &view)
+        .ok_or_else(|| sc_rex::Error::Protocol("the new session has no terminal".into()))
 }
 
 /// The labels in a `session.list` answer, by session id.
@@ -347,7 +394,7 @@ fn new_block(
         "session.new_window",
         json!({
             "session_id": session,
-            "layout": {"block": {"flavor": "com.superlogical.terminal.shell"}},
+            "layout": {"block": {"flavor": SHELL}},
         }),
     )?;
     Ok(block_ids(&made))
@@ -810,6 +857,8 @@ impl State {
     pub(crate) fn poll_rex(&mut self) {
         self.poll_rex_search();
         self.poll_rex_making();
+        self.poll_rex_creating();
+        self.poll_rex_restore();
         let now = Instant::now();
         self.poll_rex_watches(now);
         let view = self.rex_view(now);
@@ -843,7 +892,7 @@ impl State {
         self.rex.search = None;
     }
 
-    /// Takes the blocks a keypress made ([`Self::rex_new_terminal`]) and
+    /// Takes the blocks a keypress made ([`Self::rex_terminal`]) and
     /// opens their windows on the session's workspace.
     fn poll_rex_making(&mut self) {
         let making = std::mem::take(&mut self.rex.making);
@@ -858,6 +907,99 @@ impl State {
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.making.push(rx),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
+        }
+    }
+
+    /// Opens the sessions the terminal key made here, or the plain terminal
+    /// when none came.
+    fn poll_rex_creating(&mut self) {
+        let creating = std::mem::take(&mut self.rex.creating);
+        for (rx, cmd) in creating {
+            match rx.try_recv() {
+                Ok(Ok(found)) => {
+                    self.rex.said_no_server = false;
+                    let about = Attached {
+                        name: found.session.name,
+                        host: found.session.host,
+                        endpoint: found.endpoint,
+                        blocks: found.blocks,
+                        others: Vec::new(),
+                        attaching: true,
+                        ended: false,
+                        labelling: 0,
+                    };
+                    self.open_session(&found.session.id, about, true);
+                }
+                Ok(Err(e)) => {
+                    debug!(e, "no Rex session from this machine's server");
+                    self.plain_terminal(&cmd);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.creating.push((rx, cmd)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.plain_terminal(&cmd),
+            }
+        }
+    }
+
+    /// On start, with the terminal key making sessions here: every session
+    /// this machine's server holds comes back, each on a workspace of its
+    /// own, without moving the screen.
+    fn poll_rex_restore(&mut self) {
+        if !self.rex.restore_asked && self.rex.local_terminals {
+            self.rex.restore_asked = true;
+            if let Some(socket) = sc_rex::local_socket() {
+                let endpoint = socket.to_string_lossy().into_owned();
+                let (tx, rx) = channel();
+                let spawned = std::thread::Builder::new()
+                    .name("rex-restore".into())
+                    .spawn(move || {
+                        for _ in 0..RESTORE_TRIES {
+                            match sessions_on(HERE, &endpoint) {
+                                Ok(found) => return drop(tx.send(found)),
+                                Err(e) => debug!(%e, "no Rex server here yet"),
+                            }
+                            std::thread::sleep(RESTORE_EVERY);
+                        }
+                    });
+                match spawned {
+                    Ok(_) => self.rex.restoring = Some(rx),
+                    Err(e) => warn!(%e, "cannot ask for this machine's Rex sessions"),
+                }
+            }
+        }
+        let Some(rx) = &self.rex.restoring else {
+            return;
+        };
+        let found = match rx.try_recv() {
+            Ok(found) => found,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.rex.restoring = None;
+        for found in found {
+            if self.rex.attached.contains_key(&found.session.id) {
+                continue;
+            }
+            let about = Attached {
+                name: found.session.name,
+                host: found.session.host,
+                endpoint: found.endpoint,
+                blocks: found.blocks,
+                others: Vec::new(),
+                attaching: true,
+                ended: false,
+                labelling: 0,
+            };
+            self.open_session(&found.session.id, about, false);
+        }
+    }
+
+    /// Runs the terminal key's own command, and says once why.
+    fn plain_terminal(&mut self, cmd: &str) {
+        crate::keybinds::spawn_command(cmd, &mut self.keys.children);
+        if !std::mem::replace(&mut self.rex.said_no_server, true) {
+            let text = "no Rex server here · a plain terminal".to_owned();
+            self.rex.toast = Some((text, Instant::now()));
+            self.needs_render = true;
         }
     }
 
@@ -1062,7 +1204,7 @@ impl State {
             return;
         };
         match back {
-            Ok(_) => self.open_session(&id, about),
+            Ok(_) => self.open_session(&id, about, true),
             Err(why) => {
                 let text = format!("{} did not come back · {why}", about.name);
                 self.rex.toast = Some((text, Instant::now()));
@@ -1450,14 +1592,15 @@ impl State {
         self.workspaces.move_focused(dy, closed)
     }
 
-    /// The terminal keybinding, pressed on a session's workspace: a new
-    /// shell block in the session, on its machine, instead of a local
-    /// terminal. False leaves the key to its binding. The window opens when
-    /// the server answers ([`Self::poll_rex_making`]).
-    pub(crate) fn rex_new_terminal(&mut self) -> bool {
+    /// The terminal keybinding, whose own command is `cmd`. On a session's
+    /// workspace it is a new shell block in the session, on its machine;
+    /// anywhere else a new session here ([`Self::rex_new_session`]). False
+    /// leaves the key to its binding. The window opens when the server
+    /// answers ([`Self::poll_rex_making`]).
+    pub(crate) fn rex_terminal(&mut self, cmd: &str) -> bool {
         let now = Instant::now();
         let Some(session) = self.session_in_view() else {
-            return false;
+            return self.rex_new_session(cmd);
         };
         let Some(about) = self.rex.attached.get(&session) else {
             return false;
@@ -1484,6 +1627,41 @@ impl State {
         true
     }
 
+    /// A new session on this machine's server, opening on a workspace of its
+    /// own and named after the empty one in view, if that has a name. `cmd`
+    /// runs instead when no server answers ([`Self::poll_rex_creating`]).
+    fn rex_new_session(&mut self, cmd: &str) -> bool {
+        if !self.rex.local_terminals {
+            return false;
+        }
+        let Some(socket) = sc_rex::local_socket() else {
+            return false;
+        };
+        let (rows, current) = self.workspaces.layout();
+        let label = rows[current]
+            .is_empty()
+            .then(|| self.workspaces.names().swap_remove(current))
+            .filter(|name| !name.is_empty());
+        let endpoint = socket.to_string_lossy().into_owned();
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("rex-create".into())
+            .spawn(move || {
+                let made = create_session(&endpoint, label.as_deref());
+                let _ = tx.send(made.map_err(|e| e.to_string()));
+            });
+        match spawned {
+            Ok(_) => {
+                self.rex.creating.push((rx, cmd.to_owned()));
+                true
+            }
+            Err(e) => {
+                warn!(%e, "cannot start making a Rex session");
+                false
+            }
+        }
+    }
+
     /// Opens the session's terminal blocks that aren't open yet, on a
     /// workspace of their own ([`Self::go_to_session`]).
     pub(crate) fn attach_session(&mut self, id: &str) {
@@ -1505,12 +1683,12 @@ impl State {
             ended: false,
             labelling: 0,
         };
-        self.open_session(id, about);
+        self.open_session(id, about, true);
     }
 
     /// Opens a session's blocks that aren't open yet, from what is known
-    /// `about` it.
-    fn open_session(&mut self, id: &str, about: Attached) {
+    /// `about` it; with `show`, the screen goes where they will land.
+    fn open_session(&mut self, id: &str, about: Attached, show: bool) {
         let about = Attached {
             others: Vec::new(),
             attaching: true,
@@ -1531,7 +1709,9 @@ impl State {
             }
         }
         // Where the windows will land, when the screen can go there now.
-        self.workspace_go(usize::MAX);
+        if show {
+            self.workspace_go(usize::MAX);
+        }
         for block in blocks {
             self.open_block(id, &endpoint, &block.id, &block.label);
         }
@@ -1613,6 +1793,12 @@ mod tests {
         assert!(!takes_label(&session, "tcp://fox", ""));
         session.labelling = 1;
         assert!(!takes_label(&session, "tcp://fox", "play"));
+    }
+
+    #[test]
+    fn a_session_s_view_is_found_only_with_a_terminal() {
+        let view = json!({"label": "work", "windows": []});
+        assert!(found(HERE, "/run/rex.sock", "session:a", &view).is_none());
     }
 
     #[test]
