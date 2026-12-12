@@ -389,13 +389,14 @@ fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
 }
 
 /// Asks every server side by side, for up to [`ANSWER`], and sends what
-/// they answered: once the servers known to be there have, and again once
-/// the rest have too. This machine's comes first, so a session it also
-/// serves over the tailnet is listed once, as `here`.
+/// they answered: as soon as this machine's has, again as each server known
+/// to be there does, and once more at the end. This machine's comes first,
+/// so a session it also serves over the tailnet is listed once, as `here`.
 fn search(hosts: Vec<Server>, memory: &Arc<Mutex<Memory>>, out: &Sender<Vec<Found>>) {
     let start = Instant::now();
     let mut always = Vec::new();
-    if let Some(socket) = sc_rex::local_socket() {
+    let local = sc_rex::local_socket();
+    if let Some(socket) = &local {
         always.push(Server {
             label: HERE.to_owned(),
             endpoints: vec![socket.to_string_lossy().into_owned()],
@@ -442,19 +443,17 @@ fn search(hosts: Vec<Server>, memory: &Arc<Mutex<Memory>>, out: &Sender<Vec<Foun
 
     let deadline = Instant::now() + ANSWER;
     let mut answers: Vec<(usize, Vec<Found>)> = Vec::new();
-    let mut waiting_first = asked.iter().filter(|(_, _, first)| *first).count();
+    let mut here_pending = local.is_some() && asked.iter().any(|(i, _, _)| *i == 0);
     while answers.len() < asked.len() {
         let wait = deadline.saturating_duration_since(Instant::now());
         let Ok(answer) = rx.recv_timeout(wait) else {
             break;
         };
         let first = asked.iter().any(|(i, _, first)| *i == answer.0 && *first);
+        here_pending &= !(local.is_some() && answer.0 == 0);
         answers.push(answer);
-        if first {
-            waiting_first -= 1;
-            if waiting_first == 0 && answers.len() < asked.len() {
-                let _ = out.send(merge(&answers));
-            }
+        if first && !here_pending && answers.len() < asked.len() {
+            let _ = out.send(merge(&answers));
         }
     }
     let mut memory = lock(memory);

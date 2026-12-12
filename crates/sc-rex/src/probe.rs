@@ -51,7 +51,10 @@ impl Answer {
     pub fn of(e: &Error) -> Answer {
         match e {
             Error::Refused(why) => Answer::Refused(why.clone()),
-            Error::Rpc(e) => Answer::Refused(format!("{}: {}", e.code, e.message)),
+            Error::Rpc(e) if matches!(e.status, 401 | 403) => {
+                Answer::Refused(format!("{}: {}", e.code, e.message))
+            }
+            Error::Rpc(_) => Answer::Server,
             Error::Closed(1008, why) => Answer::Refused(why.clone()),
             Error::Io(e) => match e.kind() {
                 ErrorKind::ConnectionRefused
@@ -255,6 +258,12 @@ mod tests {
             Answer::of(&Error::Rpc(rpc)),
             Answer::Refused("forbidden: not yours".into())
         );
+        let unknown = RpcError {
+            code: "method_not_found".into(),
+            message: "session.attach_all".into(),
+            status: 404,
+        };
+        assert_eq!(Answer::of(&Error::Rpc(unknown)), Answer::Server);
         assert_eq!(
             Answer::of(&Error::Closed(1008, "no common API revision".into())),
             Answer::Refused("no common API revision".into())
