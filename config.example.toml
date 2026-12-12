@@ -161,9 +161,10 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          then on 7297. NAME is the one on the server's certificate, such as
 #          its full MagicDNS name
 #   local_terminals  the terminal key makes a Rex session on this machine,
-#          named after the empty workspace it opens on, instead of a plain
+#          named after the workspace it opens on, instead of a plain
 #          terminal. Without a server answering here it opens a plain one.
 #          On start, every session on this machine comes back as a workspace
+#          of its own. False: plain terminals and nothing comes back.
 [rex]
 hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true
@@ -326,9 +327,9 @@ long_press_ms = 800
 #
 # A `command` that is nothing but a terminal emulator (e.g. "foot"), pressed
 # on a Rex session's workspace, opens a new shell block in that session, on
-# its machine, instead of a local terminal. A session's workspace holds
-# only its blocks: any other window launched there opens on a new
-# workspace at the bottom.
+# its machine, instead of a local terminal. A remote session's workspace
+# holds only its blocks: any other window launched there opens on a new
+# workspace at the bottom. This machine's sessions share theirs.
 #
 # Shift is only a modifier: `key` names the plain key ("p", never "P"),
 # with "Shift" listed in `mods`.

@@ -116,6 +116,15 @@ struct Attached {
     labelling: u32,
 }
 
+/// A session being made here for the terminal key.
+struct Creating {
+    made: Receiver<Result<Found, String>>,
+    /// Runs instead when no session comes.
+    cmd: String,
+    /// The windows of the workspace the key was pressed on.
+    home: Vec<ToplevelId>,
+}
+
 /// What a server answered on one beat: how fast, and for each session asked
 /// about the other clients on it, or `None` once it is gone.
 struct Beat {
@@ -195,9 +204,11 @@ pub(crate) struct Rex {
     making: Vec<Receiver<Made>>,
     /// The terminal key makes a session on this machine's server.
     local_terminals: bool,
-    /// Sessions being made here for the terminal key, each with the
-    /// command that runs instead when none comes.
-    creating: Vec<(Receiver<Result<Found, String>>, String)>,
+    /// Sessions being made here for the terminal key.
+    creating: Vec<Creating>,
+    /// Sessions made on a workspace that had windows, by id: those windows,
+    /// to find it by when the first block lands.
+    homes: HashMap<String, Vec<ToplevelId>>,
     /// That no server answers here was said, and none has since.
     said_no_server: bool,
     /// This machine's sessions, asked for once on start.
@@ -768,12 +779,6 @@ fn clock() -> String {
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
-/// A column's share of the tiling area for a session of `blocks`: together
-/// they fill the workspace, until they would be too narrow to read.
-fn block_width(blocks: usize) -> f32 {
-    1.0 / blocks.clamp(1, 4) as f32
-}
-
 /// Where the block `mine` goes among its session's blocks already in the
 /// row, `(column, block)` left to right, so the row reads in the session's
 /// `order`: before the first one that comes after it, else past the last.
@@ -788,23 +793,16 @@ fn block_slot(order: &[String], mine: &str, siblings: &[(usize, &str)]) -> Optio
     }
 }
 
-/// Whether a workspace of `windows` is a session's: one of them is a block
-/// in `blocks`, which [`State::rex_windows`] is.
-fn is_session_workspace(
-    windows: &[ToplevelId],
-    blocks: &HashMap<ToplevelId, (String, String)>,
-) -> bool {
-    windows.iter().any(|w| blocks.contains_key(w))
+/// Whether a workspace of `windows` is a remote session's: one of them is
+/// in `remote`, the blocks of sessions on other machines.
+fn is_remote_workspace(windows: &[ToplevelId], remote: &HashSet<ToplevelId>) -> bool {
+    windows.iter().any(|w| remote.contains(w))
 }
 
 /// The workspace a new window that is no block opens on: the one in view,
-/// or the empty last one when that is a session's.
-fn local_opening(
-    rows: &[&[ToplevelId]],
-    current: usize,
-    blocks: &HashMap<ToplevelId, (String, String)>,
-) -> usize {
-    if is_session_workspace(rows[current], blocks) {
+/// or the empty last one when that is a remote session's.
+fn local_opening(rows: &[&[ToplevelId]], current: usize, remote: &HashSet<ToplevelId>) -> usize {
+    if is_remote_workspace(rows[current], remote) {
         rows.len() - 1
     } else {
         current
@@ -812,13 +810,14 @@ fn local_opening(
 }
 
 /// Whether window `id` may be moved to a workspace of `windows`: a block
-/// stays on its session's, and no other window joins one.
+/// stays on its session's, and no other window joins a remote one.
 fn may_move_to(
     id: ToplevelId,
     windows: &[ToplevelId],
     blocks: &HashMap<ToplevelId, (String, String)>,
+    remote: &HashSet<ToplevelId>,
 ) -> bool {
-    !blocks.contains_key(&id) && !is_session_workspace(windows, blocks)
+    !blocks.contains_key(&id) && !is_remote_workspace(windows, remote)
 }
 
 /// How far a block that refused a key is from its place, in units of the
@@ -917,8 +916,9 @@ impl State {
     /// when none came.
     fn poll_rex_creating(&mut self) {
         let creating = std::mem::take(&mut self.rex.creating);
-        for (rx, cmd) in creating {
-            match rx.try_recv() {
+        for c in creating {
+            let Creating { made, cmd, home } = &c;
+            match made.try_recv() {
                 Ok(Ok(found)) => {
                     self.rex.said_no_server = false;
                     let about = Attached {
@@ -931,14 +931,19 @@ impl State {
                         ended: false,
                         labelling: 0,
                     };
+                    if !home.is_empty() {
+                        self.rex
+                            .homes
+                            .insert(found.session.id.clone(), home.clone());
+                    }
                     self.open_session(&found.session.id, about, true);
                 }
                 Ok(Err(e)) => {
                     debug!(e, "no Rex session from this machine's server");
-                    self.plain_terminal(&cmd);
+                    self.plain_terminal(cmd);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.creating.push((rx, cmd)),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.plain_terminal(&cmd),
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.creating.push(c),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.plain_terminal(cmd),
             }
         }
     }
@@ -1441,22 +1446,46 @@ impl State {
 
     /// Moves to the workspace a new window opens on, right before it is
     /// placed: a block's session's, and for any other window the one in
-    /// view unless that is a session's, which holds only its blocks.
+    /// view unless that is a remote session's, which holds only its blocks.
     pub(crate) fn go_to_opening(&mut self, id: ToplevelId) {
         if self.rex_windows.contains_key(&id) {
             return self.go_to_session(id);
         }
+        let remote = self.rex_remote_blocks();
         let (rows, current) = self.workspaces.layout();
-        let row = local_opening(&rows, current, &self.rex_windows);
+        let row = local_opening(&rows, current, &remote);
         self.workspaces.go_to(row);
     }
 
     /// Whether window `id` may be moved to workspace `row`
     /// ([`may_move_to`]).
     pub(crate) fn may_move_to(&self, id: ToplevelId, row: usize) -> bool {
+        let remote = self.rex_remote_blocks();
         let (rows, _) = self.workspaces.layout();
         rows.get(row)
-            .is_some_and(|windows| may_move_to(id, windows, &self.rex_windows))
+            .is_some_and(|windows| may_move_to(id, windows, &self.rex_windows, &remote))
+    }
+
+    /// The windows of blocks whose session is on another machine.
+    fn rex_remote_blocks(&self) -> HashSet<ToplevelId> {
+        let remote = |(_, (s, _)): &(&ToplevelId, &(String, String))| {
+            self.rex.attached.get(s).is_some_and(|a| a.host != HERE)
+        };
+        self.rex_windows
+            .iter()
+            .filter(remote)
+            .map(|(w, _)| *w)
+            .collect()
+    }
+
+    /// The workspace session `id` was made on, while it still holds a window
+    /// it had then and no block of any session.
+    fn rex_home(&self, id: &str) -> Option<usize> {
+        let home = self.rex.homes.get(id)?;
+        let row = self.workspaces.row_of_any(home)?;
+        let (rows, _) = self.workspaces.layout();
+        let taken = rows[row].iter().any(|w| self.rex_windows.contains_key(w));
+        (!taken).then_some(row)
     }
 
     /// Moves to the workspace a Rex block's new window belongs on, right
@@ -1477,8 +1506,19 @@ impl State {
             self.workspaces.go_to(row);
             return;
         }
+        let session = session.clone();
+        if let Some(row) = self.rex_home(&session) {
+            self.rex.homes.remove(&session);
+            self.workspaces.go_to(row);
+            let unnamed = self.workspaces.names()[row].is_empty();
+            if let Some(about) = self.rex.attached.get(&session).filter(|_| unnamed) {
+                self.workspaces.rename_at(row, &about.name);
+            }
+            return;
+        }
+        self.rex.homes.remove(&session);
         self.workspaces.go_to(usize::MAX);
-        if let Some(about) = self.rex.attached.get(session) {
+        if let Some(about) = self.rex.attached.get(&session) {
             if let Some(ws) = self.workspaces.row_of_any(&[]) {
                 self.workspaces.rename_at(ws, &about.name);
             }
@@ -1512,12 +1552,6 @@ impl State {
             let at = at - usize::from(from.is_some_and(|from| from < at));
             self.workspaces.slot(id, at);
         }
-    }
-
-    /// The share of the tiling area a Rex block's window opens at.
-    pub(crate) fn block_share(&self, session: &str) -> Option<f32> {
-        let about = self.rex.attached.get(session)?;
-        Some(block_width(about.blocks.len()))
     }
 
     /// Takes the session out of the stack: its windows close, and the
@@ -1591,8 +1625,8 @@ impl State {
         session.map(|(id, _)| id.to_owned())
     }
 
-    /// Carries the focused window `dy` workspaces down past every session's
-    /// workspace, and follows it. A block stays on its session's, and
+    /// Carries the focused window `dy` workspaces down past every remote
+    /// session's workspace, and follows it. A block stays on its session's, and
     /// shakes. False if nothing moved.
     pub(crate) fn carry_focused(&mut self, dy: i32) -> bool {
         let Some(id) = self.workspaces.focused() else {
@@ -1603,8 +1637,8 @@ impl State {
             self.needs_render = true;
             return false;
         }
-        let blocks = &self.rex_windows;
-        let closed = |windows: &[ToplevelId]| is_session_workspace(windows, blocks);
+        let remote = self.rex_remote_blocks();
+        let closed = |windows: &[ToplevelId]| is_remote_workspace(windows, &remote);
         self.workspaces.move_focused(dy, closed)
     }
 
@@ -1643,8 +1677,9 @@ impl State {
         true
     }
 
-    /// A new session on this machine's server, opening on a workspace of its
-    /// own and named after the empty one in view, if that has a name. `cmd`
+    /// A new session on this machine's server, opening on the workspace in
+    /// view, or on one of its own when that is empty, and named after it if
+    /// it has a name. `cmd`
     /// runs instead when no server answers ([`Self::poll_rex_creating`]).
     fn rex_new_session(&mut self, cmd: &str) -> bool {
         if !self.rex.local_terminals {
@@ -1654,10 +1689,8 @@ impl State {
             return false;
         };
         let (rows, current) = self.workspaces.layout();
-        let label = rows[current]
-            .is_empty()
-            .then(|| self.workspaces.names().swap_remove(current))
-            .filter(|name| !name.is_empty());
+        let home = rows[current].to_vec();
+        let label = Some(self.workspaces.names().swap_remove(current)).filter(|n| !n.is_empty());
         let endpoint = socket.to_string_lossy().into_owned();
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
@@ -1668,7 +1701,11 @@ impl State {
             });
         match spawned {
             Ok(_) => {
-                self.rex.creating.push((rx, cmd.to_owned()));
+                self.rex.creating.push(Creating {
+                    made: rx,
+                    cmd: cmd.to_owned(),
+                    home,
+                });
                 true
             }
             Err(e) => {
@@ -1727,7 +1764,8 @@ impl State {
         // Where the windows will land, when the screen can go there now.
         if show {
             self.rex.quiet.retain(|(s, _)| s != id);
-            self.workspace_go(usize::MAX);
+            let row = self.rex_home(id).unwrap_or(usize::MAX);
+            self.workspace_go(row);
         } else {
             let quiet = blocks.iter().map(|b| (id.to_owned(), b.id.clone()));
             self.rex.quiet.extend(quiet);
@@ -1833,43 +1871,39 @@ mod tests {
     }
 
     #[test]
-    fn a_session_s_blocks_share_the_workspace() {
-        assert_eq!(block_width(1), 1.0);
-        assert_eq!(block_width(2), 0.5);
-        assert_eq!(block_width(4), 0.25);
-        // More than four scroll.
-        assert_eq!(block_width(9), 0.25);
+    fn a_workspace_with_a_remote_block_on_it_is_a_remote_session_s() {
+        let remote = HashSet::from([4]);
+        assert!(is_remote_workspace(&[4], &remote));
+        assert!(is_remote_workspace(&[1, 4], &remote));
+        assert!(!is_remote_workspace(&[1, 2], &remote));
+        assert!(!is_remote_workspace(&[], &remote));
+        assert!(!is_remote_workspace(&[4], &HashSet::new()));
     }
 
     #[test]
-    fn a_workspace_with_a_block_on_it_is_a_session_s() {
-        let blocks = HashMap::from([(4, ("s".to_owned(), "b".to_owned()))]);
-        assert!(is_session_workspace(&[4], &blocks));
-        assert!(is_session_workspace(&[1, 4], &blocks));
-        assert!(!is_session_workspace(&[1, 2], &blocks));
-        assert!(!is_session_workspace(&[], &blocks));
-        assert!(!is_session_workspace(&[4], &HashMap::new()));
-    }
-
-    #[test]
-    fn a_window_launched_on_a_session_s_workspace_opens_on_a_new_one() {
-        let blocks = HashMap::from([(4, ("s".to_owned(), "b".to_owned()))]);
+    fn a_window_launched_on_a_remote_session_s_workspace_opens_on_a_new_one() {
+        let remote = HashSet::from([4]);
         let rows: [&[ToplevelId]; 4] = [&[1], &[4, 5], &[2], &[]];
-        assert_eq!(local_opening(&rows, 0, &blocks), 0);
-        assert_eq!(local_opening(&rows, 1, &blocks), 3);
-        assert_eq!(local_opening(&rows, 3, &blocks), 3);
-        assert_eq!(local_opening(&rows, 1, &HashMap::new()), 1);
+        assert_eq!(local_opening(&rows, 0, &remote), 0);
+        assert_eq!(local_opening(&rows, 1, &remote), 3);
+        assert_eq!(local_opening(&rows, 3, &remote), 3);
+        assert_eq!(local_opening(&rows, 1, &HashSet::new()), 1);
     }
 
     #[test]
-    fn only_a_window_that_is_no_block_moves_and_never_onto_a_session_s_workspace() {
-        let blocks = HashMap::from([(4, ("s".to_owned(), "b".to_owned()))]);
-        assert!(may_move_to(1, &[2], &blocks));
-        assert!(may_move_to(1, &[], &blocks));
-        assert!(!may_move_to(1, &[4], &blocks));
-        assert!(!may_move_to(1, &[5, 4], &blocks));
-        assert!(!may_move_to(4, &[2], &blocks));
-        assert!(!may_move_to(4, &[], &blocks));
+    fn only_a_window_that_is_no_block_moves_and_never_onto_a_remote_session_s_workspace() {
+        let blocks = HashMap::from([
+            (4, ("s".to_owned(), "b".to_owned())),
+            (6, ("here".to_owned(), "c".to_owned())),
+        ]);
+        let remote = HashSet::from([4]);
+        assert!(may_move_to(1, &[2], &blocks, &remote));
+        assert!(may_move_to(1, &[], &blocks, &remote));
+        assert!(may_move_to(1, &[6], &blocks, &remote));
+        assert!(!may_move_to(1, &[4], &blocks, &remote));
+        assert!(!may_move_to(1, &[5, 4], &blocks, &remote));
+        assert!(!may_move_to(4, &[2], &blocks, &remote));
+        assert!(!may_move_to(6, &[], &blocks, &remote));
     }
 
     #[test]

@@ -351,10 +351,6 @@ impl State {
 
         let id = self.toplevels.len();
         if let Some(block) = rex {
-            // Before its first configure, which is sized to its column.
-            if let Some(share) = self.block_share(&block.0) {
-                self.workspaces.set_width(id, share);
-            }
             self.rex_windows.insert(id, block);
         }
         self.toplevels.push(Some(AppToplevel {

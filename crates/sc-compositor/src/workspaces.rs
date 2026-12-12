@@ -101,11 +101,6 @@ impl Workspaces {
         }
     }
 
-    /// A width off the presets, for a window that comes with its own share.
-    pub fn set_width(&mut self, id: ToplevelId, width: f32) {
-        self.widths.insert(id, width.clamp(STEP_WIDTHS[0], 1.0));
-    }
-
     /// Moves the window to column `at` of its row, as far as the row goes.
     /// The focus stays on the window that had it.
     pub fn slot(&mut self, id: ToplevelId, at: usize) {
@@ -814,15 +809,6 @@ mod tests {
         assert_eq!(ws.describe(), "*[1] 2 3 / ");
         ws.slot(7, 0);
         assert_eq!(ws.describe(), "*[1] 2 3 / ");
-    }
-
-    #[test]
-    fn a_given_width_stays_within_what_a_column_can_be() {
-        let mut ws = Workspaces::new();
-        ws.set_width(1, 0.2);
-        assert_eq!(ws.width(1), STEP_WIDTHS[0]);
-        ws.set_width(1, 0.4);
-        assert_eq!(ws.width(1), 0.4);
     }
 
     #[test]
