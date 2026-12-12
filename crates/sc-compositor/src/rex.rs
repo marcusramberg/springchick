@@ -190,6 +190,27 @@ pub(crate) struct Rex {
     marked: Vec<Option<Mark>>,
 }
 
+impl Rex {
+    /// With the servers `[rex] hosts` names; an entry that names none is
+    /// left out, with a warning.
+    pub(crate) fn with_hosts(hosts: &[String]) -> Rex {
+        let mut rex = Rex::default();
+        rex.set_hosts(hosts);
+        rex
+    }
+
+    pub(crate) fn set_hosts(&mut self, hosts: &[String]) {
+        let configured = |entry: &String| {
+            let server = probe::configured(entry);
+            if server.is_none() {
+                warn!(entry, "not a Rex server's address, ignored");
+            }
+            server
+        };
+        self.hosts = hosts.iter().filter_map(configured).collect();
+    }
+}
+
 /// What a frame draws of the sessions in view, physical px.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RexView {

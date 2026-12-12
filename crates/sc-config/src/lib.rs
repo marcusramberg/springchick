@@ -395,6 +395,7 @@ pub struct Config {
     pub resources: Resources,
     pub xkb: Xkb,
     pub predict: Predict,
+    pub rex: Rex,
     pub bar: Bar,
     pub theme: Theme,
     pub osk: OskColors,
@@ -467,6 +468,13 @@ pub struct Predict {
 pub fn drawer_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     !name.is_empty() && name.chars().all(plain)
+}
+
+/// Rex servers to ask for sessions beside the ones that are found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rex {
+    /// `https://NAME:PORT`, `NAME:PORT` or `NAME`, as the file wrote them.
+    pub hosts: Vec<String>,
 }
 
 /// `sc-bar`'s control sheet.
@@ -1006,6 +1014,7 @@ struct RawConfigFile {
     resources: Option<RawResources>,
     xkb: Option<RawXkb>,
     predict: Option<RawPredict>,
+    rex: Option<RawRex>,
     bar: Option<RawBar>,
     theme: Option<RawTheme>,
     osk: Option<RawOsk>,
@@ -1050,6 +1059,13 @@ struct RawOsk {
 #[derive(Deserialize, Default)]
 struct RawPredict {
     dictionaries: Option<Vec<String>>,
+    #[serde(flatten)]
+    unknown: toml::Table,
+}
+
+#[derive(Deserialize, Default)]
+struct RawRex {
+    hosts: Option<Vec<String>>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1154,6 +1170,9 @@ fn unknown_keys(file: &RawConfigFile) -> Vec<String> {
     if let Some(predict) = &file.predict {
         add("predict.", &predict.unknown);
     }
+    if let Some(rex) = &file.rex {
+        add("rex.", &rex.unknown);
+    }
     if let Some(bar) = &file.bar {
         add("bar.", &bar.unknown);
     }
@@ -1253,6 +1272,9 @@ impl Config {
         let predict = file.predict.map_or_else(Predict::default, |p| Predict {
             dictionaries: p.dictionaries.unwrap_or_default(),
         });
+        let rex = file.rex.map_or_else(Rex::default, |r| Rex {
+            hosts: r.hosts.unwrap_or_default(),
+        });
         let mut bar = Bar::default();
         if let Some(raw) = file.bar {
             bar.long_press.extend(raw.long_press.unwrap_or_default());
@@ -1327,6 +1349,7 @@ impl Config {
             resources,
             xkb,
             predict,
+            rex,
             bar,
             theme,
             osk,
@@ -2299,6 +2322,19 @@ mod tests {
                 .dictionaries,
             ["nb_NO", "en_US"]
         );
+    }
+
+    #[test]
+    fn rex_hosts_are_optional() {
+        assert!(Config::parse("").rex.hosts.is_empty());
+        assert!(Config::defaults().rex.hosts.is_empty());
+        let text = "[rex]\nhosts = [\"https://fox.x.ts.net:7297\", \"mtop\"]\n";
+        assert_eq!(
+            Config::parse(text).rex.hosts,
+            ["https://fox.x.ts.net:7297", "mtop"]
+        );
+        let keys = unknown_keys(&toml::from_str("[rex]\nhost = [\"fox\"]\n").unwrap());
+        assert_eq!(keys, ["rex.host"]);
     }
 
     #[test]

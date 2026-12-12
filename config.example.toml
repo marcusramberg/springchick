@@ -151,6 +151,18 @@ repeat_rate = 25   # repeats per second; 0 turns repeat off
 [predict]
 dictionaries = [] # e.g. ["nb", "en_US"]
 
+# Rex servers (superlogical.com/rex), whose sessions the omnibar lists beside
+# this machine's own. Every computer on the tailnet is asked without being
+# named here: a device named `rex`, `rex-NAME` or `NAME-rex` on port 443, any
+# other on 7297. One that turns out to run no server is left alone for an
+# hour. Name a server the tailnet doesn't show, or one on another port:
+#   hosts  asked on every search. "https://NAME:PORT", 443 without a port;
+#          "NAME:PORT", which means https; or a bare "NAME", tried on 443 and
+#          then on 7297. NAME is the one on the server's certificate, such as
+#          its full MagicDNS name
+[rex]
+hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
+
 # sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
 # set here: a long press on a Home icon adds or removes one.
 #   lock           answer logind's lock requests (`loginctl lock-session`,
