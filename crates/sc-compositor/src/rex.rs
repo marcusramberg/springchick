@@ -3,10 +3,12 @@
 //! own. The server keeps the session: closing the windows detaches from it
 //! and ends nothing.
 //!
-//! Servers are found, not configured: the one on this machine, and every
-//! tailnet device named like one ([`sc_rex::tailnet`]). Asking them happens
-//! on a thread, since a machine that is away answers slowly or never; the
-//! compositor only ever reads the last answer.
+//! Servers are found, and may be named: the one on this machine, every
+//! computer on the tailnet ([`sc_rex::tailnet`]), and the `[rex] hosts` of
+//! the config. They are asked side by side on a thread, since a machine
+//! that is away answers slowly or never, and what each answered is kept so
+//! that a machine with no server is not asked on every search
+//! ([`sc_rex::probe`]). The compositor only ever reads the last answer.
 //!
 //! A session attached here is asked about on a beat, by a thread per server
 //! ([`watch_server`]). How long a server has been silent is the session's
@@ -21,12 +23,14 @@ use std::error::Error;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::Session;
 use sc_rex::link::{self, Link, Tone};
+use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::Control;
 use serde_json::{json, Value};
 use tracing::{debug, warn};
@@ -67,11 +71,16 @@ const HELD: Duration = Duration::from_secs(60);
 /// For each call to a server, on the search thread.
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long a search waits for the servers it asked. One that answers later
+/// is still kept as a server for the next.
+const ANSWER: Duration = Duration::from_secs(5);
+
 /// A search out this long has hung somewhere no timeout reaches, and the
 /// next one stops waiting for it.
 const GIVE_UP: Duration = Duration::from_secs(60);
 
 /// A session some server reported, and what attaching it takes.
+#[derive(Clone)]
 struct Found {
     session: Session,
     /// For [`sc_rex::connect`].
@@ -160,6 +169,11 @@ pub(crate) struct Rex {
     found: Vec<Found>,
     /// The search in flight, and when it went out.
     search: Option<(Receiver<Vec<Found>>, Instant)>,
+    /// `[rex] hosts`, asked on every search.
+    hosts: Vec<Server>,
+    /// What each server answered, for the next search. Only search threads
+    /// lock it.
+    memory: Arc<Mutex<Memory>>,
     /// The blocks being made on a server, one receiver per ask.
     making: Vec<Receiver<Made>>,
     /// By session id.
@@ -210,9 +224,9 @@ pub(crate) enum Notice {
 type Failure = Box<dyn Error + Send + Sync>;
 
 /// Every session on the server at `endpoint`.
-fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, Failure> {
-    let link = sc_rex::connect(endpoint)?;
-    link.set_timeout(Some(TIMEOUT))?;
+fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
+    let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
+    link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
     let mut control = Control::open(link, "springchick", None)?;
     // Lets this connection read every session without joining any as a
     // client other clients would see.
@@ -287,17 +301,15 @@ fn new_block(
     Ok(block_ids(&made))
 }
 
-/// The tailnet devices named like a Rex server; none without Tailscale.
-fn tailnet_servers() -> Vec<sc_rex::tailnet::Peer> {
-    let child = Command::new("tailscale")
+/// What `tailscale status --json` says; `None` without Tailscale.
+fn tailnet_status() -> Option<Value> {
+    let mut child = Command::new("tailscale")
         .args(["status", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return Vec::new();
-    };
+        .spawn()
+        .ok()?;
     // Read on a thread, so a tailscale that hangs can be given up on.
     let (tx, rx) = channel();
     if let Some(mut stdout) = child.stdout.take() {
@@ -310,34 +322,130 @@ fn tailnet_servers() -> Vec<sc_rex::tailnet::Peer> {
     let out = rx.recv_timeout(TIMEOUT).unwrap_or_default();
     let _ = child.kill();
     let _ = child.wait();
-    let status: Value = serde_json::from_slice(&out).unwrap_or_default();
-    sc_rex::tailnet::servers(&status)
+    serde_json::from_slice(&out).ok()
 }
 
-/// This machine's server first, so a session it also serves over the tailnet
-/// is listed once, as `here`.
-// shortcut: servers are asked one after another, so each one that hangs adds
-// TIMEOUT; ask them side by side if a tailnet grows many.
-fn search() -> Vec<Found> {
-    let mut servers = Vec::new();
-    if let Some(socket) = sc_rex::local_socket() {
-        servers.push((HERE.to_owned(), socket.to_string_lossy().into_owned()));
+fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
+    memory.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The sessions on `server`, from the first of `endpoints` that answers as a
+/// Rex server. What each answered goes into `memory`.
+fn ask(label: &str, endpoints: &[String], memory: &Mutex<Memory>) -> Vec<Found> {
+    for endpoint in endpoints {
+        let sessions = sessions_on(label, endpoint);
+        let answer = sessions
+            .as_ref()
+            .map_or_else(Answer::of, |_| Answer::Server);
+        let refused = lock(memory).record(endpoint, answer.clone(), Instant::now());
+        if let Some(why) = refused {
+            warn!(why, endpoint, "a Rex server does not let springchick in");
+        }
+        match sessions {
+            Ok(sessions) => return sessions,
+            Err(e) => debug!(%e, label, endpoint, "no Rex sessions from"),
+        }
+        // A server that refused on one port refuses on every other.
+        if matches!(answer, Answer::Refused(_)) {
+            break;
+        }
     }
-    servers.extend(tailnet_servers().into_iter().map(|p| (p.label, p.endpoint)));
+    Vec::new()
+}
+
+/// The sessions the servers answered with, in the order they were asked,
+/// each listed once.
+fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
+    let mut answers: Vec<&(usize, Vec<Found>)> = answers.iter().collect();
+    answers.sort_by_key(|(i, _)| *i);
     let mut found: Vec<Found> = Vec::new();
-    for (host, endpoint) in servers {
-        match sessions_on(&host, &endpoint) {
-            Ok(sessions) => {
-                for s in sessions {
-                    if !found.iter().any(|f| f.session.id == s.session.id) {
-                        found.push(s);
-                    }
-                }
-            }
-            Err(e) => debug!(%e, host, endpoint, "no Rex sessions from"),
+    for s in answers.into_iter().flat_map(|(_, sessions)| sessions) {
+        if !found.iter().any(|f| f.session.id == s.session.id) {
+            found.push(s.clone());
         }
     }
     found
+}
+
+/// Asks every server side by side, for up to [`ANSWER`], and sends what
+/// they answered: once the servers known to be there have, and again once
+/// the rest have too. This machine's comes first, so a session it also
+/// serves over the tailnet is listed once, as `here`.
+fn search(hosts: Vec<Server>, memory: &Arc<Mutex<Memory>>, out: &Sender<Vec<Found>>) {
+    let start = Instant::now();
+    let mut always = Vec::new();
+    if let Some(socket) = sc_rex::local_socket() {
+        always.push(Server {
+            label: HERE.to_owned(),
+            endpoints: vec![socket.to_string_lossy().into_owned()],
+            always: true,
+        });
+    }
+    always.extend(hosts);
+    let status = tailnet_status();
+    let tailnet = status.as_ref().map(sc_rex::tailnet::servers);
+    let servers = probe::servers(always, tailnet.clone().unwrap_or_default());
+    // Without a word from Tailscale, what is known of its devices stays.
+    if tailnet.is_some() {
+        let endpoints = servers.iter().flat_map(|s| &s.endpoints);
+        lock(memory).retain(endpoints.map(String::as_str));
+    }
+
+    let (tx, rx) = channel();
+    let mut asked = Vec::new();
+    for (i, server) in servers.into_iter().enumerate() {
+        let (endpoints, known) = {
+            let memory = lock(memory);
+            let endpoints = memory.endpoints(&server, Instant::now());
+            let known = endpoints
+                .iter()
+                .any(|e| memory.is_server(e, Instant::now()));
+            (endpoints, known)
+        };
+        if endpoints.is_empty() {
+            continue;
+        }
+        let first = server.always || known;
+        let (tx, memory, ask_at) = (tx.clone(), memory.clone(), endpoints.clone());
+        let spawned = std::thread::Builder::new()
+            .name("rex-ask".into())
+            .spawn(move || {
+                let _ = tx.send((i, ask(&server.label, &ask_at, &memory)));
+            });
+        match spawned {
+            Ok(_) => asked.push((i, endpoints, first)),
+            Err(e) => warn!(%e, "cannot ask a Rex server"),
+        }
+    }
+    drop(tx);
+
+    let deadline = Instant::now() + ANSWER;
+    let mut answers: Vec<(usize, Vec<Found>)> = Vec::new();
+    let mut waiting_first = asked.iter().filter(|(_, _, first)| *first).count();
+    while answers.len() < asked.len() {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let Ok(answer) = rx.recv_timeout(wait) else {
+            break;
+        };
+        let first = asked.iter().any(|(i, _, first)| *i == answer.0 && *first);
+        answers.push(answer);
+        if first {
+            waiting_first -= 1;
+            if waiting_first == 0 && answers.len() < asked.len() {
+                let _ = out.send(merge(&answers));
+            }
+        }
+    }
+    let mut memory = lock(memory);
+    for (i, endpoints, _) in &asked {
+        if !answers.iter().any(|(answered, _)| answered == i) {
+            for endpoint in endpoints {
+                memory.silent(endpoint, start, Instant::now());
+            }
+        }
+    }
+    drop(memory);
+    let _ = out.send(merge(&answers));
 }
 
 /// Beside our own binary when it is there (a build tree, a package), else
@@ -616,10 +724,11 @@ impl State {
             return;
         }
         let (tx, rx) = channel();
+        let (hosts, memory) = (self.rex.hosts.clone(), self.rex.memory.clone());
         let spawned = std::thread::Builder::new()
             .name("rex-search".into())
             .spawn(move || {
-                let _ = tx.send(search());
+                search(hosts, &memory, &tx);
             });
         match spawned {
             Ok(_) => self.rex.search = Some((rx, Instant::now())),
@@ -651,15 +760,17 @@ impl State {
         }
     }
 
-    /// Takes a finished search's answer.
+    /// Takes what the search in flight has answered so far.
     fn poll_rex_search(&mut self) {
         let Some((search, _)) = &self.rex.search else {
             return;
         };
-        match search.try_recv() {
-            Ok(found) => self.rex.found = found,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        loop {
+            match search.try_recv() {
+                Ok(found) => self.rex.found = found,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
         }
         self.rex.search = None;
     }
