@@ -333,13 +333,36 @@ impl Workspaces {
         moved
     }
 
-    /// Carries the focused window `dy` workspaces down and follows it. Down
-    /// from the last occupied workspace makes a new one.
-    pub fn move_focused(&mut self, dy: i32) -> bool {
-        let (Some(id), Some(to)) = (self.focused(), self.step_from_current(dy)) else {
+    /// Carries the focused window to the nearest workspace up (`dy` < 0) or
+    /// down that `closed` does not hold shut, and follows it. Down, that is
+    /// at worst the empty last one; up past only closed ones, a new
+    /// workspace at the top.
+    pub fn move_focused(&mut self, dy: i32, closed: impl Fn(&[ToplevelId]) -> bool) -> bool {
+        let Some(id) = self.focused() else {
             return false;
         };
-        self.move_to(id, to)
+        let open = |r: &usize| !closed(&self.rows[*r].windows);
+        let to = match dy.signum() {
+            1 => (self.current + 1..self.rows.len()).find(open),
+            -1 => (0..self.current).rev().find(open),
+            _ => return false,
+        };
+        match to {
+            Some(row) => self.move_to(id, row),
+            None if dy < 0 && self.current > 0 => {
+                self.insert_row(0);
+                self.move_to(id, 0)
+            }
+            None => false,
+        }
+    }
+
+    /// A new empty workspace at `at`; the ones from there on go one down.
+    fn insert_row(&mut self, at: usize) {
+        self.rows.insert(at, Row::default());
+        if self.current >= at {
+            self.current += 1;
+        }
     }
 
     /// Lands after `row`'s focused window, and the view follows. The empty
@@ -532,6 +555,10 @@ mod tests {
         w
     }
 
+    fn open(_: &[ToplevelId]) -> bool {
+        false
+    }
+
     fn layout(w: &Workspaces) -> Vec<Vec<ToplevelId>> {
         w.rows.iter().map(|r| r.windows.clone()).collect()
     }
@@ -540,7 +567,7 @@ mod tests {
     fn a_name_lasts_while_its_workspace_has_windows() {
         let mut w = with(&[1, 2]);
         w.rename_at(w.current, " web ");
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.rename_at(w.current, "mail");
         assert_eq!(w.names(), ["web", "mail", ""]);
         w.remove(2);
@@ -554,7 +581,7 @@ mod tests {
     #[test]
     fn any_workspace_can_be_renamed_from_anywhere() {
         let mut w = with(&[1, 2]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.rename_at(0, "web");
         w.rename_at(7, "nowhere");
         assert_eq!(w.names(), ["web", "", ""]);
@@ -617,7 +644,7 @@ mod tests {
     #[test]
     fn stepping_in_a_row_stops_at_its_ends() {
         let mut w = with(&[1, 2, 3]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.step_row(-1);
         assert_eq!(w.focused(), Some(2));
         assert_eq!(w.step_in_row(1), None, "not onto the next workspace");
@@ -669,9 +696,9 @@ mod tests {
     #[test]
     fn stepping_past_a_row_end_wraps_onto_the_next_workspace() {
         let mut w = with(&[1, 2, 3, 4]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.focus(3);
-        w.move_focused(1);
+        w.move_focused(1, open);
         assert_eq!(w.describe(), "1 [2] / *4 [3] / ");
         assert_eq!(w.step(1), None, "the empty workspace is not a stop");
         assert_eq!(w.step(-1), Some(4));
@@ -710,7 +737,7 @@ mod tests {
     #[test]
     fn moving_down_from_the_last_row_makes_a_workspace() {
         let mut w = with(&[1, 2]);
-        assert!(w.move_focused(1));
+        assert!(w.move_focused(1, open));
         assert_eq!(layout(&w), vec![vec![1], vec![2], vec![]]);
         assert_eq!(w.focused(), Some(2), "the view follows the window");
         assert!(w.step_row(-1));
@@ -721,9 +748,9 @@ mod tests {
     #[test]
     fn a_workspace_moves_through_the_stack_and_the_view_stays_on_its_own() {
         let mut w = with(&[1, 2, 3, 4]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.focus(3);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.rename_at(1, "mail");
         assert_eq!(w.describe(), "1 [2] / *4 [3] / ");
         assert!(w.move_row(1, -1), "the one in view");
@@ -757,10 +784,10 @@ mod tests {
     #[test]
     fn moved_window_lands_after_the_target_rows_focus() {
         let mut w = with(&[1, 2, 3]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.step_row(-1);
         w.focus(1);
-        w.move_focused(1);
+        w.move_focused(1, open);
         assert_eq!(layout(&w), vec![vec![2], vec![3, 1], vec![]]);
     }
 
@@ -791,7 +818,7 @@ mod tests {
     #[test]
     fn an_emptied_row_is_removed_and_one_empty_row_trails() {
         let mut w = with(&[1, 2]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.remove(2);
         assert_eq!(layout(&w), vec![vec![1], vec![]]);
         assert_eq!(w.focused(), None, "left on the empty workspace");
@@ -804,7 +831,7 @@ mod tests {
     #[test]
     fn removing_a_row_above_keeps_the_current_one_current() {
         let mut w = with(&[1, 2]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.remove(1);
         assert_eq!(layout(&w), vec![vec![2], vec![]]);
         assert_eq!(w.focused(), Some(2));
@@ -813,10 +840,72 @@ mod tests {
     #[test]
     fn moving_a_rows_only_window_up_merges_the_rows() {
         let mut w = with(&[1, 2]);
-        w.move_focused(1);
-        assert!(w.move_focused(-1));
+        w.move_focused(1, open);
+        assert!(w.move_focused(-1, open));
         assert_eq!(layout(&w), vec![vec![1, 2], vec![]]);
         assert_eq!(w.focused(), Some(2));
+    }
+
+    #[test]
+    fn moving_past_closed_workspaces_lands_on_the_next_open_one() {
+        let closed = |windows: &[ToplevelId]| windows.contains(&2);
+        let mut w = with(&[1, 2, 3, 4]);
+        w.move_to(2, 1);
+        w.move_to(3, 2);
+        w.focus(1);
+        assert_eq!(w.describe(), "*[1] 4 / [2] / [3] / ");
+        assert!(w.move_focused(1, closed));
+        assert_eq!(w.describe(), "[4] / [2] / *3 [1] / ");
+        assert!(w.move_focused(-1, closed));
+        assert_eq!(w.describe(), "*4 [1] / [2] / [3] / ");
+        let all = |windows: &[ToplevelId]| windows.contains(&2) || windows.contains(&3);
+        assert!(w.move_focused(1, all), "the empty one makes a workspace");
+        assert_eq!(w.describe(), "[4] / [2] / [3] / *[1] / ");
+    }
+
+    #[test]
+    fn moving_up_past_only_closed_workspaces_makes_one_at_the_top() {
+        let closed = |windows: &[ToplevelId]| windows.contains(&1);
+        let mut w = with(&[1, 2, 3]);
+        w.move_to(2, 1);
+        w.move_to(3, 1);
+        w.rename_at(1, "mail");
+        assert_eq!(w.describe(), "[1] / *2 [3] / ");
+        assert!(w.move_focused(-1, closed));
+        assert_eq!(w.describe(), "*[3] / [1] / [2] / ");
+        assert_eq!(w.names(), ["", "", "mail", ""]);
+        assert_eq!(w.focused(), Some(3));
+        w.focus(2);
+        assert!(w.move_focused(-1, closed), "past the closed one");
+        assert_eq!(w.describe(), "*3 [2] / [1] / ");
+        assert!(!w.move_focused(-1, closed), "nothing above the top");
+        assert!(!w.move_focused(0, closed));
+        assert_eq!(w.describe(), "*3 [2] / [1] / ");
+    }
+
+    #[test]
+    fn moving_a_rows_only_window_up_past_closed_ones_takes_the_workspace_with_it() {
+        let closed = |windows: &[ToplevelId]| windows.contains(&1);
+        let mut w = with(&[1, 2]);
+        w.move_focused(1, open);
+        w.rename_at(1, "web");
+        assert!(w.move_focused(-1, closed));
+        assert_eq!(w.describe(), "*[2] / [1] / ");
+        assert_eq!(w.names(), ["", "", ""]);
+        assert!(w.move_focused(1, closed));
+        assert_eq!(w.describe(), "[1] / *[2] / ");
+    }
+
+    #[test]
+    fn with_nothing_closed_a_window_moves_one_workspace() {
+        let mut w = with(&[1, 2]);
+        assert!(w.move_focused(1, open));
+        assert_eq!(layout(&w), vec![vec![1], vec![2], vec![]]);
+        assert!(w.move_focused(-1, open));
+        assert_eq!(layout(&w), vec![vec![1, 2], vec![]]);
+        assert!(!w.move_focused(-1, open), "stops at the top");
+        w.go_to(1);
+        assert!(!w.move_focused(1, open), "nothing to carry");
     }
 
     #[test]
@@ -833,7 +922,7 @@ mod tests {
     #[test]
     fn the_switcher_hands_its_view_back() {
         let mut w = with(&[1, 2, 3]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         let (decks, row) = w.decks();
         assert_eq!(decks, vec![(vec![2, 1], 0), (vec![3], 0), (vec![], 0)]);
         assert_eq!(row, 1);
@@ -895,7 +984,7 @@ mod tests {
     #[test]
     fn the_minimaps_strips_skip_the_empty_workspace_and_follow_the_view() {
         let mut w = with(&[1, 2, 3, 4]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         assert_eq!(
             w.strips(false),
             Some((vec![vec![0.5; 3], vec![0.5]], (1, 0), 0.0))
@@ -966,7 +1055,7 @@ mod tests {
     #[test]
     fn focus_switches_to_the_windows_row() {
         let mut w = with(&[1, 2]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.focus(1);
         assert_eq!(w.focused(), Some(1));
         assert_eq!(w.deck(), (vec![1], 0));
@@ -975,7 +1064,7 @@ mod tests {
     #[test]
     fn windows_lists_the_front_one_first() {
         let mut w = with(&[1, 2, 3]);
-        w.move_focused(1);
+        w.move_focused(1, open);
         w.step_row(-1);
         w.focus(1);
         w.step_row(1);

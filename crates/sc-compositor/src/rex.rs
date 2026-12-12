@@ -562,6 +562,15 @@ fn block_slot(order: &[String], mine: &str, siblings: &[(usize, &str)]) -> Optio
     }
 }
 
+/// Whether a workspace of `windows` is a session's: one of them is a block
+/// in `blocks`, which [`State::rex_windows`] is.
+fn is_session_workspace(
+    windows: &[ToplevelId],
+    blocks: &HashMap<ToplevelId, (String, String)>,
+) -> bool {
+    windows.iter().any(|w| blocks.contains_key(w))
+}
+
 /// How far a block that refused a key is from its place, in units of the
 /// shake's reach; `None` once it is still.
 fn shake_offset(since: Duration) -> Option<f32> {
@@ -1151,6 +1160,23 @@ impl State {
         session.map(|(id, _)| id.to_owned())
     }
 
+    /// Carries the focused window `dy` workspaces down past every session's
+    /// workspace, and follows it. A block stays on its session's, and
+    /// shakes. False if nothing moved.
+    pub(crate) fn carry_focused(&mut self, dy: i32) -> bool {
+        let Some(id) = self.workspaces.focused() else {
+            return false;
+        };
+        if self.rex_windows.contains_key(&id) {
+            self.rex.shake = Some((id, Instant::now()));
+            self.needs_render = true;
+            return false;
+        }
+        let blocks = &self.rex_windows;
+        let closed = |windows: &[ToplevelId]| is_session_workspace(windows, blocks);
+        self.workspaces.move_focused(dy, closed)
+    }
+
     /// The terminal keybinding, pressed on a session's workspace: a new
     /// shell block in the session, on its machine, instead of a local
     /// terminal. False leaves the key to its binding. The window opens when
@@ -1299,6 +1325,16 @@ mod tests {
         assert_eq!(block_width(4), 0.25);
         // More than four scroll.
         assert_eq!(block_width(9), 0.25);
+    }
+
+    #[test]
+    fn a_workspace_with_a_block_on_it_is_a_session_s() {
+        let blocks = HashMap::from([(4, ("s".to_owned(), "b".to_owned()))]);
+        assert!(is_session_workspace(&[4], &blocks));
+        assert!(is_session_workspace(&[1, 4], &blocks));
+        assert!(!is_session_workspace(&[1, 2], &blocks));
+        assert!(!is_session_workspace(&[], &blocks));
+        assert!(!is_session_workspace(&[4], &HashMap::new()));
     }
 
     #[test]

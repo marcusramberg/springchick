@@ -107,7 +107,7 @@ command = "foot"
 | `grow-column-width` / `shrink-column-width` | wide outputs: the front column one step wider or narrower (a quarter, a third, half, two thirds, three quarters, all), wrapping |
 | `maximize-column-width` | wide outputs: the front column to the whole width, and back to the width it had |
 | `overview` | zoom out to every workspace, or back |
-| `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace |
+| `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace, past Rex sessions' (above them all, a new one at the top); a session's block stays and shakes |
 | `logout` | end the session, as sc-bar's Log out does |
 | `lock` | lock the session: `[main] locker` if set, else sc-bar's lock screen via logind |
 | `sleep` / `restart` / `power-off` | suspend, reboot or power off through logind, as sc-bar's power menu does. `sleep` also works on the lock screen |
