@@ -62,10 +62,28 @@ struct Tool {
     absent: Option<Model>,
 }
 
-/// A drawer that says its tool is absent and why, with the way out.
+/// A drawer that says its tool is absent and why.
 fn absent(name: &str, reason: &str) -> Model {
+    notice(name, format!("{name} isn't there: {reason}"))
+}
+
+/// A drawer for a tool that isn't installed, which says so: an icon that
+/// does nothing when pressed says nothing at all.
+fn not_installed(name: &str) -> Model {
+    let (title, id) = match name {
+        WIFI => ("Wi-Fi", WIFI),
+        other => (other, other),
+    };
+    notice(
+        title,
+        format!("{title} isn't installed: no fjordxy/controls tool called {id} was found"),
+    )
+}
+
+/// A drawer with nothing in it but what went wrong, and the way out.
+fn notice(title: &str, text: String) -> Model {
     Model {
-        title: name.into(),
+        title: title.into(),
         icon: Default::default(),
         switch: None,
         sections: Vec::new(),
@@ -76,7 +94,7 @@ fn absent(name: &str, reason: &str) -> Model {
             scope: Scope::Drawer,
         }],
         status: Some(Status {
-            text: format!("{name} isn't there: {reason}"),
+            text,
             tone: Some(Tone::Failed),
         }),
         prompt: None,
@@ -190,6 +208,9 @@ pub(crate) struct DrawerState {
     open: Option<(String, Shell)>,
     /// Asked for before its tool had said anything.
     wanted: Option<(String, Instant)>,
+    /// Asked for with no such tool installed: the name it was asked for
+    /// by, and a drawer that says so.
+    missing: Option<(String, Model)>,
     fonts: Option<Fonts>,
     ticked: Option<Instant>,
     moving: bool,
@@ -234,11 +255,31 @@ impl DrawerState {
         self.tools.iter().find(|tool| tool.manifest.id == id)
     }
 
+    /// What the drawer that goes by `id` shows: its tool's model, that the
+    /// tool is absent, or that there is no such tool.
+    fn shown(&self, id: &str) -> Option<&Model> {
+        match self.tool(id) {
+            Some(tool) => tool.shown(),
+            None => self
+                .missing
+                .as_ref()
+                .filter(|(name, _)| name == id)
+                .map(|(_, model)| model),
+        }
+    }
+
     /// The open drawer's shell and what it shows.
     fn parts(&mut self) -> Option<(&mut Shell, &Model)> {
         let (id, shell) = self.open.as_mut()?;
-        let tool = self.tools.iter().find(|tool| tool.manifest.id == *id)?;
-        Some((shell, tool.shown()?))
+        let model = match self.tools.iter().find(|tool| tool.manifest.id == *id) {
+            Some(tool) => tool.shown()?,
+            None => self
+                .missing
+                .as_ref()
+                .filter(|(name, _)| name == id)
+                .map(|(_, model)| model)?,
+        };
+        Some((shell, model))
     }
 
     /// Sends the open drawer's tool what was picked.
@@ -368,8 +409,7 @@ impl State {
         }
         // Nothing to control any more, the rail gone or the screen locked:
         // an open drawer closes. A tool that went stays, to say so.
-        let shown = |id: &String| drawer.tool(id).is_some_and(|tool| tool.shown().is_some());
-        let gone = open.as_ref().is_some_and(|id| !shown(id));
+        let gone = open.as_ref().is_some_and(|id| drawer.shown(id).is_none());
         if open.is_some() && (gone || !rail_shown || self.session_lock.is_locked()) {
             self.close_drawer();
         } else if changed {
@@ -404,9 +444,15 @@ impl State {
             self.drawer.rescan();
         }
         let Some(at) = self.drawer.find(name) else {
-            info!(name, "no tool by that name has a drawer");
+            // Its drawer says so, where the press was.
+            info!(name, "no tool by that name is installed");
+            if was.as_deref() != Some(name) {
+                self.drawer.missing = Some((name.to_string(), not_installed(name)));
+                self.open_drawer(name.to_string());
+            }
             return;
         };
+        self.drawer.missing = None;
         let tool = &mut self.drawer.tools[at];
         let id = tool.manifest.id.clone();
         if was.as_ref() == Some(&id) {
@@ -421,6 +467,10 @@ impl State {
             return;
         }
         tool.visible(true);
+        self.open_drawer(id);
+    }
+
+    fn open_drawer(&mut self, id: String) {
         self.close_omnibar();
         self.drawer.open = Some((id, Shell::default()));
         self.drawer.ticked = None;
@@ -439,6 +489,7 @@ impl State {
             if let Some(tool) = self.drawer.tool(&id) {
                 tool.visible(false);
             }
+            self.drawer.missing = None;
             self.needs_render = true;
         }
     }
@@ -505,13 +556,11 @@ impl State {
     }
 
     /// A press here opens the Wi-Fi drawer, or closes it: on its icon,
-    /// across the rail's width, when the tool is installed.
+    /// across the rail's width. Without the tool the drawer says so.
     pub(crate) fn on_drawer_icon(&self, x: f32, y: f32) -> bool {
         let reach = REACH * self.dpi as f32;
         let on_rail = self.rail_rect().is_some_and(|r| r.contains(x, y));
-        let icon = self
-            .drawer_icon(WIFI)
-            .filter(|_| self.drawer.find(WIFI).is_some());
+        let icon = self.drawer_icon(WIFI);
         on_rail && icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
     }
 
@@ -630,5 +679,35 @@ mod tests {
             tool.lost("still gone", now);
         }
         assert!(matches!(tool.link, Link::Down { wait, .. } if wait == RETRY_MAX));
+    }
+
+    #[test]
+    fn a_tool_that_is_not_installed_has_a_drawer_that_says_so() {
+        let mut drawer = DrawerState::default();
+        assert!(drawer.shown(WIFI).is_none());
+        drawer.missing = Some((WIFI.into(), not_installed(WIFI)));
+        drawer.open = Some((WIFI.into(), Shell::default()));
+        let (_, model) = drawer.parts().expect("the drawer has something to show");
+        assert_eq!(model.title, "Wi-Fi");
+        let status = model.status.as_ref().unwrap();
+        assert_eq!(
+            status.text,
+            "Wi-Fi isn't installed: no fjordxy/controls tool called org.fjordxy.wifi was found"
+        );
+        assert_eq!(status.tone, Some(Tone::Failed));
+        // Escape is all it takes, and nothing is sent anywhere.
+        let (shell, model) = drawer.parts().unwrap();
+        let outcome = shell.key(model, Key::Escape);
+        assert!(outcome.close && outcome.messages.is_empty());
+
+        // It stands in for the name it was asked for by, and no other.
+        assert!(drawer.shown("mpd").is_none());
+        let other = not_installed("mpd");
+        assert_eq!(other.title, "mpd");
+        assert!(other
+            .status
+            .unwrap()
+            .text
+            .starts_with("mpd isn't installed: "));
     }
 }
