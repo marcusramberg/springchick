@@ -118,11 +118,21 @@ struct Attached {
 
 /// A session being made here for the terminal key.
 struct Creating {
-    made: Receiver<Result<Found, String>>,
+    made: Receiver<Created>,
     /// Runs instead when no session comes.
     cmd: String,
     /// The windows of the workspace the key was pressed on.
     home: Vec<ToplevelId>,
+}
+
+/// How making a session here went.
+enum Created {
+    Session(Found),
+    /// Nothing answered on this machine's socket.
+    NoServer(String),
+    /// The server answered but gave no session to open; one it made was
+    /// ended again.
+    Failed(String),
 }
 
 /// What a server answered on one beat: how fast, and for each session asked
@@ -349,19 +359,37 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
 
 /// A new session on the server at `endpoint`, with one shell block, and
 /// labelled `label` or by the server.
-fn create_session(endpoint: &str, label: Option<&str>) -> Result<Found, sc_rex::Error> {
-    let (mut control, _) = reader(endpoint)?;
+fn create_session(endpoint: &str, label: Option<&str>) -> Created {
+    let mut control = match reader(endpoint) {
+        Ok((control, _)) => control,
+        Err(e) => return Created::NoServer(e.to_string()),
+    };
     let mut ask = json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]});
     if let Some(label) = label {
         ask["label"] = json!(label);
     }
-    let (made, _) = control.call("session.create", ask)?;
-    let id = made["session_id"].as_str().map(str::to_owned);
-    let id = id.ok_or_else(|| sc_rex::Error::Protocol("no session id".into()))?;
-    let (view, _) = control.call("session.view", json!({"session_id": id}))?;
+    let made = match control.call("session.create", ask) {
+        Ok((made, _)) => made,
+        Err(e) => return Created::Failed(e.to_string()),
+    };
+    let Some(id) = made["session_id"].as_str().map(str::to_owned) else {
+        return Created::Failed("no session id".into());
+    };
+    let view = control.call("session.view", json!({"session_id": id}));
+    let shown = match &view {
+        Ok((view, _)) => found(HERE, endpoint, &id, view).ok_or("it has no terminal".into()),
+        Err(e) => Err(e.to_string()),
+    };
+    if shown.is_err() {
+        if let Err(e) = end(&mut control, &id, false) {
+            warn!(%e, id, "a Rex session made here could not be ended");
+        }
+    }
     control.close();
-    found(HERE, endpoint, &id, &view)
-        .ok_or_else(|| sc_rex::Error::Protocol("the new session has no terminal".into()))
+    match shown {
+        Ok(found) => Created::Session(found),
+        Err(why) => Created::Failed(why),
+    }
 }
 
 /// The labels in a `session.list` answer, by session id.
@@ -619,14 +647,15 @@ fn beat(
     })
 }
 
-/// Ends the session for every client. The server holds it for the caller
-/// to bring back only when the caller is attached to it as a client.
-fn end(control: &mut Control<sc_rex::Link>, id: &str) -> Result<(), sc_rex::Error> {
+/// Ends the session for every client. With `undoable`, the server holds it
+/// for the caller to bring back only when the caller is attached to it as a
+/// client.
+fn end(control: &mut Control<sc_rex::Link>, id: &str, undoable: bool) -> Result<(), sc_rex::Error> {
     let session = json!({"session_id": id});
     control.call("session.attach", session.clone())?;
     let ended = control.call(
         "session.destroy",
-        json!({"session_id": id, "undoable": true}),
+        json!({"session_id": id, "undoable": undoable}),
     );
     if ended.is_err() {
         let _ = control.call("session.detach", session);
@@ -711,7 +740,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
             }
             Some(Ask::End(id)) => {
                 let ended = match &mut server {
-                    Some((control, _)) => end(control, &id),
+                    Some((control, _)) => end(control, &id, true),
                     None => Err(away()),
                 };
                 if ended.is_ok() {
@@ -807,6 +836,19 @@ fn local_opening(rows: &[&[ToplevelId]], current: usize, remote: &HashSet<Toplev
     } else {
         current
     }
+}
+
+/// The windows in `blocks` whose session's host, by `host_of`, is another
+/// machine. A session not known yet counts as this machine's.
+fn remote_blocks<'a>(
+    blocks: &HashMap<ToplevelId, (String, String)>,
+    host_of: impl Fn(&str) -> Option<&'a str>,
+) -> HashSet<ToplevelId> {
+    blocks
+        .iter()
+        .filter(|(_, (s, _))| host_of(s).is_some_and(|h| h != HERE))
+        .map(|(w, _)| *w)
+        .collect()
 }
 
 /// Whether window `id` may be moved to a workspace of `windows`: a block
@@ -919,7 +961,13 @@ impl State {
         for c in creating {
             let Creating { made, cmd, home } = &c;
             match made.try_recv() {
-                Ok(Ok(found)) => {
+                Ok(Created::Session(found))
+                    if self.rex.attached.contains_key(&found.session.id) =>
+                {
+                    self.rex.said_no_server = false;
+                    self.show_session(&found.session.id);
+                }
+                Ok(Created::Session(found)) => {
                     self.rex.said_no_server = false;
                     let about = Attached {
                         name: found.session.name,
@@ -938,9 +986,17 @@ impl State {
                     }
                     self.open_session(&found.session.id, about, true);
                 }
-                Ok(Err(e)) => {
-                    debug!(e, "no Rex session from this machine's server");
+                Ok(Created::NoServer(e)) => {
+                    debug!(e, "no Rex server here");
                     self.plain_terminal(cmd);
+                    self.say_no_server();
+                }
+                Ok(Created::Failed(why)) => {
+                    warn!(why, "no Rex session from this machine's server");
+                    self.plain_terminal(cmd);
+                    let text = format!("no Rex session here · {why} · a plain terminal");
+                    self.rex.toast = Some((text, Instant::now()));
+                    self.needs_render = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.creating.push(c),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.plain_terminal(cmd),
@@ -961,7 +1017,10 @@ impl State {
                     .spawn(move || {
                         for _ in 0..RESTORE_TRIES {
                             match sessions_on(HERE, &endpoint) {
-                                Ok(found) => return drop(tx.send(found)),
+                                Ok(found) => {
+                                    let _ = tx.send(found);
+                                    return;
+                                }
                                 Err(e) => debug!(%e, "no Rex server here yet"),
                             }
                             std::thread::sleep(RESTORE_EVERY);
@@ -1006,9 +1065,31 @@ impl State {
         }
     }
 
-    /// Runs the terminal key's own command, and says once why.
+    /// The screen goes to session `id`'s workspace, and its blocks still on
+    /// their way map as any other.
+    fn show_session(&mut self, id: &str) {
+        self.rex.quiet.retain(|(s, _)| s != id);
+        let windows: Vec<ToplevelId> = self
+            .rex_windows
+            .iter()
+            .filter(|(_, (s, _))| s == id)
+            .map(|(w, _)| *w)
+            .collect();
+        if !windows.is_empty() {
+            if let Some(row) = self.workspaces.row_of_any(&windows) {
+                self.workspace_go(row);
+            }
+        }
+        self.needs_render = true;
+    }
+
+    /// Runs the terminal key's own command.
     fn plain_terminal(&mut self, cmd: &str) {
         crate::keybinds::spawn_command(cmd, &mut self.keys.children);
+    }
+
+    /// Says that no server answers here, once until one does.
+    fn say_no_server(&mut self) {
         if !std::mem::replace(&mut self.rex.said_no_server, true) {
             let text = "no Rex server here · a plain terminal".to_owned();
             self.rex.toast = Some((text, Instant::now()));
@@ -1050,11 +1131,14 @@ impl State {
             .iter()
             .filter_map(|l| Some(l.rex.as_ref()?.0.clone()))
             .collect();
+        let open_blocks: HashSet<(String, String)> = self.rex_open().cloned().collect();
         let Rex {
             attached,
             watches,
             ended,
             toast,
+            homes,
+            quiet,
             ..
         } = &mut self.rex;
         let mut say = |text: String| *toast = Some((text, now));
@@ -1106,6 +1190,8 @@ impl State {
         }
 
         attached.retain(|id, _| open.contains(id));
+        homes.retain(|id, _| attached.contains_key(id));
+        quiet.retain(|block| open_blocks.contains(block));
         for (id, session) in attached.iter_mut() {
             let attaching = launching.contains(id);
             if session.attaching && !attaching && !session.ended {
@@ -1468,14 +1554,9 @@ impl State {
 
     /// The windows of blocks whose session is on another machine.
     fn rex_remote_blocks(&self) -> HashSet<ToplevelId> {
-        let remote = |(_, (s, _)): &(&ToplevelId, &(String, String))| {
-            self.rex.attached.get(s).is_some_and(|a| a.host != HERE)
-        };
-        self.rex_windows
-            .iter()
-            .filter(remote)
-            .map(|(w, _)| *w)
-            .collect()
+        remote_blocks(&self.rex_windows, |s| {
+            self.rex.attached.get(s).map(|a| a.host.as_str())
+        })
     }
 
     /// The workspace session `id` was made on, while it still holds a window
@@ -1679,8 +1760,8 @@ impl State {
 
     /// A new session on this machine's server, opening on the workspace in
     /// view, or on one of its own when that is empty, and named after it if
-    /// it has a name. `cmd`
-    /// runs instead when no server answers ([`Self::poll_rex_creating`]).
+    /// it has a name. `cmd` runs instead when no session comes
+    /// ([`Self::poll_rex_creating`]).
     fn rex_new_session(&mut self, cmd: &str) -> bool {
         if !self.rex.local_terminals {
             return false;
@@ -1696,8 +1777,7 @@ impl State {
         let spawned = std::thread::Builder::new()
             .name("rex-create".into())
             .spawn(move || {
-                let made = create_session(&endpoint, label.as_deref());
-                let _ = tx.send(made.map_err(|e| e.to_string()));
+                let _ = tx.send(create_session(&endpoint, label.as_deref()));
             });
         match spawned {
             Ok(_) => {
@@ -1767,7 +1847,16 @@ impl State {
             let row = self.rex_home(id).unwrap_or(usize::MAX);
             self.workspace_go(row);
         } else {
-            let quiet = blocks.iter().map(|b| (id.to_owned(), b.id.clone()));
+            let open: HashSet<&str> = self
+                .rex_open()
+                .filter(|(s, _)| s == id)
+                .map(|(_, b)| b.as_str())
+                .collect();
+            let quiet: Vec<_> = blocks
+                .iter()
+                .filter(|b| !open.contains(b.id.as_str()))
+                .map(|b| (id.to_owned(), b.id.clone()))
+                .collect();
             self.rex.quiet.extend(quiet);
         }
         for block in blocks {
@@ -1893,8 +1982,8 @@ mod tests {
     #[test]
     fn only_a_window_that_is_no_block_moves_and_never_onto_a_remote_session_s_workspace() {
         let blocks = HashMap::from([
-            (4, ("s".to_owned(), "b".to_owned())),
-            (6, ("here".to_owned(), "c".to_owned())),
+            (4, ("session:fox".to_owned(), "b".to_owned())),
+            (6, ("session:local".to_owned(), "c".to_owned())),
         ]);
         let remote = HashSet::from([4]);
         assert!(may_move_to(1, &[2], &blocks, &remote));
@@ -1904,6 +1993,18 @@ mod tests {
         assert!(!may_move_to(1, &[5, 4], &blocks, &remote));
         assert!(!may_move_to(4, &[2], &blocks, &remote));
         assert!(!may_move_to(6, &[], &blocks, &remote));
+    }
+
+    #[test]
+    fn only_blocks_of_a_session_on_another_machine_are_remote() {
+        let blocks = HashMap::from([
+            (4, ("session:fox".to_owned(), "b".to_owned())),
+            (6, ("session:local".to_owned(), "c".to_owned())),
+            (7, ("session:unknown".to_owned(), "d".to_owned())),
+        ]);
+        let hosts = HashMap::from([("session:fox", "fox"), ("session:local", HERE)]);
+        let remote = remote_blocks(&blocks, |s| hosts.get(s).copied());
+        assert_eq!(remote, HashSet::from([4]));
     }
 
     #[test]
