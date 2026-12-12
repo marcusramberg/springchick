@@ -180,7 +180,9 @@ fn a_tool_hears_when_its_drawer_is_on_show_anywhere() {
     first.visible(true);
     assert_eq!(heard.soon(), ["visible(true)"]);
     // A second drawer open, or the first one of two closing, is no news.
-    second.visible(true);
+    // Waited for: each client has a thread of its own at the tool, and the
+    // first closing ahead of the second opening would be news twice.
+    assert_eq!(second.show(true), Ok(()));
     first.visible(false);
     assert_eq!(first.call(&Call::Describe).map(|_| ()), Ok(()));
     assert_eq!(second.call(&Call::Describe).map(|_| ()), Ok(()));
