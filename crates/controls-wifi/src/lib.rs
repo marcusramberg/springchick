@@ -24,6 +24,10 @@ pub use tool::{Call, Event, Tool, NOT_ALLOWED};
 #[cfg(feature = "nm")]
 pub use watch::{watch, Handle};
 
+/// The tool's id, and its socket's name in the runtime directory.
+pub const ID: &str = "org.fjordxy.wifi";
+pub const SOCKET: &str = "wifi.sock";
+
 /// The drawer, and the rail icon that opens it.
 pub type Model = controls_model::Model<Icon>;
 

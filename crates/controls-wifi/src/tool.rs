@@ -488,6 +488,18 @@ impl Tool {
         calls
     }
 
+    /// A drawer somewhere is on show, or none is any more. One that opens
+    /// on a list gone stale gets a fresh one, with nothing said of it.
+    pub fn visible(&mut self, open: bool, now: u64) -> Vec<Call> {
+        let on = self.snapshot.as_ref().is_some_and(|s| s.on() && !s.hotspot);
+        let fresh = self.scanned.is_some_and(|at| now < at + SCAN_MS);
+        if !open || !on || fresh || self.scanning.is_some() {
+            return Vec::new();
+        }
+        self.scanned = Some(now);
+        vec![Call::Scan]
+    }
+
     pub fn event(&mut self, event: Event, now: u64) -> Vec<Call> {
         let mut calls = Vec::new();
         match event {
@@ -1340,6 +1352,28 @@ mod tests {
         // A scan NetworkManager ran on its own is not ours to report.
         tool.event(Event::Scanned, 60_000);
         assert_eq!(says(&tool).0, "no new networks");
+    }
+
+    #[test]
+    fn a_drawer_that_opens_on_a_stale_list_gets_a_fresh_one() {
+        let mut tool = tool(home());
+        assert_eq!(said(&tool.visible(true, 0)), ["RequestScan"]);
+        assert_eq!(says(&tool).0, "");
+        // Not for every drawer that opens, nor when one closes.
+        assert!(tool.visible(true, 5_000).is_empty());
+        assert!(tool.visible(false, 60_000).is_empty());
+        assert_eq!(said(&tool.visible(true, 60_000)), ["RequestScan"]);
+        // The scan it started counts for `s` too, and reports nothing.
+        tool.event(Event::Scanned, 61_000);
+        assert_eq!(says(&tool).0, "");
+        tool.act(None, "scan", 62_000);
+        assert_eq!(says(&tool).0, "scanned just now");
+
+        let mut off = self::tool(Snapshot {
+            enabled: false,
+            ..idle()
+        });
+        assert!(off.visible(true, 0).is_empty());
     }
 
     #[test]

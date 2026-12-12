@@ -55,6 +55,8 @@ pub(crate) enum Input {
     Cancel {
         row: String,
     },
+    /// A drawer somewhere is on show, or none is any more.
+    Visible(bool),
     Stop,
 }
 
@@ -83,6 +85,11 @@ impl Handle {
     /// The open prompt or confirmation, dismissed.
     pub fn cancel(&self, row: &str) {
         let _ = self.tool.send(Input::Cancel { row: row.into() });
+    }
+
+    /// A drawer somewhere is on show, or none is any more.
+    pub fn visible(&self, open: bool) {
+        let _ = self.tool.send(Input::Visible(open));
     }
 }
 
@@ -186,6 +193,7 @@ pub fn watch(send: impl Fn(Option<Model>) + Send + 'static) -> Handle {
                 Ok(Input::Act { row, verb }) => tool.act(row.as_deref(), &verb, now()),
                 Ok(Input::Answer { row, text }) => tool.answer(&row, text, now()),
                 Ok(Input::Cancel { row }) => tool.cancel(&row, now()),
+                Ok(Input::Visible(open)) => tool.visible(open, now()),
             };
             if carry_out(calls.into(), &mut nm, &mut tool, &replies, now()) {
                 due = soon(due, Instant::now() + SETTLE);

@@ -1,10 +1,12 @@
-//! `controls`: each tool's drawer in the terminal, its verbs once each, and
-//! its model as JSON.
+//! `controls`: a client for any tool that is installed. Its drawer in the
+//! terminal, its verbs once each, and its model as JSON, all over the
+//! tool's socket and all from what the tool itself says: this command
+//! knows no tool by name.
 
 #![forbid(unsafe_code)]
 
+mod cli;
 mod tui;
-mod wifi;
 
 use std::process::ExitCode;
 
@@ -14,14 +16,17 @@ const USAGE: u8 = 2;
 const NOT_ALLOWED: u8 = 3;
 
 const HELP: &str = "\
-usage: controls wifi
-       controls wifi list [--json]
-       controls wifi --json --watch
-       controls wifi connect <ssid> [--password-stdin]
-       controls wifi disconnect
-       controls wifi forget <ssid>
-       controls wifi scan
-       controls wifi on | off";
+usage: controls                      the tools installed
+       controls TOOL                 its drawer, in the terminal
+       controls TOOL list [--json]   its rows, once
+       controls TOOL --json --watch  its model, a line each time it changes
+       controls TOOL describe        its id, protocol version and methods
+       controls TOOL on | off        its switch
+       controls TOOL VERB [ROW] [--password-stdin] [--no-wait]
+                                     one of its verbs, as its key would
+
+TOOL is a tool's short name, its id or its name: wifi, org.fjordxy.wifi.
+VERB and ROW are ids from its model: controls wifi connect fjordnett.";
 
 /// Why a command didn't do what it was asked, as stderr gets it.
 pub(crate) struct Fail {
@@ -30,13 +35,22 @@ pub(crate) struct Fail {
 }
 
 impl Fail {
+    /// A tool's refusal for want of permission is its own exit code, by
+    /// the words every tool says it in.
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
-        let code = match text == controls_wifi::NOT_ALLOWED {
+        let code = match text.starts_with("not allowed") {
             true => NOT_ALLOWED,
             false => FAILED,
         };
         Fail { text, code }
+    }
+
+    pub fn usage(text: impl Into<String>) -> Self {
+        Fail {
+            text: text.into(),
+            code: USAGE,
+        }
     }
 }
 
@@ -44,21 +58,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args.split_first() {
-        Some((&"wifi", rest)) => match wifi::parse(rest) {
-            Some(command) => wifi::run(command),
-            None => Err(Fail {
-                text: HELP.into(),
-                code: USAGE,
-            }),
-        },
+        None => cli::tools(),
         Some((&("-h" | "--help"), _)) => {
             println!("{HELP}");
             Ok(())
         }
-        _ => Err(Fail {
-            text: HELP.into(),
-            code: USAGE,
-        }),
+        Some((tool, rest)) => match cli::parse(rest) {
+            Some(command) => cli::run(tool, command),
+            None => Err(Fail::usage(HELP)),
+        },
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

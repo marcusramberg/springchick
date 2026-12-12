@@ -11,11 +11,12 @@
 //! ```
 
 use std::io::{IsTerminal, Read, Write};
+use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use controls_model::{Message, Model, Prompt, Row, Tone};
+use controls_model::{Model, Prompt, Row, Tone};
 use controls_shell::{footer, Key, Shell};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use unicode_width::UnicodeWidthStr;
@@ -480,35 +481,37 @@ fn size() -> (usize, usize) {
     }
 }
 
-enum Event<I> {
-    Model(Option<Box<Model<I>>>),
+enum Event {
+    Tool(controls_client::Event),
     Typed(Typed),
 }
 
-/// Runs a tool's drawer in the terminal until it is closed. `start` starts
-/// the tool, which sends its models to what it is given; `deliver` hands
-/// the tool a message. `none` is what to say when there is no model.
-pub(crate) fn run<I: Send + 'static, H>(
-    none: &str,
-    start: impl FnOnce(Box<dyn Fn(Option<Model<I>>) + Send>) -> H,
-    deliver: impl Fn(&H, Message),
-) -> Result<(), Fail> {
+/// Runs a tool's drawer in the terminal until it is closed: one more
+/// client on the socket at `path`. `name` is the tool's, for when there is
+/// nothing to show.
+pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(Fail::new(
             "the drawer needs a terminal; see --help for the rest",
         ));
     }
     let (events, inbox) = mpsc::channel();
-    let models = events.clone();
-    let tool = start(Box::new(move |model| {
-        let _ = models.send(Event::Model(model.map(Box::new)));
-    }));
+    let news = events.clone();
+    let tool = controls_client::connect(path, move |event| {
+        let _ = news.send(Event::Tool(event));
+    })
+    .map_err(|e| Fail::new(format!("{name} isn't running: {e}")))?;
+    let nothing = || Fail::new(format!("{name}: nothing to control"));
     let mut model = match inbox.recv_timeout(FIRST) {
-        Ok(Event::Model(Some(model))) => *model,
-        _ => return Err(Fail::new(none)),
+        Ok(Event::Tool(controls_client::Event::Model(Some(model)))) => *model,
+        Ok(Event::Tool(controls_client::Event::Gone(reason))) => {
+            return Err(Fail::new(format!("{name}: {reason}")))
+        }
+        _ => return Err(nothing()),
     };
 
     let screen = Screen::enter().map_err(|e| Fail::new(format!("the terminal: {e}")))?;
+    tool.visible(true);
     thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         let (mut read, mut bytes) = ([0; 64], Vec::new());
@@ -531,7 +534,7 @@ pub(crate) fn run<I: Send + 'static, H>(
     let mut shell = Shell::default();
     let mut top = 0;
     let mut drawn = String::new();
-    let gone = loop {
+    let ended = loop {
         shell.sync(&model);
         let frame = frame(&model, shell.selected(), shell.typed(), &mut top, size());
         let paint = frame.paint();
@@ -541,31 +544,28 @@ pub(crate) fn run<I: Send + 'static, H>(
             drawn = paint;
         }
         match inbox.recv_timeout(TICK) {
-            Ok(Event::Model(Some(next))) => model = *next,
-            // No hardware any more: an open drawer closes.
-            Ok(Event::Model(None)) => break true,
+            Ok(Event::Tool(controls_client::Event::Model(Some(next)))) => model = *next,
+            // Nothing to control any more: an open drawer closes.
+            Ok(Event::Tool(controls_client::Event::Model(None))) => break Err(nothing()),
+            Ok(Event::Tool(controls_client::Event::Gone(reason))) => {
+                break Err(Fail::new(format!("{name}: {reason}")))
+            }
             Ok(Event::Typed(Typed::Key(key))) => {
                 let outcome = shell.key(&model, key);
-                outcome.messages.into_iter().for_each(|m| deliver(&tool, m));
+                outcome.messages.into_iter().for_each(|m| tool.send(m));
                 if outcome.close {
-                    break false;
+                    break Ok(());
                 }
             }
             Ok(Event::Typed(Typed::Quit)) | Err(RecvTimeoutError::Disconnected) => {
-                shell
-                    .close(&model)
-                    .into_iter()
-                    .for_each(|m| deliver(&tool, m));
-                break false;
+                shell.close(&model).into_iter().for_each(|m| tool.send(m));
+                break Ok(());
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
     };
     drop(screen);
-    match gone {
-        true => Err(Fail::new(none)),
-        false => Ok(()),
-    }
+    ended
 }
 
 #[cfg(test)]

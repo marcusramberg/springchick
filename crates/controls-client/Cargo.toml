@@ -1,0 +1,12 @@
+[package]
+name = "controls-client"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+controls-model = { path = "../controls-model" }
+serde_json = "1"
+zeroize = "1"
+
+[dev-dependencies]
+controls-server = { path = "../controls-server" }
