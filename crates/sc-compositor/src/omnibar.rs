@@ -448,6 +448,7 @@ impl State {
 
     pub(crate) fn rename_workspace(&mut self, ws: usize, name: &str) {
         self.workspaces.rename_at(ws, name);
+        self.rex_relabel(ws, name);
         let name = name.trim();
         if !name.is_empty() {
             let used = &mut self.omnibar.used;

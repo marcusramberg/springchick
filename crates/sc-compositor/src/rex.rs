@@ -49,6 +49,9 @@ const ATTACH: &str = "sc-rex-attach";
 /// The host of a session on this machine.
 const HERE: &str = "here";
 
+/// How long after a label is asked for the beats may still tell the old one.
+const LABEL_LANDS: Duration = Duration::from_secs(6);
+
 /// The band across a remote block's top, logical px.
 pub(crate) const BAND: f32 = 28.0;
 
@@ -103,6 +106,8 @@ struct Attached {
     attaching: bool,
     /// The server said it is gone; blocks are closing.
     ended: bool,
+    /// When this machine last asked for a new label.
+    labelled: Option<Instant>,
 }
 
 /// What a server answered on one beat: how fast, and for each session asked
@@ -110,6 +115,8 @@ struct Attached {
 struct Beat {
     rtt: Duration,
     sessions: Vec<(String, Option<Vec<String>>)>,
+    /// Every session's label on the server, by id.
+    labels: HashMap<String, String>,
 }
 
 /// What the compositor sends its watch thread.
@@ -123,6 +130,8 @@ enum Ask {
         session: String,
         reply: Sender<Made>,
     },
+    /// Name the session; empty gives back the server's own label.
+    Label { session: String, label: String },
     /// End the session for every client, held so that it can come back.
     End(String),
     /// Bring back the session this watch ended last.
@@ -292,6 +301,19 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
     }
     control.close();
     Ok(found)
+}
+
+/// The labels in a `session.list` answer, by session id.
+fn labels(list: &Value) -> HashMap<String, String> {
+    let sessions = list["sessions"].as_array().into_iter().flatten();
+    sessions
+        .filter_map(|s| {
+            Some((
+                s["session_id"].as_str()?.to_owned(),
+                s["label"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The new blocks' ids from a `session.new_window` answer.
@@ -508,14 +530,18 @@ fn beat(
         };
         seen.push((id.clone(), others));
     }
-    if sessions.is_empty() {
+    let labels = if sessions.is_empty() {
         control.call("server.whoami", json!({}))?;
-    }
+        HashMap::new()
+    } else {
+        labels(&control.call("session.list", json!({}))?.0)
+    };
     // The connection is only called on: what it was sent meanwhile piles up.
     control.forget_events();
     Ok(Beat {
-        rtt: start.elapsed() / sessions.len().max(1) as u32,
+        rtt: start.elapsed() / (sessions.len() + 1) as u32,
         sessions: seen,
+        labels,
     })
 }
 
@@ -597,6 +623,15 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
                 if dead {
                     debug!(endpoint, "the Rex server stopped answering");
                     server = None;
+                }
+                None
+            }
+            Some(Ask::Label { session, label }) => {
+                if let Some((control, _)) = &mut server {
+                    let ask = json!({"session_id": session, "label": label});
+                    if let Err(e) = control.call("session.set_label", ask) {
+                        debug!(%e, session, "the Rex server would not take the label");
+                    }
                 }
                 None
             }
@@ -857,6 +892,7 @@ impl State {
         let mut say = |text: String| *toast = Some((text, now));
         ended.retain(|e| now.saturating_duration_since(e.at) < HELD);
         let mut answers = Vec::new();
+        let mut relabelled = Vec::new();
 
         for (endpoint, watch) in watches.iter_mut() {
             while let Ok(told) = watch.told.try_recv() {
@@ -880,6 +916,18 @@ impl State {
                             say(format!("{} was ended on {}", session.name, session.host));
                         }
                         None => {}
+                    }
+                }
+                for (id, label) in beat.labels {
+                    let Some(session) = attached.get_mut(&id) else {
+                        continue;
+                    };
+                    let asked = session
+                        .labelled
+                        .is_some_and(|at| now.saturating_duration_since(at) < LABEL_LANDS);
+                    if !asked && !label.is_empty() && label != session.name {
+                        session.name = label.clone();
+                        relabelled.push((id, label));
                     }
                 }
             }
@@ -923,6 +971,38 @@ impl State {
                 Told::Undone(back) => self.rex_undone(&endpoint, back),
                 Told::Beat(_) => {}
             }
+        }
+        let rows = self.rex_rows();
+        let renames: Vec<(usize, String)> = relabelled
+            .into_iter()
+            .filter_map(|(id, label)| Some((*rows.get(id.as_str())?, label)))
+            .collect();
+        for (row, label) in renames {
+            self.workspaces.rename_at(row, &label);
+            self.needs_render = true;
+        }
+    }
+
+    /// A session's workspace renamed here renames the session on its
+    /// server. An empty name gives back the label the server chose, which
+    /// the next beat brings.
+    pub(crate) fn rex_relabel(&mut self, row: usize, name: &str) {
+        let rows = self.rex_rows();
+        let Some(session) = rows
+            .iter()
+            .find(|(_, r)| **r == row)
+            .map(|(s, _)| s.to_string())
+        else {
+            return;
+        };
+        let Some(about) = self.rex.attached.get_mut(&session) else {
+            return;
+        };
+        let label = name.trim().to_owned();
+        about.name.clone_from(&label);
+        about.labelled = (!label.is_empty()).then(Instant::now);
+        if let Some(watch) = self.rex.watches.get(&about.endpoint) {
+            let _ = watch.ask.send(Ask::Label { session, label });
         }
     }
 
@@ -1405,6 +1485,7 @@ impl State {
             others: Vec::new(),
             attaching: true,
             ended: false,
+            labelled: None,
         };
         self.open_session(id, about);
     }
@@ -1480,6 +1561,19 @@ mod tests {
         // Between two, behind a window that is no block of the session.
         assert_eq!(block_slot(&order, "b", &[(0, "a"), (2, "d")]), Some(2));
         assert_eq!(block_slot(&order, "zzz", &[(0, "a")]), None);
+    }
+
+    #[test]
+    fn a_session_list_gives_each_session_s_label() {
+        let list = json!({"sessions": [
+            {"session_id": "session:a", "label": "work"},
+            {"session_id": "session:b", "label": "quiet-meadow"},
+            {"label": "no id"},
+        ]});
+        let labels = labels(&list);
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels["session:a"], "work");
+        assert_eq!(labels["session:b"], "quiet-meadow");
     }
 
     #[test]
