@@ -560,7 +560,7 @@ impl State {
         }
         let from = self.workspaces.marks().1 .0;
         let moved = if carry {
-            self.workspaces.move_focused(dy)
+            self.carry_focused(dy)
         } else {
             self.workspaces.step_row(dy)
         };
