@@ -518,9 +518,10 @@ pub(crate) struct State {
     pub pip_drag: Option<crate::pip::PipDrag>,
     /// A touch a panel's client has, which it may hand back as a drag.
     pub pip_touch: Option<(smithay::backend::input::TouchSlot, ToplevelId, (f32, f32))>,
-    /// The UI as it was before the last window mapped in front of it, for a
-    /// window that turns out to be a picture-in-picture panel.
-    pub before_map: Option<(ToplevelId, crate::ui_state::UiState)>,
+    /// The UI as it was before the last window mapped in front of it, and
+    /// the windows of the workspace in view then, for a window that turns
+    /// out to be a picture-in-picture panel.
+    pub before_map: Option<(ToplevelId, crate::ui_state::UiState, Vec<ToplevelId>)>,
     /// The Rex session and block behind a window; see [`crate::rex`].
     pub rex_windows: HashMap<usize, (String, String)>,
     pub rex: crate::rex::Rex,

@@ -336,7 +336,8 @@ impl Workspaces {
     /// Carries the focused window to the nearest workspace up (`dy` < 0) or
     /// down that `closed` does not hold shut, and follows it. Down, that is
     /// at worst the empty last one; up past only closed ones, a new
-    /// workspace at the top.
+    /// workspace at the top. A row's only window carried onto an empty one
+    /// takes the row's name along.
     pub fn move_focused(&mut self, dy: i32, closed: impl Fn(&[ToplevelId]) -> bool) -> bool {
         let Some(id) = self.focused() else {
             return false;
@@ -347,14 +348,23 @@ impl Workspaces {
             -1 => (0..self.current).rev().find(open),
             _ => return false,
         };
-        match to {
-            Some(row) => self.move_to(id, row),
+        let row = &self.rows[self.current];
+        let name = (row.windows.len() == 1).then(|| row.name.clone());
+        let moved = match to {
+            Some(row) => {
+                let name = name.filter(|_| self.rows[row].windows.is_empty());
+                self.move_to(id, row).then_some(name)
+            }
             None if dy < 0 && self.current > 0 => {
                 self.insert_row(0);
-                self.move_to(id, 0)
+                self.move_to(id, 0).then_some(name)
             }
-            None => false,
+            None => None,
+        };
+        if let Some(Some(name)) = &moved {
+            self.rows[self.current].name.clone_from(name);
         }
+        moved.is_some()
     }
 
     /// A new empty workspace at `at`; the ones from there on go one down.
@@ -891,9 +901,25 @@ mod tests {
         w.rename_at(1, "web");
         assert!(w.move_focused(-1, closed));
         assert_eq!(w.describe(), "*[2] / [1] / ");
-        assert_eq!(w.names(), ["", "", ""]);
+        assert_eq!(w.names(), ["web", "", ""]);
         assert!(w.move_focused(1, closed));
         assert_eq!(w.describe(), "[1] / *[2] / ");
+        assert_eq!(w.names(), ["", "web", ""]);
+    }
+
+    #[test]
+    fn a_window_opened_below_and_taken_out_again_leaves_the_view_findable() {
+        let mut w = with(&[1, 2]);
+        w.move_focused(1, open);
+        w.go_to(0);
+        let was = w.layout().0[0].to_vec();
+        w.go_to(usize::MAX);
+        w.open(3, None);
+        w.remove(3);
+        assert_eq!(w.describe(), "[1] / [2] / *");
+        let row = w.row_of_any(&was).unwrap();
+        assert!(w.go_to(row));
+        assert_eq!(w.describe(), "*[1] / [2] / ");
     }
 
     #[test]
