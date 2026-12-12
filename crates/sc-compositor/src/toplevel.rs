@@ -377,10 +377,15 @@ impl State {
         if !is_search {
             let (rows, current) = self.workspaces.layout();
             let was = rows[current].to_vec();
+            let quiet = self.rex_quiet(id);
             self.go_to_opening(id);
             self.workspaces.open(id, left_of);
-            self.before_map = Some((id, self.ui.clone(), was));
             self.place_block(id);
+            if quiet {
+                self.go_back_to(&was);
+                return id;
+            }
+            self.before_map = Some((id, self.ui.clone(), was));
         }
         let open_mode = if is_search {
             self.search_open_mode()
@@ -415,10 +420,27 @@ impl State {
         self.awaiting_buffer.swap_remove(i);
         self.column_motion.arrive(id);
         let left_of = self.toplevels[id].as_ref().and_then(|tl| tl.left_of);
+        let (rows, current) = self.workspaces.layout();
+        let was = rows[current].to_vec();
+        let quiet = self.rex_quiet(id);
         self.go_to_opening(id);
         self.workspaces.open(id, left_of);
+        if quiet {
+            self.place_block(id);
+            self.go_back_to(&was);
+            return;
+        }
         self.raise_toplevel_centered(id, false);
         self.place_block(id);
+        self.needs_render = true;
+    }
+
+    /// Back to the workspace that held `was` before a window opened
+    /// elsewhere; the screen never left it.
+    fn go_back_to(&mut self, was: &[ToplevelId]) {
+        if let Some(row) = self.workspaces.row_of_any(was) {
+            self.workspaces.go_to(row);
+        }
         self.needs_render = true;
     }
 

@@ -203,6 +203,9 @@ pub(crate) struct Rex {
     /// This machine's sessions, asked for once on start.
     restoring: Option<Receiver<Vec<Found>>>,
     restore_asked: bool,
+    /// Blocks that come back on start: their windows map without moving
+    /// the screen.
+    quiet: HashSet<(String, String)>,
     /// By session id.
     attached: HashMap<String, Attached>,
     /// By endpoint.
@@ -1423,6 +1426,14 @@ impl State {
         sessions
     }
 
+    /// Whether window `id` is a block that came back on start, to map
+    /// without moving the screen; asked once.
+    pub(crate) fn rex_quiet(&mut self, id: ToplevelId) -> bool {
+        self.rex_windows
+            .get(&id)
+            .is_some_and(|block| self.rex.quiet.remove(block))
+    }
+
     /// Moves to the workspace a new window opens on, right before it is
     /// placed: a block's session's, and for any other window the one in
     /// view unless that is a session's, which holds only its blocks.
@@ -1710,7 +1721,11 @@ impl State {
         }
         // Where the windows will land, when the screen can go there now.
         if show {
+            self.rex.quiet.retain(|(s, _)| s != id);
             self.workspace_go(usize::MAX);
+        } else {
+            let quiet = blocks.iter().map(|b| (id.to_owned(), b.id.clone()));
+            self.rex.quiet.extend(quiet);
         }
         for block in blocks {
             self.open_block(id, &endpoint, &block.id, &block.label);
