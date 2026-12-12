@@ -1660,6 +1660,26 @@ impl State {
         }
     }
 
+    /// Window `id` is closed here by hand. The last block of a session on
+    /// this machine ends the session, as [`Self::end_session`] does; one
+    /// that closes by itself, as at logout, leaves it to come back.
+    pub(crate) fn rex_closing(&mut self, id: ToplevelId) {
+        let Some((session, _)) = self.rex_windows.get(&id) else {
+            return;
+        };
+        let Some(about) = self.rex.attached.get(session) else {
+            return;
+        };
+        if about.host != HERE || about.ended {
+            return;
+        }
+        if self.rex_open().filter(|(s, _)| s == session).count() > 1 {
+            return;
+        }
+        let session = session.clone();
+        self.end_session(&session);
+    }
+
     /// Ends the session for every client, on every machine. Its server holds
     /// it for [`HELD`], and [`Self::undo_end`] brings it back.
     pub(crate) fn end_session(&mut self, session: &str) {

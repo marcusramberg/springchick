@@ -164,7 +164,9 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          named after the workspace it opens on, instead of a plain
 #          terminal. Without a server answering here it opens a plain one.
 #          On start, every session on this machine comes back as a workspace
-#          of its own. False: plain terminals and nothing comes back.
+#          of its own. Closing the last block of one ends it; undo end
+#          session brings it back. False: plain terminals and nothing comes
+#          back.
 [rex]
 hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true

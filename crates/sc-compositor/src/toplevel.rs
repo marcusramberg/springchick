@@ -499,6 +499,7 @@ impl State {
     /// gone). The slot stays until `toplevel_destroyed`: dropping the surface
     /// now would destroy the resource before `close` is flushed.
     pub(crate) fn detach_toplevel(&mut self, id: ToplevelId) {
+        self.rex_closing(id);
         // A frozen app can't act on the close.
         if let Some(unit) = self.toplevel_unit(id) {
             self.freezer.thaw(&unit.unit, &self.resources);
