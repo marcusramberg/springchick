@@ -518,7 +518,7 @@ dependencies = [
 [[package]]
 name = "controls-client"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+source = "git+https://code.bas.es/fjordxy/controls?rev=a3a96c5253d5792d4ffe5db7d726a9b751c0b92b#a3a96c5253d5792d4ffe5db7d726a9b751c0b92b"
 dependencies = [
  "controls-model",
  "serde_json",
@@ -528,7 +528,7 @@ dependencies = [
 [[package]]
 name = "controls-model"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+source = "git+https://code.bas.es/fjordxy/controls?rev=a3a96c5253d5792d4ffe5db7d726a9b751c0b92b#a3a96c5253d5792d4ffe5db7d726a9b751c0b92b"
 dependencies = [
  "secrecy",
  "serde",
@@ -540,27 +540,38 @@ dependencies = [
 [[package]]
 name = "controls-shell"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+source = "git+https://code.bas.es/fjordxy/controls?rev=a3a96c5253d5792d4ffe5db7d726a9b751c0b92b#a3a96c5253d5792d4ffe5db7d726a9b751c0b92b"
 dependencies = [
  "controls-model",
+ "qrcode",
  "zeroize",
 ]
 
 [[package]]
 name = "controls-skia"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+source = "git+https://code.bas.es/fjordxy/controls?rev=a3a96c5253d5792d4ffe5db7d726a9b751c0b92b#a3a96c5253d5792d4ffe5db7d726a9b751c0b92b"
 dependencies = [
  "controls-model",
  "controls-shell",
+ "controls-tailscale",
  "controls-wifi",
  "skia-safe",
 ]
 
 [[package]]
+name = "controls-tailscale"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=a3a96c5253d5792d4ffe5db7d726a9b751c0b92b#a3a96c5253d5792d4ffe5db7d726a9b751c0b92b"
+dependencies = [
+ "controls-model",
+ "serde",
+]
+
+[[package]]
 name = "controls-wifi"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=05c32b6a091ab4ac8ed0605e83974fd468fee620#05c32b6a091ab4ac8ed0605e83974fd468fee620"
+source = "git+https://code.bas.es/fjordxy/controls?rev=a3a96c5253d5792d4ffe5db7d726a9b751c0b92b#a3a96c5253d5792d4ffe5db7d726a9b751c0b92b"
 dependencies = [
  "controls-model",
  "serde",
@@ -2677,6 +2688,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

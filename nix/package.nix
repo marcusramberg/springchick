@@ -135,7 +135,7 @@ rustPlatform.buildRustPackage {
       # fjordxy/controls, the drawers by the rail: one hash for the repo,
       # whichever of its crates is named. Bump it with the rev in
       # crates/sc-compositor/Cargo.toml.
-      "controls-model-0.1.0" = "sha256-9/ftCa+dWwuv8DRSl6s9lgnK20x2sipSETP4bIMPaZ8=";
+      "controls-model-0.1.0" = "sha256-3d6mklj2G7zLpZp51tOV+ueUthVihkKbJEmic5yjyW0=";
     };
   };
 

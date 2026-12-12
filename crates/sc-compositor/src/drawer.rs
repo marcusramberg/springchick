@@ -9,14 +9,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use controls_client::{Client, Event, Model};
-use controls_model::{manifest, Manifest, Message, Scope, Status, Tone, Verb};
-use controls_shell::{metrics, Key, Layout, Shell, DESK_DIM};
+use controls_model::{manifest, Manifest, Message, Scope, ShellVerb, Status, Tone, Verb};
+use controls_shell::{metrics, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use controls_skia::Fonts;
 use sc_config::style::wash;
 use sc_config::RailIcon;
 use sc_layout::Rect;
 use skia_safe::{Canvas, FontMgr, RRect};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
+use smithay::wayland::selection::data_device::set_data_device_selection;
 use tracing::{info, warn};
 
 use crate::skia_gl::{fill, washed};
@@ -29,8 +30,27 @@ const LIT_RADIUS: f32 = 3.0;
 /// the next.
 const REACH: f32 = 6.0;
 
-/// The tool whose icon the rail has had all along.
+/// The tools whose icons the rail has had all along.
 pub(crate) const WIFI: &str = "org.fjordxy.wifi";
+pub(crate) const TAILSCALE: &str = "org.fjordxy.tailscale";
+
+/// The rail's icon for a tool, for those that have one there.
+fn rail_icon(id: &str) -> Option<RailIcon> {
+    match id {
+        WIFI => Some(RailIcon::Wifi),
+        TAILSCALE => Some(RailIcon::Tailscale),
+        _ => None,
+    }
+}
+
+/// What text on the clipboard is offered as.
+const TEXT: [&str; 5] = [
+    "text/plain;charset=utf-8",
+    "text/plain",
+    "UTF8_STRING",
+    "STRING",
+    "TEXT",
+];
 
 /// A drawer asked for as its tool was being connected to opens if the
 /// model comes this soon.
@@ -58,8 +78,15 @@ struct Tool {
     link: Link,
     /// `None` with nothing to control, or no tool.
     model: Option<Model>,
-    /// What its drawer shows while the socket is gone: that, and why.
+    /// What its drawer shows while the socket is gone, or while the tool
+    /// says it has nothing to show: that, and why.
     absent: Option<Model>,
+    /// Why the tool has nothing to show, in its own words.
+    why: Option<String>,
+    /// And nothing a launcher should list either.
+    unlisted: bool,
+    /// It has just said so: a drawer open on it closes.
+    vanished: bool,
 }
 
 /// A drawer that says its tool is absent and why.
@@ -72,6 +99,7 @@ fn absent(name: &str, reason: &str) -> Model {
 fn not_installed(name: &str) -> Model {
     let (title, id) = match name {
         WIFI => ("Wi-Fi", WIFI),
+        TAILSCALE => ("Tailscale", TAILSCALE),
         other => (other, other),
     };
     notice(
@@ -84,21 +112,18 @@ fn not_installed(name: &str) -> Model {
 fn notice(title: &str, text: String) -> Model {
     Model {
         title: title.into(),
-        icon: Default::default(),
-        switch: None,
-        sections: Vec::new(),
         verbs: vec![Verb {
             id: "close".into(),
             key: "esc".into(),
             label: "close".into(),
             scope: Scope::Drawer,
+            shell: None,
         }],
         status: Some(Status {
             text,
             tone: Some(Tone::Failed),
         }),
-        prompt: None,
-        confirm: None,
+        ..Model::default()
     }
 }
 
@@ -109,7 +134,24 @@ impl Tool {
             link: Link::Idle,
             model: None,
             absent: None,
+            why: None,
+            unlisted: false,
+            vanished: false,
         }
+    }
+
+    /// Takes in what the tool says it shows. One with nothing to show says
+    /// why, and its drawer is that reason and the way out.
+    fn take(&mut self, model: Option<Model>) {
+        let why = model.as_ref().and_then(|model| model.absent.clone());
+        self.unlisted = model.as_ref().is_some_and(|model| model.unlisted);
+        self.vanished |= why.is_some() && self.why.is_none();
+        self.absent = why.as_ref().map(|why| {
+            let title = model.as_ref().map_or(&self.manifest.name, |m| &m.title);
+            notice(title, why.clone())
+        });
+        self.model = model.filter(|model| model.absent.is_none());
+        self.why = why;
     }
 
     fn lost(&mut self, reason: &str, now: Instant) {
@@ -126,6 +168,8 @@ impl Tool {
             wait,
         };
         self.model = None;
+        self.why = None;
+        self.unlisted = false;
         self.absent = Some(absent(&self.manifest.name, reason));
     }
 
@@ -160,13 +204,15 @@ impl Tool {
         if let Link::Up { events, .. } = &self.link {
             // Only the last model matters: a tool that sends them faster
             // than frames come is not drawn any faster.
+            let mut models = Vec::new();
             for event in events.try_iter() {
                 changed = true;
                 match event {
-                    Event::Model(model) => self.model = model.map(|model| *model),
+                    Event::Model(model) => models.push(model.map(|model| *model)),
                     Event::Gone(reason) => gone = Some(reason),
                 }
             }
+            models.into_iter().for_each(|model| self.take(model));
         }
         if let Some(reason) = gone {
             self.lost(&reason, now);
@@ -230,10 +276,19 @@ impl DrawerState {
     }
 
     /// The tools whose drawers the omnibar lists by name: every one but
-    /// those with a row of their own.
+    /// those with a row of their own, and those that say there is nothing
+    /// installed for them to control. One with nothing to show just now
+    /// is listed with why.
     pub fn rows(&self) -> Vec<(String, String)> {
-        let listed = |tool: &&Tool| tool.manifest.id != WIFI;
-        let row = |tool: &Tool| (tool.manifest.id.clone(), tool.manifest.name.to_lowercase());
+        let listed = |tool: &&Tool| tool.manifest.id != WIFI && !tool.unlisted;
+        let row = |tool: &Tool| {
+            let name = tool.manifest.name.to_lowercase();
+            let name = match &tool.why {
+                Some(why) => format!("{name} · {why}"),
+                None => name,
+            };
+            (tool.manifest.id.clone(), name)
+        };
         self.tools.iter().filter(listed).map(row).collect()
     }
 
@@ -390,26 +445,31 @@ impl State {
             }
             drawer.started = true;
             drawer.rescan();
-            // The one tool with an icon on the rail is kept in touch with,
-            // so its drawer is there the moment the icon is pressed.
-            if let Some(at) = drawer.find(WIFI) {
-                drawer.tools[at].connect(now);
+            // The tools with an icon on the rail are kept in touch with,
+            // so a drawer is there the moment its icon is pressed.
+            for tool in &mut drawer.tools {
+                if rail_icon(&tool.manifest.id).is_some() {
+                    tool.connect(now);
+                }
             }
         }
         let open = drawer.open.as_ref().map(|(id, _)| id.clone());
         let wanted = drawer.wanted.as_ref().map(|(id, _)| id.clone());
         let mut changed = false;
+        let mut vanished = false;
         for tool in &mut drawer.tools {
             let is = |id: &Option<String>| id.as_ref() == Some(&tool.manifest.id);
             let (opened, kept) = (
                 is(&open),
-                is(&open) || is(&wanted) || tool.manifest.id == WIFI,
+                is(&open) || is(&wanted) || rail_icon(&tool.manifest.id).is_some(),
             );
             changed |= tool.poll(now, kept) && opened;
+            // What it showed has gone from under an open drawer.
+            vanished |= std::mem::take(&mut tool.vanished) && opened;
         }
         // Nothing to control any more, the rail gone or the screen locked:
-        // an open drawer closes. A tool that went stays, to say so.
-        let gone = open.as_ref().is_some_and(|id| drawer.shown(id).is_none());
+        // an open drawer closes. A tool whose socket went stays, to say so.
+        let gone = open.as_ref().is_some_and(|id| drawer.shown(id).is_none()) || vanished;
         if open.is_some() && (gone || !rail_shown || self.session_lock.is_locked()) {
             self.close_drawer();
         } else if changed {
@@ -503,11 +563,41 @@ impl State {
             return;
         };
         let outcome = shell.key(model, key);
-        self.drawer.send(outcome.messages);
-        if outcome.close {
+        if self.drawer_did(outcome) {
             self.close_drawer();
         }
         self.needs_render = true;
+    }
+
+    /// Carries out what a key or press came to: the tool is sent what was
+    /// picked, and what a verb leaves to the shell is done here. True when
+    /// the drawer is to close.
+    fn drawer_did(&mut self, outcome: Outcome) -> bool {
+        self.drawer.send(outcome.messages);
+        for ShellAction { verb, value } in outcome.shell {
+            match verb {
+                // Straight onto the clipboard, and not into the ledger of
+                // what was copied: a login link is a secret until used.
+                ShellVerb::Copy => {
+                    let clip = TEXT.map(|mime| (mime.to_string(), value.clone().into_bytes()));
+                    let types = TEXT.map(String::from).to_vec();
+                    let (dh, seat) = (self.dh.clone(), self.seat.clone());
+                    set_data_device_selection(
+                        &dh,
+                        &seat,
+                        types,
+                        std::sync::Arc::new(clip.to_vec()),
+                    );
+                }
+                // The shell crate lets through only links to the web.
+                ShellVerb::Open => match std::process::Command::new("xdg-open").arg(&value).spawn()
+                {
+                    Ok(child) => self.keys.children.push(child),
+                    Err(e) => warn!(%e, "xdg-open failed"),
+                },
+            }
+        }
+        outcome.close
     }
 
     /// While open every press is the drawer's: a row acts, the switch
@@ -525,9 +615,8 @@ impl State {
             return false;
         };
         let outcome = shell.click(model, &hit);
-        self.drawer.send(outcome.messages);
         self.needs_render = true;
-        if outcome.close {
+        if self.drawer_did(outcome) {
             self.close_drawer();
             return self.rail_dot_at(x, y).is_none();
         }
@@ -535,18 +624,17 @@ impl State {
     }
 
     /// The icon the drawer of the tool `id` opens from, physical px, while
-    /// the rail shows one. Only Wi-Fi has an icon there so far.
+    /// the rail shows one. Only Wi-Fi and Tailscale have an icon there so
+    /// far.
     fn drawer_icon(&self, id: &str) -> Option<Rect> {
-        if id != WIFI {
-            return None;
-        }
+        let icon = rail_icon(id)?;
         let rail = self.rail_rect()?;
         let scale = self.dpi as f32;
         let size = (rail.w / scale, rail.h / scale);
         let status = &self.rail_status.status;
         let order = self.rail_status.order.as_deref();
         let slots = sc_status::rail::slots(size, status, order);
-        let slot = slots.into_iter().find(|s| s.icon == RailIcon::Wifi)?;
+        let slot = slots.into_iter().find(|s| s.icon == icon)?;
         Some(Rect {
             x: slot.x * scale,
             y: slot.y * scale,
@@ -555,13 +643,16 @@ impl State {
         })
     }
 
-    /// A press here opens the Wi-Fi drawer, or closes it: on its icon,
+    /// The tool whose drawer a press here opens, or closes: on its icon,
     /// across the rail's width. Without the tool the drawer says so.
-    pub(crate) fn on_drawer_icon(&self, x: f32, y: f32) -> bool {
+    pub(crate) fn drawer_icon_at(&self, x: f32, y: f32) -> Option<&'static str> {
         let reach = REACH * self.dpi as f32;
-        let on_rail = self.rail_rect().is_some_and(|r| r.contains(x, y));
-        let icon = self.drawer_icon(WIFI);
-        on_rail && icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
+        self.rail_rect().filter(|r| r.contains(x, y))?;
+        let under = |id: &&str| {
+            let icon = self.drawer_icon(id);
+            icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
+        };
+        [WIFI, TAILSCALE].into_iter().find(under)
     }
 
     /// The open drawer this frame: its foot level with its icon, or the
@@ -709,5 +800,68 @@ mod tests {
             .unwrap()
             .text
             .starts_with("mpd isn't installed: "));
+    }
+
+    fn tool(id: &str, name: &str) -> Tool {
+        let text = format!("id = \"{id}\"\nname = \"{name}\"\nsocket = \"sc-test-nobody.sock\"\n");
+        Tool::new(Manifest::parse(&text).unwrap())
+    }
+
+    fn said(json: &str) -> Option<Model> {
+        Some(serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn a_tool_with_nothing_to_show_says_why_and_is_listed_with_it() {
+        let running = r#"{"title":"Tailscale","icon":{"state":"running"},
+            "sections":[],"verbs":[]}"#;
+        let stopped = r#"{"title":"Tailscale","absent":"tailscaled isn't running"}"#;
+        let none = r#"{"title":"Tailscale","absent":"Tailscale isn't installed","unlisted":true}"#;
+        let mut drawer = DrawerState {
+            tools: vec![tool(TAILSCALE, "Tailscale"), tool(WIFI, "Wi-Fi")],
+            ..DrawerState::default()
+        };
+        let rows = |drawer: &DrawerState| -> Vec<String> {
+            drawer.rows().into_iter().map(|(_, name)| name).collect()
+        };
+        // Wi-Fi has a row of its own in the omnibar.
+        assert_eq!(rows(&drawer), ["tailscale"]);
+
+        drawer.tools[0].take(said(running));
+        assert!(drawer.tools[0].shown().unwrap().status.is_none());
+        assert!(!drawer.tools[0].vanished);
+        assert_eq!(rows(&drawer), ["tailscale"]);
+
+        // tailscaled stops: an open drawer closes, the omnibar says why,
+        // and a drawer asked for after that says it too.
+        drawer.tools[0].take(said(stopped));
+        assert!(std::mem::take(&mut drawer.tools[0].vanished));
+        assert_eq!(rows(&drawer), ["tailscale · tailscaled isn't running"]);
+        let shown = drawer.tools[0].shown().unwrap();
+        assert_eq!(shown.title, "Tailscale");
+        assert_eq!(
+            shown.status.as_ref().unwrap().text,
+            "tailscaled isn't running"
+        );
+        assert_eq!(shown.verbs.len(), 1);
+        // Said again, it is no news.
+        drawer.tools[0].take(said(stopped));
+        assert!(!drawer.tools[0].vanished);
+
+        // With no Tailscale on the machine there is nothing to list.
+        drawer.tools[0].take(said(none));
+        assert!(rows(&drawer).is_empty());
+
+        drawer.tools[0].take(said(running));
+        assert_eq!(rows(&drawer), ["tailscale"]);
+        assert!(drawer.tools[0].shown().unwrap().status.is_none());
+    }
+
+    #[test]
+    fn the_tools_with_an_icon_on_the_rail_open_from_it() {
+        assert_eq!(rail_icon(WIFI), Some(RailIcon::Wifi));
+        assert_eq!(rail_icon(TAILSCALE), Some(RailIcon::Tailscale));
+        assert_eq!(rail_icon("org.example.mpd"), None);
+        assert_eq!(not_installed(TAILSCALE).title, "Tailscale");
     }
 }

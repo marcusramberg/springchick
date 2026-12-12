@@ -336,7 +336,7 @@ impl State {
     /// bar docked there has the rest.
     pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
         let docked = self.layers.usable(self.dpi).x > 0.0;
-        let shell = |s: &Self| s.rail_dot_at(x, y).is_some() || s.on_drawer_icon(x, y);
+        let shell = |s: &Self| s.rail_dot_at(x, y).is_some() || s.drawer_icon_at(x, y).is_some();
         self.rail_rect()
             .is_some_and(|r| r.contains(x, y) && (!docked || shell(self)))
     }
@@ -358,8 +358,8 @@ impl State {
         }
         if let Some(row) = self.rail_dot_at(x, y) {
             self.workspace_go(row);
-        } else if self.on_drawer_icon(x, y) {
-            self.toggle_drawer(crate::drawer::WIFI);
+        } else if let Some(tool) = self.drawer_icon_at(x, y) {
+            self.toggle_drawer(tool);
         }
         true
     }
