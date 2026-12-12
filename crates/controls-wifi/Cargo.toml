@@ -1,0 +1,18 @@
+[package]
+name = "controls-wifi"
+version = "0.1.0"
+edition.workspace = true
+
+[features]
+default = ["nm"]
+# NetworkManager on the system bus. A shell that only draws needs none of it.
+nm = ["dep:dbus"]
+
+[dependencies]
+controls-model = { path = "../controls-model" }
+# libdbus bindings, as springchick uses.
+dbus = { version = "0.9", optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

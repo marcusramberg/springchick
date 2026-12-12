@@ -1,0 +1,11 @@
+[package]
+name = "controls-model"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
