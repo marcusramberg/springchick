@@ -49,9 +49,6 @@ const ATTACH: &str = "sc-rex-attach";
 /// The host of a session on this machine.
 const HERE: &str = "here";
 
-/// How long after a label is asked for the beats may still tell the old one.
-const LABEL_LANDS: Duration = Duration::from_secs(6);
-
 /// The band across a remote block's top, logical px.
 pub(crate) const BAND: f32 = 28.0;
 
@@ -106,8 +103,9 @@ struct Attached {
     attaching: bool,
     /// The server said it is gone; blocks are closing.
     ended: bool,
-    /// When this machine last asked for a new label.
-    labelled: Option<Instant>,
+    /// Labels asked for here that the watch has not yet sent: beats until
+    /// then may still tell the old one.
+    labelling: u32,
 }
 
 /// What a server answered on one beat: how fast, and for each session asked
@@ -145,6 +143,8 @@ enum Told {
     Ended(String, Result<(), String>),
     /// The session that came back.
     Undone(Result<String, String>),
+    /// The label asked for the session went to its server, or failed to.
+    Labelled(String),
 }
 
 /// A session ended from here that its server still holds.
@@ -314,6 +314,15 @@ fn labels(list: &Value) -> HashMap<String, String> {
             ))
         })
         .collect()
+}
+
+/// Whether a beat from `endpoint` telling `label` renames the session: one
+/// on that server, with no label of ours still on its way.
+fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
+    session.endpoint == endpoint
+        && session.labelling == 0
+        && !label.is_empty()
+        && label != session.name
 }
 
 /// The new blocks' ids from a `session.new_window` answer.
@@ -534,7 +543,11 @@ fn beat(
         control.call("server.whoami", json!({}))?;
         HashMap::new()
     } else {
-        labels(&control.call("session.list", json!({}))?.0)
+        match control.call("session.list", json!({})) {
+            Ok((list, _)) => labels(&list),
+            Err(sc_rex::Error::Rpc(_)) => HashMap::new(),
+            Err(e) => return Err(e),
+        }
     };
     // The connection is only called on: what it was sent meanwhile piles up.
     control.forget_events();
@@ -633,7 +646,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
                         debug!(%e, session, "the Rex server would not take the label");
                     }
                 }
-                None
+                Some(Told::Labelled(session))
             }
             Some(Ask::End(id)) => {
                 let ended = match &mut server {
@@ -898,6 +911,13 @@ impl State {
             while let Ok(told) = watch.told.try_recv() {
                 let beat = match told {
                     Told::Beat(beat) => beat,
+                    Told::Labelled(id) => {
+                        let session = attached.get_mut(&id);
+                        if let Some(session) = session.filter(|s| s.endpoint == *endpoint) {
+                            session.labelling = session.labelling.saturating_sub(1);
+                        }
+                        continue;
+                    }
                     answer => {
                         answers.push((endpoint.clone(), answer));
                         continue;
@@ -922,10 +942,7 @@ impl State {
                     let Some(session) = attached.get_mut(&id) else {
                         continue;
                     };
-                    let asked = session
-                        .labelled
-                        .is_some_and(|at| now.saturating_duration_since(at) < LABEL_LANDS);
-                    if !asked && !label.is_empty() && label != session.name {
+                    if takes_label(session, endpoint, &label) {
                         session.name = label.clone();
                         relabelled.push((id, label));
                     }
@@ -969,7 +986,7 @@ impl State {
             match answer {
                 Told::Ended(id, how) => self.rex_ended(&id, how, now),
                 Told::Undone(back) => self.rex_undone(&endpoint, back),
-                Told::Beat(_) => {}
+                Told::Beat(_) | Told::Labelled(_) => {}
             }
         }
         let rows = self.rex_rows();
@@ -1000,9 +1017,10 @@ impl State {
         };
         let label = name.trim().to_owned();
         about.name.clone_from(&label);
-        about.labelled = (!label.is_empty()).then(Instant::now);
         if let Some(watch) = self.rex.watches.get(&about.endpoint) {
-            let _ = watch.ask.send(Ask::Label { session, label });
+            if watch.ask.send(Ask::Label { session, label }).is_ok() {
+                about.labelling += 1;
+            }
         }
     }
 
@@ -1485,7 +1503,7 @@ impl State {
             others: Vec::new(),
             attaching: true,
             ended: false,
-            labelled: None,
+            labelling: 0,
         };
         self.open_session(id, about);
     }
@@ -1497,6 +1515,7 @@ impl State {
             others: Vec::new(),
             attaching: true,
             ended: false,
+            labelling: 0,
             ..about
         };
         let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
@@ -1574,6 +1593,26 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert_eq!(labels["session:a"], "work");
         assert_eq!(labels["session:b"], "quiet-meadow");
+    }
+
+    #[test]
+    fn a_label_renames_only_its_own_server_s_session_once_ours_has_gone() {
+        let mut session = Attached {
+            name: "work".into(),
+            host: "fox".into(),
+            endpoint: "tcp://fox".into(),
+            blocks: Vec::new(),
+            others: Vec::new(),
+            attaching: false,
+            ended: false,
+            labelling: 0,
+        };
+        assert!(takes_label(&session, "tcp://fox", "play"));
+        assert!(!takes_label(&session, "unix:here", "play"));
+        assert!(!takes_label(&session, "tcp://fox", "work"));
+        assert!(!takes_label(&session, "tcp://fox", ""));
+        session.labelling = 1;
+        assert!(!takes_label(&session, "tcp://fox", "play"));
     }
 
     #[test]
