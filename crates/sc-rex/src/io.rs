@@ -90,7 +90,11 @@ fn websocket<S: Transport>(
             refused(response.status().as_u16(), response.body().as_deref())
                 .unwrap_or_else(|| Error::Protocol(format!("HTTP {}", response.status())))
         }
-        e => Error::Protocol(e.to_string()),
+        tungstenite::HandshakeError::Interrupted(_) => Error::Io(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "no answer to the handshake in time",
+        )),
+        tungstenite::HandshakeError::Failure(e) => e.into(),
     })?;
     Ok(ws)
 }
@@ -450,6 +454,18 @@ mod tests {
         assert!(refused(404, Some(body)).is_none());
         assert!(refused(403, Some(b"Forbidden")).is_none());
         assert!(refused(403, None).is_none());
+    }
+
+    #[test]
+    fn a_handshake_that_gets_no_answer_is_a_timeout() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let e = Control::open(ours, "test", None).err().unwrap();
+        assert!(
+            matches!(&e, Error::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock),
+            "{e:?}"
+        );
     }
 
     #[test]
