@@ -119,6 +119,7 @@ fn verbs() -> Vec<Verb> {
         key: key.into(),
         label: label.into(),
         scope,
+        shell: None,
     })
     .collect()
 }
@@ -164,6 +165,8 @@ impl Tool {
         }
         let model = |switch: Switch, verbs, status| Model {
             title: "Wi-Fi".into(),
+            absent: None,
+            unlisted: false,
             icon,
             switch: Some(switch),
             sections: Vec::new(),
@@ -236,6 +239,7 @@ impl Tool {
                 trailing: Some(format!("{}%", net.strength)),
                 tone,
                 verbs: verbs.iter().map(|v| v.to_string()).collect(),
+                ..Row::default()
             }
         };
         let known: Vec<Row> = nets.iter().filter(|n| n.saved).map(row).collect();

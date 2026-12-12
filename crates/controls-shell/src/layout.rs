@@ -74,6 +74,20 @@ pub mod metrics {
     /// The list fades over this much at an edge that cuts it, and keeps its
     /// selection this far inside.
     pub const FADE: f32 = 18.0;
+
+    /// A row's choice: the chevrons either side of it, and their padding.
+    pub const CHEVRONS: (&str, &str) = ("‹", "›");
+    pub const CHEVRON_PAD: f32 = 3.0;
+
+    /// A code under its row: white with a border of its own, under the
+    /// row's name, with a few words beside it.
+    pub const QR_TOP: f32 = 2.0;
+    pub const QR_BOTTOM: f32 = 8.0;
+    pub const QR: f32 = 120.0;
+    pub const QR_PAD: f32 = 6.0;
+    pub const QR_RADIUS: f32 = 3.0;
+    pub const QR_GAP: f32 = 10.0;
+    pub const QR_NOTE: f32 = 99.0;
 }
 
 use metrics::*;
@@ -158,6 +172,7 @@ pub enum Item {
     },
     Row(RowBox),
     Prompt(PromptBox),
+    Qr(QrBox),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,8 +185,25 @@ pub struct RowBox {
     pub tone: Option<Tone>,
     pub mark: bool,
     pub trailing: Option<String>,
+    /// The option showing, between chevrons, in place of `trailing`.
+    pub choice: Option<String>,
+    /// What was just done to it, in place of either.
+    pub flash: Option<&'static str>,
+    /// There to be read: no highlight, and a press does nothing.
+    pub info: bool,
     pub selected: bool,
     pub hover: bool,
+}
+
+/// A code under its row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QrBox {
+    /// The white square, padding and all.
+    pub rect: Rect,
+    pub code: crate::Qr,
+    /// What to do with it, beside its foot.
+    pub note: Vec<String>,
+    pub note_x: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,7 +246,7 @@ impl Layout {
             let y = y - self.list.y + self.scroll;
             for item in &self.items {
                 if let Item::Row(row) = item {
-                    if row.rect.contains(x, y) {
+                    if row.rect.contains(x, y) && !row.info {
                         return Hit::Row(row.id.clone());
                     }
                 }
@@ -240,6 +272,7 @@ pub(crate) struct View<'a> {
     pub scroll: f32,
     pub follow: bool,
     pub knob: f32,
+    pub flash: Option<(&'a str, &'static str)>,
 }
 
 pub(crate) fn layout<I>(
@@ -283,6 +316,11 @@ pub(crate) fn layout<I>(
     // What the list keeps in view: the open prompt, or else the selection.
     let mut focus = None;
     let mut asked = false;
+    // And with the selection, when there is room, what the selection can't
+    // move to on either side of it: a heading, rows there only to be read.
+    let mut beside: Option<(f32, f32)> = None;
+    let mut quiet_from = 0.0;
+    let mut trailing = false;
     for section in &model.sections {
         if let Some(title) = &section.title {
             content += SECTION_TOP;
@@ -295,11 +333,28 @@ pub(crate) fn layout<I>(
         }
         for row in &section.rows {
             let boxed = row_box(row, content, view, measure);
-            if boxed.selected && !asked {
-                focus = Some((boxed.rect.y, boxed.rect.bottom()));
-            }
+            let selected = boxed.selected && !asked;
+            let top = boxed.rect.y;
+            trailing &= boxed.info;
+            let pickable = !boxed.info;
             content = boxed.rect.bottom();
             items.push(Item::Row(boxed));
+            if let Some(code) = row.qr.as_deref().and_then(crate::Qr::new) {
+                let boxed = qr_box(code, content, measure);
+                content = boxed.rect.bottom() + QR_BOTTOM;
+                items.push(Item::Qr(boxed));
+            }
+            // A row is in view with what hangs under it.
+            if selected {
+                focus = Some((top, content));
+                beside = Some((quiet_from, content));
+                trailing = true;
+            } else if let Some((_, end)) = beside.as_mut().filter(|_| trailing) {
+                *end = content;
+            }
+            if pickable {
+                quiet_from = content;
+            }
             if let Some(prompt) = model.prompt.as_ref().filter(|p| p.row == row.id) {
                 let boxed = prompt_box(prompt, content, view.typed, measure);
                 focus = Some((boxed.rect.y, boxed.rect.bottom()));
@@ -342,7 +397,13 @@ pub(crate) fn layout<I>(
     let below = STATUS_TOP + status_h + KEYS_TOP + 1.0 + KEYS_PAD + keys_h + PAD;
     let list_h = content.min(max_height - list_top - below).max(0.0);
     let mut scroll = view.scroll;
-    if let Some((top, bottom)) = focus.filter(|_| view.follow) {
+    // What is beside the selection first, so that the selection has the
+    // last word when both don't fit.
+    let beside = beside.filter(|_| !asked);
+    for (top, bottom) in [beside, focus].into_iter().flatten() {
+        if !view.follow {
+            break;
+        }
         if top - FADE < scroll {
             scroll = top - FADE;
         } else if bottom + FADE > scroll + list_h {
@@ -389,11 +450,25 @@ pub(crate) fn layout<I>(
 fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
     let inner = WIDTH - 2.0 * PAD;
     let lines = LINE + if row.sub.is_some() { SMALL_LINE } else { 0.0 };
-    let trailing = row
-        .trailing
-        .as_ref()
-        .map_or(0.0, |t| ROW_GAP + measure.mono(t, SMALL));
+    let flash = view
+        .flash
+        .filter(|(id, _)| *id == row.id)
+        .map(|(_, says)| says);
+    let choice = row.choice.as_ref().map(|c| c.shown().to_string());
+    // What sits at the row's end: the word just done, its choice, or its
+    // trailing text.
+    let small = |text: &str| measure.mono(text, SMALL);
+    let end = match (flash, &choice, &row.trailing) {
+        (Some(says), ..) => small(says),
+        (None, Some(shown), _) => {
+            small(CHEVRONS.0) + small(shown) + small(CHEVRONS.1) + 4.0 * CHEVRON_PAD
+        }
+        (None, None, Some(trailing)) => small(trailing),
+        (None, None, None) => 0.0,
+    };
+    let trailing = if end > 0.0 { ROW_GAP + end } else { 0.0 };
     let room = inner - 2.0 * ROW_PAD_X - MARK - ROW_GAP - trailing;
+    let info = row.verbs.is_empty();
     RowBox {
         rect: Rect {
             x: PAD,
@@ -407,8 +482,27 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         tone: row.tone,
         mark: row.mark,
         trailing: row.trailing.clone(),
-        selected: view.selected == Some(row.id.as_str()),
-        hover: matches!(view.hover, Some(Hit::Row(id)) if *id == row.id),
+        choice,
+        flash,
+        info,
+        selected: !info && view.selected == Some(row.id.as_str()),
+        hover: !info && matches!(view.hover, Some(Hit::Row(id)) if *id == row.id),
+    }
+}
+
+fn qr_box(code: crate::Qr, y: f32, measure: &dyn Measure) -> QrBox {
+    let side = QR + 2.0 * QR_PAD;
+    let x = PAD + PROMPT_LEFT;
+    QrBox {
+        rect: Rect {
+            x,
+            y: y + QR_TOP,
+            w: side,
+            h: side,
+        },
+        code,
+        note: wrap(measure, "scan to log in on a phone", SMALL, QR_NOTE),
+        note_x: x + side + QR_GAP,
     }
 }
 
@@ -725,5 +819,125 @@ mod tests {
         shell.hover(Some(Hit::Row("home".into())));
         let hovered = shell.layout(&m, &Mono, 400.0);
         assert!(rows(&hovered)[1].hover && !rows(&hovered)[0].hover);
+    }
+
+    #[test]
+    fn a_row_ends_in_its_choice_or_the_word_for_what_was_just_done() {
+        use controls_model::{Choice, Row, Section, ShellVerb, Verb};
+        let verb = |id: &str, key: &str, shell| Verb {
+            id: id.into(),
+            key: key.into(),
+            label: id.into(),
+            scope: controls_model::Scope::Row,
+            shell,
+        };
+        let long = "a name that would run under what the row ends in";
+        let m: Model<()> = Model {
+            title: "Tailscale".into(),
+            sections: vec![Section {
+                title: None,
+                count: None,
+                rows: vec![
+                    Row {
+                        id: "norway".into(),
+                        name: long.into(),
+                        choice: Some(Choice {
+                            options: vec!["best".into(), "Stavanger".into()],
+                            index: 1,
+                        }),
+                        verbs: vec!["use".into()],
+                        ..Row::default()
+                    },
+                    Row {
+                        id: "fox".into(),
+                        name: long.into(),
+                        trailing: Some("100.101.7.12".into()),
+                        values: [("copy".to_string(), "fox.ts.net".to_string())].into(),
+                        verbs: vec!["copy".into()],
+                        ..Row::default()
+                    },
+                    Row {
+                        id: "nas".into(),
+                        name: "nas".into(),
+                        sub: Some("offline".into()),
+                        ..Row::default()
+                    },
+                ],
+            }],
+            verbs: vec![
+                verb("use", "u", None),
+                verb("copy", "↵", Some(ShellVerb::Copy)),
+            ],
+            ..Model::default()
+        };
+        let mut shell = Shell::default();
+        let layout = shell.layout(&m, &Mono, TALL);
+        let all = rows(&layout);
+        assert_eq!(all[0].choice.as_deref(), Some("Stavanger"));
+        assert_eq!((all[1].choice.as_ref(), all[1].flash), (None, None));
+        // The name makes room for what the row ends in.
+        let room = |end: f32| 292.0 - 12.0 - 12.0 - 10.0 - 10.0 - end;
+        let chevrons = 2.0 * Mono.mono("‹", SMALL) + 4.0 * CHEVRON_PAD;
+        assert!(Mono.mono(&all[0].name, TEXT) <= room(Mono.mono("Stavanger", SMALL) + chevrons));
+        assert!(Mono.mono(&all[1].name, TEXT) <= room(Mono.mono("100.101.7.12", SMALL)));
+        let before = all[1].name.clone();
+
+        // A row there to be read is never the selection, and can't be pressed.
+        assert!(all[2].info && !all[2].selected && !all[0].info);
+        let nas = all[2].rect;
+        assert_eq!(layout.hit(20.0, layout.list.y + nas.y + 1.0), Hit::Inside);
+
+        shell.key(&m, Key::Char('j'));
+        shell.key(&m, Key::Enter);
+        let layout = shell.layout(&m, &Mono, TALL);
+        let all = rows(&layout);
+        assert_eq!(all[1].flash, Some("copied"));
+        // "copied" is shorter than the address, so more of the name shows.
+        assert!(all[1].name.len() > before.len());
+    }
+
+    #[test]
+    fn a_code_hangs_under_its_row_and_stays_in_view_with_it() {
+        use controls_model::{Row, Section, ShellVerb, Verb};
+        let mut m = model(20);
+        m.verbs.push(Verb {
+            id: "open".into(),
+            key: "o".into(),
+            label: "open".into(),
+            scope: controls_model::Scope::Row,
+            shell: Some(ShellVerb::Open),
+        });
+        m.sections.push(Section {
+            title: None,
+            count: None,
+            rows: vec![Row {
+                id: "login".into(),
+                name: "login.tailscale.com/a/7f3c…".into(),
+                qr: Some("https://login.tailscale.com/a/7f3c19a2b4e8".into()),
+                verbs: vec!["open".into()],
+                ..Row::default()
+            }],
+        });
+        let mut shell = Shell::default();
+        for _ in 0..30 {
+            shell.key(&m, Key::Char('j'));
+        }
+        assert_eq!(shell.selected(), Some("login"));
+        let layout = shell.layout(&m, &Mono, 500.0);
+        let Some(Item::Qr(code)) = layout.items.last() else {
+            panic!("the code comes after its row");
+        };
+        let Some(Item::Row(row)) = layout.items.iter().rev().nth(1) else {
+            panic!("a row before it");
+        };
+        assert_eq!(row.id, "login");
+        assert_eq!(code.rect.y, row.rect.bottom() + QR_TOP);
+        assert_eq!((code.rect.w, code.rect.h), (132.0, 132.0));
+        assert_eq!(code.rect.x, 10.0 + 28.0);
+        assert_eq!(code.note, ["scan to log in", "on a phone"]);
+        assert_eq!(layout.content, code.rect.bottom() + QR_BOTTOM);
+        // Both are in the window.
+        assert!(row.rect.y >= layout.scroll);
+        assert!(code.rect.bottom() <= layout.scroll + layout.list.h);
     }
 }

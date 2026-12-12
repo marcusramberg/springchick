@@ -176,6 +176,13 @@ impl Client {
     }
 
     /// The tool's id, the protocol's version and its methods.
+    /// [`Client::visible`], waited for. A tool that doesn't keep its rows
+    /// up while nobody looks answers once they are, so the model in hand
+    /// when this comes back is one to show.
+    pub fn show(&self, open: bool) -> Result<(), CallError> {
+        self.call(&Call::Visible { open }).map(|_| ())
+    }
+
     pub fn describe(&self) -> Result<Value, CallError> {
         self.call(&Call::Describe)
     }

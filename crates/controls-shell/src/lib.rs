@@ -7,14 +7,17 @@
 
 mod ease;
 mod layout;
+mod qr;
 
-use controls_model::{Message, Model, Row, Scope, SecretString};
+use controls_model::{Message, Model, Row, Scope, SecretString, ShellVerb};
 use zeroize::Zeroize;
 
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    metrics, Hint, Hit, Item, Layout, Measure, PromptBox, Rect, RowBox, StatusBlock, SwitchRow,
+    metrics, Hint, Hit, Item, Layout, Measure, PromptBox, QrBox, Rect, RowBox, StatusBlock,
+    SwitchRow,
 };
+pub use qr::Qr;
 
 /// Only opening animates: the drawer slides this far in from the rail's
 /// side over this long, fading up.
@@ -26,6 +29,8 @@ pub const DESK_DIM: f32 = 0.6;
 const KNOB_SECS: f32 = 0.14;
 /// Room for any WPA password without the buffer moving.
 const TYPED: usize = 256;
+/// How long a row says `copied` or `opened` in place of its trailing text.
+pub const FLASH_SECS: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -37,11 +42,21 @@ pub enum Key {
     Backspace,
 }
 
+/// Something a verb leaves to the shell: its clipboard, its browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellAction {
+    pub verb: ShellVerb,
+    /// What to copy, or the http(s) link to open.
+    pub value: String,
+}
+
 /// What a key or click came to.
 #[derive(Debug, Default)]
 pub struct Outcome {
     /// For the tool, in order.
     pub messages: Vec<Message>,
+    /// For the shell itself to do. The tool is told nothing of these.
+    pub shell: Vec<ShellAction>,
     /// The drawer closes.
     pub close: bool,
     /// The key meant something here.
@@ -63,6 +78,9 @@ pub struct Shell {
     age: f32,
     knob: Option<f32>,
     on: bool,
+    /// The row a shell verb was just done on, what it says of it, and for
+    /// how much longer.
+    flash: Option<(String, &'static str, f32)>,
 }
 
 impl Default for Shell {
@@ -78,8 +96,15 @@ impl Default for Shell {
             age: 0.0,
             knob: None,
             on: false,
+            flash: None,
         }
     }
+}
+
+/// The rows the selection moves between: those with something to do. A row
+/// with no verbs is there to be read.
+fn pickable<I>(model: &Model<I>) -> impl Iterator<Item = &Row> {
+    model.rows().filter(|row| !row.verbs.is_empty())
 }
 
 impl Drop for Shell {
@@ -95,11 +120,11 @@ impl Shell {
         let found = self
             .selected
             .as_ref()
-            .and_then(|id| model.rows().position(|r| &r.id == id));
+            .and_then(|id| pickable(model).position(|r| &r.id == id));
         let index = found.unwrap_or(self.index);
-        let count = model.rows().count();
+        let count = pickable(model).count();
         let index = index.min(count.saturating_sub(1));
-        let selected = model.rows().nth(index).map(|r| r.id.clone());
+        let selected = pickable(model).nth(index).map(|r| r.id.clone());
         if selected != self.selected || index != self.index {
             self.follow = true;
         }
@@ -170,8 +195,8 @@ impl Shell {
             }
         }
 
-        let count = model.rows().count();
-        let row = model.rows().nth(self.index);
+        let count = pickable(model).count();
+        let row = pickable(model).nth(self.index);
         match key {
             Key::Escape => match &model.confirm {
                 Some(confirm) => out.messages.push(Message::Cancel {
@@ -183,26 +208,54 @@ impl Shell {
             Key::Up | Key::Char('k') if count > 0 => {
                 self.select(model, self.index.saturating_sub(1))
             }
-            Key::Enter => out.messages.extend(primary(model, row)),
+            Key::Enter => {
+                if let Some(verb) = primary(model, row) {
+                    self.run(model, row, verb, &mut out);
+                }
+            }
             Key::Char(c) => {
-                let verb = model.verbs.iter().find(|v| v.key != ENTER && is(&v.key, c));
-                match (verb, row) {
-                    (Some(v), _) if v.scope == Scope::Drawer => out.messages.push(Message::Act {
-                        row: None,
-                        verb: v.id.clone(),
-                    }),
-                    (Some(v), Some(row)) if row.verbs.contains(&v.id) => {
-                        out.messages.push(Message::Act {
-                            row: Some(row.id.clone()),
-                            verb: v.id.clone(),
-                        })
-                    }
-                    _ => out.handled = false,
+                // Several verbs may share a key: the one this row answers.
+                let answers = |v: &&controls_model::Verb| match v.scope {
+                    Scope::Drawer => true,
+                    Scope::Row => row.is_some_and(|r| r.verbs.contains(&v.id)),
+                };
+                let typed = |v: &&controls_model::Verb| v.key != ENTER && is(&v.key, c);
+                match model.verbs.iter().filter(typed).find(answers) {
+                    Some(verb) => self.run(model, row, &verb.id, &mut out),
+                    None => out.handled = false,
                 }
             }
             _ => out.handled = false,
         }
         out
+    }
+
+    /// Does the verb `id`: a shell verb here, with a word on its row to say
+    /// so, and any other by telling the tool.
+    fn run<I>(&mut self, model: &Model<I>, row: Option<&Row>, id: &str, out: &mut Outcome) {
+        let Some(verb) = model.verb(id) else {
+            return;
+        };
+        let row = row.filter(|_| verb.scope == Scope::Row);
+        let Some(kind) = verb.shell else {
+            return out.messages.push(Message::Act {
+                row: row.map(|r| r.id.clone()),
+                verb: verb.id.clone(),
+            });
+        };
+        let Some((row, value)) = row.and_then(|r| Some((r, r.values.get(id)?))) else {
+            return;
+        };
+        // Only a link to the web is opened, whatever a tool says.
+        let web = value.starts_with("https://") || value.starts_with("http://");
+        if kind == ShellVerb::Open && !web {
+            return;
+        }
+        out.shell.push(ShellAction {
+            verb: kind,
+            value: value.clone(),
+        });
+        self.flash = Some((row.id.clone(), kind.done(), FLASH_SECS));
     }
 
     /// A click or tap at `hit`.
@@ -214,9 +267,12 @@ impl Shell {
         };
         match hit {
             Hit::Row(id) => {
-                if let Some(index) = model.rows().position(|r| &r.id == id) {
+                if let Some(index) = pickable(model).position(|r| &r.id == id) {
                     self.select(model, index);
-                    out.messages.extend(primary(model, model.rows().nth(index)));
+                    let row = pickable(model).nth(index);
+                    if let Some(verb) = primary(model, row) {
+                        self.run(model, row, verb, &mut out);
+                    }
                 }
             }
             Hit::Switch => {
@@ -277,7 +333,20 @@ impl Shell {
             }
         });
         self.knob = knob;
-        self.age < ENTER_SECS || knob.is_some_and(|knob| knob != target)
+        if let Some((_, _, left)) = &mut self.flash {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.flash = None;
+            }
+        }
+        self.age < ENTER_SECS || knob.is_some_and(|knob| knob != target) || self.flash.is_some()
+    }
+
+    /// The row a shell verb was just done on, and what it says of it.
+    pub fn flash(&self) -> Option<(&str, &'static str)> {
+        self.flash
+            .as_ref()
+            .map(|(row, says, _)| (row.as_str(), *says))
     }
 
     /// How far the opening has come: its offset along x, and its opacity.
@@ -302,6 +371,7 @@ impl Shell {
             scroll: self.scroll,
             follow: self.follow,
             knob,
+            flash: self.flash(),
         };
         let layout = layout::layout(model, &view, measure, max_height);
         self.scroll = layout.scroll;
@@ -310,9 +380,11 @@ impl Shell {
     }
 
     fn select<I>(&mut self, model: &Model<I>, index: usize) {
-        if let Some(row) = model.rows().nth(index).or_else(|| model.rows().last()) {
-            self.index = model
-                .rows()
+        if let Some(row) = pickable(model)
+            .nth(index)
+            .or_else(|| pickable(model).last())
+        {
+            self.index = pickable(model)
                 .position(|r| r.id == row.id)
                 .unwrap_or_default();
             self.selected = Some(row.id.clone());
@@ -352,17 +424,10 @@ fn is(key: &str, c: char) -> bool {
     key == &*c.encode_utf8(&mut [0; 4])
 }
 
-/// What Enter or a click does to `row`.
-fn primary<I>(model: &Model<I>, row: Option<&Row>) -> Option<Message> {
-    let row = row?;
-    let verb = row
-        .verbs
-        .iter()
-        .find(|id| model.verb(id).is_some_and(|v| v.key == ENTER))?;
-    Some(Message::Act {
-        row: Some(row.id.clone()),
-        verb: verb.clone(),
-    })
+/// The verb Enter or a click does on `row`.
+fn primary<'a, I>(model: &Model<I>, row: Option<&'a Row>) -> Option<&'a str> {
+    let enters = |id: &&String| model.verb(id).is_some_and(|v| v.key == ENTER);
+    row?.verbs.iter().find(enters).map(String::as_str)
 }
 
 /// The footer's keys: the drawer's verbs and the selected row's, or the
@@ -375,16 +440,23 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
         ];
     }
     let row = selected.and_then(|id| model.row(id));
-    let any = model.rows().next().is_some();
-    model
+    let any = pickable(model).next().is_some();
+    let mut keys: Vec<(String, String)> = model
         .verbs
         .iter()
+        // A verb with no label has no room in the footer.
+        .filter(|v| !v.label.is_empty())
         .filter(|v| match v.scope {
             Scope::Drawer => v.id != "move" || any,
             Scope::Row => row.is_some_and(|r| r.verbs.contains(&v.id)),
         })
         .map(|v| (v.key.clone(), v.label.clone()))
-        .collect()
+        .collect();
+    // A row's choice is stepped through with the same two keys everywhere.
+    if row.is_some_and(|r| r.choice.is_some()) {
+        keys.insert(1.min(keys.len()), ("h/l".into(), "change".into()));
+    }
+    keys
 }
 
 #[cfg(test)]
@@ -397,6 +469,7 @@ pub(crate) mod fixtures {
             key: key.into(),
             label: id.into(),
             scope,
+            shell: None,
         }
     }
 
@@ -425,6 +498,8 @@ pub(crate) mod fixtures {
             .collect();
         Model {
             title: "Wi-Fi".into(),
+            absent: None,
+            unlisted: false,
             icon: (),
             switch: Some(Switch {
                 label: "wlan0".into(),
@@ -718,5 +793,200 @@ mod tests {
         let layout = shell.layout(&m, &Fixed, 1000.0);
         let switch = layout.switch.unwrap();
         assert_eq!((switch.on, switch.knob), (true, 1.0));
+    }
+
+    /// A drawer with what Tailscale's has: rows only to be read, verbs the
+    /// shell does itself, a choice, and a link with a code.
+    fn tailnet() -> Model<()> {
+        use controls_model::{Choice, Section, ShellVerb, Verb};
+        let verb = |id: &str, key: &str, label: &str, scope, shell| Verb {
+            id: id.into(),
+            key: key.into(),
+            label: label.into(),
+            scope,
+            shell,
+        };
+        let row = |id: &str, verbs: &[&str]| Row {
+            id: id.into(),
+            name: id.into(),
+            verbs: verbs.iter().map(|v| v.to_string()).collect(),
+            ..Row::default()
+        };
+        let values = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        Model {
+            title: "Tailscale".into(),
+            sections: vec![Section {
+                title: None,
+                count: None,
+                rows: vec![
+                    row("none", &["use"]),
+                    row("nas", &[]),
+                    Row {
+                        choice: Some(Choice {
+                            options: vec!["best".into(), "Oslo".into()],
+                            index: 0,
+                        }),
+                        ..row("norway", &["use", "shorter", "longer"])
+                    },
+                    Row {
+                        trailing: Some("100.101.7.12".into()),
+                        values: values(&[
+                            ("copy-address", "fox.tail3f2a.ts.net"),
+                            ("copy-ip", "100.101.7.12"),
+                        ]),
+                        ..row("fox", &["copy-address", "copy-ip"])
+                    },
+                    Row {
+                        values: values(&[
+                            ("open", "https://login.example/a/1"),
+                            ("copy-link", "https://login.example/a/1"),
+                        ]),
+                        qr: Some("https://login.example/a/1".into()),
+                        ..row("login", &["open", "copy-link"])
+                    },
+                    Row {
+                        values: values(&[("open", "file:///etc/passwd")]),
+                        ..row("odd", &["open"])
+                    },
+                ],
+            }],
+            verbs: vec![
+                verb("move", "j/k", "move", Scope::Drawer, None),
+                verb("use", "↵", "use", Scope::Row, None),
+                verb("shorter", "h", "", Scope::Row, None),
+                verb("longer", "l", "", Scope::Row, None),
+                verb(
+                    "copy-address",
+                    "↵",
+                    "copy address",
+                    Scope::Row,
+                    Some(ShellVerb::Copy),
+                ),
+                verb("copy-ip", "y", "copy IP", Scope::Row, Some(ShellVerb::Copy)),
+                verb("open", "↵", "open", Scope::Row, Some(ShellVerb::Open)),
+                verb(
+                    "copy-link",
+                    "y",
+                    "copy link",
+                    Scope::Row,
+                    Some(ShellVerb::Copy),
+                ),
+                verb("close", "esc", "close", Scope::Drawer, None),
+            ],
+            ..Model::default()
+        }
+    }
+
+    fn at(shell: &mut Shell, m: &Model<()>, id: &str) {
+        for _ in 0..10 {
+            if shell.selected() == Some(id) {
+                return;
+            }
+            shell.key(m, Key::Char('j'));
+        }
+        panic!("{id} can't be reached");
+    }
+
+    #[test]
+    fn the_selection_passes_by_a_row_that_is_only_to_be_read() {
+        let m = tailnet();
+        let mut shell = Shell::default();
+        shell.sync(&m);
+        assert_eq!(shell.selected(), Some("none"));
+        shell.key(&m, Key::Char('j'));
+        assert_eq!(shell.selected(), Some("norway"));
+        shell.key(&m, Key::Char('k'));
+        assert_eq!(shell.selected(), Some("none"));
+        // Nor does a press on it do anything.
+        let out = shell.click(&m, &Hit::Row("nas".into()));
+        assert!(out.messages.is_empty() && out.shell.is_empty());
+        assert_eq!(shell.selected(), Some("none"));
+    }
+
+    #[test]
+    fn a_shell_verb_is_done_here_and_the_tool_hears_nothing() {
+        use controls_model::ShellVerb;
+        let m = tailnet();
+        let mut shell = Shell::default();
+        at(&mut shell, &m, "fox");
+        let out = shell.key(&m, Key::Enter);
+        assert!(out.messages.is_empty());
+        let copied = |value: &str| ShellAction {
+            verb: ShellVerb::Copy,
+            value: value.into(),
+        };
+        assert_eq!(out.shell, [copied("fox.tail3f2a.ts.net")]);
+        // The row says so for a moment.
+        assert_eq!(shell.flash(), Some(("fox", "copied")));
+        assert!(shell.tick(FLASH_SECS / 2.0));
+        assert_eq!(shell.flash(), Some(("fox", "copied")));
+        shell.tick(FLASH_SECS);
+        assert_eq!(shell.flash(), None);
+
+        // A key two verbs share is the one this row answers.
+        assert_eq!(
+            shell.key(&m, Key::Char('y')).shell,
+            [copied("100.101.7.12")]
+        );
+        at(&mut shell, &m, "login");
+        assert_eq!(
+            shell.key(&m, Key::Char('y')).shell,
+            [copied("https://login.example/a/1")]
+        );
+        let out = shell.key(&m, Key::Enter);
+        assert_eq!(out.shell.len(), 1);
+        assert_eq!(out.shell[0].verb, ShellVerb::Open);
+        assert_eq!(shell.flash(), Some(("login", "opened")));
+        // A click is Enter.
+        let out = shell.click(&m, &Hit::Row("fox".into()));
+        assert_eq!(out.shell, [copied("fox.tail3f2a.ts.net")]);
+    }
+
+    #[test]
+    fn only_a_link_to_the_web_is_opened() {
+        let m = tailnet();
+        let mut shell = Shell::default();
+        at(&mut shell, &m, "odd");
+        let out = shell.key(&m, Key::Enter);
+        assert!(out.shell.is_empty() && out.messages.is_empty());
+        assert_eq!(shell.flash(), None);
+    }
+
+    #[test]
+    fn a_choice_is_stepped_with_h_and_l_and_named_once_in_the_footer() {
+        let m = tailnet();
+        let mut shell = Shell::default();
+        at(&mut shell, &m, "norway");
+        assert_eq!(
+            sent(&shell.key(&m, Key::Char('l'))),
+            ["act(norway, longer)"]
+        );
+        assert_eq!(
+            sent(&shell.key(&m, Key::Char('h'))),
+            ["act(norway, shorter)"]
+        );
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["act(norway, use)"]);
+        let keys = |id| -> Vec<String> {
+            footer(&m, Some(id))
+                .into_iter()
+                .map(|(key, label)| format!("{key} {label}"))
+                .collect()
+        };
+        assert_eq!(
+            keys("norway"),
+            ["j/k move", "h/l change", "↵ use", "esc close"]
+        );
+        assert_eq!(
+            keys("fox"),
+            ["j/k move", "↵ copy address", "y copy IP", "esc close"]
+        );
+        // On another row h and l are nobody's.
+        at(&mut shell, &m, "fox");
+        assert!(!shell.key(&m, Key::Char('l')).handled);
     }
 }

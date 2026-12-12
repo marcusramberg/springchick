@@ -1,5 +1,5 @@
-//! The spec's bench as PNGs: the Wi-Fi drawer in each of the machine's
-//! states, beside a rail, in both themes.
+//! The specs' benches as PNGs: the Wi-Fi and Tailscale drawers in each of
+//! their states, beside a rail, in both themes.
 //!
 //!     cargo run -p controls-skia --example preview [DIR]
 //!
@@ -10,6 +10,7 @@ use std::path::Path;
 use controls_model::SecretString;
 use controls_shell::{metrics, Key, Shell, DESK_DIM};
 use controls_skia::{drawer, icons, Fonts, Ink, Theme};
+use controls_tailscale as ts;
 use controls_wifi::{AccessPoint, Event, Icon, Snapshot, Tool};
 use skia_safe::{surfaces, Canvas, Color, EncodedImageFormat, Paint, RRect, Rect};
 
@@ -71,24 +72,253 @@ fn on(ssid: &str, base: Snapshot) -> Snapshot {
     }
 }
 
-/// A scene: what the tool went through, and the keys pressed since.
-struct Scene {
+/// A Wi-Fi scene: what the tool went through, and the keys pressed since.
+struct Wifi {
     name: &'static str,
     tool: Tool,
     keys: Vec<Key>,
 }
 
-fn scene(name: &'static str, snapshot: Snapshot) -> Scene {
+/// The icon on the rail, whichever tool's it is.
+enum Rail {
+    Wifi(Icon),
+    Tailscale(ts::Icon),
+}
+
+/// A scene of any tool: its drawer, its icon, and the keys pressed.
+struct Scene {
+    name: String,
+    model: Option<controls_model::Model<()>>,
+    rail: Option<Rail>,
+    keys: Vec<Key>,
+}
+
+impl From<Wifi> for Scene {
+    fn from(wifi: Wifi) -> Scene {
+        let model = wifi.tool.model();
+        Scene {
+            name: wifi.name.into(),
+            rail: model.as_ref().map(|m| Rail::Wifi(m.icon)),
+            model: model.map(|m| m.map_icon(|_| ())),
+            keys: wifi.keys,
+        }
+    }
+}
+
+fn scene(name: &'static str, snapshot: Snapshot) -> Wifi {
     let mut tool = Tool::default();
     tool.snapshot(Some(snapshot), 0);
-    Scene {
+    Wifi {
         name,
         tool,
         keys: Vec::new(),
     }
 }
 
+/// The Tailscale spec's tailnet, with Mullvad's exit nodes on it.
+fn tailnet() -> ts::Snapshot {
+    const AT: u64 = 1_800_000_000;
+    let peer = |id: &str, name: &str, os: &str, ip: &str, path: Option<ts::Path>| ts::Peer {
+        id: id.into(),
+        name: name.into(),
+        address: format!("{name}.tail3f2a.ts.net"),
+        os: os.into(),
+        online: path.is_some(),
+        path: path.unwrap_or_default(),
+        ip: Some(ip.into()),
+        ..ts::Peer::default()
+    };
+    let relay = |code: &str| Some(ts::Path::Relay(code.into()));
+    let exit = |peer: ts::Peer| ts::Peer { exit: true, ..peer };
+    let mut peers = vec![
+        exit(peer(
+            "nFx1",
+            "fox",
+            "linux",
+            "100.101.7.12",
+            Some(ts::Path::Direct),
+        )),
+        ts::Peer {
+            ..exit(peer("nMw2", "meow", "linux", "100.88.41.3", relay("fra")))
+        },
+        peer(
+            "nPx3",
+            "pixel-9",
+            "android",
+            "100.73.12.90",
+            Some(ts::Path::Idle),
+        ),
+        ts::Peer {
+            seen: Some(AT - 3 * 3600),
+            ..exit(peer("nNs4", "nas", "linux", "100.64.20.5", None))
+        },
+        ts::Peer {
+            owner: Some("ingrid".into()),
+            ..peer(
+                "nIg5",
+                "ingrid-mbp",
+                "macOS",
+                "100.97.3.44",
+                Some(ts::Path::Idle),
+            )
+        },
+        ts::Peer {
+            seen: Some(AT - 3 * 86_400),
+            ..peer("nWx6", "work-x1", "windows", "100.70.8.19", None)
+        },
+    ];
+    let mullvad = [
+        ("Germany", "DE", "Frankfurt", "de-fra-wg-007", 80),
+        ("Germany", "DE", "Berlin", "de-ber-wg-002", 60),
+        ("Netherlands", "NL", "Amsterdam", "nl-ams-wg-104", 75),
+        ("Norway", "NO", "Oslo", "no-osl-wg-003", 90),
+        ("Norway", "NO", "Stavanger", "no-svg-wg-001", 70),
+        ("Sweden", "SE", "Stockholm", "se-sto-wg-012", 85),
+        ("Sweden", "SE", "Gothenburg", "se-got-wg-004", 65),
+        ("Sweden", "SE", "Malmö", "se-mma-wg-002", 60),
+        ("USA", "US", "New York", "us-nyc-wg-301", 70),
+        ("USA", "US", "Chicago", "us-chi-wg-105", 60),
+        ("USA", "US", "Los Angeles", "us-lax-wg-401", 65),
+        ("USA", "US", "Seattle", "us-sea-wg-002", 55),
+    ];
+    peers.extend(
+        mullvad.map(|(country, code, city, name, priority)| ts::Peer {
+            id: format!("mv-{name}"),
+            name: name.into(),
+            address: format!("{name}.mullvad.ts.net"),
+            os: "linux".into(),
+            online: true,
+            exit: true,
+            place: Some(ts::Place {
+                country: country.into(),
+                code: code.into(),
+                city: city.into(),
+                priority,
+            }),
+            ..ts::Peer::default()
+        }),
+    );
+    let account = |id: &str, name: &str, tailnet: &str| ts::Account {
+        id: id.into(),
+        name: name.into(),
+        tailnet: tailnet.into(),
+    };
+    ts::Snapshot {
+        state: ts::Backend::Running,
+        want: true,
+        name: "arne-fw13".into(),
+        at: AT,
+        peers,
+        suggested: Some("nMw2".into()),
+        accounts: vec![
+            account("personal", "personal", "tail3f2a.ts.net"),
+            account("work", "work", "acme-corp.ts.net"),
+        ],
+        account: Some("personal".into()),
+        ..ts::Snapshot::default()
+    }
+}
+
+/// The Tailscale spec's scenarios, and a few it only describes.
+fn tailscale_scenes() -> Vec<Scene> {
+    let tool = |snapshot: ts::Snapshot| {
+        let mut tool = ts::Tool::default();
+        tool.snapshot(ts::Daemon::Up(snapshot), 0);
+        tool
+    };
+    let scene = |name: &str, tool: &ts::Tool, keys: Vec<Key>| {
+        let model = tool.model();
+        Scene {
+            name: format!("ts-{name}"),
+            rail: model.icon.map(Rail::Tailscale),
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+        }
+    };
+    let state = |state| ts::Snapshot {
+        state,
+        want: state != ts::Backend::Stopped,
+        ..tailnet()
+    };
+    let logged_out = || ts::Snapshot {
+        state: ts::Backend::NeedsLogin,
+        want: false,
+        peers: Vec::new(),
+        accounts: Vec::new(),
+        ..tailnet()
+    };
+    let through = |id: &str| ts::Snapshot {
+        exit: Some(id.into()),
+        ..tailnet()
+    };
+    let down = |n| vec![Key::Down; n];
+    let mut scenes = vec![scene("home", &tool(tailnet()), Vec::new())];
+
+    scenes.push(scene("exit", &tool(through("nFx1")), down(2)));
+    scenes.push(scene("exit-down", &tool(through("nNs4")), Vec::new()));
+
+    let mut city = tool(through("mv-no-svg-wg-001"));
+    city.act(Some("mv:NO"), "longer", 0);
+    city.act(Some("mv:NO"), "longer", 0);
+    scenes.push(scene("mullvad", &city, down(5)));
+
+    // Enter on a device copies its address, and the row says so.
+    let mut copied = down(9);
+    copied.push(Key::Enter);
+    scenes.push(scene("copied", &tool(tailnet()), copied));
+
+    let warning = "can't reach the coordination server (controlplane.tailscale.com)";
+    scenes.push(scene(
+        "health",
+        &tool(ts::Snapshot {
+            health: vec![warning.into()],
+            ..tailnet()
+        }),
+        Vec::new(),
+    ));
+
+    let mut denied = tool(tailnet());
+    denied.act(Some("exit:nFx1"), "use", 0);
+    denied.event(ts::Event::Denied, 0);
+    scenes.push(scene("not-operator", &denied, down(2)));
+
+    let mut logout = tool(tailnet());
+    logout.act(Some("acct:personal"), "logout", 0);
+    scenes.push(scene("logout", &logout, down(16)));
+
+    scenes.push(scene("logged-out", &tool(logged_out()), Vec::new()));
+    let mut asking = tool(logged_out());
+    asking.act(Some("login"), "login", 0);
+    scenes.push(scene("login-asking", &asking, Vec::new()));
+    let url = "https://login.tailscale.com/a/7f3c19a2b4e8";
+    asking.event(ts::Event::LoginUrl(url.into()), 0);
+    scenes.push(scene("login-link", &asking, Vec::new()));
+    asking.snapshot(ts::Daemon::Up(tailnet()), 0);
+    scenes.push(scene("logged-in", &asking, Vec::new()));
+
+    scenes.push(scene("off", &tool(state(ts::Backend::Stopped)), Vec::new()));
+    scenes.push(scene(
+        "starting",
+        &tool(state(ts::Backend::Starting)),
+        Vec::new(),
+    ));
+    let waiting = ts::Snapshot {
+        peers: Vec::new(),
+        ..state(ts::Backend::NeedsMachineAuth)
+    };
+    scenes.push(scene("needs-approval", &tool(waiting), Vec::new()));
+    let mut gone = ts::Tool::default();
+    gone.snapshot(ts::Daemon::Down, 0);
+    scenes.push(scene("stopped", &gone, Vec::new()));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
+    let wifi = wifi_scenes().into_iter().map(Scene::from);
+    wifi.chain(tailscale_scenes()).collect()
+}
+
+fn wifi_scenes() -> Vec<Wifi> {
     let mut scenes = vec![scene("home", home())];
 
     let mut cafe = scene("cafe", home());
@@ -260,7 +490,7 @@ fn save(canvas_of: impl FnOnce(&Canvas), (w, h): (f32, f32), path: &Path) {
 fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
     let (w, h) = SCREEN;
     let theme = &bench.theme;
-    let model = scene.tool.model();
+    let model = scene.model.as_ref();
     canvas.save();
     canvas.scale((SCALE, SCALE));
     let dim = if model.is_some() { DESK_DIM } else { 1.0 };
@@ -275,15 +505,21 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
         };
         canvas.draw_circle((RAIL / 2.0, 17.0 + 20.0 * i as f32), 3.0, &paint);
     }
-    if let Some(model) = &model {
+    if let Some(rail) = &scene.rail {
         let lit = Rect::from_xywh((RAIL - 22.0) / 2.0, h - 14.0 - 19.0, 22.0, 19.0);
-        canvas.draw_rrect(RRect::new_rect_xy(lit, 3.0, 3.0), &rgb(theme.fg, 0.16));
+        if model.is_some() {
+            canvas.draw_rrect(RRect::new_rect_xy(lit, 3.0, 3.0), &rgb(theme.fg, 0.16));
+        }
+        let (w, h) = match rail {
+            Rail::Wifi(_) => icons::WIFI,
+            Rail::Tailscale(_) => icons::TAILSCALE,
+        };
         canvas.save();
-        canvas.translate((
-            lit.center_x() - icons::WIFI.0 / 2.0,
-            lit.center_y() - icons::WIFI.1 / 2.0,
-        ));
-        icons::wifi(canvas, &model.icon, &Ink::new(theme), Some(0.6));
+        canvas.translate((lit.center_x() - w / 2.0, lit.center_y() - h / 2.0));
+        match rail {
+            Rail::Wifi(icon) => icons::wifi(canvas, icon, &Ink::new(theme), Some(0.6)),
+            Rail::Tailscale(icon) => icons::tailscale(canvas, icon, &Ink::new(theme), Some(0.6)),
+        }
         canvas.restore();
     }
     canvas.restore();
@@ -293,10 +529,10 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
     };
     let mut shell = Shell::default();
     for key in &scene.keys {
-        shell.key(&model, *key);
+        shell.key(model, *key);
     }
     shell.tick(1.0);
-    let layout = shell.layout(&model, fonts, h - 2.0 * metrics::MARGIN);
+    let layout = shell.layout(model, fonts, h - 2.0 * metrics::MARGIN);
     canvas.save();
     canvas.translate((
         (RAIL + metrics::MARGIN) * SCALE,
@@ -339,12 +575,47 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
     canvas.scale((SCALE * 2.0, SCALE * 2.0));
     canvas.draw_rect(Rect::from_wh(1000.0, 100.0), &rgb(bench.theme.surface, 1.0));
     let ink = Ink::new(&bench.theme);
-    for (i, (icon, t)) in states.iter().enumerate() {
-        let tile = Rect::from_xywh(6.0 + 32.0 * i as f32, 6.0, 26.0, 22.0);
+    let tile = |i: usize, row: usize| {
+        let tile = Rect::from_xywh(6.0 + 32.0 * i as f32, 6.0 + 28.0 * row as f32, 26.0, 22.0);
         canvas.draw_rrect(RRect::new_rect_xy(tile, 3.0, 3.0), &rgb(bench.sunken, 1.0));
+        tile
+    };
+    for (i, (icon, t)) in states.iter().enumerate() {
+        let tile = tile(i, 0);
         canvas.save();
         canvas.translate((tile.left() + 5.5, tile.top() + 4.5));
         icons::wifi(canvas, icon, &ink, *t);
+        canvas.restore();
+    }
+
+    // And Tailscale's, under them.
+    let dots = |state, exit_node, status| ts::Icon {
+        state,
+        exit_node,
+        status,
+    };
+    let states = [
+        (dots(ts::State::Off, false, None), None),
+        (dots(ts::State::Starting, false, None), Some(0.1)),
+        (dots(ts::State::Starting, false, None), Some(0.5)),
+        (dots(ts::State::Starting, false, None), None),
+        (dots(ts::State::NeedsLogin, false, None), None),
+        (dots(ts::State::Running, false, None), None),
+        (dots(ts::State::Running, true, None), None),
+        (
+            dots(ts::State::Running, true, Some(ts::Alert::Attention)),
+            None,
+        ),
+        (
+            dots(ts::State::Running, false, Some(ts::Alert::Failed)),
+            None,
+        ),
+    ];
+    for (i, (icon, t)) in states.iter().enumerate() {
+        let tile = tile(i, 1);
+        canvas.save();
+        canvas.translate((tile.left() + 6.5, tile.top() + 4.5));
+        icons::tailscale(canvas, icon, &ink, *t);
         canvas.restore();
     }
 }
@@ -369,7 +640,7 @@ fn main() {
             );
         }
         let path = dir.join(format!("icons-{look}.png"));
-        save(|canvas| icon_sheet(canvas, bench), (844.0, 68.0), &path);
+        save(|canvas| icon_sheet(canvas, bench), (844.0, 124.0), &path);
     }
     println!("previews are in {}", dir.display());
 }

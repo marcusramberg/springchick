@@ -7,5 +7,6 @@ edition.workspace = true
 controls-model = { path = "../controls-model" }
 controls-shell = { path = "../controls-shell" }
 controls-wifi = { path = "../controls-wifi", default-features = false }
+controls-tailscale = { path = "../controls-tailscale", default-features = false }
 # springchick's, feature for feature: one skia in a shell that links both.
 skia-safe = { version = "0.158", features = ["gl"] }

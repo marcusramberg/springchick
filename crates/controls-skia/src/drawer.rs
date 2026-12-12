@@ -2,7 +2,7 @@
 
 use controls_model::Tone;
 use controls_shell::metrics::*;
-use controls_shell::{Item, Layout, PromptBox, RowBox, SwitchRow};
+use controls_shell::{Item, Layout, PromptBox, QrBox, RowBox, SwitchRow};
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
     paint, BlendMode, BlurStyle, Canvas, Color, Color4f, MaskFilter, Paint, RRect, Rect, TileMode,
@@ -119,6 +119,7 @@ pub fn drawer(
             Item::Section { y, .. } => (*y, *y + SECTION_LINE),
             Item::Row(row) => (row.rect.y, row.rect.bottom()),
             Item::Prompt(prompt) => (prompt.rect.y, prompt.rect.bottom()),
+            Item::Qr(code) => (code.rect.y, code.rect.bottom()),
         };
         if bottom < layout.scroll || top > layout.scroll + layout.list.h {
             continue;
@@ -152,6 +153,7 @@ pub fn drawer(
             }
             Item::Row(row) => draw_row(canvas, row, fonts, theme),
             Item::Prompt(prompt) => draw_prompt(canvas, prompt, fonts, theme),
+            Item::Qr(code) => draw_qr(canvas, code, fonts, theme),
         }
     }
     canvas.translate((0.0, layout.scroll - layout.list.y));
@@ -321,6 +323,7 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     if let Some(sub) = &row.sub {
         let color = match row.tone {
             Some(Tone::Attention) => rgba(theme.amber, 1.0),
+            Some(Tone::Failed) => rgba(theme.red, 1.0),
             _ => muted,
         };
         let at = (x, top + LINE);
@@ -335,18 +338,82 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
             Align::Start,
         );
     }
-    if let Some(trailing) = &row.trailing {
-        let at = (rect.right() - ROW_PAD_X, rect.center_y() - SMALL_LINE / 2.0);
+    // What the row ends in: the word for what was just done to it, its
+    // choice between chevrons, or its trailing text.
+    let y = rect.center_y() - SMALL_LINE / 2.0;
+    let mut x = rect.right() - ROW_PAD_X;
+    let mut end = |piece: &str, color, pad: f32| {
+        x -= pad;
+        let at = (x, y);
+        x -= text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            piece,
+            at,
+            SMALL_LINE,
+            color,
+            Align::End,
+        );
+        x -= pad;
+    };
+    match (row.flash, &row.choice, &row.trailing) {
+        (Some(says), ..) => end(says, rgba(theme.primary, 1.0), 0.0),
+        (None, Some(shown), _) => {
+            end(CHEVRONS.1, muted, CHEVRON_PAD);
+            end(shown, fg, 0.0);
+            end(CHEVRONS.0, muted, CHEVRON_PAD);
+        }
+        (None, None, Some(trailing)) => end(trailing, muted, 0.0),
+        (None, None, None) => {}
+    }
+}
+
+/// A code to point a phone at: black on white in either theme, since that
+/// is what a camera reads.
+fn draw_qr(canvas: &Canvas, code: &QrBox, fonts: &Fonts, theme: &Theme) {
+    let rect = skia(code.rect);
+    canvas.draw_rrect(rounded(rect, QR_RADIUS), &fill(Color::WHITE));
+    let mut ink = fill(Color::BLACK);
+    // Squares that meet must meet exactly.
+    ink.set_anti_alias(false);
+    let size = code.code.size;
+    let cell = QR / size as f32;
+    let (left, top) = (rect.left() + QR_PAD, rect.top() + QR_PAD);
+    for y in 0..size {
+        // A run of dark squares is one rectangle.
+        let mut x = 0;
+        while x < size {
+            let from = x;
+            while x < size && code.code.dark(x, y) {
+                x += 1;
+            }
+            if x > from {
+                let run = Rect::from_ltrb(
+                    left + from as f32 * cell,
+                    top + y as f32 * cell,
+                    left + x as f32 * cell,
+                    top + (y + 1) as f32 * cell,
+                );
+                canvas.draw_rect(run, &ink);
+            }
+            x += 1;
+        }
+    }
+    let muted = rgba(theme.fg_muted, 1.0);
+    let mut y = rect.bottom() - code.note.len() as f32 * SMALL_LINE;
+    for line in &code.note {
         text(
             canvas,
             &fonts.mono,
             SMALL,
-            trailing,
-            at,
+            line,
+            (code.note_x, y),
             SMALL_LINE,
             muted,
-            Align::End,
+            Align::Start,
         );
+        y += SMALL_LINE;
     }
 }
 

@@ -26,7 +26,10 @@ usage: controls                      the tools installed
                                      one of its verbs, as its key would
 
 TOOL is a tool's short name, its id or its name: wifi, org.fjordxy.wifi.
-VERB and ROW are ids from its model: controls wifi connect fjordnett.";
+VERB is a verb's id from its model, and ROW a row's id, or its name when
+that is enough to tell: controls wifi connect fjordnett. A verb the drawer
+does itself, such as copying an address, prints what it would have copied
+or opened.";
 
 /// Why a command didn't do what it was asked, as stderr gets it.
 pub(crate) struct Fail {

@@ -121,12 +121,22 @@ impl Session {
             model: None,
         };
         session.next(Instant::now() + FIRST)?;
+        // A tool may not keep its rows up while nobody looks at them: it
+        // answers this once they are, with the model sent before it.
+        let _ = session.tool.show(true);
+        while let Ok(Event::Model(model)) = session.events.try_recv() {
+            session.model = model.map(|model| *model);
+        }
         Ok(session)
     }
 
     fn model(&self) -> Result<&Model, Fail> {
         let nothing = || Fail::new(format!("{}: nothing to control", self.name));
-        self.model.as_ref().ok_or_else(nothing)
+        let model = self.model.as_ref().ok_or_else(nothing)?;
+        match &model.absent {
+            Some(why) => Err(Fail::new(format!("{}: {why}", self.name))),
+            None => Ok(model),
+        }
     }
 
     /// Waits for the next model, up to `by`. False when none came.
@@ -244,22 +254,18 @@ fn act(
             known.join(", ")
         ))
     })?;
-    match (scope, &row) {
-        (Scope::Row, None) => return Err(Fail::usage(format!("{verb} what? It takes a row"))),
-        (Scope::Drawer, Some(_)) => return Err(Fail::usage(format!("{verb} takes no row"))),
-        _ => {}
-    }
-    if let Some(id) = &row {
-        let found = model
-            .row(id)
-            .ok_or(Fail::new(format!("{id} is not listed")))?;
-        if !found.verbs.iter().any(|v| v == verb) {
-            let can = match found.verbs.is_empty() {
-                true => "nothing can be done with it from here".to_string(),
-                false => format!("it takes {}", found.verbs.join(", ")),
-            };
-            return Err(Fail::new(format!("{id} doesn't take {verb}: {can}")));
-        }
+    let row = match scope {
+        Scope::Drawer if row.is_some() => return Err(Fail::usage(format!("{verb} takes no row"))),
+        Scope::Drawer => None,
+        Scope::Row => Some(pick(model, verb, row.as_deref())?),
+    };
+    // What a shell does itself, a command line does by saying it: the
+    // address to copy, the link to open.
+    if model.verb(verb).is_some_and(|v| v.shell.is_some()) {
+        let value = row.as_ref().and_then(|id| model.row(id)?.values.get(verb));
+        let value = value.ok_or(Fail::new(format!("nothing to {verb}")))?;
+        println!("{value}");
+        return Ok(());
     }
     let message = || Message::Act {
         row: row.clone(),
@@ -329,6 +335,36 @@ fn act(
     }
 }
 
+/// The id of the row a verb is meant for: named by its id, or by its name
+/// when only one row that takes the verb has it.
+fn pick(model: &Model, verb: &str, named: Option<&str>) -> Result<String, Fail> {
+    let takes = |row: &&controls_model::Row| row.verbs.iter().any(|v| v == verb);
+    let named = named.ok_or_else(|| Fail::usage(format!("{verb} what? It takes a row")))?;
+    if let Some(found) = model.row(named) {
+        if takes(&found) {
+            return Ok(found.id.clone());
+        }
+    }
+    let by_name = || model.rows().filter(|row| row.name == named);
+    let mut takers = by_name().filter(takes);
+    match (takers.next(), takers.next()) {
+        (Some(only), None) => Ok(only.id.clone()),
+        (Some(_), Some(_)) => Err(Fail::new(format!(
+            "more than one row is called {named}: use its id, from list --json"
+        ))),
+        (None, _) => match model.row(named).or_else(|| by_name().next()) {
+            None => Err(Fail::new(format!("{named} is not listed"))),
+            Some(found) => {
+                let can = match found.verbs.is_empty() {
+                    true => "nothing can be done with it from here".to_string(),
+                    false => format!("it takes {}", found.verbs.join(", ")),
+                };
+                Err(Fail::new(format!("{named} doesn't take {verb}: {can}")))
+            }
+        },
+    }
+}
+
 fn in_progress(session: &Session) -> bool {
     let status = session.model.as_ref().and_then(|m| m.status.as_ref());
     status.is_some_and(|s| s.tone == Some(Tone::Progress))
@@ -373,11 +409,12 @@ fn list(model: &Model) -> String {
         }
         for row in &section.rows {
             let mark = if row.mark { "●" } else { " " };
+            let choice = row.choice.as_ref().map(|c| c.shown());
             let line = format!(
                 "{mark} {:name$}  {:sub$}  {}",
                 row.name,
                 row.sub.as_deref().unwrap_or(""),
-                row.trailing.as_deref().unwrap_or(""),
+                choice.or(row.trailing.as_deref()).unwrap_or(""),
             );
             out += line.trim_end();
             out += "\n";
