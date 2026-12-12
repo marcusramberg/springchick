@@ -375,9 +375,11 @@ impl State {
             return id;
         }
         if !is_search {
+            let (rows, current) = self.workspaces.layout();
+            let was = rows[current].to_vec();
             self.go_to_opening(id);
             self.workspaces.open(id, left_of);
-            self.before_map = Some((id, self.ui.clone()));
+            self.before_map = Some((id, self.ui.clone(), was));
             self.place_block(id);
         }
         let open_mode = if is_search {

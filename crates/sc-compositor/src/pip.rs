@@ -318,13 +318,18 @@ impl State {
         self.unplace_toplevel(id);
         // Mapping it as an app put it in front: back to what was there, or
         // to the app behind it.
-        let before = self.before_map.take().filter(|(t, _)| *t == id);
+        let before = self.before_map.take().filter(|(t, ..)| *t == id);
         let in_front = matches!(
             self.ui,
             UiState::App { toplevel, .. } | UiState::AppOpening { toplevel, .. } if toplevel == id
         );
         match before {
-            Some((_, ui)) if in_front => self.ui = ui,
+            Some((_, ui, was)) if in_front => {
+                self.ui = ui;
+                if let Some(row) = self.workspaces.row_of_any(&was) {
+                    self.workspaces.go_to(row);
+                }
+            }
             _ => {
                 let next = self.next_app();
                 transition(&mut self.ui, UiEvent::ToplevelClosed { toplevel: id, next });

@@ -73,7 +73,7 @@ impl State {
         self.last_touch_pos = self.last_touch_pos.map(scale);
         self.last_origin = self.last_origin.scaled(k);
         self.ui.scale_origins(k);
-        if let Some((_, ui)) = &mut self.before_map {
+        if let Some((_, ui, _)) = &mut self.before_map {
             ui.scale_origins(k);
         }
         for p in &mut self.pips {
