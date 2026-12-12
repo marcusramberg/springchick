@@ -14,10 +14,10 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use controls_model::{Model, Prompt, Row, Tone};
-use controls_shell::{footer, Key, Shell};
+use controls_model::{Model, Prompt, Row, ShellVerb, Tone};
+use controls_shell::{footer, Key, Qr, Shell};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use unicode_width::UnicodeWidthStr;
 
@@ -44,6 +44,8 @@ enum Style {
     Blue,
     Yellow,
     Red,
+    /// Black on white, whatever the terminal's colours: a code to scan.
+    Code,
 }
 
 impl Style {
@@ -56,6 +58,7 @@ impl Style {
             Style::Blue => "\x1b[34m",
             Style::Yellow => "\x1b[33m",
             Style::Red => "\x1b[31m",
+            Style::Code => "\x1b[30;107m",
         }
     }
 
@@ -180,10 +183,63 @@ enum Part {
     Prompt,
 }
 
-fn row_lines(row: &Row, selected: bool, inner: usize) -> Vec<Line> {
+/// A code in half-height blocks, two of its squares to a character, with
+/// white round it and what it is for under it.
+fn code_lines(code: &Qr, inner: usize) -> Vec<Line> {
+    const QUIET: usize = 2;
+    let room = (inner - 2).saturating_sub(INDENT.len());
+    let side = code.size + 2 * QUIET;
+    if side > room {
+        let note = "the terminal is too narrow for the code";
+        let left = vec![
+            span(INDENT, Style::Plain),
+            span(fit(note, room), Style::Dim),
+        ];
+        return vec![boxed(left, Vec::new(), inner)];
+    }
+    // Outside the code, and so in the white round it, nothing is dark.
+    let dark = |x: usize, y: usize| match (x.checked_sub(QUIET), y.checked_sub(QUIET)) {
+        (Some(x), Some(y)) => code.dark(x, y),
+        _ => false,
+    };
+    let mut lines = Vec::new();
+    for y in (0..side).step_by(2) {
+        let blocks = (0..side).map(|x| match (dark(x, y), dark(x, y + 1)) {
+            (true, true) => '█',
+            (true, false) => '▀',
+            (false, true) => '▄',
+            (false, false) => ' ',
+        });
+        let left = vec![
+            span(INDENT, Style::Plain),
+            span(blocks.collect::<String>(), Style::Code),
+        ];
+        lines.push(boxed(left, Vec::new(), inner));
+    }
+    let left = vec![
+        span(INDENT, Style::Plain),
+        span(fit("scan to log in on a phone", room), Style::Dim),
+    ];
+    lines.push(boxed(left, Vec::new(), inner));
+    lines
+}
+
+/// `flash` is what was just done to the row, said where it ends.
+fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Vec<Line> {
     let room = inner - 2;
-    let trailing = row.trailing.as_deref().unwrap_or("");
-    let name_room = room.saturating_sub(3 + trailing.width() + 1);
+    // What the row ends in: the word for what was just done, its choice
+    // between chevrons, or its trailing text.
+    let end: Line = match (flash, &row.choice, &row.trailing) {
+        (Some(says), ..) => vec![span(says, Style::Green)],
+        (None, Some(choice), _) => vec![
+            span("‹ ", Style::Dim),
+            span(choice.shown(), Style::Plain),
+            span(" ›", Style::Dim),
+        ],
+        (None, None, Some(trailing)) => vec![span(trailing.as_str(), Style::Dim)],
+        (None, None, None) => Vec::new(),
+    };
+    let name_room = room.saturating_sub(3 + width(&end) + 1);
     let name_style = if selected { Style::Bold } else { Style::Plain };
     let left = vec![
         span(if selected { ">" } else { " " }, Style::Bold),
@@ -191,15 +247,19 @@ fn row_lines(row: &Row, selected: bool, inner: usize) -> Vec<Line> {
         span(" ", Style::Plain),
         span(fit(&row.name, name_room), name_style),
     ];
-    let mut lines = vec![boxed(left, vec![span(trailing, Style::Dim)], inner)];
+    let mut lines = vec![boxed(left, end, inner)];
     if let Some(sub) = &row.sub {
         let style = match row.tone {
             Some(Tone::Attention) => Style::Yellow,
+            Some(Tone::Failed) => Style::Red,
             _ => Style::Dim,
         };
         let sub = fit(sub, room.saturating_sub(INDENT.len()));
         let left = vec![span(INDENT, Style::Plain), span(sub, style)];
         lines.push(boxed(left, Vec::new(), inner));
+    }
+    if let Some(code) = row.qr.as_deref().and_then(Qr::new) {
+        lines.extend(code_lines(&code, inner));
     }
     lines
 }
@@ -237,14 +297,16 @@ fn prompt_lines(prompt: &Prompt, typed: usize, inner: usize) -> (Vec<Line>, usiz
 }
 
 /// The drawer in a terminal of `columns` by `rows`. `top` is how far the
-/// list is scrolled, kept from frame to frame.
+/// list is scrolled, kept from frame to frame. `link` is one the drawer
+/// was asked to open: a terminal can only show it, whole, to be followed.
 fn frame<I>(
     model: &Model<I>,
-    selected: Option<&str>,
-    typed: usize,
+    shell: &Shell,
+    link: Option<&str>,
     top: &mut usize,
     (columns, rows): (usize, usize),
 ) -> Frame {
+    let (selected, typed) = (shell.selected(), shell.typed());
     let inner = WIDTH.min(columns.saturating_sub(2)).max(NARROWEST);
     let room = inner - 2;
     let rule = |count: usize| "─".repeat(count);
@@ -289,7 +351,16 @@ fn frame<I>(
             body.push((line, Part::Heading));
         }
         for row in &section.rows {
-            let lines = row_lines(row, selected == Some(row.id.as_str()), inner);
+            let flash = shell.flash().filter(|(id, _)| *id == row.id);
+            // In a terminal a link is shown, not opened.
+            let flash = flash.map(|(_, says)| {
+                if says == ShellVerb::Open.done() {
+                    "below"
+                } else {
+                    says
+                }
+            });
+            let lines = row_lines(row, selected == Some(row.id.as_str()), flash, inner);
             body.extend(lines.into_iter().map(|line| (line, Part::Row(index))));
             index += 1;
             if let Some(prompt) = model.prompt.as_ref().filter(|p| p.row == row.id) {
@@ -326,6 +397,9 @@ fn frame<I>(
         keys.push(span(format!(" {label}"), Style::Dim));
     }
     foot.push(keys);
+    if let Some(link) = link {
+        foot.push(vec![span(format!(" {link}"), Style::Plain)]);
+    }
 
     // ---- the list's window: the prompt, or else the selection, stays in
     // it with a line to spare, and a cut edge fades
@@ -339,11 +413,28 @@ fn frame<I>(
     let last = body.iter().rposition(|(_, part)| *part == wanted);
     let furthest = body.len().saturating_sub(window);
     if let (Some(first), Some(last)) = (first, last) {
-        if first < *top + 1 {
-            *top = first.saturating_sub(1);
-        } else if last + 2 > *top + window {
-            *top = last + 2 - window;
+        let mut keep = |first: usize, last: usize| {
+            if first < *top + 1 {
+                *top = first.saturating_sub(1);
+            } else if last + 2 > *top + window {
+                *top = last + 2 - window;
+            }
+        };
+        // With the selection, when there is room, what the selection can't
+        // move to on either side of it: a heading, rows only to be read.
+        let read: Vec<bool> = model.rows().map(|row| row.verbs.is_empty()).collect();
+        let quiet = |(_, part): &(Line, Part)| match part {
+            Part::Row(index) => read[*index],
+            Part::Heading => true,
+            Part::Prompt => false,
+        };
+        if model.prompt.is_none() {
+            let before = body[..first].iter().rposition(|line| !quiet(line));
+            let after = body[last + 1..].iter().position(|line| !quiet(line));
+            let after = after.map_or(body.len() - 1, |next| last + next);
+            keep(before.map_or(0, |line| line + 1), after);
         }
+        keep(first, last);
     }
     *top = (*top).min(furthest);
     let cut_above = *top > 0;
@@ -472,6 +563,27 @@ impl Drop for Screen {
     }
 }
 
+/// For the escape code that hands the terminal something to copy.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for group in bytes.chunks(3) {
+        let padded = [
+            group[0],
+            *group.get(1).unwrap_or(&0),
+            *group.get(2).unwrap_or(&0),
+        ];
+        let bits = u32::from_be_bytes([0, padded[0], padded[1], padded[2]]);
+        for digit in 0..4 {
+            match digit <= group.len() {
+                true => out.push(DIGITS[(bits >> (18 - 6 * digit)) as usize & 63] as char),
+                false => out.push('='),
+            }
+        }
+    }
+    out
+}
+
 fn size() -> (usize, usize) {
     match tcgetwinsize(std::io::stdout()) {
         Ok(size) if size.ws_col > 0 && size.ws_row > 0 => {
@@ -503,7 +615,10 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
     .map_err(|e| Fail::new(format!("{name} isn't running: {e}")))?;
     let nothing = || Fail::new(format!("{name}: nothing to control"));
     let mut model = match inbox.recv_timeout(FIRST) {
-        Ok(Event::Tool(controls_client::Event::Model(Some(model)))) => *model,
+        Ok(Event::Tool(controls_client::Event::Model(Some(model)))) => match &model.absent {
+            Some(why) => return Err(Fail::new(format!("{name}: {why}"))),
+            None => *model,
+        },
         Ok(Event::Tool(controls_client::Event::Gone(reason))) => {
             return Err(Fail::new(format!("{name}: {reason}")))
         }
@@ -534,9 +649,13 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
     let mut shell = Shell::default();
     let mut top = 0;
     let mut drawn = String::new();
+    let mut link: Option<String> = None;
+    let mut ticked = Instant::now();
     let ended = loop {
         shell.sync(&model);
-        let frame = frame(&model, shell.selected(), shell.typed(), &mut top, size());
+        shell.tick(ticked.elapsed().as_secs_f32());
+        ticked = Instant::now();
+        let frame = frame(&model, &shell, link.as_deref(), &mut top, size());
         let paint = frame.paint();
         if paint != drawn {
             let mut out = std::io::stdout().lock();
@@ -544,8 +663,13 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
             drawn = paint;
         }
         match inbox.recv_timeout(TICK) {
-            Ok(Event::Tool(controls_client::Event::Model(Some(next)))) => model = *next,
-            // Nothing to control any more: an open drawer closes.
+            Ok(Event::Tool(controls_client::Event::Model(Some(next)))) => {
+                model = *next;
+                // Nothing to show any more: an open drawer closes.
+                if let Some(why) = &model.absent {
+                    break Err(Fail::new(format!("{name}: {why}")));
+                }
+            }
             Ok(Event::Tool(controls_client::Event::Model(None))) => break Err(nothing()),
             Ok(Event::Tool(controls_client::Event::Gone(reason))) => {
                 break Err(Fail::new(format!("{name}: {reason}")))
@@ -553,6 +677,17 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
             Ok(Event::Typed(Typed::Key(key))) => {
                 let outcome = shell.key(&model, key);
                 outcome.messages.into_iter().for_each(|m| tool.send(m));
+                for action in outcome.shell {
+                    match action.verb {
+                        // The terminal's own clipboard, wherever it is.
+                        ShellVerb::Copy => {
+                            let mut out = std::io::stdout().lock();
+                            let copy = format!("\x1b]52;c;{}\x07", base64(action.value.as_bytes()));
+                            let _ = out.write_all(copy.as_bytes()).and_then(|_| out.flush());
+                        }
+                        ShellVerb::Open => link = Some(action.value),
+                    }
+                }
                 if outcome.close {
                     break Ok(());
                 }
@@ -616,12 +751,12 @@ mod tests {
         let mut shell = Shell::default();
         let mut top = 0;
         shell.sync(&model);
-        frame(&model, shell.selected(), shell.typed(), &mut top, size);
+        frame(&model, &shell, None, &mut top, size);
         for key in keys {
             shell.key(&model, *key);
-            frame(&model, shell.selected(), shell.typed(), &mut top, size);
+            frame(&model, &shell, None, &mut top, size);
         }
-        frame(&model, shell.selected(), shell.typed(), &mut top, size)
+        frame(&model, &shell, None, &mut top, size)
     }
 
     const ROOMY: (usize, usize) = (80, 40);
@@ -786,8 +921,10 @@ mod tests {
             "fjordnett",
             "Kaffebrenneriet",
             "Telenor-7F21",
-            "eduroam",
-            "eduroam",
+            // The last that anything can be done with: eduroam, under it,
+            // is only to be read.
+            "Telenor-7F21",
+            "Telenor-7F21",
         ] {
             keys.push(Key::Char('j'));
             let frame = drawn(&tool(home()), &keys, size);
@@ -804,12 +941,21 @@ mod tests {
             assert!(text[at].contains(id), "{id}: {}", text[at]);
             assert!(styles(&frame, at).contains(&Style::Bold));
         }
+        // Which stays in view under the selection, as far down as it goes.
         let bottom = drawn(&tool(home()), &keys, size);
         assert_eq!(
-            bottom.text()[8],
-            "│     enterprise · not supported yet     │"
+            bottom.text()[4..8],
+            [
+                "│ >  Telenor-7F21                    47% │",
+                "│     wpa2                               │",
+                "│    eduroam                         38% │",
+                "│     enterprise · not supported yet     │",
+            ]
         );
-        assert_eq!(bottom.text()[11], " j/k move  s scan  t on/off  esc close");
+        assert_eq!(
+            bottom.text()[10..],
+            [" j/k move  ↵ connect  s scan  t on/off", " esc close"]
+        );
         assert_eq!(
             styles(&bottom, 2)[..3],
             [Style::Plain, Style::Dim, Style::Dim]
@@ -877,5 +1023,167 @@ mod tests {
         assert_eq!(keys(b"\x1b[").1, b"\x1b[");
         // Bytes that are no character are dropped.
         assert_eq!(keys(b"\xffa").0, [key(Key::Char('a'))]);
+    }
+
+    /// A small tailnet, as the Tailscale tool has it.
+    fn tailnet(change: impl FnOnce(&mut controls_tailscale::Snapshot)) -> controls_tailscale::Tool {
+        use controls_tailscale::{Backend, Daemon, Path, Peer, Place, Snapshot};
+        let peer = |id: &str, name: &str, online: bool| Peer {
+            id: id.into(),
+            name: name.into(),
+            address: format!("{name}.tail3f2a.ts.net"),
+            os: "linux".into(),
+            online,
+            path: Path::Direct,
+            ip: Some("100.101.7.12".into()),
+            ..Peer::default()
+        };
+        let mut snapshot = Snapshot {
+            state: Backend::Running,
+            want: true,
+            name: "arne-fw13".into(),
+            peers: vec![
+                Peer {
+                    exit: true,
+                    ..peer("nFx1", "fox", true)
+                },
+                Peer {
+                    exit: true,
+                    ..peer("nNs4", "nas", false)
+                },
+                Peer {
+                    exit: true,
+                    place: Some(Place {
+                        country: "Norway".into(),
+                        code: "NO".into(),
+                        city: "Oslo".into(),
+                        priority: 90,
+                    }),
+                    ..peer("mv1", "no-osl-wg-003", true)
+                },
+            ],
+            ..Snapshot::default()
+        };
+        change(&mut snapshot);
+        let mut tool = controls_tailscale::Tool::default();
+        tool.snapshot(Daemon::Up(snapshot), 0);
+        tool
+    }
+
+    fn after(model: &controls_tailscale::Model, keys: &[Key]) -> (Frame, Shell) {
+        let mut shell = Shell::default();
+        let mut top = 0;
+        shell.sync(model);
+        for key in keys {
+            shell.key(model, *key);
+        }
+        (frame(model, &shell, None, &mut top, ROOMY), shell)
+    }
+
+    #[test]
+    fn a_tailnet_has_rows_to_read_a_choice_and_the_word_for_what_was_copied() {
+        let model = tailnet(|_| {}).model();
+        let (frame, _) = after(&model, &[]);
+        let expected = [
+            "┌─ Tailscale ────────────────────────────┐",
+            "│ arne-fw13                         [on] │",
+            "│ exit node                              │",
+            "│ >● none                                │",
+            "│     traffic goes out directly          │",
+            "│    fox                                 │",
+            "│     linux · direct                     │",
+            "│    nas                                 │",
+            "│     offline                            │",
+            "│ mullvad                      1 country │",
+            "│    Norway                     ‹ best › │",
+            "│     1 city                             │",
+            "│ devices                            1/2 │",
+            "│    fox                    100.101.7.12 │",
+            "│     linux · direct                     │",
+            "│    nas                    100.101.7.12 │",
+            "│     offline                            │",
+            "│                                        │",
+            "└────────────────────────────────────────┘",
+            " j/k move  ↵ use  t on/off  esc close",
+        ];
+        assert_eq!(frame.text(), expected);
+
+        // Down from fox is Norway: nas is only there to be read.
+        let (frame, shell) = after(&model, &[Key::Down, Key::Down]);
+        assert_eq!(shell.selected(), Some("mv:NO"));
+        assert_eq!(
+            frame.text()[10],
+            "│ >  Norway                     ‹ best › │"
+        );
+        let text = frame.text();
+        assert_eq!(
+            text[text.len() - 2..],
+            [" j/k move  h/l change  ↵ use  t on/off", " esc close"]
+        );
+
+        // Enter on a device copies its address, and the row says so.
+        let (frame, shell) = after(&model, &[Key::Down, Key::Down, Key::Down, Key::Enter]);
+        assert_eq!(shell.selected(), Some("nFx1"));
+        assert_eq!(
+            frame.text()[13],
+            "│ >  fox                          copied │"
+        );
+        assert_eq!(styles(&frame, 13)[6], Style::Green);
+    }
+
+    #[test]
+    fn a_login_link_is_a_code_in_half_blocks_black_on_white() {
+        let mut tool = tailnet(|snapshot| {
+            snapshot.state = controls_tailscale::Backend::NeedsLogin;
+            snapshot.peers.clear();
+        });
+        tool.act(Some("login"), "login", 0);
+        let url = "https://login.tailscale.com/a/7f3c19a2b4e8";
+        tool.event(controls_tailscale::Event::LoginUrl(url.into()), 0);
+        let model = tool.model();
+        let (frame, _) = after(&model, &[]);
+        let text = frame.text();
+        assert_eq!(text[2], "│ >  login.tailscale.com/a/7f3c19…       │");
+        assert_eq!(text[3], "│     log in here or on another device   │");
+        let code: Vec<usize> = (0..text.len())
+            .filter(|line| styles(&frame, *line).contains(&Style::Code))
+            .collect();
+        // A code of 29 squares with two of white round it, two to a line.
+        let size = Qr::new(url).unwrap().size;
+        assert_eq!(code.len(), (size + 4).div_ceil(2));
+        assert_eq!(code[0], 4);
+        let blocks = &frame.lines[code[1]][2].0;
+        assert_eq!(blocks.chars().count(), size + 4);
+        // The finder square's top edge, inside the white.
+        assert!(blocks.starts_with("  █▀▀▀▀▀█ "), "{blocks:?}");
+        assert!(frame.lines[code[0]][2].0.trim().is_empty());
+        assert_eq!(
+            text[code[code.len() - 1] + 1],
+            "│     scan to log in on a phone          │"
+        );
+        assert_eq!(
+            text[text.len() - 2..],
+            [" j/k move  ↵ open  y copy link  t on/off", " esc close"]
+        );
+
+        // Asked to open it, a terminal shows it whole under the keys.
+        let mut shell = Shell::default();
+        let out = shell.key(&model, Key::Enter);
+        assert_eq!(out.shell[0].value, url);
+        let frame = super::frame(&model, &shell, Some(url), &mut 0, ROOMY);
+        assert_eq!(frame.text().last().unwrap(), &format!(" {url}"));
+        assert!(frame.text()[2].ends_with("below │"));
+    }
+
+    #[test]
+    fn what_is_copied_goes_to_the_terminal_in_base64() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(
+            base64(b"fox.tail3f2a.ts.net"),
+            "Zm94LnRhaWwzZjJhLnRzLm5ldA=="
+        );
     }
 }

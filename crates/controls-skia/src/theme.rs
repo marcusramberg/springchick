@@ -63,6 +63,8 @@ pub(crate) mod wash {
     pub const IDLE: f32 = 0.35;
     /// An unlit arc, a switch that is off, the selected row.
     pub const OFF: f32 = 0.18;
+    /// A dot of a grid that is on, and not part of its letter.
+    pub const FAINT: f32 = 0.14;
     /// Off altogether.
     pub const GHOST: f32 = 0.1;
 }
@@ -77,8 +79,11 @@ pub struct Ink {
     pub lit: Color,
     pub idle: Color,
     pub off: Color,
+    pub faint: Color,
     pub ghost: Color,
     pub slash: Color,
+    /// The one spot, when what it says is good news.
+    pub primary: Color,
     pub blue: Color,
     pub amber: Color,
     pub red: Color,
@@ -91,8 +96,10 @@ impl Ink {
             lit: fg(wash::LIT),
             idle: fg(wash::IDLE),
             off: fg(wash::OFF),
+            faint: fg(wash::FAINT),
             ghost: fg(wash::GHOST),
             slash: rgba(theme.fg_muted, 1.0),
+            primary: rgba(theme.primary, 1.0),
             blue: rgba(theme.blue, 1.0),
             amber: rgba(theme.amber, 1.0),
             red: rgba(theme.red, 1.0),

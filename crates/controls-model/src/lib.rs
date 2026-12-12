@@ -12,6 +12,8 @@
 pub mod manifest;
 pub mod protocol;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub use manifest::Manifest;
@@ -19,13 +21,25 @@ pub use secrecy::{ExposeSecret, SecretString};
 
 /// A drawer, and its rail icon's state as `I`. No hardware is no model: the
 /// rail hides the icon and an open drawer closes.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model<I> {
     pub title: String,
+    /// Why there is nothing to show: `tailscaled isn't running`. The rail
+    /// hides the icon, a drawer doesn't open, and a launcher gives the
+    /// reason beside the tool's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent: Option<String>,
+    /// Absent, and not worth a launcher's row either: nothing is installed
+    /// for the tool to control.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted: bool,
+    #[serde(default)]
     pub icon: I,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch: Option<Switch>,
+    #[serde(default)]
     pub sections: Vec<Section>,
+    #[serde(default)]
     pub verbs: Vec<Verb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
@@ -33,6 +47,17 @@ pub struct Model<I> {
     pub prompt: Option<Prompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
+}
+
+impl<I: Default> Model<I> {
+    /// A tool with nothing to show, and why.
+    pub fn absent(title: &str, reason: &str) -> Self {
+        Model {
+            title: title.into(),
+            absent: Some(reason.into()),
+            ..Model::default()
+        }
+    }
 }
 
 impl<I> Model<I> {
@@ -53,6 +78,8 @@ impl<I> Model<I> {
     pub fn map_icon<J>(self, icon: impl FnOnce(I) -> J) -> Model<J> {
         Model {
             title: self.title,
+            absent: self.absent,
+            unlisted: self.unlisted,
             icon: icon(self.icon),
             switch: self.switch,
             sections: self.sections,
@@ -94,25 +121,76 @@ pub struct Row {
     pub mark: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailing: Option<String>,
-    /// The `sub` line's; only [`Tone::Attention`] is drawn.
+    /// The `sub` line's: amber for attention, red for failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
-    /// The ids of the row-scoped verbs this row answers.
+    /// One of a few settings, stepped through in place of `trailing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Choice>,
+    /// What a shell verb copies or opens on this row, by the verb's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, String>,
+    /// Text a shell draws as a QR code under the row, black on white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr: Option<String>,
+    /// The ids of the row-scoped verbs this row answers. A row with none
+    /// is there to be read: the selection passes it by.
+    #[serde(default)]
     pub verbs: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A row's setting: its options and the one showing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub options: Vec<String>,
+    pub index: usize,
+}
+
+impl Choice {
+    /// The option showing.
+    pub fn shown(&self) -> &str {
+        self.options.get(self.index).map_or("", String::as_str)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verb {
     pub id: String,
     /// As the footer shows it: `j/k`, `↵`, `s`, `esc`.
     pub key: String,
+    /// Empty for a verb the footer has no room to name.
     pub label: String,
     pub scope: Scope,
+    /// The shell carries it out and tells the tool nothing: shells own the
+    /// clipboard and the browser, and a tool might be on another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellVerb>,
 }
 
+/// What a shell does with `row.values[verb.id]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum ShellVerb {
+    /// Puts it on the clipboard.
+    Copy,
+    /// Opens it in the browser. Only an http(s) link is opened.
+    Open,
+}
+
+impl ShellVerb {
+    /// What the row says in place of its trailing text for a moment.
+    pub fn done(self) -> &'static str {
+        match self {
+            ShellVerb::Copy => "copied",
+            ShellVerb::Open => "opened",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
+    #[default]
     Drawer,
     Row,
 }
@@ -199,12 +277,7 @@ mod tests {
         let model: Model<u8> = Model {
             title: "Wi-Fi".into(),
             icon: 3,
-            switch: None,
-            sections: vec![],
-            verbs: vec![],
-            status: None,
-            prompt: None,
-            confirm: None,
+            ..Model::default()
         };
         let json = model.clone().map_icon(serde_json::Value::from);
         assert_eq!(json.icon, serde_json::json!(3));
@@ -216,7 +289,6 @@ mod tests {
         let model = Model {
             title: "Wi-Fi".into(),
             icon: (),
-            switch: None,
             sections: vec![Section {
                 title: None,
                 count: None,
@@ -226,14 +298,69 @@ mod tests {
                     ..Row::default()
                 }],
             }],
-            verbs: vec![],
-            status: None,
-            prompt: None,
-            confirm: None,
+            ..Model::default()
         };
         assert_eq!(
             serde_json::to_string(&model).unwrap(),
             r#"{"title":"Wi-Fi","icon":null,"sections":[{"rows":[{"id":"a","name":"a","verbs":[]}]}],"verbs":[]}"#
         );
+    }
+
+    #[test]
+    fn a_tool_with_nothing_to_show_says_why() {
+        let gone: Model<serde_json::Value> =
+            serde_json::from_str(r#"{"title":"Tailscale","absent":"tailscaled isn't running"}"#)
+                .unwrap();
+        assert_eq!(gone.absent.as_deref(), Some("tailscaled isn't running"));
+        assert!(!gone.unlisted && gone.sections.is_empty() && gone.verbs.is_empty());
+        let none: Model<serde_json::Value> = serde_json::from_str(
+            r#"{"title":"Tailscale","absent":"Tailscale isn't installed","unlisted":true}"#,
+        )
+        .unwrap();
+        assert!(none.unlisted);
+        let made: Model<()> = Model::absent("Tailscale", "tailscaled isn't running");
+        assert_eq!(
+            serde_json::to_string(&made).unwrap(),
+            r#"{"title":"Tailscale","absent":"tailscaled isn't running","icon":null,"sections":[],"verbs":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_row_can_carry_a_choice_values_and_a_code() {
+        let json = r#"{
+            "title": "Tailscale", "icon": null, "sections": [{"rows": [
+                {"id": "mv:NO", "name": "Norway", "choice": {"options": ["best", "Oslo"], "index": 1},
+                 "verbs": ["use", "shorter", "longer"]},
+                {"id": "nFx1", "name": "fox", "values": {"copy-ip": "100.101.7.12"}, "verbs": ["copy-ip"]},
+                {"id": "login", "name": "login.tailscale.com/a/…", "qr": "https://login.tailscale.com/a/1",
+                 "verbs": ["open"]},
+                {"id": "nas", "name": "nas", "sub": "offline"}
+            ]}],
+            "verbs": [
+                {"id": "copy-ip", "key": "y", "label": "copy IP", "scope": "row", "shell": "copy"},
+                {"id": "open", "key": "↵", "label": "open", "scope": "row", "shell": "open"},
+                {"id": "shorter", "key": "h", "label": "", "scope": "row"}
+            ]
+        }"#;
+        let model: Model<serde_json::Value> = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            model.row("mv:NO").unwrap().choice.as_ref().unwrap().shown(),
+            "Oslo"
+        );
+        assert_eq!(model.row("nFx1").unwrap().values["copy-ip"], "100.101.7.12");
+        assert!(model.row("login").unwrap().qr.is_some());
+        // A row there only to be read has no verbs.
+        assert!(model.row("nas").unwrap().verbs.is_empty());
+        assert_eq!(model.verb("copy-ip").unwrap().shell, Some(ShellVerb::Copy));
+        assert_eq!(model.verb("open").unwrap().shell, Some(ShellVerb::Open));
+        assert_eq!(model.verb("shorter").unwrap().shell, None);
+        assert_eq!(
+            (ShellVerb::Copy.done(), ShellVerb::Open.done()),
+            ("copied", "opened")
+        );
+        // And back out the way it came in.
+        let again: Model<serde_json::Value> =
+            serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
+        assert_eq!(again, model);
     }
 }

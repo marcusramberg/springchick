@@ -1,5 +1,6 @@
 //! The rail icons, on a whole-px grid from their top left.
 
+use controls_tailscale as ts;
 use controls_wifi::{Alert, Icon, State};
 use skia_safe::{paint, Canvas, Color, Paint, Rect};
 
@@ -80,5 +81,46 @@ pub fn wifi(canvas: &Canvas, icon: &Icon, ink: &Ink, t: Option<f32>) {
         None => {
             canvas.draw_line((3.0, 1.5), (12.0, 12.0), &stroke(ink.slash, 1.5));
         }
+    }
+}
+
+pub const TAILSCALE: (f32, f32) = (13.0, 13.0);
+
+/// Tailscale's nine dots, with its T lit when it runs. The dot over the T
+/// is the one that carries the state. `t` is the phase of its starting.
+pub fn tailscale(canvas: &Canvas, icon: &ts::Icon, ink: &Ink, t: Option<f32>) {
+    /// The T, in the order it lights up.
+    const T: [usize; 4] = [3, 4, 5, 7];
+    const STATUS: usize = 1;
+    const RADIUS: f32 = 1.75;
+    const PITCH: f32 = 4.75;
+    let (lit, color, status) = match icon.state {
+        ts::State::Off => (0, ink.ghost, None),
+        // One dot at least, so that it never looks off.
+        ts::State::Starting => (steps(t, T.len()).max(1), ink.blue, None),
+        ts::State::NeedsLogin => (T.len(), ink.idle, Some(ink.amber)),
+        ts::State::Running => (T.len(), ink.lit, icon.exit_node.then_some(ink.primary)),
+    };
+    let status = match icon.status {
+        Some(ts::Alert::Attention) => Some(ink.amber),
+        Some(ts::Alert::Failed) => Some(ink.red),
+        None => status,
+    };
+    let unlit = if icon.state == ts::State::Off {
+        ink.ghost
+    } else {
+        ink.faint
+    };
+    for dot in 0..9 {
+        let color = match (status, T[..lit].contains(&dot)) {
+            (Some(status), _) if dot == STATUS => status,
+            (_, true) => color,
+            (_, false) => unlit,
+        };
+        let centre = (
+            RADIUS + (dot % 3) as f32 * PITCH,
+            RADIUS + (dot / 3) as f32 * PITCH,
+        );
+        canvas.draw_circle(centre, RADIUS, &fill(color));
     }
 }

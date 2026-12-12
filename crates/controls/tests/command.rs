@@ -324,3 +324,136 @@ fn a_tool_with_none_of_our_code_is_a_tool() {
     let described: Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, &described["id"]), (0, &json!("org.example.hello")));
 }
+
+/// A tool whose rows have ids nobody would type, and a verb the drawer
+/// does itself. It writes down what it is asked.
+#[derive(Clone)]
+struct Tailnet {
+    publisher: Publisher,
+    asked: Arc<Mutex<Vec<String>>>,
+    /// There is no tailnet to show any more.
+    gone: Arc<Mutex<bool>>,
+}
+
+impl Tool for Tailnet {
+    fn act(&self, row: Option<&str>, verb: &str) {
+        let row = row.unwrap_or("null");
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("act({row}, {verb})"));
+    }
+    fn answer(&self, _row: &str, _text: SecretString) {}
+    fn cancel(&self, _row: &str) {}
+    fn visible(&self, open: bool) {
+        self.asked.lock().unwrap().push(format!("visible({open})"));
+        // The rows are only kept up while somebody looks.
+        if open && !*self.gone.lock().unwrap() {
+            self.publish("3/3");
+        }
+    }
+}
+
+impl Tailnet {
+    fn publish(&self, count: &str) {
+        let device = |id: &str, name: &str, address: &str| {
+            json!({"id": id, "name": name, "trailing": "100.101.7.12",
+                   "values": {"copy-address": address}, "verbs": ["copy-address"]})
+        };
+        self.publisher.publish(Some(&json!({
+            "title": "Tailnet",
+            "icon": null,
+            "sections": [
+                {"title": "exit node", "rows": [
+                    {"id": "exit:none", "name": "none", "mark": true, "verbs": ["use"]},
+                    {"id": "exit:nFx1", "name": "fox", "verbs": ["use"]},
+                    {"id": "mv:NO", "name": "Norway", "sub": "2 cities",
+                     "choice": {"options": ["best", "Oslo"], "index": 1},
+                     "verbs": ["use"]},
+                ]},
+                {"title": "devices", "count": count, "rows": [
+                    device("nFx1", "fox", "fox.tail3f2a.ts.net"),
+                    device("nTw1", "twin", "twin.tail3f2a.ts.net"),
+                    device("nTw2", "twin", "twin-1.tail3f2a.ts.net"),
+                ]},
+            ],
+            "verbs": [
+                {"id": "use", "key": "↵", "label": "use", "scope": "row"},
+                {"id": "copy-address", "key": "↵", "label": "copy address", "scope": "row",
+                 "shell": "copy"},
+            ],
+        })));
+    }
+}
+
+#[test]
+fn a_row_goes_by_its_name_and_a_verb_of_the_shell_s_is_said() {
+    let home = Home::new("tailnet");
+    let path = home.manifest("tailnet", "org.example.tailnet", "Tailnet");
+    let server = Server::bind("org.example.tailnet", &path).unwrap();
+    let tailnet = Tailnet {
+        publisher: server.publisher(),
+        asked: Arc::default(),
+        gone: Arc::default(),
+    };
+    tailnet.publish("stale");
+    let tool = tailnet.clone();
+    std::thread::spawn(move || server.serve(tool));
+    let asked = || std::mem::take(&mut *tailnet.asked.lock().unwrap());
+    let acts = || -> Vec<String> {
+        asked()
+            .into_iter()
+            .filter(|a| a.starts_with("act"))
+            .collect()
+    };
+
+    // It looks before it lists, so what it lists is not what was last
+    // sent when nobody did.
+    let (code, out, _) = home.controls(&["tailnet", "list"], "");
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[4], "devices 3/3");
+    // A row's choice is what it ends in.
+    assert_eq!(lines[3], "  Norway  2 cities  Oslo");
+    assert!(asked().contains(&"visible(true)".to_string()));
+
+    // Two rows are called fox, and one of them takes `use`.
+    assert_eq!(home.controls(&["tailnet", "use", "fox"], "").0, 0);
+    assert_eq!(acts(), ["act(exit:nFx1, use)"]);
+    assert_eq!(home.controls(&["tailnet", "use", "exit:none"], "").0, 0);
+    assert_eq!(acts(), ["act(exit:none, use)"]);
+
+    // What the drawer would copy is printed, and the tool hears nothing.
+    let (code, out, _) = home.controls(&["tailnet", "copy-address", "fox"], "");
+    assert_eq!((code, out.as_str()), (0, "fox.tail3f2a.ts.net"));
+    let (code, out, _) = home.controls(&["tailnet", "copy-address", "nTw2"], "");
+    assert_eq!((code, out.as_str()), (0, "twin-1.tail3f2a.ts.net"));
+    assert_eq!(acts(), Vec::<String>::new());
+
+    // A name two rows share for the same verb doesn't say which.
+    let (code, _, err) = home.controls(&["tailnet", "copy-address", "twin"], "");
+    assert_eq!(code, 1);
+    assert_eq!(
+        err,
+        "more than one row is called twin: use its id, from list --json"
+    );
+    let (code, _, err) = home.controls(&["tailnet", "use", "twin"], "");
+    assert_eq!(
+        (code, err.as_str()),
+        (1, "twin doesn't take use: it takes copy-address")
+    );
+    assert_eq!(home.controls(&["tailnet", "use"], "").0, 2);
+
+    // With nothing to show, it says why.
+    *tailnet.gone.lock().unwrap() = true;
+    tailnet.publisher.publish(Some(&json!({
+        "title": "Tailnet", "absent": "tailscaled isn't running",
+    })));
+    let (code, out, err) = home.controls(&["tailnet", "list"], "");
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(err, "Tailnet: tailscaled isn't running");
+    let (code, out, _) = home.controls(&["tailnet", "list", "--json"], "");
+    assert_eq!(code, 0);
+    let model: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(model["absent"], json!("tailscaled isn't running"));
+}

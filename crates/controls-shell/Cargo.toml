@@ -5,4 +5,6 @@ edition.workspace = true
 
 [dependencies]
 controls-model = { path = "../controls-model" }
+# The codes a row asks to be drawn: the matrix only, no drawing.
+qrcode = { version = "0.14", default-features = false }
 zeroize = "1"
