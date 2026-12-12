@@ -496,7 +496,7 @@ impl Omnibar {
     /// workspace. The notices stay [`Self::set_notices`]'s: the sheet knows
     /// of ones read that the store may not have heard of yet.
     pub fn set_facts(&mut self, facts: Facts, follow: bool) {
-        let on = self.current().map(|r| r.target.clone());
+        let on = self.current().and_then(|r| self.kept(r, &facts));
         let picked = self.picked();
         let mine = (follow && self.mode == Mode::Overview)
             .then(|| facts.focused.map(Target::Window))
@@ -512,6 +512,32 @@ impl Omnibar {
             // By the window: the order is by distance from the workspace.
             let windows = self.instances();
             self.instance = picked.and_then(|id| windows.iter().position(|w| w.id == id));
+        }
+    }
+
+    /// Where `r` is in `facts`: a session's row goes with its workspace.
+    fn kept(&self, r: &Row, facts: &Facts) -> Option<Target> {
+        let ws = match r.target {
+            Target::Workspace(ws) if r.kind == Kind::Session => ws,
+            ref t => return Some(t.clone()),
+        };
+        let here = |s: &&Session| s.workspace == Some(ws) && s.name == r.name;
+        let was = self.facts.sessions.iter().find(here)?;
+        let now = facts.sessions.iter().find(|s| s.id == was.id)?;
+        now.workspace.map(Target::Workspace)
+    }
+
+    /// A window on the workspace the selected row stands for: the row's own,
+    /// or any of a session's.
+    fn window_to_move(&self) -> Option<u64> {
+        let r = self.current()?;
+        match r.target {
+            Target::Window(id) => Some(id),
+            Target::Workspace(ws) if r.kind == Kind::Session => {
+                let on = self.facts.windows.iter().find(|w| w.workspace == ws);
+                on.map(|w| w.id)
+            }
+            _ => None,
         }
     }
 
@@ -699,7 +725,7 @@ impl Omnibar {
             };
             plan.hints.push(("tab", tab));
         }
-        if self.mode == Mode::Overview && matches!(r.target, Target::Window(_)) {
+        if self.mode == Mode::Overview && self.window_to_move().is_some() {
             plan.hints.push(("ctrl+shift+j/k", "reorder".into()));
         }
         plan.hints.push(("esc", "close".into()));
@@ -856,9 +882,7 @@ impl Omnibar {
             Key::Dismiss => return self.dismiss(),
             Key::MoveDown | Key::MoveUp if self.mode != Mode::Overview => return None,
             Key::MoveDown | Key::MoveUp => {
-                let Target::Window(window) = self.current()?.target else {
-                    return None;
-                };
+                let window = self.window_to_move()?;
                 let dy = if key == Key::MoveDown { 1 } else { -1 };
                 return Some(Outcome::Move { window, dy });
             }
@@ -2559,6 +2583,44 @@ mod tests {
             ..f.sessions[0].clone()
         };
         f
+    }
+
+    #[test]
+    fn ctrl_shift_j_and_k_move_a_session_s_workspace_from_its_row() {
+        let mut f = in_the_stack();
+        f.sessions[0].workspace = Some(2);
+        let mut o = Omnibar::default();
+        o.open(f.clone(), Mode::Overview, false);
+        let at = o.rows().iter().position(|r| r.kind == Kind::Session);
+        o.select(at.unwrap());
+        let hints = o.plan().unwrap().hints;
+        assert!(hints.contains(&("ctrl+shift+j/k", "reorder".into())));
+        assert_eq!(
+            o.key(Key::MoveUp),
+            Some(Outcome::Move { window: 3, dy: -1 })
+        );
+
+        f.windows[2].workspace = 1;
+        f.sessions[0].workspace = Some(1);
+        o.set_facts(f.clone(), false);
+        assert_eq!(o.current().unwrap().name, "build");
+        assert_eq!(o.current().unwrap().target, Target::Workspace(1));
+
+        f.windows.push(Window {
+            id: 4,
+            ..f.windows[0].clone()
+        });
+        f.sessions.insert(
+            0,
+            Session {
+                id: "s3".into(),
+                name: "deploy".into(),
+                workspace: Some(0),
+                ..f.sessions[0].clone()
+            },
+        );
+        o.set_facts(f, false);
+        assert_eq!(o.current().unwrap().name, "build");
     }
 
     #[test]
