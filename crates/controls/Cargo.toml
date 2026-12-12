@@ -4,10 +4,15 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+controls-client = { path = "../controls-client" }
 controls-model = { path = "../controls-model" }
 controls-shell = { path = "../controls-shell" }
-controls-wifi = { path = "../controls-wifi" }
 rpassword = "7"
 rustix = { version = "1", features = ["termios"] }
 serde_json = "1"
 unicode-width = "0.2"
+
+[dev-dependencies]
+controls-server = { path = "../controls-server" }
+# Models to draw in tests; the command itself knows no tool.
+controls-wifi = { path = "../controls-wifi", default-features = false }

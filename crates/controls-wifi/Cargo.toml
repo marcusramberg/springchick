@@ -5,11 +5,19 @@ edition.workspace = true
 
 [features]
 default = ["nm"]
-# NetworkManager on the system bus. A shell that only draws needs none of it.
-nm = ["dep:dbus"]
+# NetworkManager on the system bus, and the tool's socket. A shell that
+# only draws the icon needs neither.
+nm = ["dep:dbus", "dep:controls-server"]
+
+# The tool itself: `org.fjordxy.wifi` on its socket.
+[[bin]]
+name = "controls-wifi"
+path = "src/main.rs"
+required-features = ["nm"]
 
 [dependencies]
 controls-model = { path = "../controls-model" }
+controls-server = { path = "../controls-server", optional = true }
 # libdbus bindings, as springchick uses.
 dbus = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"] }

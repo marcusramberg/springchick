@@ -1,11 +1,20 @@
 //! The shape every drawer has. Tools fill it in, shells draw it: a tool sends
 //! the whole [`Model`] every time something changes, and a shell sends back a
 //! [`Message`] and never changes the model itself.
+//!
+//!
+//! A tool is a small service of its own, one per user, and everything that
+//! shows or drives it is a client on its socket: [`protocol`] is what they
+//! say to each other, and a [`manifest`] is how a tool is found.
 
 #![forbid(unsafe_code)]
 
+pub mod manifest;
+pub mod protocol;
+
 use serde::{Deserialize, Serialize};
 
+pub use manifest::Manifest;
 pub use secrecy::{ExposeSecret, SecretString};
 
 /// A drawer, and its rail icon's state as `I`. No hardware is no model: the
@@ -37,6 +46,21 @@ impl<I> Model<I> {
 
     pub fn verb(&self, id: &str) -> Option<&Verb> {
         self.verbs.iter().find(|v| v.id == id)
+    }
+
+    /// The same drawer with its icon put another way, such as the JSON a
+    /// shell that doesn't know the tool sees it as.
+    pub fn map_icon<J>(self, icon: impl FnOnce(I) -> J) -> Model<J> {
+        Model {
+            title: self.title,
+            icon: icon(self.icon),
+            switch: self.switch,
+            sections: self.sections,
+            verbs: self.verbs,
+            status: self.status,
+            prompt: self.prompt,
+            confirm: self.confirm,
+        }
     }
 }
 
@@ -168,6 +192,23 @@ mod tests {
         assert_eq!(model.verb("scan").unwrap().scope, Scope::Drawer);
         assert_eq!(model.status.as_ref().unwrap().tone, Some(Tone::Progress));
         assert_eq!(model.confirm, None);
+    }
+
+    #[test]
+    fn an_icon_can_be_put_another_way() {
+        let model: Model<u8> = Model {
+            title: "Wi-Fi".into(),
+            icon: 3,
+            switch: None,
+            sections: vec![],
+            verbs: vec![],
+            status: None,
+            prompt: None,
+            confirm: None,
+        };
+        let json = model.clone().map_icon(serde_json::Value::from);
+        assert_eq!(json.icon, serde_json::json!(3));
+        assert_eq!(json.title, model.title);
     }
 
     #[test]
