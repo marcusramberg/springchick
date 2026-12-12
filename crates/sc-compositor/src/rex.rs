@@ -947,8 +947,7 @@ impl State {
     /// this machine's server holds comes back, each on a workspace of its
     /// own, without moving the screen.
     fn poll_rex_restore(&mut self) {
-        if !self.rex.restore_asked && self.rex.local_terminals {
-            self.rex.restore_asked = true;
+        if !std::mem::replace(&mut self.rex.restore_asked, true) && self.rex.local_terminals {
             if let Some(socket) = sc_rex::local_socket() {
                 let endpoint = socket.to_string_lossy().into_owned();
                 let (tx, rx) = channel();
@@ -973,11 +972,17 @@ impl State {
             return;
         };
         let found = match rx.try_recv() {
-            Ok(found) => found,
+            Ok(found) => {
+                self.rex.said_no_server = false;
+                found
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Vec::new(),
         };
         self.rex.restoring = None;
+        if !self.rex.local_terminals {
+            return;
+        }
         for found in found {
             if self.rex.attached.contains_key(&found.session.id) {
                 continue;
