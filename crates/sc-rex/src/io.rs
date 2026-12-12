@@ -31,6 +31,8 @@ pub enum Error {
     Rejected(u8),
     /// The server closed the connection, with the WebSocket status and reason.
     Closed(u16, String),
+    /// The server does not let this caller in, and says why.
+    Refused(String),
 }
 
 impl fmt::Display for Error {
@@ -41,6 +43,7 @@ impl fmt::Display for Error {
             Error::Rpc(e) => write!(f, "{}: {}", e.code, e.message),
             Error::Rejected(reason) => write!(f, "data handshake rejected ({reason:#04x})"),
             Error::Closed(status, reason) => write!(f, "closed by server ({status} {reason})"),
+            Error::Refused(why) => write!(f, "refused by server: {why}"),
         }
     }
 }
@@ -82,9 +85,21 @@ fn websocket<S: Transport>(
         "Sec-WebSocket-Protocol",
         HeaderValue::from_static(subprotocol),
     );
-    let (ws, _) =
-        tungstenite::client::client(request, stream).map_err(|e| Error::Protocol(e.to_string()))?;
+    let (ws, _) = tungstenite::client::client(request, stream).map_err(|e| match e {
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => {
+            refused(response.status().as_u16(), response.body().as_deref())
+                .unwrap_or_else(|| Error::Protocol(format!("HTTP {}", response.status())))
+        }
+        e => Error::Protocol(e.to_string()),
+    })?;
     Ok(ws)
+}
+
+/// A server that doesn't let a caller in answers 403 and `{"error": ...}`.
+fn refused(status: u16, body: Option<&[u8]>) -> Option<Error> {
+    let body: Value = serde_json::from_slice(body?).ok()?;
+    let why = body["error"].as_str()?;
+    (status == 403).then(|| Error::Refused(why.to_owned()))
 }
 
 /// The control connection: method calls out, events in.
@@ -423,6 +438,18 @@ mod tests {
         let (payload, seq) = control.call("a.b", json!({})).unwrap();
         assert_eq!((payload, seq), (json!({"echo": "a.b"}), 1));
         assert_eq!(control.poll().unwrap(), Some(event(1)));
+    }
+
+    #[test]
+    fn a_403_with_rex_s_error_is_a_refusal() {
+        let body = br#"{"error": "no account for alice@example.com"}"#;
+        assert!(matches!(
+            refused(403, Some(body)),
+            Some(Error::Refused(why)) if why == "no account for alice@example.com"
+        ));
+        assert!(refused(404, Some(body)).is_none());
+        assert!(refused(403, Some(b"Forbidden")).is_none());
+        assert!(refused(403, None).is_none());
     }
 
     #[test]
