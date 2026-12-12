@@ -1901,6 +1901,7 @@ impl State {
             name: label.to_owned(),
             exec: exec.join(" "),
             terminal: true,
+            closes_unasked: true,
             ..Default::default()
         };
         self.launch(
