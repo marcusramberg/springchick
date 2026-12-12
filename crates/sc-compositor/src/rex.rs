@@ -571,6 +571,30 @@ fn is_session_workspace(
     windows.iter().any(|w| blocks.contains_key(w))
 }
 
+/// The workspace a new window that is no block opens on: the one in view,
+/// or the empty last one when that is a session's.
+fn local_opening(
+    rows: &[&[ToplevelId]],
+    current: usize,
+    blocks: &HashMap<ToplevelId, (String, String)>,
+) -> usize {
+    if is_session_workspace(rows[current], blocks) {
+        rows.len() - 1
+    } else {
+        current
+    }
+}
+
+/// Whether window `id` may be moved to a workspace of `windows`: a block
+/// stays on its session's, and no other window joins one.
+fn may_move_to(
+    id: ToplevelId,
+    windows: &[ToplevelId],
+    blocks: &HashMap<ToplevelId, (String, String)>,
+) -> bool {
+    !blocks.contains_key(&id) && !is_session_workspace(windows, blocks)
+}
+
 /// How far a block that refused a key is from its place, in units of the
 /// shake's reach; `None` once it is still.
 fn shake_offset(since: Duration) -> Option<f32> {
@@ -1028,11 +1052,31 @@ impl State {
         sessions
     }
 
+    /// Moves to the workspace a new window opens on, right before it is
+    /// placed: a block's session's, and for any other window the one in
+    /// view unless that is a session's, which holds only its blocks.
+    pub(crate) fn go_to_opening(&mut self, id: ToplevelId) {
+        if self.rex_windows.contains_key(&id) {
+            return self.go_to_session(id);
+        }
+        let (rows, current) = self.workspaces.layout();
+        let row = local_opening(&rows, current, &self.rex_windows);
+        self.workspaces.go_to(row);
+    }
+
+    /// Whether window `id` may be moved to workspace `row`
+    /// ([`may_move_to`]).
+    pub(crate) fn may_move_to(&self, id: ToplevelId, row: usize) -> bool {
+        let (rows, _) = self.workspaces.layout();
+        rows.get(row)
+            .is_some_and(|windows| may_move_to(id, windows, &self.rex_windows))
+    }
+
     /// Moves to the workspace a Rex block's new window belongs on, right
     /// before it is placed: its session's, or the empty one at the bottom of
     /// the stack, which takes the session's name. Windows map long after the
     /// attach, and the workspace in view then may be any.
-    pub(crate) fn go_to_session(&mut self, id: ToplevelId) {
+    fn go_to_session(&mut self, id: ToplevelId) {
         let Some((session, _)) = self.rex_windows.get(&id) else {
             return;
         };
@@ -1335,6 +1379,27 @@ mod tests {
         assert!(!is_session_workspace(&[1, 2], &blocks));
         assert!(!is_session_workspace(&[], &blocks));
         assert!(!is_session_workspace(&[4], &HashMap::new()));
+    }
+
+    #[test]
+    fn a_window_launched_on_a_session_s_workspace_opens_on_a_new_one() {
+        let blocks = HashMap::from([(4, ("s".to_owned(), "b".to_owned()))]);
+        let rows: [&[ToplevelId]; 4] = [&[1], &[4, 5], &[2], &[]];
+        assert_eq!(local_opening(&rows, 0, &blocks), 0);
+        assert_eq!(local_opening(&rows, 1, &blocks), 3);
+        assert_eq!(local_opening(&rows, 3, &blocks), 3);
+        assert_eq!(local_opening(&rows, 1, &HashMap::new()), 1);
+    }
+
+    #[test]
+    fn only_a_window_that_is_no_block_moves_and_never_onto_a_session_s_workspace() {
+        let blocks = HashMap::from([(4, ("s".to_owned(), "b".to_owned()))]);
+        assert!(may_move_to(1, &[2], &blocks));
+        assert!(may_move_to(1, &[], &blocks));
+        assert!(!may_move_to(1, &[4], &blocks));
+        assert!(!may_move_to(1, &[5, 4], &blocks));
+        assert!(!may_move_to(4, &[2], &blocks));
+        assert!(!may_move_to(4, &[], &blocks));
     }
 
     #[test]

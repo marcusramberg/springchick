@@ -309,7 +309,9 @@ long_press_ms = 800
 #
 # A `command` that is nothing but a terminal emulator (e.g. "foot"), pressed
 # on a Rex session's workspace, opens a new shell block in that session, on
-# its machine, instead of a local terminal.
+# its machine, instead of a local terminal. A session's workspace holds
+# only its blocks: any other window launched there opens on a new
+# workspace at the bottom.
 #
 # Shift is only a modifier: `key` names the plain key ("p", never "P"),
 # with "Shift" listed in `mods`.

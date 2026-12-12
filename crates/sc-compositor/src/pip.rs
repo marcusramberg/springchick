@@ -366,6 +366,7 @@ impl State {
             // Joins with its next buffer, at the size it is about to get.
             self.awaiting_buffer.push(id);
         } else {
+            self.go_to_opening(id);
             self.workspaces.open(id, left_of);
             transition(
                 &mut self.ui,
