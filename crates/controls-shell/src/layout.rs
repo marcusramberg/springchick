@@ -729,7 +729,7 @@ fn wrap(measure: &dyn Measure, text: &str, size: f32, width: f32) -> Vec<String>
 }
 
 /// `text`, or as much of it as fits in `width` before an ellipsis.
-fn elide(measure: &dyn Measure, text: &str, size: f32, width: f32) -> String {
+pub(crate) fn elide(measure: &dyn Measure, text: &str, size: f32, width: f32) -> String {
     if measure.mono(text, size) <= width {
         return text.to_string();
     }

@@ -105,11 +105,22 @@ pub(crate) fn width(face: &Typeface, size: f32, s: &str) -> f32 {
         .sum()
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Align {
     /// From `x` rightwards.
     Start,
+    /// Either side of `x`.
+    Centre,
     /// Up to `x`.
     End,
+}
+
+/// How far under the top of a line box `line` tall its text's baseline
+/// is, as CSS sets it.
+pub(crate) fn baseline(face: &Typeface, size: f32, line: f32) -> f32 {
+    // Metrics are negative above the baseline.
+    let (_, metrics) = font(face, size).metrics();
+    (line - (metrics.descent - metrics.ascent)) / 2.0 - metrics.ascent
 }
 
 /// One line of text, centred in a line box `line` tall whose top is `top`,
@@ -125,21 +136,49 @@ pub(crate) fn draw(
     color: Color,
     align: Align,
 ) -> f32 {
-    // Metrics are negative above the baseline.
-    let (_, metrics) = font(face, size).metrics();
-    let baseline = top + (line - (metrics.descent - metrics.ascent)) / 2.0 - metrics.ascent;
+    spaced(canvas, face, size, s, (x, top), line, color, align, 0.0)
+}
+
+/// [`draw`], with `spacing` after each character, the last too, as CSS's
+/// `letter-spacing` has it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spaced(
+    canvas: &Canvas,
+    face: &Typeface,
+    size: f32,
+    s: &str,
+    (x, top): (f32, f32),
+    line: f32,
+    color: Color,
+    align: Align,
+    spacing: f32,
+) -> f32 {
+    let baseline = top + baseline(face, size, line);
     let runs = runs(face, size, s);
-    let width: f32 = runs.iter().map(|(run, f)| f.measure_str(run, None).0).sum();
+    let advance = |(run, font): &(String, Font)| {
+        font.measure_str(run, None).0 + spacing * run.chars().count() as f32
+    };
+    let width: f32 = runs.iter().map(advance).sum();
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_color(color);
     let mut x = match align {
         Align::Start => x,
+        Align::Centre => x - width / 2.0,
         Align::End => x - width,
     };
     for (run, font) in &runs {
-        canvas.draw_str(run, (x, baseline), font, &paint);
-        x += font.measure_str(run, None).0;
+        if spacing == 0.0 {
+            canvas.draw_str(run, (x, baseline), font, &paint);
+            x += font.measure_str(run, None).0;
+            continue;
+        }
+        let mut buffer = [0; 4];
+        for c in run.chars() {
+            let c = c.encode_utf8(&mut buffer);
+            canvas.draw_str(&*c, (x, baseline), font, &paint);
+            x += font.measure_str(&*c, None).0 + spacing;
+        }
     }
     width
 }

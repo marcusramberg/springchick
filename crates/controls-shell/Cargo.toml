@@ -7,6 +7,8 @@ edition.workspace = true
 controls-model = { path = "../controls-model" }
 # The clock on the wall, for the time under a chart's first reading.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The tz database, for the time in the clock's other zones.
+chrono-tz = { version = "0.10", default-features = false }
 # The codes a row asks to be drawn: the matrix only, no drawing.
 qrcode = { version = "0.14", default-features = false }
 zeroize = "1"
