@@ -5,9 +5,17 @@
 
 use crate::state::State;
 use crate::switcher;
-use crate::ui_state::{transition, UiEvent, UiState, ZoomOrigin};
+use crate::ui_state::{transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use sc_input::NavTarget;
 use tracing::debug;
+
+/// A wide output has no deck: Super+Tab goes straight to each window in its
+/// place, through the order they were last used in when Super went down.
+#[derive(Clone, Debug)]
+pub struct TabWalk {
+    order: Vec<ToplevelId>,
+    at: Option<usize>,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KbdSwitch {
@@ -19,6 +27,9 @@ pub struct KbdSwitch {
 impl State {
     /// Positive walks toward the cards fanned behind the front one.
     pub(crate) fn switcher_step(&mut self, delta: i32) {
+        if self.columns_mode() && matches!(self.ui, UiState::App { .. } | UiState::Home { .. }) {
+            return self.tab_walk_step(delta);
+        }
         match &self.ui {
             // Adopt the session so releasing the modifier commits.
             UiState::Switcher { .. } => {
@@ -74,6 +85,12 @@ impl State {
 
     /// A no-op without a session, so a bare Super tap does nothing.
     pub(crate) fn switcher_release(&mut self) {
+        if let Some(walk) = self.tab_walk.take() {
+            if let Some(&tid) = walk.at.and_then(|i| walk.order.get(i)) {
+                self.workspaces.used(tid);
+            }
+            return;
+        }
         let Some(session) = self.kbd_switch.as_mut() else {
             return;
         };
@@ -114,6 +131,27 @@ impl State {
         } else {
             self.kbd_switch = Some(session);
         }
+    }
+
+    fn tab_walk_step(&mut self, delta: i32) {
+        let walk = self.tab_walk.get_or_insert_with(|| {
+            let order = self.workspaces.recent();
+            let front = crate::ui_state::desired_focus(&self.ui);
+            let at = front.and_then(|f| order.iter().position(|&w| w == f));
+            TabWalk { order, at }
+        });
+        let len = walk.order.len() as i32;
+        if len == 0 {
+            return;
+        }
+        let next = match walk.at {
+            Some(i) => (i as i32 + delta).rem_euclid(len),
+            None if delta > 0 => 0,
+            None => len - 1,
+        } as usize;
+        walk.at = Some(next);
+        let tid = walk.order[next];
+        self.go_to_window(tid);
     }
 
     /// Zooms from wherever the card is now; it may still be flying.

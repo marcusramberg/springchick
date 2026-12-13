@@ -530,6 +530,7 @@ pub(crate) struct State {
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
     pub kbd_switch: Option<crate::kbd_switch::KbdSwitch>,
+    pub tab_walk: Option<crate::kbd_switch::TabWalk>,
     /// Multiplied into `bar_alpha`.
     pub bar_hint: crate::bar_hint::BarHint,
     /// The app whose card the OSK rides, kept through its slide-out.
@@ -928,6 +929,7 @@ impl State {
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,
+            tab_walk: None,
             bar_hint: crate::bar_hint::BarHint::new(),
             card_layer_host: None,
             active_gesture: None,
