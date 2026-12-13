@@ -505,14 +505,36 @@ mods = ["Super"]
 action = "workspace-9"
 
 [[keybinds.binding]]
+key = "m"
 mods = ["Super"]
-key = "f"
 action = "maximize-column-width"
 
 [[keybinds.binding]]
-mods = ["Super", "Shift"]
 key = "f"
+mods = ["Super"]
 action = "toggle-fullscreen"
+
+# Super and +/-: "plus" is a key of its own on Nordic and German layouts,
+# Shift+= on US ones, where Super+= grows the column too.
+[[keybinds.binding]]
+key = "plus"
+mods = ["Super"]
+action = "grow-column-width"
+
+[[keybinds.binding]]
+key = "plus"
+mods = ["Super", "Shift"]
+action = "grow-column-width"
+
+[[keybinds.binding]]
+key = "equal"
+mods = ["Super"]
+action = "grow-column-width"
+
+[[keybinds.binding]]
+key = "minus"
+mods = ["Super"]
+action = "shrink-column-width"
 
 [[keybinds.binding]]
 key = "q"
