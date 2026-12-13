@@ -197,6 +197,8 @@ rustPlatform.buildRustPackage {
     "sc-controls-bluetooth"
     "-p"
     "sc-controls-sound"
+    "-p"
+    "sc-controls-displays"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -238,7 +240,9 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-bluetooth/share/bluetooth.toml \
       crates/sc-controls-bluetooth/share/bluetooth.svg \
       crates/sc-controls-sound/share/sound.toml \
-      crates/sc-controls-sound/share/sound.svg
+      crates/sc-controls-sound/share/sound.svg \
+      crates/sc-controls-displays/share/displays.toml \
+      crates/sc-controls-displays/share/displays.svg
 
     # systemd starts a tool the first time something connects to its socket.
     install -Dm444 -t $out/lib/systemd/user \
@@ -253,7 +257,9 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.socket \
       crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.service \
       crates/sc-controls-sound/systemd/sc-controls-sound.socket \
-      crates/sc-controls-sound/systemd/sc-controls-sound.service
+      crates/sc-controls-sound/systemd/sc-controls-sound.service \
+      crates/sc-controls-displays/systemd/sc-controls-displays.socket \
+      crates/sc-controls-displays/systemd/sc-controls-displays.service
     substituteInPlace \
       $out/lib/systemd/user/sc-controls-wifi.service \
       $out/lib/systemd/user/sc-controls-tailscale.service \
@@ -261,6 +267,7 @@ rustPlatform.buildRustPackage {
       $out/lib/systemd/user/sc-controls-agents.service \
       $out/lib/systemd/user/sc-controls-bluetooth.service \
       $out/lib/systemd/user/sc-controls-sound.service \
+      $out/lib/systemd/user/sc-controls-displays.service \
       --replace-fail '@bin@' "$out/bin"
 
     mkdir -p $out/share/springchick/predict

@@ -35,6 +35,7 @@ members = [
   "crates/sc-controls-agents",
   "crates/sc-controls-bluetooth",
   "crates/sc-controls-sound",
+  "crates/sc-controls-displays",
   "crates/sc-controls-client",
   "crates/sc-controls-server",
   "crates/sc-controls-skia",

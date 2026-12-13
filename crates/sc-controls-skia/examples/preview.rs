@@ -1,5 +1,5 @@
 //! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power, Agents,
-//! Bluetooth and Sound drawers in each of their states and the clock's,
+//! Bluetooth, Sound and Displays drawers in each of their states and the clock's,
 //! beside a rail, in both themes.
 //!
 //!     cargo run -p sc-controls-skia --example preview [DIR]
@@ -10,6 +10,7 @@ use std::path::Path;
 
 use sc_controls_agents as ag;
 use sc_controls_bluetooth as bt;
+use sc_controls_displays as dsp;
 use sc_controls_model::protocol::LinkState;
 use sc_controls_model::{Point, SecretString, Session};
 use sc_controls_power as pw;
@@ -94,6 +95,7 @@ enum Rail {
     Agents(ag::Icon),
     Bluetooth(bt::Icon),
     Sound(snd::Icon),
+    Displays(dsp::Icon),
 }
 
 /// A scene of any tool: its drawer, its icon, and the keys pressed.
@@ -907,6 +909,116 @@ fn sound_scenes() -> Vec<Scene> {
     scenes
 }
 
+/// The Displays spec's machines: a laptop alone and docked, and desktops
+/// with one and two monitors.
+fn display_scenes() -> Vec<Scene> {
+    use dsp::Mode;
+    let screen = |name: &str, model: &str, (w, h): (i32, i32), scale: f64| dsp::Screen {
+        name: name.into(),
+        description: model.into(),
+        make: String::new(),
+        model: model.into(),
+        enabled: true,
+        mode: Some(Mode {
+            w,
+            h,
+            refresh: 60_000,
+        }),
+        scale,
+    };
+    let builtin = || screen("eDP-1", "BOE 0x0BCA", (2256, 1504), 1.5);
+    let lg = || screen("DP-3", "LG 27UL850", (3840, 2160), 2.0);
+    let dell = || screen("DP-1", "Dell U2720Q", (3840, 2160), 2.0);
+    let benq = || screen("HDMI-A-1", "BenQ GW2780", (1920, 1080), 1.0);
+    let tool = |screens: Vec<dsp::Screen>, lid: bool, backlight: Option<f32>| {
+        let mut tool = dsp::Tool::default();
+        tool.backlight(backlight);
+        tool.screens(Some(screens), lid, 0);
+        tool
+    };
+    let scene = |name: &str, tool: &dsp::Tool, now: u64, keys: Vec<Key>| {
+        let model = tool.model(now);
+        Scene {
+            name: format!("dsp-{name}"),
+            rail: model.icon.map(Rail::Displays),
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+            now: None,
+            slide: None,
+        }
+    };
+    let mut scenes = vec![scene(
+        "laptop",
+        &tool(vec![builtin()], false, Some(0.6)),
+        0,
+        Vec::new(),
+    )];
+    let docked = || tool(vec![builtin(), lg()], false, Some(0.6));
+    scenes.push(scene("docked", &docked(), 0, Vec::new()));
+
+    // "only LG" picked and not yet applied.
+    let mut picked = docked();
+    picked.act(Some("show"), "longer", 0);
+    picked.act(Some("show"), "longer", 0);
+    scenes.push(scene("picked", &picked, 0, vec![Key::Down]));
+
+    // Applied, and waiting to be kept, three seconds in.
+    let mut waiting = docked();
+    waiting.act(Some("show"), "longer", 0);
+    waiting.act(Some("show"), "longer", 0);
+    waiting.act(Some("show"), "apply", 0);
+    let mut off = builtin();
+    off.enabled = false;
+    waiting.screens(Some(vec![off.clone(), lg()]), false, 0);
+    waiting.event(dsp::Event::Applied(true), 0);
+    scenes.push(scene("keep", &waiting, 3000, Vec::new()));
+
+    let mut failed = docked();
+    failed.act(Some("show"), "longer", 0);
+    failed.act(Some("show"), "longer", 0);
+    failed.act(Some("show"), "apply", 0);
+    failed.event(dsp::Event::Applied(false), 0);
+    scenes.push(scene("failed", &failed, 0, Vec::new()));
+
+    let mut scale = docked();
+    scale.act(Some("scale"), "shorter", 0);
+    scenes.push(scene("scale", &scale, 0, vec![Key::Down, Key::Down]));
+
+    scenes.push(scene(
+        "lid-closed",
+        &tool(vec![off, lg()], true, Some(0.6)),
+        0,
+        Vec::new(),
+    ));
+
+    let mut unplugged = docked();
+    let mut gone = builtin();
+    gone.enabled = false;
+    unplugged.screens(Some(vec![gone, lg()]), false, 0);
+    unplugged.screens(Some(vec![builtin()]), false, 0);
+    scenes.push(scene("unplugged", &unplugged, 0, Vec::new()));
+
+    let mut lowest = docked();
+    lowest.backlight(Some(0.02));
+    lowest.act(Some("brightness"), "less", 0);
+    scenes.push(scene("lowest", &lowest, 0, Vec::new()));
+
+    scenes.push(scene(
+        "desktop-two",
+        &tool(vec![dell(), benq()], false, None),
+        0,
+        Vec::new(),
+    ));
+    // One monitor and no backlight: no drawer, and nothing on the rail.
+    scenes.push(scene(
+        "desktop-one",
+        &tool(vec![dell()], false, None),
+        0,
+        Vec::new(),
+    ));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
     wifi.chain(tailscale_scenes())
@@ -914,6 +1026,7 @@ fn scenes() -> Vec<Scene> {
         .chain(agent_scenes())
         .chain(bluetooth_scenes())
         .chain(sound_scenes())
+        .chain(display_scenes())
         .collect()
 }
 
@@ -1158,6 +1271,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Agents(_) => icons::AGENTS,
             Rail::Bluetooth(_) => icons::BLUETOOTH,
             Rail::Sound(_) => icons::SOUND,
+            Rail::Displays(_) => icons::DISPLAYS,
         };
         // The battery's grid is taller than the others' 19 px of button.
         let lit_h = (icon_h + 6.0).max(19.0);
@@ -1174,6 +1288,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Agents(icon) => icons::agents(canvas, icon, &Ink::new(theme)),
             Rail::Bluetooth(icon) => icons::bluetooth(canvas, icon, &Ink::new(theme)),
             Rail::Sound(icon) => icons::sound(canvas, icon, &Ink::new(theme)),
+            Rail::Displays(icon) => icons::displays(canvas, icon, &Ink::new(theme)),
         }
         canvas.restore();
     }
@@ -1408,6 +1523,22 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.save();
         canvas.translate((tile.left() + 5.5, tile.top() + 4.5));
         icons::sound(canvas, icon, &ink);
+        canvas.restore();
+    }
+
+    // And the screen on its stand, after the robot: idle, lit, and the
+    // neck waiting and failed.
+    let stands = [
+        (false, None),
+        (true, None),
+        (true, Some(Tone::Attention)),
+        (false, Some(Tone::Failed)),
+    ];
+    for (i, (external, status)) in stands.into_iter().enumerate() {
+        let tile = tile(i + 5, 3);
+        canvas.save();
+        canvas.translate((tile.left() + 5.5, tile.top() + 4.0));
+        icons::displays(canvas, &dsp::Icon { external, status }, &ink);
         canvas.restore();
     }
 }

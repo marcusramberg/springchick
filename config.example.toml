@@ -24,7 +24,10 @@
 #   "mako",
 # ]
 
-# Output scale advertised to clients. May be fractional (e.g. 2.5).
+# Output scale advertised to clients. May be fractional (e.g. 2.5). This is
+# the scale of a screen springchick hasn't seen before; one set from the
+# Displays drawer (or any wlr-output-management client) is remembered for
+# that screen, by its EDID, in state.toml.
 dpi = 3
 
 # Idle seconds before the panel blanks. 0 disables.
@@ -197,7 +200,8 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 #                  agents, tailscale, displays, sound, bluetooth, cellular,
 #                  wifi, battery. Leave one out to hide it. Unset shows every
 #                  one this machine has (no battery icon without a battery,
-#                  no agents' robot without an agent listed); agents listed
+#                  no displays icon with one screen and no backlight, no
+#                  agents' robot without an agent listed); agents listed
 #                  here shows the robot as a ghost when there are none
 [bar]
 lock = true

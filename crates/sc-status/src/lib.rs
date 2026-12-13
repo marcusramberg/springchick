@@ -95,11 +95,23 @@ pub struct Sound {
     pub failed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Displays {
-    BuiltIn,
-    /// An external display is in use.
-    External,
+/// The screens: lit while an external one is in use, and the stand's neck
+/// carrying how the Displays tool's last switch went.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Displays {
+    pub external: bool,
+    pub alert: Option<Alert>,
+}
+
+impl Displays {
+    pub const BUILT_IN: Displays = Displays {
+        external: false,
+        alert: None,
+    };
+    pub const EXTERNAL: Displays = Displays {
+        external: true,
+        alert: None,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

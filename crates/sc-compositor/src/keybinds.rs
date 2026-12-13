@@ -294,7 +294,8 @@ fn key_input(
             }
             // An open drawer has the keys, as the omnibar does below, but
             // for the labelled hardware ones: the volume keys move the
-            // Sound drawer's slider as they would the volume without it.
+            // Sound drawer's slider as they would the volume without it, and
+            // the brightness keys the Displays drawer's.
             let hardware = HARDWARE
                 .iter()
                 .any(|a| state.keys.tracker.bindings().binds_action(keysym, mask, a));
@@ -630,7 +631,11 @@ fn adjust_volume(state: &mut State, change: VolumeChange) {
     }
 }
 
+/// The Displays tool's, when it is there; otherwise straight through logind.
 fn adjust_brightness(state: &mut State, up: bool) {
+    if state.brightness_key(up) {
+        return;
+    }
     if let Some(value) = crate::media::step_brightness(up) {
         state
             .osd

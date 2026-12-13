@@ -1,0 +1,4 @@
+id = "org.springchick.displays"
+name = "Displays"
+socket = "displays.sock"
+icon = "displays.svg"

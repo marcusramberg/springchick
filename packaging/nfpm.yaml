@@ -222,6 +222,19 @@ contents:
   - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-sound.socket
     type: symlink
     src: ../sc-controls-sound.socket
+  - src: ${PKG_BIN}/sc-controls-displays
+    dst: /usr/bin/sc-controls-displays
+  - src: crates/sc-controls-displays/share/displays.toml
+    dst: /usr/share/springchick/controls/displays.toml
+  - src: crates/sc-controls-displays/share/displays.svg
+    dst: /usr/share/springchick/controls/displays.svg
+  - src: crates/sc-controls-displays/systemd/sc-controls-displays.socket
+    dst: /usr/lib/systemd/user/sc-controls-displays.socket
+  - src: ${PKG_BIN}/sc-controls-displays.service
+    dst: /usr/lib/systemd/user/sc-controls-displays.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-displays.socket
+    type: symlink
+    src: ../sc-controls-displays.socket
 
   # sc-bar's lock screen checks the PIN against the login password, by each
   # distro's own stack.

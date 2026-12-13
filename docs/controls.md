@@ -9,8 +9,8 @@ change anything themselves.
 
 Arne designed this. One document, "controls as services", covers how the
 parts talk. Each tool has a spec of its own (Wi-Fi, Tailscale, Power,
-Agents, Bluetooth, Sound). The clock's drawer has a spec too, but no tool:
-the shell draws it with these crates. The generic model is at
+Agents, Bluetooth, Sound, Displays). The clock's drawer has a spec too, but
+no tool: the shell draws it with these crates. The generic model is at
 <https://fjordxy.azf.no/controls/model/>.
 
 ## The parts
@@ -26,6 +26,7 @@ the shell draws it with these crates. The generic model is at
 | `sc-controls-agents` | The Agents tool, `org.springchick.agents`: a state machine with no socket code in it, the backend that talks to the Rex servers of the sessions a shell has attached, and the service binary. |
 | `sc-controls-bluetooth` | The Bluetooth tool, `org.springchick.bluetooth`: a state machine with no D-Bus code in it, the BlueZ backend with its pairing agent, desktop notifications for low batteries, and the service binary. |
 | `sc-controls-sound` | The Sound tool, `org.springchick.sound`: a state machine with no PipeWire in it, the backend that follows PipeWire with `pw-dump` and changes it with `wpctl`, and the service binary. |
+| `sc-controls-displays` | The Displays tool, `org.springchick.displays`: a state machine with no Wayland or D-Bus code in it, the backend for the compositor's wlr-output-management and logind's backlight, and the service binary. |
 | `sc-controls` | The command line, a client for any installed tool. `sc-controls wifi` opens the Wi-Fi drawer in the terminal, and `sc-controls wifi connect fjordnett` runs one of its verbs. It has no tool names built in. |
 | `sc-controls-shell` | The shell's half of a drawer, without any drawing: selection by row id, keys, the prompt's text, scrolling and layout. It also holds everything about the clock's drawer except the painting. |
 | `sc-controls-skia` | Paints the drawer, the clock's drawer and the rail icons with Skia, from that layout. |
@@ -47,7 +48,8 @@ The preview writes the scenarios from the specs to `target/preview` as PNGs,
 in both themes and with every icon state. The Wi-Fi drawer's files are named
 after their scenarios, the Tailscale drawer's are `ts-*`, the Power drawer's
 `pw-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*`, the
-Sound drawer's `snd-*` and the clock's `clock-*`.
+Sound drawer's `snd-*`, the Displays drawer's `dsp-*` and the clock's
+`clock-*`.
 
 ## A tool
 
@@ -456,6 +458,53 @@ The tool runs as you against your own PipeWire, needs no polkit and never
 opens a stream of its own. Names come from properties any client can set:
 they are cut to 40 characters and drawn as text.
 
+## Displays
+
+springchick mirrors: every screen that is on shows the same picture, and
+the main one is the one whose size and scale apps see. The others get its
+frames letterboxed. So the drawer only chooses which screens are on, the
+main screen's scale and the built-in brightness. The main screen is the
+built-in when it is on, and otherwise the first connector that is on. With
+the lid closed the built-in is off and out of the choices.
+
+The tool reads and sets the screens over the compositor's
+`wlr-output-management-unstable-v1`. `show on` is chosen with `h` and `l`
+and switched with Enter. A switch then waits 15 seconds to be kept, and
+goes back by itself, or at once with Escape or by closing the drawer. A
+scale is applied with no countdown, since a wrong one is still readable.
+The brightness is logind's `Session.SetBrightness` on `sc-light`'s scale,
+whose least is the panel's minimum, so holding `h` never blanks the panel.
+The brightness keys ask the tool too: with its drawer open the slider moves,
+and otherwise the OSD shows the level it comes back with. Without the tool
+they set the backlight themselves, as before.
+
+With one screen and no backlight there is nothing to change, and the model
+is `absent` and `unlisted`. With no output manager to ask and no backlight
+it is absent, and listed with why.
+
+```bash
+sc-controls displays                       # the drawer, in the terminal
+sc-controls displays list                  # the screens, which is main, the brightness
+sc-controls displays list --json
+sc-controls displays more brightness       # 5% brighter; less, more-fine, less-fine
+```
+
+The tool only ever speaks to springchick: to `$WAYLAND_DISPLAY` when that is
+a springchick socket, and otherwise to the first `springchick-N` socket in
+the runtime directory, never the desktop a nested springchick runs in.
+Screen names come from the screen's EDID, and are shown as plain text, cut
+to 40 characters.
+
+In the compositor, every connected connector is a head. Switching heads on
+and off and a head's scale are honoured, and other modes and transforms
+are refused, as is a setup that leaves no head on. Unplugging the only
+screen that is on brings the built-in back, and a new monitor mirrors at
+once. Each screen's scale is remembered by its EDID's make, model and serial
+in `state.toml`, and `[main] dpi` is the scale of a screen not seen before.
+The output manager is offered only to clients that aren't sandboxed: a
+process in a Flatpak or snap cgroup, or with Flatpak's marker file in its
+root, never sees it.
+
 ## On NixOS
 
 ```nix
@@ -627,3 +676,25 @@ symlink in `sockets.target.wants` turns each socket unit on.
   output the default, an output going away, and PipeWire stopping and
   starting. It has not been run with a Bluetooth headset, a headphone jack,
   apps playing or recording, or on a phone.
+- The Displays spec's own command line (`status`, `show both`, `show only
+  <name> --keep`, `brightness 60`). `sc-controls` is built from the model's
+  verbs, so a switch is `shorter show` or `longer show` and then `apply
+  show`, and it goes back after 15 seconds unless kept with `keep show`.
+  The brightness is set to a number with `set brightness 60%`.
+- The Displays spec has `[display] scale` as the default scale; springchick
+  has always called it `[main] dpi`, and that is what is used.
+- springchick offers no `security-context-v1`, so a Flatpak app connects to
+  the socket directly and is known by its cgroup and Flatpak's marker file
+  instead. Any other unsandboxed client of the same user is trusted, not
+  only the tools springchick starts.
+- The lid's state at start comes only from libinput, which may not report a
+  lid that is already closed. The tool reads logind's `LidClosed` whenever
+  the screens change.
+- Switching the main screen at runtime has been run on the nested backend
+  and in the VM check, which have one head each. It has not run on hardware
+  with a second screen: the swap of the primary swapchain onto another
+  connector, the lid and hotplug are untested there.
+- A night-light (gamma) ramp set by a client isn't carried over when the
+  main screen changes; the new screen starts with its own ramp.
+- A screen row's small print is cut to fit, so the main screen's `· scale
+  1.5` is often lost at the drawer's width; the scale row says it whole.

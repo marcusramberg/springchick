@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Displays (org.springchick.displays)
+
+[Socket]
+ListenStream=%t/springchick/controls/displays.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

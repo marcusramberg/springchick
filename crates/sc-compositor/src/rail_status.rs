@@ -25,7 +25,11 @@ pub struct RailStatus {
     pub reduce_motion: bool,
     /// `[bar] rail`.
     pub order: Option<Vec<sc_config::RailIcon>>,
+    /// The displays as the backend drives them, and as the Displays tool
+    /// says: `Some(None)` from a tool with nothing to change, which hides
+    /// the icon. The tool's word goes first.
     displays: Option<Displays>,
+    told_displays: Option<Option<Displays>>,
     agents: Option<Agents>,
     bluetooth: Option<Bluetooth>,
     sound: Option<Sound>,
@@ -45,10 +49,15 @@ impl RailStatus {
             reduce_motion,
             order,
             displays: None,
+            told_displays: None,
             agents: None,
             bluetooth: None,
             sound: None,
         }
+    }
+
+    fn shown_displays(&self) -> Option<Displays> {
+        self.told_displays.unwrap_or(self.displays)
     }
 
     /// The speaker as the Sound tool last had it, or as the keys just set
@@ -62,9 +71,17 @@ impl RailStatus {
 
     pub fn set_displays(&mut self, displays: Option<Displays>) -> bool {
         self.displays = displays;
-        let changed = self.status.displays != displays;
-        self.status.displays = displays;
+        let shown = self.shown_displays();
+        let changed = self.status.displays != shown;
+        self.status.displays = shown;
         changed
+    }
+
+    /// The displays as the Displays tool has them; `None` with no tool to
+    /// ask, when the backend's own reading shows.
+    pub fn tell_displays(&mut self, told: Option<Option<Displays>>) -> bool {
+        self.told_displays = told;
+        self.set_displays(self.displays)
     }
 
     /// The robot as the Agents tool last had it.
@@ -97,9 +114,10 @@ impl RailStatus {
             updates
         });
         let mut changed = false;
+        let displays = self.told_displays.unwrap_or(self.displays);
         for status in updates.try_iter() {
             let status = Status {
-                displays: self.displays,
+                displays,
                 agents: self.agents,
                 bluetooth: self.bluetooth,
                 sound: self.sound,
@@ -189,6 +207,7 @@ mod tests {
             reduce_motion: false,
             order: None,
             displays: None,
+            told_displays: None,
             agents: None,
             bluetooth: None,
             sound: None,
@@ -232,11 +251,34 @@ mod tests {
     fn the_displays_outlast_the_threads_news() {
         let (mut rail, tx) = rail(Status::default());
         let now = Instant::now();
-        assert!(rail.set_displays(Some(Displays::External)));
-        assert!(!rail.set_displays(Some(Displays::External)));
+        assert!(rail.set_displays(Some(Displays::EXTERNAL)));
+        assert!(!rail.set_displays(Some(Displays::EXTERNAL)));
         tx.send(Status::default()).unwrap();
         assert!(!rail.poll(now, true));
-        assert_eq!(rail.status.displays, Some(Displays::External));
+        assert_eq!(rail.status.displays, Some(Displays::EXTERNAL));
+    }
+
+    #[test]
+    fn the_displays_tool_s_word_goes_before_the_backend_s() {
+        use sc_status::Alert;
+        let (mut rail, tx) = rail(Status::default());
+        rail.set_displays(Some(Displays::BUILT_IN));
+        let waiting = Displays {
+            external: true,
+            alert: Some(Alert::Attention),
+        };
+        assert!(rail.tell_displays(Some(Some(waiting))));
+        // The backend's news doesn't undo it, nor the thread's.
+        assert!(!rail.set_displays(Some(Displays::EXTERNAL)));
+        tx.send(Status::default()).unwrap();
+        rail.poll(Instant::now(), true);
+        assert_eq!(rail.status.displays, Some(waiting));
+        // Nothing to change: no icon at all.
+        assert!(rail.tell_displays(Some(None)));
+        assert_eq!(rail.status.displays, None);
+        // The tool gone, the backend's reading is back.
+        assert!(rail.tell_displays(None));
+        assert_eq!(rail.status.displays, Some(Displays::EXTERNAL));
     }
 
     #[test]

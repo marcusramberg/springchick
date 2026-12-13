@@ -323,7 +323,8 @@ All pointer/touch events are normalized to `Pt` (0..1) and routed on UiState:
   idle-inhibit, idle-notify, data-device, primary-selection, ext-data-control,
   wlr-data-control, xdg-activation, ext-image-capture-source,
   ext-image-copy-capture, wlr-screencopy, wlr-gamma-control,
-  wlr-output-power-management, ext-background-effect, session-lock,
+  wlr-output-power-management, wlr-output-management (trusted clients
+  only), ext-background-effect, session-lock,
   presentation-time, fifo, commit-timing.
 - Not implemented (expect the odd client warning): cursor-shape,
   pointer-constraints (the handler exists to satisfy a trait bound, but no

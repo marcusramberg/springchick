@@ -170,15 +170,19 @@ pub fn sound(canvas: &Canvas, sound: Sound, ink: &Ink) {
 
 pub const DISPLAYS: (f32, f32) = (15.0, 14.0);
 
-/// A monitor on its stand: idle with the built-in panel alone.
+/// A monitor on its stand: idle with the built-in panel alone. The neck
+/// carries the state: amber while a switch waits to be kept, red when one
+/// failed.
 pub fn displays(canvas: &Canvas, displays: Displays, ink: &Ink) {
-    let color = match displays {
-        Displays::BuiltIn => ink.idle,
-        Displays::External => ink.lit,
+    let color = if displays.external { ink.lit } else { ink.idle };
+    let neck = match displays.alert {
+        Some(crate::Alert::Failed) => ink.red,
+        Some(crate::Alert::Attention) => ink.amber,
+        Some(crate::Alert::Progress) | None => color,
     };
     let screen = Rect::from_xywh(0.75, 0.75, 13.5, 8.5);
     canvas.draw_round_rect(screen, 1.0, 1.0, &stroke(color, 1.5));
-    canvas.draw_rect(Rect::from_xywh(6.5, 10.0, 2.0, 2.0), &fill(color));
+    canvas.draw_rect(Rect::from_xywh(6.5, 10.0, 2.0, 2.0), &fill(neck));
     canvas.draw_rect(Rect::from_xywh(4.0, 12.0, 7.0, 1.5), &fill(color));
 }
 

@@ -2,6 +2,7 @@
 
 use sc_controls_agents as agents;
 use sc_controls_bluetooth as bt;
+use sc_controls_displays as displays;
 use sc_controls_model::Tone;
 use sc_controls_power as power;
 use sc_controls_shell::{ninths, Grade};
@@ -273,6 +274,24 @@ pub fn sound(canvas: &Canvas, icon: &sound::Icon, ink: &Ink) {
     if icon.muted {
         canvas.draw_line((1.0, 1.0), (14.0, 12.0), &stroke(ink.slash, 1.5));
     }
+}
+
+pub const DISPLAYS: (f32, f32) = (15.0, 14.0);
+
+/// A screen on its stand: idle with the built-in screen alone, lit while
+/// an external one is on. The neck carries the state: amber while a switch
+/// waits to be kept, red when one failed.
+pub fn displays(canvas: &Canvas, icon: &displays::Icon, ink: &Ink) {
+    let body = if icon.external { ink.lit } else { ink.idle };
+    let neck = match icon.status {
+        Some(Tone::Failed) => ink.red,
+        Some(Tone::Attention) => ink.amber,
+        _ => body,
+    };
+    let screen = RRect::new_rect_xy(Rect::from_xywh(0.75, 0.75, 13.5, 8.5), 1.0, 1.0);
+    canvas.draw_rrect(screen, &stroke(body, 1.5));
+    canvas.draw_rect(Rect::from_xywh(6.5, 10.0, 2.0, 2.0), &fill(neck));
+    canvas.draw_rect(Rect::from_xywh(4.0, 12.0, 7.0, 1.5), &fill(body));
 }
 
 pub const APP: f32 = 14.0;

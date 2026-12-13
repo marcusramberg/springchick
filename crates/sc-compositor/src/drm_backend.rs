@@ -250,9 +250,9 @@ impl Drm {
     /// panel, or something mirrors it.
     fn displays(&self) -> sc_status::Displays {
         if is_builtin(&self.device, self.connector) && !self.mirroring() {
-            sc_status::Displays::BuiltIn
+            sc_status::Displays::BUILT_IN
         } else {
-            sc_status::Displays::External
+            sc_status::Displays::EXTERNAL
         }
     }
 }

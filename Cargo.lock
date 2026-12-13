@@ -3228,6 +3228,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-controls-displays"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "sc-controls-model",
+ "sc-controls-server",
+ "sc-heads",
+ "sc-light",
+ "serde",
+ "serde_json",
+ "wayland-client",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "sc-controls-model"
 version = "0.1.0"
 dependencies = [
@@ -3278,6 +3293,7 @@ version = "0.1.0"
 dependencies = [
  "sc-controls-agents",
  "sc-controls-bluetooth",
+ "sc-controls-displays",
  "sc-controls-model",
  "sc-controls-power",
  "sc-controls-shell",

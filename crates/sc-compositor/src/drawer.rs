@@ -44,6 +44,13 @@ pub(crate) const AGENTS: &str = "org.springchick.agents";
 pub(crate) const BLUETOOTH: &str = "org.springchick.bluetooth";
 /// The speaker, which the volume keys also go to.
 pub(crate) const SOUND: &str = "org.springchick.sound";
+/// The screen on its stand, there while there is something to change.
+pub(crate) const DISPLAYS: &str = "org.springchick.displays";
+/// The Displays drawer's slider, which the brightness keys move.
+const BRIGHTNESS: &str = "brightness";
+/// The brightness keys' level shows on the OSD once the tool has set it,
+/// if it says so this soon.
+const BRIGHTNESS_OSD: Duration = Duration::from_secs(1);
 
 /// The rail's icon for a tool, for those that have one there.
 fn rail_icon(id: &str) -> Option<RailIcon> {
@@ -53,6 +60,7 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
         AGENTS => Some(RailIcon::Agents),
         BLUETOOTH => Some(RailIcon::Bluetooth),
         SOUND => Some(RailIcon::Sound),
+        DISPLAYS => Some(RailIcon::Displays),
         _ => None,
     }
 }
@@ -145,6 +153,7 @@ fn not_installed(name: &str) -> Model {
         AGENTS => ("Agents", AGENTS),
         BLUETOOTH => ("Bluetooth", BLUETOOTH),
         SOUND => ("Sound", SOUND),
+        DISPLAYS => ("Displays", DISPLAYS),
         other => (other, other),
     };
     notice(
@@ -362,6 +371,28 @@ impl Tool {
         });
         Some(stepped(speaker, verb))
     }
+
+    /// The screen on its stand as the tool has it: `Some(None)` when it
+    /// has nothing to change, `None` before it has said anything.
+    fn screens(&self) -> Option<Option<sc_status::Displays>> {
+        use sc_status::Alert;
+        if self.why.is_some() {
+            return Some(None);
+        }
+        let icon = self.model.as_ref()?.icon.as_object()?;
+        let alert = match icon.get("status").and_then(|s| s.as_str()) {
+            Some("failed") => Some(Alert::Failed),
+            Some("attention") => Some(Alert::Attention),
+            _ => None,
+        };
+        let external = icon.get("external").and_then(|e| e.as_bool()) == Some(true);
+        Some(Some(sc_status::Displays { external, alert }))
+    }
+
+    /// The brightness slider's level, while the drawer has one.
+    fn brightness(&self) -> Option<f32> {
+        self.model.as_ref()?.row(BRIGHTNESS)?.level
+    }
 }
 
 #[derive(Default)]
@@ -389,6 +420,9 @@ pub(crate) struct DrawerState {
     speaker: Option<sc_status::Sound>,
     /// When a volume key last put its guess on the rail, ahead of the tool.
     guessed: Option<Instant>,
+    /// A brightness key was pressed with no drawer open on it: the OSD
+    /// shows the level the tool comes back with.
+    brightness_osd: Option<(Instant, Option<f32>)>,
 }
 
 /// A volume key's guess stands this long without word from the tool, then
@@ -704,6 +738,24 @@ impl State {
                 self.needs_render = true;
             }
         }
+        // The screen on its stand is the Displays tool's to say, and the
+        // brightness keys' level comes back from it.
+        let displays = self.drawer.tool(DISPLAYS);
+        let screens = displays.and_then(Tool::screens);
+        let level = displays.and_then(Tool::brightness);
+        if self.rail_status.tell_displays(screens) {
+            self.needs_render = true;
+        }
+        if let Some((at, before)) = self.drawer.brightness_osd {
+            if at.elapsed() > BRIGHTNESS_OSD {
+                self.drawer.brightness_osd = None;
+            } else if let Some(level) = level.filter(|l| Some(*l) != before) {
+                self.drawer.brightness_osd = None;
+                self.osd
+                    .show(crate::osd::Level::Brightness, level, false, now);
+                self.needs_render = true;
+            }
+        }
         // Nothing to control any more, the rail gone or the screen locked:
         // an open drawer closes. A tool whose socket went stays, to say so.
         let drawer = &mut self.drawer;
@@ -834,6 +886,33 @@ impl State {
         self.drawer.ticked = None;
         self.drawer.moving = true;
         self.needs_render = true;
+    }
+
+    /// A brightness key: the Displays tool steps the backlight. With its
+    /// drawer open the slider moves; otherwise the OSD shows the level the
+    /// tool comes back with. False with no tool to ask, for the shell to
+    /// set the backlight itself.
+    pub(crate) fn brightness_key(&mut self, up: bool) -> bool {
+        let Some(tool) = self.drawer.tool(DISPLAYS) else {
+            return false;
+        };
+        let Link::Up { client, .. } = &tool.link else {
+            return false;
+        };
+        let Some(before) = tool.brightness() else {
+            return false;
+        };
+        client.send(Message::Act {
+            row: Some(BRIGHTNESS.into()),
+            verb: if up { "more" } else { "less" }.into(),
+        });
+        let open = self
+            .drawer
+            .open
+            .as_ref()
+            .is_some_and(|(id, _)| id == DISPLAYS);
+        self.drawer.brightness_osd = (!open).then(|| (Instant::now(), Some(before)));
+        true
     }
 
     /// Closes the drawer; what was open in it is cancelled, and nothing
@@ -1051,7 +1130,7 @@ impl State {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
         };
-        [WIFI, TAILSCALE, AGENTS, BLUETOOTH, SOUND]
+        [WIFI, TAILSCALE, AGENTS, BLUETOOTH, SOUND, DISPLAYS]
             .into_iter()
             .find(under)
     }
@@ -1303,6 +1382,8 @@ mod tests {
         assert_eq!(rail_icon(TAILSCALE), Some(RailIcon::Tailscale));
         assert_eq!(rail_icon(AGENTS), Some(RailIcon::Agents));
         assert_eq!(rail_icon(BLUETOOTH), Some(RailIcon::Bluetooth));
+        assert_eq!(rail_icon(DISPLAYS), Some(RailIcon::Displays));
+        assert_eq!(not_installed(DISPLAYS).title, "Displays");
         assert_eq!(rail_icon("org.example.mpd"), None);
         assert_eq!(not_installed(BLUETOOTH).title, "Bluetooth");
         assert_eq!(not_installed(TAILSCALE).title, "Tailscale");
@@ -1401,6 +1482,33 @@ mod tests {
         assert!(drawer.let_go(finger(0)));
         assert!(!drawer.let_go(finger(0)));
         assert_eq!(drawer.sliding, None);
+    }
+
+    #[test]
+    fn the_screen_on_its_stand_is_what_the_displays_tool_says() {
+        use sc_status::{Alert, Displays};
+        let mut displays = tool(DISPLAYS, "Displays");
+        assert_eq!(displays.screens(), None);
+        assert_eq!(displays.brightness(), None);
+        displays.take(said(
+            r#"{"title":"Displays","icon":{"external":true,"status":"attention"},
+               "sections":[{"rows":[{"id":"brightness","name":"brightness","level":0.6,
+               "verbs":["less","more"]}]}]}"#,
+        ));
+        let waiting = Displays {
+            external: true,
+            alert: Some(Alert::Attention),
+        };
+        assert_eq!(displays.screens(), Some(Some(waiting)));
+        assert_eq!(displays.brightness(), Some(0.6));
+        displays.take(said(r#"{"title":"Displays","icon":{},"sections":[]}"#));
+        assert_eq!(displays.screens(), Some(Some(Displays::BUILT_IN)));
+        // One screen and no backlight: no icon at all.
+        displays.take(said(
+            r#"{"title":"Displays","absent":"one screen","unlisted":true}"#,
+        ));
+        assert_eq!(displays.screens(), Some(None));
+        assert_eq!(displays.brightness(), None);
     }
 
     #[test]

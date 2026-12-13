@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Displays (org.springchick.displays)
+Requires=sc-controls-displays.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-displays
