@@ -102,8 +102,6 @@ struct Attached {
     blocks: Vec<sc_rex::view::Block>,
     /// Other clients attached to it, as the last beat told.
     others: Vec<String>,
-    /// blocks still on their way when last looked at.
-    attaching: bool,
     /// The server said it is gone; blocks are closing.
     ended: bool,
     /// Labels asked for here that the watch has not yet sent: beats until
@@ -187,8 +185,6 @@ struct Watch {
     heard: Instant,
     clock: String,
     rtt: Duration,
-    /// It was not answering when last looked at.
-    cut: bool,
 }
 
 /// What making a block in a session came to: the session, and the new
@@ -775,7 +771,6 @@ fn watch(endpoint: &str) -> Option<Watch> {
         heard: Instant::now(),
         clock: clock(),
         rtt: Duration::ZERO,
-        cut: false,
     })
 }
 
@@ -953,7 +948,6 @@ impl State {
                         endpoint: found.endpoint,
                         blocks: found.blocks,
                         others: Vec::new(),
-                        attaching: true,
                         ended: false,
                         labelling: 0,
                     };
@@ -1034,7 +1028,6 @@ impl State {
                 endpoint: found.endpoint,
                 blocks: found.blocks,
                 others: Vec::new(),
-                attaching: true,
                 ended: false,
                 labelling: 0,
             };
@@ -1102,11 +1095,6 @@ impl State {
             return;
         }
         let open: HashSet<String> = self.rex_open().map(|(s, _)| s.clone()).collect();
-        let launching: HashSet<String> = self
-            .launching
-            .iter()
-            .filter_map(|l| Some(l.rex.as_ref()?.0.clone()))
-            .collect();
         let open_blocks: HashSet<(String, String)> = self.rex_open().cloned().collect();
         let Rex {
             attached,
@@ -1170,17 +1158,6 @@ impl State {
         attached.retain(|id, _| open.contains(id));
         homes.retain(|id, _| attached.contains_key(id));
         quiet.retain(|block| open_blocks.contains(block));
-        for (id, session) in attached.iter_mut() {
-            let attaching = launching.contains(id);
-            // A session here is made, not attached: a new terminal says nothing.
-            if session.attaching && !attaching && !session.ended && session.host != HERE {
-                said.push(Said::Done(format!(
-                    "attached {} on {}",
-                    session.name, session.host
-                )));
-            }
-            session.attaching = attaching;
-        }
 
         watches.retain(|endpoint, watch| {
             let mine = |s: &&Attached| s.endpoint == *endpoint;
@@ -1194,15 +1171,6 @@ impl State {
                 let _ = watch.ask.send(Ask::Sessions(ask.clone()));
                 watch.asked = ask;
             }
-            let cut =
-                !Link::after(now.saturating_duration_since(watch.heard), watch.rtt).accepts_input();
-            if let (true, false, Some(session)) = (watch.cut, cut, attached.values().find(mine)) {
-                said.push(Said::News(format!(
-                    "back on {} · nothing was lost",
-                    session.host
-                )));
-            }
-            watch.cut = cut;
             // One that ended a session is who can bring it back.
             attached.values().any(|s| mine(&s))
                 || ended.iter().any(|e| e.about.endpoint == *endpoint)
@@ -1638,9 +1606,7 @@ impl State {
         if about.host == HERE {
             return;
         }
-        let text = format!("detached {} · still running on {}", about.name, about.host);
         self.close_session(session);
-        self.say("rex", Said::Done(text));
     }
 
     /// Asks the session's windows to close.
@@ -1823,7 +1789,6 @@ impl State {
             endpoint: found.endpoint.clone(),
             blocks: found.blocks.clone(),
             others: Vec::new(),
-            attaching: true,
             ended: false,
             labelling: 0,
         };
@@ -1835,7 +1800,6 @@ impl State {
     fn open_session(&mut self, id: &str, about: Attached, show: bool) {
         let about = Attached {
             others: Vec::new(),
-            attaching: true,
             ended: false,
             labelling: 0,
             ..about
@@ -1942,7 +1906,6 @@ mod tests {
             endpoint: "tcp://fox".into(),
             blocks: Vec::new(),
             others: Vec::new(),
-            attaching: false,
             ended: false,
             labelling: 0,
         };
