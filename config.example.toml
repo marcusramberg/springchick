@@ -332,7 +332,7 @@ long_press_ms = 800
 # screen via logind), sleep, restart, power-off (through logind),
 # clear-notices (every notice, screenshot and copy goes),
 # wifi (the Wi-Fi drawer by the rail, or away again),
-# drawer:NAME (the drawer of any fjordxy/controls tool installed, the same
+# drawer:NAME (the drawer of any tool installed, the same
 # way: by its id, such as drawer:org.example.mpd, or its short name; and
 # drawer:clock, the one under the rail's clock),
 # none (frees a built-in trigger).

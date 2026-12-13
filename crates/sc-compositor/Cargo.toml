@@ -27,14 +27,13 @@ sc-icons = { path = "../sc-icons" }
 sc-keys = { path = "../sc-keys" }
 sc-haptics = { path = "../sc-haptics" }
 sc-light = { path = "../sc-light" }
-# fjordxy/controls: what a drawer's tool says, and the shell's half of
-# drawing it. The tools themselves are services of their own; nothing of
-# theirs is linked here. To build against a checkout beside this repo,
-# see AGENTS.md.
-controls-client = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
-controls-model = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
-controls-shell = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
-controls-skia = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
+# The drawers: what a tool says, and the shell's half of drawing it. The
+# tools themselves are services of their own; nothing of theirs is linked
+# here.
+sc-controls-client = { path = "../sc-controls-client" }
+sc-controls-model = { path = "../sc-controls-model" }
+sc-controls-shell = { path = "../sc-controls-shell" }
+sc-controls-skia = { path = "../sc-controls-skia" }
 png = "0.17"
 serde_json = "1"
 

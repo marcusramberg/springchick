@@ -1,0 +1,29 @@
+[package]
+name = "sc-controls-power"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["bus"]
+# UPower, power-profiles-daemon and logind on the system bus, and the
+# tool's socket. A shell that only draws the icon needs none of them.
+bus = ["dep:dbus", "dep:chrono", "dep:sc-controls-server"]
+
+# The tool itself: `org.springchick.power` on its socket.
+[[bin]]
+name = "sc-controls-power"
+path = "src/main.rs"
+required-features = ["bus"]
+
+[dependencies]
+sc-controls-model = { path = "../sc-controls-model" }
+sc-controls-server = { path = "../sc-controls-server", optional = true }
+# The clock on the wall, for when staying awake ends.
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+# libdbus bindings, as sc-compositor uses.
+dbus = { version = "0.9", optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

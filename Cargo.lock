@@ -477,7 +477,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3538270d33cc669650c4b093848450d380def10c331d38c768e34cac80576e6e"
 dependencies = [
  "termcolor",
- "unicode-width",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -534,90 +534,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
-]
-
-[[package]]
-name = "controls-agents"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "controls-model",
- "serde",
-]
-
-[[package]]
-name = "controls-client"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "controls-model",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "controls-model"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "secrecy",
- "serde",
- "serde_json",
- "toml 0.8.23",
- "zeroize",
-]
-
-[[package]]
-name = "controls-power"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "controls-model",
- "serde",
-]
-
-[[package]]
-name = "controls-shell"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "chrono",
- "chrono-tz",
- "controls-model",
- "qrcode",
- "zeroize",
-]
-
-[[package]]
-name = "controls-skia"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "controls-agents",
- "controls-model",
- "controls-power",
- "controls-shell",
- "controls-tailscale",
- "controls-wifi",
- "skia-safe",
-]
-
-[[package]]
-name = "controls-tailscale"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "controls-model",
- "serde",
-]
-
-[[package]]
-name = "controls-wifi"
-version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
-dependencies = [
- "controls-model",
- "serde",
 ]
 
 [[package]]
@@ -1977,6 +1893,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "listenfd"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b87bc54a4629b4294d0b3ef041b64c40c611097a677d9dc07b2c67739fe39dba"
+dependencies = [
+ "libc",
+ "uuid",
+ "winapi",
+]
+
+[[package]]
 name = "litemap"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2999,6 +2926,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3179,10 +3127,6 @@ name = "sc-compositor"
 version = "0.1.0"
 dependencies = [
  "calloop 0.14.5",
- "controls-client",
- "controls-model",
- "controls-shell",
- "controls-skia",
  "dbus",
  "image-webp",
  "libc",
@@ -3192,6 +3136,10 @@ dependencies = [
  "sc-catalog",
  "sc-cli",
  "sc-config",
+ "sc-controls-client",
+ "sc-controls-model",
+ "sc-controls-shell",
+ "sc-controls-skia",
  "sc-fonts",
  "sc-haptics",
  "sc-icons",
@@ -3223,6 +3171,126 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "tracing",
+]
+
+[[package]]
+name = "sc-controls"
+version = "0.1.0"
+dependencies = [
+ "rpassword",
+ "rustix 1.1.4",
+ "sc-controls-client",
+ "sc-controls-model",
+ "sc-controls-power",
+ "sc-controls-server",
+ "sc-controls-shell",
+ "sc-controls-tailscale",
+ "sc-controls-wifi",
+ "serde_json",
+ "unicode-width 0.2.3",
+]
+
+[[package]]
+name = "sc-controls-agents"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rustls",
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde",
+ "serde_json",
+ "tungstenite",
+ "webpki-roots",
+]
+
+[[package]]
+name = "sc-controls-client"
+version = "0.1.0"
+dependencies = [
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "sc-controls-model"
+version = "0.1.0"
+dependencies = [
+ "secrecy",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+ "zeroize",
+]
+
+[[package]]
+name = "sc-controls-power"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dbus",
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-controls-server"
+version = "0.1.0"
+dependencies = [
+ "listenfd",
+ "sc-controls-model",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "sc-controls-shell"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "qrcode",
+ "sc-controls-model",
+ "zeroize",
+]
+
+[[package]]
+name = "sc-controls-skia"
+version = "0.1.0"
+dependencies = [
+ "sc-controls-agents",
+ "sc-controls-model",
+ "sc-controls-power",
+ "sc-controls-shell",
+ "sc-controls-tailscale",
+ "sc-controls-wifi",
+ "skia-safe",
+]
+
+[[package]]
+name = "sc-controls-tailscale"
+version = "0.1.0"
+dependencies = [
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-controls-wifi"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4260,6 +4328,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
 name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4321,6 +4395,16 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
+
+[[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "valuable"

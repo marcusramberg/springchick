@@ -8,6 +8,14 @@ Every package ships `sc-bar`, the status bar and control sheet, with a user
 unit that starts with the compositor; `systemctl --user mask sc-bar.service`
 turns it off for another bar.
 
+Every package ships the tools behind the drawers by the rail too (Wi-Fi,
+Tailscale, Power, Agents), with `sc-controls`, their client in a terminal: a manifest
+and a socket unit each, so a tool starts the first time something connects to
+it. `systemctl --user mask sc-controls-wifi.socket` turns one off. Nothing
+here lets a session save a Wi-Fi network for everyone, as
+`programs.springchick.controls.wifi.saveForEveryone` does on NixOS: that is
+left to the distro's own NetworkManager policy.
+
 Alpine gets a second package, `postmarketos-ui-springchick`: the apk equivalent
 of `nix/module.nix` (session dependencies + the wvkbd user unit), built from
 `packaging/nfpm-ui.yaml` by `package.sh`. Other distros do not have it — the

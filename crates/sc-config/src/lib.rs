@@ -521,7 +521,7 @@ pub struct Bar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RailIcon {
     Assistant,
-    /// The coding agents in attached Rex sessions: fjordxy/controls'
+    /// The coding agents in attached Rex sessions: the controls'
     /// Agents tool.
     Agents,
     Tailscale,

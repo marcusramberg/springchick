@@ -132,10 +132,6 @@ rustPlatform.buildRustPackage {
     # Upstream smithay git (xkbcommon 0.9 fixes wvkbd keymaps).
     outputHashes = {
       "smithay-0.7.0" = "sha256-s5PFS0TQd+5ueI9AKRFloa3e5jir1GtwH+dckZ6e7yA=";
-      # fjordxy/controls, the drawers by the rail: one hash for the repo,
-      # whichever of its crates is named. Bump it with the rev in
-      # crates/sc-compositor/Cargo.toml.
-      "controls-model-0.1.0" = "sha256-ZYZXZ6CinVeZ0dceqKlgFUTu8Fck7fL4ATjFqMwt8I0=";
     };
   };
 
@@ -184,6 +180,18 @@ rustPlatform.buildRustPackage {
     "sc-bar"
     "-p"
     "sc-notices"
+    # The drawers' tools, each a service of its own, and the command that is
+    # a client of any of them.
+    "-p"
+    "sc-controls"
+    "-p"
+    "sc-controls-wifi"
+    "-p"
+    "sc-controls-tailscale"
+    "-p"
+    "sc-controls-power"
+    "-p"
+    "sc-controls-agents"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -206,6 +214,34 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/sc-bar \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --prefix PATH : "${lib.makeBinPath [ wireplumber glib ]}"
+
+    # How a drawer's tool is found: its manifest, and its icon beside it.
+    install -Dm444 -t $out/share/springchick/controls \
+      crates/sc-controls-wifi/share/wifi.toml \
+      crates/sc-controls-wifi/share/wifi.svg \
+      crates/sc-controls-tailscale/share/tailscale.toml \
+      crates/sc-controls-tailscale/share/tailscale.svg \
+      crates/sc-controls-power/share/power.toml \
+      crates/sc-controls-power/share/power.svg \
+      crates/sc-controls-agents/share/agents.toml \
+      crates/sc-controls-agents/share/agents.svg
+
+    # systemd starts a tool the first time something connects to its socket.
+    install -Dm444 -t $out/lib/systemd/user \
+      crates/sc-controls-wifi/systemd/sc-controls-wifi.socket \
+      crates/sc-controls-wifi/systemd/sc-controls-wifi.service \
+      crates/sc-controls-tailscale/systemd/sc-controls-tailscale.socket \
+      crates/sc-controls-tailscale/systemd/sc-controls-tailscale.service \
+      crates/sc-controls-power/systemd/sc-controls-power.socket \
+      crates/sc-controls-power/systemd/sc-controls-power.service \
+      crates/sc-controls-agents/systemd/sc-controls-agents.socket \
+      crates/sc-controls-agents/systemd/sc-controls-agents.service
+    substituteInPlace \
+      $out/lib/systemd/user/sc-controls-wifi.service \
+      $out/lib/systemd/user/sc-controls-tailscale.service \
+      $out/lib/systemd/user/sc-controls-power.service \
+      $out/lib/systemd/user/sc-controls-agents.service \
+      --replace-fail '@bin@' "$out/bin"
 
     mkdir -p $out/share/springchick/predict
     ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: b64: ''

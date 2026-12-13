@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Agents (org.springchick.agents)
+Requires=sc-controls-agents.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-agents

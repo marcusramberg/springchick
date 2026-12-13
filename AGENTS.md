@@ -18,14 +18,7 @@ nix develop --command bash -c 'cargo check --tests'              # fast compile 
 
 A cold skia build is long, so build in the background or with a large timeout.
 
-The rail's drawers are drawn with crates from fjordxy/controls (the model, the client of a tool's socket, the layout and the Skia drawing), a git dependency pinned by rev in `crates/sc-compositor/Cargo.toml` with its hash in `nix/package.nix`. To build against a checkout beside this repo instead, add this to an untracked `.cargo/config.toml`, one line per crate:
-
-```toml
-[patch."https://code.bas.es/fjordxy/controls"]
-controls-model = { path = "../fjordxy-controls/crates/controls-model" }
-```
-
-The tools themselves are services of their own and nothing of theirs is linked here.
+The rail's drawers are the `crates/sc-controls*` crates; `docs/controls.md` says what each holds and how a tool and its clients talk. `sc-compositor` links the model, the client of a tool's socket, the layout and the Skia drawing. The tools themselves (`sc-controls-wifi`, `sc-controls-tailscale`, `sc-controls-power`, `sc-controls-agents`) are services of their own, which the compositor reaches over their sockets, and `sc-controls` is their client in a terminal. They ship in the same package, with a manifest and a systemd socket unit each (`nix/package.nix`, `packaging/nfpm.yaml`), and `programs.springchick.controls` turns them on.
 
 VM checks exercise the real DRM path headless. They are listed in `flake.nix`:
 
@@ -34,7 +27,6 @@ nix build .#checks.aarch64-linux.vm-boot -L
 ```
 
 Build the check matching `builtins.currentSystem`: cross-building runs rustc under qemu-user, which SIGSEGVs. `nix/package.nix` filters `src`, so edits under `nix/`, `tests/`, `docs/` don't rebuild the compositor.
-
 ## Running / driving it
 
 - To start one (nested winit or VM), use the `run-springchick` skill.

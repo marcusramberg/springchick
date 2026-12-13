@@ -1,6 +1,0 @@
-[Unit]
-Description=fjordxy/controls: Wi-Fi (org.fjordxy.wifi)
-Requires=controls-wifi.socket
-
-[Service]
-ExecStart=@bin@/controls-wifi

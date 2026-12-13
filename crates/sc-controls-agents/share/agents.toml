@@ -1,0 +1,4 @@
+id = "org.springchick.agents"
+name = "Agents"
+socket = "agents.sock"
+icon = "agents.svg"

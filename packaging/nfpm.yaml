@@ -51,6 +51,11 @@ overrides:
       - libglib2.0-bin
       - foot
       - network-manager
+      # The Power drawer: without UPower there is none, and without
+      # power-profiles-daemon it has no profiles. The Wi-Fi drawer is
+      # NetworkManager's, above.
+      - upower
+      - power-profiles-daemon
   apk:
     depends:
       - wayland-libs-client
@@ -77,6 +82,9 @@ overrides:
       - foot
       - networkmanager
       - bluetui
+      # The Power drawer: see the deb list.
+      - upower
+      - power-profiles-daemon
 
 contents:
   - src: ${PKG_BIN}/springchick
@@ -123,6 +131,67 @@ contents:
   - dst: /usr/lib/systemd/user/springchick.service.wants/sc-bar.service
     type: symlink
     src: ../sc-bar.service
+
+  # The drawers by the rail: `sc-controls`, the client of any tool from a
+  # terminal, and the tools, each a service of its own. A tool is found by its
+  # manifest, with its icon beside it, and systemd starts it the first time
+  # something connects to its socket, in any session: hence sockets.target,
+  # and a .wants symlink as for the bar.
+  - src: ${PKG_BIN}/sc-controls
+    dst: /usr/bin/sc-controls
+  - src: ${PKG_BIN}/sc-controls-wifi
+    dst: /usr/bin/sc-controls-wifi
+  - src: crates/sc-controls-wifi/share/wifi.toml
+    dst: /usr/share/springchick/controls/wifi.toml
+  - src: crates/sc-controls-wifi/share/wifi.svg
+    dst: /usr/share/springchick/controls/wifi.svg
+  - src: crates/sc-controls-wifi/systemd/sc-controls-wifi.socket
+    dst: /usr/lib/systemd/user/sc-controls-wifi.socket
+  - src: ${PKG_BIN}/sc-controls-wifi.service
+    dst: /usr/lib/systemd/user/sc-controls-wifi.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-wifi.socket
+    type: symlink
+    src: ../sc-controls-wifi.socket
+  - src: ${PKG_BIN}/sc-controls-tailscale
+    dst: /usr/bin/sc-controls-tailscale
+  - src: crates/sc-controls-tailscale/share/tailscale.toml
+    dst: /usr/share/springchick/controls/tailscale.toml
+  - src: crates/sc-controls-tailscale/share/tailscale.svg
+    dst: /usr/share/springchick/controls/tailscale.svg
+  - src: crates/sc-controls-tailscale/systemd/sc-controls-tailscale.socket
+    dst: /usr/lib/systemd/user/sc-controls-tailscale.socket
+  - src: ${PKG_BIN}/sc-controls-tailscale.service
+    dst: /usr/lib/systemd/user/sc-controls-tailscale.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-tailscale.socket
+    type: symlink
+    src: ../sc-controls-tailscale.socket
+  - src: ${PKG_BIN}/sc-controls-power
+    dst: /usr/bin/sc-controls-power
+  - src: crates/sc-controls-power/share/power.toml
+    dst: /usr/share/springchick/controls/power.toml
+  - src: crates/sc-controls-power/share/power.svg
+    dst: /usr/share/springchick/controls/power.svg
+  - src: crates/sc-controls-power/systemd/sc-controls-power.socket
+    dst: /usr/lib/systemd/user/sc-controls-power.socket
+  - src: ${PKG_BIN}/sc-controls-power.service
+    dst: /usr/lib/systemd/user/sc-controls-power.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-power.socket
+    type: symlink
+    src: ../sc-controls-power.socket
+  - src: ${PKG_BIN}/sc-controls-agents
+    dst: /usr/bin/sc-controls-agents
+  - src: crates/sc-controls-agents/share/agents.toml
+    dst: /usr/share/springchick/controls/agents.toml
+  - src: crates/sc-controls-agents/share/agents.svg
+    dst: /usr/share/springchick/controls/agents.svg
+  - src: crates/sc-controls-agents/systemd/sc-controls-agents.socket
+    dst: /usr/lib/systemd/user/sc-controls-agents.socket
+  - src: ${PKG_BIN}/sc-controls-agents.service
+    dst: /usr/lib/systemd/user/sc-controls-agents.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-agents.socket
+    type: symlink
+    src: ../sc-controls-agents.socket
+
   # sc-bar's lock screen checks the PIN against the login password, by each
   # distro's own stack.
   - src: packaging/files/pam-debian

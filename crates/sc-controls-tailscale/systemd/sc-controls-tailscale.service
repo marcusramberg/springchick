@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Tailscale (org.springchick.tailscale)
+Requires=sc-controls-tailscale.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-tailscale

@@ -1,4 +1,0 @@
-id = "org.fjordxy.tailscale"
-name = "Tailscale"
-socket = "tailscale.sock"
-icon = "tailscale.svg"
