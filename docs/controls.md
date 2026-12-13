@@ -154,7 +154,9 @@ time. With `seconds` it is a change already made instead, which goes back by
 itself when they run out: Enter or a press on a row sends the verb and keeps
 it, while Escape or closing the drawer sends `cancel`. No other key does
 anything meanwhile, and the footer is `↵ keep` and `esc go back`. The tool
-counts the seconds down and says so in its status line.
+counts the seconds down and says so in its status line. A drawer that goes
+without anyone closing it, because the rail went or the screen locked,
+sends no `cancel`, and the change goes back when the seconds run out.
 
 A row with `marker` has a dot where the connected mark would be. The dot is
 round for this machine and square for another, in the colour of the row's

@@ -384,8 +384,24 @@ impl Shell {
     /// The drawer is closing: what is still open is cancelled, and nothing
     /// typed is kept.
     pub fn close<I>(&mut self, model: &Model<I>) -> Vec<Message> {
+        self.closing(model, true)
+    }
+
+    /// The drawer is going with nobody having closed it: the rail went, or
+    /// the screen locked. The open prompt is cancelled and nothing typed is
+    /// kept, but a change waiting to be kept is left to its tool's clock,
+    /// which goes back by itself if nobody keeps it.
+    pub fn put_away<I>(&mut self, model: &Model<I>) -> Vec<Message> {
+        self.closing(model, false)
+    }
+
+    fn closing<I>(&mut self, model: &Model<I>, by_hand: bool) -> Vec<Message> {
         self.typed.zeroize();
-        let row = match (&model.prompt, &model.confirm) {
+        let confirm = model
+            .confirm
+            .as_ref()
+            .filter(|c| by_hand || c.seconds.is_none());
+        let row = match (&model.prompt, confirm) {
             (Some(prompt), _) => Some(&prompt.row),
             (None, Some(confirm)) => Some(&confirm.row),
             (None, None) => None,
@@ -1743,6 +1759,32 @@ mod tests {
         let out = shell.click(&m, &Hit::Slider("mic".into()));
         assert!(out.messages.is_empty());
         assert_eq!(shell.selected(), Some("mic"));
+    }
+
+    #[test]
+    fn a_drawer_put_away_leaves_a_change_waiting_to_its_tool_s_clock() {
+        let mut m = screens();
+        m.confirm = Some(sc_controls_model::Confirm {
+            row: "show".into(),
+            verb: "keep".into(),
+            seconds: Some(12),
+        });
+        // The rail went because the new main screen is narrow: the switch
+        // isn't undone, and goes back by itself unless kept.
+        assert!(Shell::default().put_away(&m).is_empty());
+        // A plain confirmation and a prompt are cancelled all the same.
+        let mut forget = model(1);
+        forget.confirm = Some(confirm("home-5G"));
+        assert_eq!(
+            sent_all(Shell::default().put_away(&forget)),
+            ["cancel(home-5G)"]
+        );
+        let mut asked = model(1);
+        asked.prompt = Some(prompt("net-0", None));
+        assert_eq!(
+            sent_all(Shell::default().put_away(&asked)),
+            ["cancel(net-0)"]
+        );
     }
 
     #[test]

@@ -761,7 +761,9 @@ impl State {
         let drawer = &mut self.drawer;
         let gone = open.as_ref().is_some_and(|id| drawer.shown(id).is_none()) || vanished;
         if open.is_some() && (gone || !rail_shown || self.session_lock.is_locked()) {
-            self.close_drawer();
+            // Nobody closed it: a switch of screens that made the rail go
+            // (a narrow panel now main) is left to its tool's countdown.
+            self.put_drawer_away();
         } else if changed {
             self.needs_render = true;
         }
@@ -918,11 +920,24 @@ impl State {
     /// Closes the drawer; what was open in it is cancelled, and nothing
     /// typed is kept.
     pub(crate) fn close_drawer(&mut self) {
+        self.shut_drawer(true);
+    }
+
+    /// The drawer goes without anyone closing it: as `close_drawer`, but a
+    /// change waiting to be kept is left to its tool's clock.
+    fn put_drawer_away(&mut self) {
+        self.shut_drawer(false);
+    }
+
+    fn shut_drawer(&mut self, by_hand: bool) {
         self.drawer.sliding = None;
         if let Some((shell, model)) = self.drawer.parts() {
             // A slider let go by closing still ends where it was.
             let mut messages = shell.release().messages;
-            messages.extend(shell.close(model));
+            messages.extend(match by_hand {
+                true => shell.close(model),
+                false => shell.put_away(model),
+            });
             self.drawer.send(messages);
         }
         if let Some((id, _)) = self.drawer.open.take() {
