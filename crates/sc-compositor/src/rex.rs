@@ -12,7 +12,7 @@
 //!
 //! A session attached here is asked about on a beat, by a thread per server
 //! ([`watch_server`]). How long a server has been silent is the session's
-//! state ([`sc_rex::link`]): its rail dot, its blocks' bands, the notice
+//! state ([`sc_rex::link`]): its rail dot, the notice
 //! over a workspace whose machine went away.
 //!
 //! The same thread ends a session and brings it back ([`Ask`]): the server
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::Session;
-use sc_rex::link::{self, Link, Tone};
+use sc_rex::link::{self, Link};
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::Control;
 use serde_json::{json, Value};
@@ -56,9 +56,6 @@ const SHELL: &str = "com.superlogical.terminal.shell";
 /// the server may come up after the compositor.
 const RESTORE_EVERY: Duration = Duration::from_secs(2);
 const RESTORE_TRIES: u32 = 15;
-
-/// The band across a remote block's top, logical px.
-pub(crate) const BAND: f32 = 28.0;
 
 /// How long a toast stays.
 const TOAST: Duration = Duration::from_millis(2600);
@@ -266,7 +263,6 @@ impl Rex {
 /// What a frame draws of the sessions in view, physical px.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RexView {
-    pub bands: Vec<Band>,
     /// The blocks of a workspace whose machine is not answering: they keep
     /// their last screen, dimmed.
     pub stale: Vec<Rect>,
@@ -274,17 +270,6 @@ pub(crate) struct RexView {
     pub toast: Option<String>,
     /// What the notice and the toast are centred in.
     pub area: Rect,
-}
-
-/// The band across a remote block's top: the machine, and how the link is.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Band {
-    pub rect: Rect,
-    pub host: String,
-    pub title: String,
-    pub corner: String,
-    pub tone: Option<Tone>,
-    pub focused: bool,
 }
 
 /// Over a workspace whose machine is not answering.
@@ -1430,15 +1415,6 @@ impl State {
             .map_or(0.0, |reach| reach * SHAKE_REACH * self.dpi as f32)
     }
 
-    /// The height of the band over a window, physical px: a remote block's
-    /// has one, and the window is that much shorter.
-    pub(crate) fn rex_band(&self, id: ToplevelId) -> f32 {
-        match self.rex_session(id) {
-            Some((_, session)) if session.host != HERE => (BAND * self.dpi as f32).round(),
-            _ => 0.0,
-        }
-    }
-
     /// True for a key the focused block must not get: its machine is not
     /// answering, and a key sent late lands on a screen nobody saw. The
     /// block shakes instead.
@@ -1465,13 +1441,11 @@ impl State {
             return None;
         }
         let mut view = RexView {
-            bands: Vec::new(),
             stale: Vec::new(),
             notice: None,
             toast: toast.map(|(text, _)| text.clone()),
             area: self.columns_area(self.layers.usable(self.dpi)),
         };
-        let front = ui_state::desired_focus(&self.ui);
         for &(id, rect) in &self.columns {
             let Some((session, about)) = self.rex_session(id) else {
                 continue;
@@ -1490,23 +1464,8 @@ impl State {
                     },
                 });
             }
-            let band = self.rex_band(id);
-            if band > 0.0 {
-                view.bands.push(Band {
-                    rect: Rect {
-                        y: rect.y - band,
-                        h: band,
-                        ..rect
-                    },
-                    host: about.host.clone(),
-                    title: self.toplevel_title(id),
-                    corner: state.corner(),
-                    tone: state.tone(),
-                    focused: front == Some(id),
-                });
-            }
         }
-        let nothing = view.bands.is_empty() && view.toast.is_none();
+        let nothing = view.stale.is_empty() && view.toast.is_none();
         (!nothing).then_some(view)
     }
 
