@@ -1,0 +1,6 @@
+[Unit]
+Description=fjordxy/controls: Agents (org.fjordxy.agents)
+Requires=controls-agents.socket
+
+[Service]
+ExecStart=@bin@/controls-agents

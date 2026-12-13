@@ -1,7 +1,7 @@
 //! Where a drawer's parts sit, in logical px from its top left. The title,
 //! switch, status line and keys stay put; only the rows scroll.
 
-use controls_model::{Model, Row, Tone};
+use controls_model::{Marker, Model, Row, Tone};
 
 /// The design's sizes.
 pub mod metrics {
@@ -38,6 +38,11 @@ pub mod metrics {
     /// The column the connected row's dot is centred in.
     pub const MARK: f32 = 12.0;
     pub const MARK_DOT: f32 = 7.0;
+    /// A hollow marker's outline.
+    pub const MARK_RING: f32 = 1.5;
+    /// A row's icon, before its name.
+    pub const ICON: f32 = 14.0;
+    pub const ICON_GAP: f32 = 6.0;
 
     pub const SWITCH_ROW: f32 = 32.0;
     pub const SWITCH_W: f32 = 34.0;
@@ -213,7 +218,12 @@ pub struct RowBox {
     pub sub: Option<String>,
     pub tone: Option<Tone>,
     pub mark: bool,
+    pub marker: Option<Marker>,
+    /// Drawn before the name.
+    pub icon: Option<String>,
     pub trailing: Option<String>,
+    /// How long ago, over `trailing`.
+    pub age: Option<String>,
     /// The option showing, between chevrons, in place of `trailing`.
     pub choice: Option<String>,
     /// Its own key and the box it is in, in place of `trailing`.
@@ -331,6 +341,20 @@ pub(crate) struct View<'a> {
     pub follow: bool,
     pub knob: f32,
     pub flash: Option<(&'a str, &'static str)>,
+    /// Seconds since 1970, for how long ago a row's `since` was.
+    pub now: u64,
+}
+
+/// How long ago `since` was at `now`, both in seconds since 1970.
+pub fn ago(now: u64, since: u64) -> String {
+    match now.saturating_sub(since) {
+        0..10 => "now".into(),
+        s @ 10..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s @ 3600..86_400 => format!("{} h", s / 3600),
+        86_400..172_800 => "yesterday".into(),
+        s => format!("{} d", s / 86_400),
+    }
 }
 
 pub(crate) fn layout<I>(
@@ -549,26 +573,37 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
     // What sits at the row's end: the word just done, its choice, its key,
     // or its trailing text.
     let small = |text: &str| measure.mono(text, SMALL);
+    let age = row.since.map(|since| ago(view.now, since));
     let end = match (flash, &choice, &key, &row.trailing) {
         (Some(says), ..) => small(says),
         (None, Some(shown), ..) => {
             small(CHEVRONS.0) + small(shown) + small(CHEVRONS.1) + 4.0 * CHEVRON_PAD
         }
         (None, None, Some((_, boxed)), _) => boxed.w,
-        (None, None, None, Some(trailing)) => small(trailing),
-        (None, None, None, None) => 0.0,
+        (None, None, None, trailing) => {
+            let trailing = trailing.as_deref().map_or(0.0, small);
+            trailing.max(age.as_deref().map_or(0.0, small))
+        }
     };
     let trailing = if end > 0.0 { ROW_GAP + end } else { 0.0 };
     let room = inner - 2.0 * ROW_PAD_X - MARK - ROW_GAP - trailing;
+    let icon = if row.icon.is_some() {
+        ICON + ICON_GAP
+    } else {
+        0.0
+    };
     let info = row.verbs.is_empty();
     RowBox {
         rect,
         id: row.id.clone(),
-        name: elide(measure, &row.name, TEXT, room),
+        name: elide(measure, &row.name, TEXT, room - icon),
         sub: row.sub.as_ref().map(|s| elide(measure, s, SMALL, room)),
         tone: row.tone,
         mark: row.mark,
+        marker: row.marker,
+        icon: row.icon.clone(),
         trailing: row.trailing.clone(),
+        age,
         choice,
         key,
         flash,
@@ -787,6 +822,52 @@ mod tests {
         let below = 6.0 + 16.0 + 8.0 + 1.0 + 8.0 + (15.4 + 2.0 + 15.4) + 10.0;
         assert!((layout.height - (layout.list.bottom() + below)).abs() < 0.01);
         assert!(rows(&layout)[0].selected && rows(&layout)[0].mark);
+    }
+
+    #[test]
+    fn a_row_says_how_long_ago_and_keeps_room_for_its_icon() {
+        let mut m = model(0);
+        let row = &mut m.sections[0].rows[0];
+        row.name = "x".repeat(60);
+        row.trailing = Some("fox · ws 4".into());
+        row.since = Some(1_000_000);
+        let mut shell = Shell::default();
+        shell.at(1_000_040);
+        let plain = rows(&shell.layout(&m, &Mono, TALL))[0].name.clone();
+        assert_eq!(
+            rows(&shell.layout(&m, &Mono, TALL))[0].age.as_deref(),
+            Some("40 s")
+        );
+        m.sections[0].rows[0].icon = Some("codex".into());
+        let iconed = rows(&shell.layout(&m, &Mono, TALL))[0].name.clone();
+        assert!(iconed.chars().count() < plain.chars().count());
+        shell.at(1_000_000 + 3 * 3600);
+        assert_eq!(
+            rows(&shell.layout(&m, &Mono, TALL))[0].age.as_deref(),
+            Some("3 h")
+        );
+    }
+
+    #[test]
+    fn ages_are_said_the_short_way() {
+        let said = |secs: u64| ago(100_000_000 + secs, 100_000_000);
+        assert_eq!(
+            [0, 9, 10, 59, 60, 3599, 3600, 86_399, 86_400, 172_800].map(said),
+            [
+                "now",
+                "now",
+                "10 s",
+                "59 s",
+                "1 min",
+                "59 min",
+                "1 h",
+                "23 h",
+                "yesterday",
+                "2 d"
+            ]
+        );
+        // A clock behind the tool's is now, not the future.
+        assert_eq!(ago(5, 10), "now");
     }
 
     #[test]

@@ -1,0 +1,10 @@
+[Unit]
+Description=fjordxy/controls: Agents (org.fjordxy.agents)
+
+[Socket]
+ListenStream=%t/fjordxy/controls/agents.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

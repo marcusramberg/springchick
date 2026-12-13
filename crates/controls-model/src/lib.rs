@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use manifest::Manifest;
+pub use protocol::Session;
 pub use secrecy::{ExposeSecret, SecretString};
 
 /// A drawer, and its rail icon's state as `I`. No hardware is no model: the
@@ -119,8 +120,19 @@ pub struct Row {
     pub sub: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mark: bool,
+    /// A dot in `mark`'s place that says where the row runs and how it is
+    /// doing, in place of `mark`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<Marker>,
+    /// A name the tool's manifest maps to an icon, drawn before `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailing: Option<String>,
+    /// When something last happened, in seconds since 1970. A shell says
+    /// how long ago over `trailing`, and keeps saying it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
     /// The `sub` line's: amber for attention, red for failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
@@ -149,6 +161,27 @@ pub struct Row {
     /// is there to be read: the selection passes it by.
     #[serde(default)]
     pub verbs: Vec<String>,
+}
+
+/// A row's dot: round for this machine and square for another, in the
+/// colour of its tone, and only an outline while that machine can't be
+/// reached, in the colour of how long it has been.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    #[serde(default)]
+    pub shape: Shape,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hollow: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    #[default]
+    Round,
+    Square,
 }
 
 /// One reading in a row's `series`, as `[time, percent, charging]`: when,
@@ -192,6 +225,9 @@ pub enum ShellVerb {
     Copy,
     /// Opens it in the browser. Only an http(s) link is opened.
     Open,
+    /// Goes to the place it names, such as a Rex block, and closes the
+    /// drawer: the tool names it, the shell knows where it is.
+    Focus,
 }
 
 impl ShellVerb {
@@ -200,6 +236,7 @@ impl ShellVerb {
         match self {
             ShellVerb::Copy => "copied",
             ShellVerb::Open => "opened",
+            ShellVerb::Focus => "",
         }
     }
 }
@@ -220,13 +257,15 @@ pub struct Status {
     pub tone: Option<Tone>,
 }
 
-/// How serious, in the icons' colours: blue, amber, red.
+/// How serious, in the icons' colours: blue, amber, red, and green for
+/// what finished well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tone {
     Progress,
     Attention,
     Failed,
+    Done,
 }
 
 /// A question under row `row`, answered with [`Message::Answer`].
@@ -376,6 +415,43 @@ mod tests {
             ("copied", "opened")
         );
         // And back out the way it came in.
+        let again: Model<serde_json::Value> =
+            serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
+        assert_eq!(again, model);
+    }
+
+    #[test]
+    fn a_row_can_carry_a_marker_an_icon_and_a_time() {
+        let json = r#"{
+            "title": "Agents", "icon": null, "sections": [{"title": "Needs you", "rows": [
+                {"id": "fox/b2", "name": "fjordxy-web", "sub": "permission · Run cargo test?",
+                 "tone": "attention", "marker": {"shape": "square", "tone": "attention", "hollow": true},
+                 "icon": "codex", "since": 1797108340, "trailing": "fox · ws 4",
+                 "values": {"focus": "block:1"}, "verbs": ["focus"]},
+                {"id": "local/b9", "name": "controls", "marker": {"tone": "done"}, "verbs": ["focus"]}
+            ]}],
+            "verbs": [{"id": "focus", "key": "↵", "label": "go to terminal", "scope": "row", "shell": "focus"}]
+        }"#;
+        let model: Model<serde_json::Value> = serde_json::from_str(json).unwrap();
+        let fox = model.row("fox/b2").unwrap();
+        assert_eq!(
+            fox.marker,
+            Some(Marker {
+                shape: Shape::Square,
+                tone: Some(Tone::Attention),
+                hollow: true
+            })
+        );
+        assert_eq!(
+            (fox.icon.as_deref(), fox.since),
+            (Some("codex"), Some(1_797_108_340))
+        );
+        let here = model.row("local/b9").unwrap().marker.unwrap();
+        assert_eq!(
+            (here.shape, here.tone, here.hollow),
+            (Shape::Round, Some(Tone::Done), false)
+        );
+        assert_eq!(model.verb("focus").unwrap().shell, Some(ShellVerb::Focus));
         let again: Model<serde_json::Value> =
             serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
         assert_eq!(again, model);

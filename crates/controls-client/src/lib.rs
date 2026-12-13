@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use controls_model::protocol::{self, Call, Error, Reply, LINE};
-use controls_model::Message;
+use controls_model::{Message, Session};
 use serde_json::Value;
 
 /// A drawer whose icon is whatever JSON its tool gave it: only a shell
@@ -175,7 +175,12 @@ impl Client {
         let _ = self.write(&Call::Visible { open });
     }
 
-    /// The tool's id, the protocol's version and its methods.
+    /// The Rex sessions this shell has attached, for a tool that looks
+    /// inside them. The tool forgets them when this client goes.
+    pub fn sessions(&self, sessions: Vec<Session>) {
+        let _ = self.write(&Call::Sessions(sessions));
+    }
+
     /// [`Client::visible`], waited for. A tool that doesn't keep its rows
     /// up while nobody looks answers once they are, so the model in hand
     /// when this comes back is one to show.
@@ -183,6 +188,7 @@ impl Client {
         self.call(&Call::Visible { open }).map(|_| ())
     }
 
+    /// The tool's id, the protocol's version and its methods.
     pub fn describe(&self) -> Result<Value, CallError> {
         self.call(&Call::Describe)
     }

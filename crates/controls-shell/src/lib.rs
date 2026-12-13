@@ -18,8 +18,8 @@ use zeroize::Zeroize;
 pub use chart::{ninths, Chart, Grade};
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    metrics, ChartBox, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox, QrBox, Rect, RowBox,
-    StatusBlock, SwitchRow,
+    ago, metrics, ChartBox, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox, QrBox, Rect,
+    RowBox, StatusBlock, SwitchRow,
 };
 pub use qr::Qr;
 
@@ -85,6 +85,8 @@ pub struct Shell {
     /// The row a shell verb was just done on, what it says of it, and for
     /// how much longer.
     flash: Option<(String, &'static str, f32)>,
+    /// The time to say how long ago from, when not the clock's.
+    now: Option<u64>,
 }
 
 impl Default for Shell {
@@ -101,6 +103,7 @@ impl Default for Shell {
             knob: None,
             on: false,
             flash: None,
+            now: None,
         }
     }
 }
@@ -270,7 +273,17 @@ impl Shell {
             verb: kind,
             value: value.clone(),
         });
+        if kind == ShellVerb::Focus {
+            out.close = true;
+            return;
+        }
         self.flash = Some((row.id.clone(), kind.done(), FLASH_SECS));
+    }
+
+    /// Says how long ago from `now`, seconds since 1970, in place of the
+    /// clock: for a picture of a drawer at a given time.
+    pub fn at(&mut self, now: u64) {
+        self.now = Some(now);
     }
 
     /// A click or tap at `hit`.
@@ -387,6 +400,10 @@ impl Shell {
             follow: self.follow,
             knob,
             flash: self.flash(),
+            now: self.now.unwrap_or_else(|| {
+                let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                since.map_or(0, |d| d.as_secs())
+            }),
         };
         let layout = layout::layout(model, &view, measure, max_height);
         self.scroll = layout.scroll;
@@ -976,6 +993,31 @@ mod tests {
         let out = shell.click(&m, &Hit::Row("nas".into()));
         assert!(out.messages.is_empty() && out.shell.is_empty());
         assert_eq!(shell.selected(), Some("none"));
+    }
+
+    #[test]
+    fn going_to_a_row_s_place_closes_the_drawer() {
+        use controls_model::ShellVerb;
+        let mut m = model(0);
+        m.verbs = vec![controls_model::Verb {
+            shell: Some(ShellVerb::Focus),
+            ..verb("focus", ENTER, Scope::Row)
+        }];
+        for row in m.sections.iter_mut().flat_map(|s| &mut s.rows) {
+            row.verbs = vec!["focus".into()];
+            row.values
+                .insert("focus".into(), format!("block:{}", row.id));
+        }
+        let mut shell = Shell::default();
+        let first = pickable(&m).next().unwrap().id.clone();
+        let out = shell.key(&m, Key::Enter);
+        assert!(out.close && out.messages.is_empty());
+        let went = ShellAction {
+            verb: ShellVerb::Focus,
+            value: format!("block:{first}"),
+        };
+        assert_eq!(out.shell, [went]);
+        assert_eq!(shell.flash(), None);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use controls_model::protocol::{self, Call, Code, Error, Reply, LINE};
-use controls_model::{manifest, Message, SecretString};
+use controls_model::{manifest, Message, SecretString, Session};
 use serde::Serialize;
 use serde_json::Value;
 use zeroize::Zeroize;
@@ -36,6 +36,9 @@ pub trait Tool: Send + Sync + 'static {
     fn cancel(&self, row: &str);
     /// Some client is showing the drawer, or none is any more.
     fn visible(&self, _open: bool) {}
+    /// The Rex sessions a shell has attached, the last a shell said; `None`
+    /// once that shell has gone.
+    fn sessions(&self, _sessions: Option<Vec<Session>>) {}
 }
 
 struct Client {
@@ -55,6 +58,8 @@ struct State {
     verbs: HashSet<String>,
     clients: Vec<Client>,
     next: u64,
+    /// The client whose sessions the tool was last told.
+    told: Option<u64>,
 }
 
 #[derive(Default)]
@@ -229,14 +234,21 @@ fn connection(stream: UnixStream, id: &str, shared: &Shared, tool: &dyn Tool) {
     }
     line.zeroize();
 
-    let was_last = {
+    let (was_last, told) = {
         let mut state = shared.state();
         let shown = state.clients.iter().any(|c| c.key == key && c.visible);
         state.clients.retain(|c| c.key != key);
-        shown && !state.clients.iter().any(|c| c.visible)
+        let told = state.told == Some(key);
+        if told {
+            state.told = None;
+        }
+        (shown && !state.clients.iter().any(|c| c.visible), told)
     };
     if was_last {
         tool.visible(false);
+    }
+    if told {
+        tool.sessions(None);
     }
 }
 
@@ -271,6 +283,11 @@ fn answer(
             if before != after {
                 tool.visible(after);
             }
+            done
+        }
+        Call::Sessions(sessions) => {
+            shared.state().told = Some(key);
+            tool.sessions(Some(sessions));
             done
         }
         Call::Message(Message::Act { row, verb }) => {
