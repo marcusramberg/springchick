@@ -696,6 +696,10 @@ symlink in `sockets.target.wants` turns each socket unit on.
   and in the VM check, which have one head each. It has not run on hardware
   with a second screen: the swap of the primary swapchain onto another
   connector, the lid and hotplug are untested there.
+- The one `wl_output` is called `springchick-0`, and no head is. It is the
+  main screen's picture, which moves from connector to connector, so it
+  matches no head, and smithay can't rename an output once made. A tool
+  that pairs heads with outputs by name (kanshi, wdisplays) pairs none.
 - A night-light (gamma) ramp set by a client isn't carried over when the
   main screen changes; the new screen starts with its own ramp.
 - A screen row's small print is cut to fit, so the main screen's `· scale

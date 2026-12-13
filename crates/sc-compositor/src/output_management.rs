@@ -6,6 +6,10 @@
 //! Modes and transforms other than the ones in use are refused, and so is
 //! a setup that leaves no head on.
 //!
+//! The one `wl_output`, `springchick-0`, is the main screen's picture,
+//! which moves between connectors; it matches no head, so its name is no
+//! head's. smithay names an output once, for good.
+//!
 //! The global is offered only to trusted clients ([`crate::trust`]): a
 //! sandboxed app can't switch your screens off. A configuration is checked
 //! here, and the backend applies it at the top of its next loop
@@ -53,6 +57,9 @@ pub struct HeadInfo {
 struct Bound {
     manager: ZwlrOutputManagerV1,
     heads: Vec<(String, ZwlrOutputHeadV1, Option<ZwlrOutputModeV1>)>,
+    /// Heads the client has released: not introduced again while they
+    /// are the same screen.
+    released: Vec<String>,
 }
 
 #[derive(Default)]
@@ -91,6 +98,39 @@ type ConfigData = Arc<Mutex<Asked>>;
 pub struct ConfigHead {
     config: ConfigData,
     index: usize,
+    /// The properties set already, each of which may be set once.
+    set: Mutex<u8>,
+}
+
+/// A configuration head's properties, as bits of `ConfigHead::set`. A mode
+/// and a custom mode are the one property.
+const SET_MODE: u8 = 1;
+const SET_POSITION: u8 = 2;
+const SET_TRANSFORM: u8 = 4;
+const SET_SCALE: u8 = 8;
+const SET_SYNC: u8 = 16;
+
+/// Whether `a` and `b` are the same screen as a client was told of it:
+/// everything sent once per head object. A head that isn't is finished and
+/// introduced again.
+fn same_screen(a: &HeadInfo, b: &HeadInfo) -> bool {
+    (
+        &a.name,
+        &a.description,
+        &a.make,
+        &a.model,
+        &a.serial,
+        a.size_mm,
+        a.mode,
+    ) == (
+        &b.name,
+        &b.description,
+        &b.make,
+        &b.model,
+        &b.serial,
+        b.size_mm,
+        b.mode,
+    )
 }
 
 /// A head's or a mode's object knows which head it is.
@@ -181,8 +221,17 @@ impl OutputManagement {
 
 /// Brings one client's heads from `before` to `now`.
 fn sync(dh: &DisplayHandle, bound: &mut Bound, before: &[HeadInfo], now: &[HeadInfo]) {
+    // Another screen on the same connector, or a new mode, is a new head.
+    let stays = |name: &str| {
+        let was = before.iter().find(|h| h.name == name);
+        match now.iter().find(|h| h.name == name) {
+            Some(is) => was.is_none_or(|was| same_screen(was, is)),
+            None => false,
+        }
+    };
+    bound.released.retain(|name| stays(name));
     bound.heads.retain(|(name, head, mode)| {
-        let stays = now.iter().any(|h| &h.name == name);
+        let stays = stays(name);
         if !stays {
             if let Some(mode) = mode {
                 mode.finished();
@@ -192,6 +241,9 @@ fn sync(dh: &DisplayHandle, bound: &mut Bound, before: &[HeadInfo], now: &[HeadI
         stays
     });
     for info in now {
+        if bound.released.contains(&info.name) {
+            continue;
+        }
         match bound.heads.iter().find(|(name, ..)| *name == info.name) {
             Some((_, head, mode)) => {
                 if before.iter().find(|h| h.name == info.name) != Some(info) {
@@ -405,6 +457,7 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for State {
         let mut bound = Bound {
             manager,
             heads: Vec::new(),
+            released: Vec::new(),
         };
         let om = &mut state.output_management;
         sync(dh, &mut bound, &[], &om.heads);
@@ -465,6 +518,12 @@ impl Dispatch<ZwlrOutputHeadV1, HeadData> for State {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         if let zwlr_output_head_v1::Request::Release = request {
+            for bound in &mut state.output_management.managers {
+                let released = bound.heads.iter().find(|(_, h, _)| h == resource);
+                if let Some((name, ..)) = released {
+                    bound.released.push(name.clone());
+                }
+            }
             forget_head(state, resource);
         }
     }
@@ -529,13 +588,20 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for State {
             Request::EnableHead { id, head } => {
                 let index = add(&head, true).unwrap_or(usize::MAX);
                 let config = Arc::clone(data);
-                data_init.init(id, ConfigHead { config, index });
+                let set = Mutex::new(0);
+                data_init.init(id, ConfigHead { config, index, set });
             }
             Request::DisableHead { head } => {
                 add(&head, false);
             }
             Request::Apply | Request::Test => {
                 asked.used = true;
+                // Made from heads shown before a hotplug: cancelled, before
+                // the heads it couldn't have named count against it.
+                if asked.serial != state.output_management.serial {
+                    resource.cancelled();
+                    return;
+                }
                 let shown = &state.output_management.heads;
                 let missing = shown
                     .iter()
@@ -579,6 +645,22 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHead> for State {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         use zwlr_output_configuration_head_v1::{Error, Request};
+        let bit = match &request {
+            Request::SetMode { .. } | Request::SetCustomMode { .. } => SET_MODE,
+            Request::SetPosition { .. } => SET_POSITION,
+            Request::SetTransform { .. } => SET_TRANSFORM,
+            Request::SetScale { .. } => SET_SCALE,
+            Request::SetAdaptiveSync { .. } => SET_SYNC,
+            _ => 0,
+        };
+        {
+            let mut set = data.set.lock().unwrap_or_else(|p| p.into_inner());
+            if *set & bit != 0 {
+                resource.post_error(Error::AlreadySet, "a property set twice");
+                return;
+            }
+            *set |= bit;
+        }
         let mut asked = data.config.lock().unwrap_or_else(|p| p.into_inner());
         let Some(ask) = asked.heads.get_mut(data.index) else {
             return;
@@ -714,6 +796,50 @@ mod tests {
             decide(&s, 1, &asked(1, vec![head])),
             Err(Answer::Failed(_))
         ));
+    }
+
+    fn info(name: &str) -> HeadInfo {
+        HeadInfo {
+            name: name.into(),
+            description: "LG 27UL850".into(),
+            make: "LG".into(),
+            model: "LG 27UL850".into(),
+            serial: "1".into(),
+            size_mm: (600, 340),
+            mode: Some(Mode {
+                w: 3840,
+                h: 2160,
+                refresh: 60_000,
+            }),
+            enabled: true,
+            scale: 2.0,
+        }
+    }
+
+    #[test]
+    fn a_head_is_the_same_screen_while_only_its_state_changes() {
+        let lg = info("DP-3");
+        let off = HeadInfo {
+            enabled: false,
+            scale: 1.25,
+            ..lg.clone()
+        };
+        assert!(same_screen(&lg, &off));
+        // Another monitor on the connector, or a new mode, is a new head.
+        let dell = HeadInfo {
+            make: "Dell".into(),
+            ..lg.clone()
+        };
+        assert!(!same_screen(&lg, &dell));
+        let hd = HeadInfo {
+            mode: Some(Mode {
+                w: 1920,
+                h: 1080,
+                refresh: 60_000,
+            }),
+            ..lg.clone()
+        };
+        assert!(!same_screen(&lg, &hd));
     }
 
     #[test]
