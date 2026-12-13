@@ -1,5 +1,6 @@
 //! Notices, from sc-notices: the banner on a wide output, and what the
-//! omnibar's notices mode lists. sc-bar keeps the phone's.
+//! omnibar's notices mode lists. sc-bar keeps the phone's. What the shell
+//! itself has to say goes the same way: [`State::say`].
 
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,15 @@ pub(crate) struct NoticesState {
     pub banner: Option<Banner>,
     /// Screenshots and copies on their way in and out.
     pub kept: crate::kept::Kept,
+}
+
+/// What the shell says of its own. Every one is a banner.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Said {
+    /// What was asked for happened: gone with its banner.
+    Done(String),
+    /// It did not, or nobody asked: kept in the ledger.
+    News(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,6 +241,23 @@ impl State {
                 Some((tid as u64, pid, tl.app_id.clone()))
             })
             .collect()
+    }
+
+    pub(crate) fn say(&mut self, source: &str, said: Said) {
+        let (title, transient) = match said {
+            Said::Done(title) => (title, true),
+            Said::News(title) => (title, false),
+        };
+        if self.notices.client.is_none() {
+            tracing::warn!(source, title, "not said: no sc-notices");
+            return;
+        }
+        let mut item =
+            crate::kept::kept_item(Kind::Notification, source, title, String::new(), None);
+        item.transient = transient;
+        self.tell_notices(Op::Say {
+            item: Box::new(item),
+        });
     }
 
     fn tell_notices(&mut self, op: Op) {

@@ -1,7 +1,6 @@
 //! What a Rex session draws over its workspace: the band across each remote
-//! block, the dimmed last screen and the notice of a machine that is not
-//! answering, and the toasts. Sizes are logical px; `scale` makes them
-//! physical.
+//! block, and the dimmed last screen and the notice of a machine that is
+//! not answering. Sizes are logical px; `scale` makes them physical.
 
 use sc_config::style::{radius, wash};
 use sc_config::Theme;
@@ -22,7 +21,6 @@ const BAND_MIN: f32 = 120.0;
 /// Under the blocks' bands.
 const PILL_TOP: f32 = crate::rex::BAND + 16.0;
 const CARD: f32 = 420.0;
-const TOAST_FOOT: f32 = 20.0;
 
 pub(crate) fn draw(canvas: &Canvas, view: &RexView, font: &Font, theme: Theme, scale: f32) {
     let corner = radius::WINDOW * scale;
@@ -59,11 +57,6 @@ pub(crate) fn draw(canvas: &Canvas, view: &RexView, font: &Font, theme: Theme, s
             card(canvas, font, host, since, (centre, middle), theme, scale);
         }
         None => {}
-    }
-    if let Some(toast) = &view.toast {
-        let parts = [(toast.clone(), theme.muted)];
-        let top = view.area.y + view.area.h - (TOAST_FOOT + LINE + 12.0) * scale;
-        pill(canvas, font, &parts, centre, top, radius::KEY, theme, scale);
     }
 }
 
