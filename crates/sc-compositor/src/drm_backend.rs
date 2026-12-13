@@ -91,6 +91,8 @@ struct Drm {
     /// False while VT-switched away.
     active: bool,
     pending_flip: bool,
+    /// When the pending flip was queued; see `App::give_up_lost_flip`.
+    flip_queued_at: Instant,
     /// Answered from the vblank that scans it out. Empty when no flip is pending.
     pending_presentation: Vec<PresentationFeedbackCallback>,
     /// wlr-screencopy readbacks queued last frame.
@@ -175,6 +177,7 @@ fn is_builtin(device: &DrmDevice, conn: connector::Handle) -> bool {
 /// Per `drm_mode.h`.
 const DPMS_ON: property::RawValue = 0;
 const DPMS_OFF: property::RawValue = 3;
+const LOST_FLIP: Duration = Duration::from_millis(500);
 
 impl Drm {
     /// Allocates, resizes or drops the offscreen scene to match `output_size`.
@@ -614,6 +617,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         panel,
         active: true,
         pending_flip: false,
+        flip_queued_at: Instant::now(),
         pending_presentation: Vec::new(),
         wlr_readbacks: Vec::new(),
         refresh_mhz: mode_refresh_mhz(&mode),
@@ -912,6 +916,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.state.session_lock.confirm_dark();
         }
         app.apply_gamma();
+        app.give_up_lost_flip();
         // Frames no vblank is priming. Raise the uclamp and GPU floors before
         // rendering so the first frame of a touch benefits.
         let now = Instant::now();
@@ -1399,6 +1404,7 @@ impl App {
             match primary.queue_buffer(sync, Some(flip_damage), ()) {
                 Ok(()) => {
                     self.drm.pending_flip = true;
+                    self.drm.flip_queued_at = Instant::now();
                     // Anything still held from an earlier frame never got a vblank (refused
                     // flip, VT switch); discard it so clients stop waiting.
                     let stale = std::mem::replace(&mut self.drm.pending_presentation, presented);
@@ -1731,6 +1737,28 @@ impl App {
     /// built-in panel has only touchscreens of its monitors.
     fn touch_shown(&self) -> bool {
         touch_reaches(&self.state.screens)
+    }
+
+    /// A flip whose event never comes (seen after resume) would freeze the
+    /// panel for good; past `LOST_FLIP` it counts as landed.
+    fn give_up_lost_flip(&mut self) {
+        if !self.drm.pending_flip
+            || !self.drm.active
+            || self.drm.flip_queued_at.elapsed() < LOST_FLIP
+        {
+            return;
+        }
+        warn!(
+            "no event for the flip queued {:?} ago; going on without it",
+            self.drm.flip_queued_at.elapsed()
+        );
+        if let Some(Err(e)) = self.drm.gbm_surface.as_mut().map(|s| s.frame_submitted()) {
+            warn!("frame_submitted error: {e}");
+        }
+        self.drm.pending_flip = false;
+        self.present_feedback(None);
+        self.state.needs_render = true;
+        self.render();
     }
 
     /// Waits, a short while at most, for the flips in flight on the main
