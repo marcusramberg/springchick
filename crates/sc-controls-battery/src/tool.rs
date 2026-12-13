@@ -8,7 +8,7 @@ use sc_controls_model::{Choice, Row, Scope, Section, Status, Tone, Verb};
 use crate::net::{Battery, Inhibitor, Profiles, Snapshot, CHARGING, DISCHARGING, FULL};
 use crate::{Icon, Model, State};
 
-const TITLE: &str = "Power";
+const TITLE: &str = "Battery";
 /// A line about what just happened stays this long.
 const LAPSE: u64 = 10_000;
 /// With no drawer open, the charge alone is news at most this often.
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn a_laptop_is_its_charge_its_profiles_staying_awake_and_its_battery() {
         let model = tool(laptop()).model();
-        assert_eq!(model.title, "Power");
+        assert_eq!(model.title, "Battery");
         assert_eq!(
             model.icon,
             Some(Icon {
@@ -740,7 +740,7 @@ mod tests {
         let desktop = tool(Snapshot::default()).model();
         assert_eq!(
             serde_json::to_string(&desktop).unwrap(),
-            r#"{"title":"Power","absent":"no battery","unlisted":true,"icon":null,"sections":[],"verbs":[]}"#
+            r#"{"title":"Battery","absent":"no battery","unlisted":true,"icon":null,"sections":[],"verbs":[]}"#
         );
     }
 

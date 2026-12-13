@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Battery (org.springchick.battery)
+
+[Socket]
+ListenStream=%t/springchick/controls/battery.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

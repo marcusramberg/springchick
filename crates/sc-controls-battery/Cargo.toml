@@ -1,5 +1,5 @@
 [package]
-name = "sc-controls-power"
+name = "sc-controls-battery"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -10,9 +10,9 @@ default = ["bus"]
 # tool's socket. A shell that only draws the icon needs none of them.
 bus = ["dep:dbus", "dep:chrono", "dep:sc-controls-server"]
 
-# The tool itself: `org.springchick.power` on its socket.
+# The tool itself: `org.springchick.battery` on its socket.
 [[bin]]
-name = "sc-controls-power"
+name = "sc-controls-battery"
 path = "src/main.rs"
 required-features = ["bus"]
 

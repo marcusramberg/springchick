@@ -190,7 +190,7 @@ rustPlatform.buildRustPackage {
     "-p"
     "sc-controls-tailscale"
     "-p"
-    "sc-controls-power"
+    "sc-controls-battery"
     "-p"
     "sc-controls-agents"
     "-p"
@@ -233,8 +233,8 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-wifi/share/wifi.svg \
       crates/sc-controls-tailscale/share/tailscale.toml \
       crates/sc-controls-tailscale/share/tailscale.svg \
-      crates/sc-controls-power/share/power.toml \
-      crates/sc-controls-power/share/power.svg \
+      crates/sc-controls-battery/share/battery.toml \
+      crates/sc-controls-battery/share/battery.svg \
       crates/sc-controls-agents/share/agents.toml \
       crates/sc-controls-agents/share/agents.svg \
       crates/sc-controls-bluetooth/share/bluetooth.toml \
@@ -250,8 +250,8 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-wifi/systemd/sc-controls-wifi.service \
       crates/sc-controls-tailscale/systemd/sc-controls-tailscale.socket \
       crates/sc-controls-tailscale/systemd/sc-controls-tailscale.service \
-      crates/sc-controls-power/systemd/sc-controls-power.socket \
-      crates/sc-controls-power/systemd/sc-controls-power.service \
+      crates/sc-controls-battery/systemd/sc-controls-battery.socket \
+      crates/sc-controls-battery/systemd/sc-controls-battery.service \
       crates/sc-controls-agents/systemd/sc-controls-agents.socket \
       crates/sc-controls-agents/systemd/sc-controls-agents.service \
       crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.socket \
@@ -263,7 +263,7 @@ rustPlatform.buildRustPackage {
     substituteInPlace \
       $out/lib/systemd/user/sc-controls-wifi.service \
       $out/lib/systemd/user/sc-controls-tailscale.service \
-      $out/lib/systemd/user/sc-controls-power.service \
+      $out/lib/systemd/user/sc-controls-battery.service \
       $out/lib/systemd/user/sc-controls-agents.service \
       $out/lib/systemd/user/sc-controls-bluetooth.service \
       $out/lib/systemd/user/sc-controls-sound.service \

@@ -38,6 +38,8 @@ const REACH: f32 = 6.0;
 /// The tools whose icons the rail has had all along.
 pub(crate) const WIFI: &str = "org.springchick.wifi";
 pub(crate) const TAILSCALE: &str = "org.springchick.tailscale";
+/// The battery, which is on the rail only while UPower reports one.
+pub(crate) const BATTERY: &str = "org.springchick.battery";
 /// The robot, which is on the rail only while an agent is listed.
 pub(crate) const AGENTS: &str = "org.springchick.agents";
 /// The rune, which is on the rail while there is an adapter.
@@ -57,6 +59,7 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
     match id {
         WIFI => Some(RailIcon::Wifi),
         TAILSCALE => Some(RailIcon::Tailscale),
+        BATTERY => Some(RailIcon::Battery),
         AGENTS => Some(RailIcon::Agents),
         BLUETOOTH => Some(RailIcon::Bluetooth),
         SOUND => Some(RailIcon::Sound),
@@ -150,6 +153,7 @@ fn not_installed(name: &str) -> Model {
     let (title, id) = match name {
         WIFI => ("Wi-Fi", WIFI),
         TAILSCALE => ("Tailscale", TAILSCALE),
+        BATTERY => ("Battery", BATTERY),
         AGENTS => ("Agents", AGENTS),
         BLUETOOTH => ("Bluetooth", BLUETOOTH),
         SOUND => ("Sound", SOUND),
@@ -1145,7 +1149,7 @@ impl State {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
         };
-        [WIFI, TAILSCALE, AGENTS, BLUETOOTH, SOUND, DISPLAYS]
+        [WIFI, TAILSCALE, BATTERY, AGENTS, BLUETOOTH, SOUND, DISPLAYS]
             .into_iter()
             .find(under)
     }
@@ -1395,6 +1399,7 @@ mod tests {
     fn the_tools_with_an_icon_on_the_rail_open_from_it() {
         assert_eq!(rail_icon(WIFI), Some(RailIcon::Wifi));
         assert_eq!(rail_icon(TAILSCALE), Some(RailIcon::Tailscale));
+        assert_eq!(rail_icon(BATTERY), Some(RailIcon::Battery));
         assert_eq!(rail_icon(AGENTS), Some(RailIcon::Agents));
         assert_eq!(rail_icon(BLUETOOTH), Some(RailIcon::Bluetooth));
         assert_eq!(rail_icon(DISPLAYS), Some(RailIcon::Displays));
@@ -1402,6 +1407,7 @@ mod tests {
         assert_eq!(rail_icon("org.example.mpd"), None);
         assert_eq!(not_installed(BLUETOOTH).title, "Bluetooth");
         assert_eq!(not_installed(TAILSCALE).title, "Tailscale");
+        assert_eq!(not_installed(BATTERY).title, "Battery");
         assert_eq!(not_installed(AGENTS).title, "Agents");
     }
 

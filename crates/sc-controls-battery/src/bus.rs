@@ -38,8 +38,8 @@ pub(crate) const LOGIND: &str = "org.freedesktop.login1";
 pub(crate) const LOGIND_PATH: &str = "/org/freedesktop/login1";
 pub(crate) const MANAGER: &str = "org.freedesktop.login1.Manager";
 /// Who keeps the computer awake, and why, as `systemd-inhibit --list` has it.
-const WHO: &str = "Power";
-const WHY: &str = "kept awake from the Power drawer";
+const WHO: &str = "Battery";
+const WHY: &str = "kept awake from the Battery drawer";
 
 /// A day of the charge, and more readings than UPower has in one, so that
 /// it hands over each as it wrote it down.
@@ -337,7 +337,7 @@ mod tests {
     }
 
     // The two below are against the system bus of the machine they run on:
-    // `cargo test -p sc-controls-power -- --ignored --nocapture`. The first
+    // `cargo test -p sc-controls-battery -- --ignored --nocapture`. The first
     // only reads; the second holds a sleep inhibitor for a moment.
 
     #[test]

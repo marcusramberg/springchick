@@ -3180,10 +3180,10 @@ version = "0.1.0"
 dependencies = [
  "rpassword",
  "rustix 1.1.4",
+ "sc-controls-battery",
  "sc-controls-bluetooth",
  "sc-controls-client",
  "sc-controls-model",
- "sc-controls-power",
  "sc-controls-server",
  "sc-controls-shell",
  "sc-controls-tailscale",
@@ -3204,6 +3204,18 @@ dependencies = [
  "serde_json",
  "tungstenite",
  "webpki-roots",
+]
+
+[[package]]
+name = "sc-controls-battery"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dbus",
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3254,18 +3266,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-controls-power"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "dbus",
- "sc-controls-model",
- "sc-controls-server",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "sc-controls-server"
 version = "0.1.0"
 dependencies = [
@@ -3292,10 +3292,10 @@ name = "sc-controls-skia"
 version = "0.1.0"
 dependencies = [
  "sc-controls-agents",
+ "sc-controls-battery",
  "sc-controls-bluetooth",
  "sc-controls-displays",
  "sc-controls-model",
- "sc-controls-power",
  "sc-controls-shell",
  "sc-controls-sound",
  "sc-controls-tailscale",

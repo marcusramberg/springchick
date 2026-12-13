@@ -1,10 +1,10 @@
 //! The rail icons, on a whole-px grid from their top left.
 
 use sc_controls_agents as agents;
+use sc_controls_battery as battery;
 use sc_controls_bluetooth as bt;
 use sc_controls_displays as displays;
 use sc_controls_model::Tone;
-use sc_controls_power as power;
 use sc_controls_shell::{ninths, Grade};
 use sc_controls_sound as sound;
 use sc_controls_tailscale as ts;
@@ -132,13 +132,13 @@ pub fn tailscale(canvas: &Canvas, icon: &ts::Icon, ink: &Ink, t: Option<f32>) {
     }
 }
 
-pub const POWER: (f32, f32) = (13.0, 18.0);
+pub const BATTERY: (f32, f32) = (13.0, 18.0);
 
 /// The battery's grid of nine, a ninth of the charge to each and all in the
 /// colour of how much is left, under the dot that carries the state. Either
 /// side of that dot, one more while the computer is kept awake. `t` is the
 /// phase of its charging.
-pub fn power(canvas: &Canvas, icon: &power::Icon, ink: &Ink, t: Option<f32>) {
+pub fn battery(canvas: &Canvas, icon: &battery::Icon, ink: &Ink, t: Option<f32>) {
     /// The grid, in the order it fills: from the bottom, each row from its
     /// middle.
     const FILL: [usize; 9] = [7, 6, 8, 4, 3, 5, 1, 0, 2];
@@ -157,19 +157,19 @@ pub fn power(canvas: &Canvas, icon: &power::Icon, ink: &Ink, t: Option<f32>) {
         Grade::Good => ink.positive,
     };
     let status = match (icon.state, icon.percent) {
-        (power::State::Charging, _) => {
+        (battery::State::Charging, _) => {
             let faded = t.map_or(1.0, |t| {
                 let down = (1.0 - (t * std::f32::consts::TAU).cos()) / 2.0;
                 1.0 - (1.0 - FADED) * down
             });
             Some(ink.blue.with_a((faded * 255.0).round() as u8))
         }
-        (power::State::Plugged, _) => Some(ink.blue),
-        (power::State::Discharging, ..10) => Some(ink.red),
-        (power::State::Discharging, ..30) => Some(ink.amber),
+        (battery::State::Plugged, _) => Some(ink.blue),
+        (battery::State::Discharging, ..10) => Some(ink.red),
+        (battery::State::Discharging, ..30) => Some(ink.amber),
         // Full and unplugged: the grid's own.
-        (power::State::Discharging, 100..) => Some(grid),
-        (power::State::Discharging, _) => None,
+        (battery::State::Discharging, 100..) => Some(grid),
+        (battery::State::Discharging, _) => None,
     };
     if let Some(status) = status {
         dot(1, 0, status);

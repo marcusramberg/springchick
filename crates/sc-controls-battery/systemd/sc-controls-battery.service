@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Battery (org.springchick.battery)
+Requires=sc-controls-battery.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-battery

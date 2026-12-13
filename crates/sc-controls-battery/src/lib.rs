@@ -1,4 +1,4 @@
-//! The Power tool: the battery's charge and its last day, the power
+//! The Battery tool: the battery's charge and its last day, the power
 //! profile, and keeping the computer awake. It is there only on a computer
 //! with a battery.
 //!
@@ -27,8 +27,8 @@ pub use tool::{Call, Event, Tool};
 pub use watch::{watch, Handle};
 
 /// The tool's id, and its socket's name in the runtime directory.
-pub const ID: &str = "org.springchick.power";
-pub const SOCKET: &str = "power.sock";
+pub const ID: &str = "org.springchick.battery";
+pub const SOCKET: &str = "battery.sock";
 
 /// The drawer, and the rail icon that opens it: none while there is no
 /// battery, or no UPower to ask about one.

@@ -1,4 +1,4 @@
-//! `org.springchick.power`: the Power tool as a service, one per user. systemd
+//! `org.springchick.battery`: the Battery tool as a service, one per user. systemd
 //! starts it the first time something connects to its socket; everything
 //! that shows or drives it after that is a client.
 
@@ -6,14 +6,14 @@
 
 use std::process::ExitCode;
 
+use sc_controls_battery::{Handle, ID, SOCKET};
 use sc_controls_model::SecretString;
-use sc_controls_power::{Handle, ID, SOCKET};
 use sc_controls_server::{Server, Tool};
 
 /// The running tool, as its clients' calls reach it.
-struct Power(Handle);
+struct Battery(Handle);
 
-impl Tool for Power {
+impl Tool for Battery {
     fn act(&self, row: Option<&str>, verb: &str) {
         self.0.act(row, verb);
     }
@@ -33,8 +33,8 @@ fn main() -> ExitCode {
         let publisher = server.publisher();
         // It holds logind's inhibitor for as long as it keeps the computer
         // awake, so it stays up with no client attached.
-        let tool = sc_controls_power::watch(move |model| publisher.publish(Some(&model)));
-        server.serve(Power(tool))
+        let tool = sc_controls_battery::watch(move |model| publisher.publish(Some(&model)));
+        server.serve(Battery(tool))
     });
     match served {
         Ok(()) => ExitCode::SUCCESS,

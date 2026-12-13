@@ -1,4 +1,4 @@
-//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power, Agents,
+//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Battery, Agents,
 //! Bluetooth, Sound and Displays drawers in each of their states and the clock's,
 //! beside a rail, in both themes.
 //!
@@ -9,11 +9,11 @@
 use std::path::Path;
 
 use sc_controls_agents as ag;
+use sc_controls_battery as bat;
 use sc_controls_bluetooth as bt;
 use sc_controls_displays as dsp;
 use sc_controls_model::protocol::LinkState;
 use sc_controls_model::{Point, SecretString, Session};
-use sc_controls_power as pw;
 use sc_controls_shell::clock::{Clock, Face, Moment, Setup, Weekday, Zone};
 use sc_controls_shell::{metrics, Key, Shell, DESK_DIM};
 use sc_controls_skia::{drawer, icons, Fonts, Ink, Theme};
@@ -91,7 +91,7 @@ struct Wifi {
 enum Rail {
     Wifi(Icon),
     Tailscale(ts::Icon),
-    Power(pw::Icon),
+    Battery(bat::Icon),
     Agents(ag::Icon),
     Bluetooth(bt::Icon),
     Sound(snd::Icon),
@@ -334,7 +334,7 @@ fn tailscale_scenes() -> Vec<Scene> {
     scenes
 }
 
-/// The Power spec's day, a reading each quarter of an hour: down from
+/// The Battery spec's day, a reading each quarter of an hour: down from
 /// full, a night asleep, down again, an hour and a half at the wall, and
 /// down to `end`.
 fn day(now: u64, end: f32, charging: bool) -> Vec<Point> {
@@ -355,57 +355,57 @@ fn day(now: u64, end: f32, charging: bool) -> Vec<Point> {
     points
 }
 
-/// The Power spec's scenarios, and the states its tables describe.
-fn power_scenes() -> Vec<Scene> {
+/// The Battery spec's scenarios, and the states its tables describe.
+fn battery_scenes() -> Vec<Scene> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = since.map_or(0, |since| since.as_millis() as u64);
-    let laptop = |percent: f64, state: u32| pw::Snapshot {
-        battery: Some(pw::Battery {
+    let laptop = |percent: f64, state: u32| bat::Snapshot {
+        battery: Some(bat::Battery {
             percent,
             state,
-            on_battery: state == pw::DISCHARGING,
+            on_battery: state == bat::DISCHARGING,
             to_empty: (percent * 180.0) as u64,
             to_full: ((100.0 - percent) * 78.0) as u64,
-            health: Some(pw::Health {
+            health: Some(bat::Health {
                 capacity: 91.0,
                 full: 51.9,
                 design: 57.0,
             }),
-            critical: Some(pw::Critical {
+            critical: Some(bat::Critical {
                 percent: 2.0,
                 action: "HybridSleep".into(),
             }),
         }),
-        profiles: Some(pw::Profiles {
+        profiles: Some(bat::Profiles {
             active: "balanced".into(),
             offered: ["power-saver", "balanced", "performance"]
                 .map(String::from)
                 .into(),
-            ..pw::Profiles::default()
+            ..bat::Profiles::default()
         }),
         inhibitors: Vec::new(),
-        history: day(now / 1000, percent as f32, state == pw::CHARGING),
+        history: day(now / 1000, percent as f32, state == bat::CHARGING),
         // Oslo's, in winter.
         offset: 3600,
     };
-    let tool = |snapshot: pw::Snapshot| {
-        let mut tool = pw::Tool::default();
+    let tool = |snapshot: bat::Snapshot| {
+        let mut tool = bat::Tool::default();
         tool.snapshot(Some(snapshot), now);
         tool
     };
-    let scene = |name: &str, tool: &pw::Tool, keys: Vec<Key>| {
+    let scene = |name: &str, tool: &bat::Tool, keys: Vec<Key>| {
         let model = tool.model();
         Scene {
-            name: format!("pw-{name}"),
-            rail: model.icon.map(Rail::Power),
+            name: format!("bat-{name}"),
+            rail: model.icon.map(Rail::Battery),
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
             now: None,
             slide: None,
         }
     };
-    let on_battery = || laptop(64.0, pw::DISCHARGING);
-    let profiles = |change: fn(&mut pw::Profiles)| {
+    let on_battery = || laptop(64.0, bat::DISCHARGING);
+    let profiles = |change: fn(&mut bat::Profiles)| {
         let mut snapshot = on_battery();
         if let Some(profiles) = &mut snapshot.profiles {
             change(profiles);
@@ -420,12 +420,12 @@ fn power_scenes() -> Vec<Scene> {
     awake.act(Some("awake"), "toggle", now);
     scenes.push(scene("awake-off", &awake, vec![Key::Down; 3]));
 
-    let low = tool(laptop(6.0, pw::DISCHARGING));
+    let low = tool(laptop(6.0, bat::DISCHARGING));
     scenes.push(scene("low", &low, Vec::new()));
-    let charging = tool(laptop(64.0, pw::CHARGING));
+    let charging = tool(laptop(64.0, bat::CHARGING));
     scenes.push(scene("charging", &charging, Vec::new()));
-    scenes.push(scene("full", &tool(laptop(100.0, pw::FULL)), Vec::new()));
-    let pending = tool(laptop(80.0, pw::PENDING));
+    scenes.push(scene("full", &tool(laptop(100.0, bat::FULL)), Vec::new()));
+    let pending = tool(laptop(80.0, bat::PENDING));
     scenes.push(scene("not-charging", &pending, Vec::new()));
 
     let mut hot = tool(profiles(|p| {
@@ -435,7 +435,7 @@ fn power_scenes() -> Vec<Scene> {
     scenes.push(scene("too-hot", &hot, vec![Key::Char('3')]));
     let held = profiles(|p| {
         p.active = "performance".into();
-        p.holds = vec![pw::Hold {
+        p.holds = vec![bat::Hold {
             profile: "performance".into(),
             app: "com.valvesoftware.Steam".into(),
             reason: "game running".into(),
@@ -444,11 +444,11 @@ fn power_scenes() -> Vec<Scene> {
     scenes.push(scene("held", &tool(held), Vec::new()));
     let mut denied = tool(on_battery());
     let call = denied.act(Some("power-saver"), "use", now).remove(0);
-    denied.event(pw::Event::Denied(call), now);
+    denied.event(bat::Event::Denied(call), now);
     scenes.push(scene("not-allowed", &denied, Vec::new()));
 
-    let video = pw::Snapshot {
-        inhibitors: vec![pw::Inhibitor {
+    let video = bat::Snapshot {
+        inhibitors: vec![bat::Inhibitor {
             what: "idle".into(),
             who: "Firefox".into(),
             why: "playing video".into(),
@@ -456,13 +456,13 @@ fn power_scenes() -> Vec<Scene> {
         ..on_battery()
     };
     scenes.push(scene("video", &tool(video), vec![Key::Down; 3]));
-    let bare = pw::Snapshot {
+    let bare = bat::Snapshot {
         profiles: None,
         ..on_battery()
     };
     scenes.push(scene("no-profiles", &tool(bare), Vec::new()));
     // A desktop: no drawer, and nothing on the rail.
-    let desktop = tool(pw::Snapshot::default());
+    let desktop = tool(bat::Snapshot::default());
     scenes.push(scene("desktop", &desktop, Vec::new()));
     scenes
 }
@@ -1022,7 +1022,7 @@ fn display_scenes() -> Vec<Scene> {
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
     wifi.chain(tailscale_scenes())
-        .chain(power_scenes())
+        .chain(battery_scenes())
         .chain(agent_scenes())
         .chain(bluetooth_scenes())
         .chain(sound_scenes())
@@ -1267,7 +1267,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
         let (icon_w, icon_h) = match rail {
             Rail::Wifi(_) => icons::WIFI,
             Rail::Tailscale(_) => icons::TAILSCALE,
-            Rail::Power(_) => icons::POWER,
+            Rail::Battery(_) => icons::BATTERY,
             Rail::Agents(_) => icons::AGENTS,
             Rail::Bluetooth(_) => icons::BLUETOOTH,
             Rail::Sound(_) => icons::SOUND,
@@ -1284,7 +1284,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
         match rail {
             Rail::Wifi(icon) => icons::wifi(canvas, icon, &Ink::new(theme), Some(0.6)),
             Rail::Tailscale(icon) => icons::tailscale(canvas, icon, &Ink::new(theme), Some(0.6)),
-            Rail::Power(icon) => icons::power(canvas, icon, &Ink::new(theme), None),
+            Rail::Battery(icon) => icons::battery(canvas, icon, &Ink::new(theme), None),
             Rail::Agents(icon) => icons::agents(canvas, icon, &Ink::new(theme)),
             Rail::Bluetooth(icon) => icons::bluetooth(canvas, icon, &Ink::new(theme)),
             Rail::Sound(icon) => icons::sound(canvas, icon, &Ink::new(theme)),
@@ -1443,29 +1443,29 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And Power's, as its spec's table has them, with the dot half faded.
-    let grid = |percent, state, awake| pw::Icon {
+    // And Battery's, as its spec's table has them, with the dot half faded.
+    let grid = |percent, state, awake| bat::Icon {
         percent,
         state,
         awake,
     };
     let states = [
-        (grid(64, pw::State::Discharging, false), None),
-        (grid(22, pw::State::Discharging, false), None),
-        (grid(6, pw::State::Discharging, false), None),
-        (grid(64, pw::State::Charging, false), None),
-        (grid(64, pw::State::Charging, false), Some(0.5)),
-        (grid(100, pw::State::Plugged, false), None),
-        (grid(100, pw::State::Discharging, false), None),
-        (grid(64, pw::State::Discharging, true), None),
-        (grid(64, pw::State::Charging, true), None),
-        (grid(0, pw::State::Discharging, false), None),
+        (grid(64, bat::State::Discharging, false), None),
+        (grid(22, bat::State::Discharging, false), None),
+        (grid(6, bat::State::Discharging, false), None),
+        (grid(64, bat::State::Charging, false), None),
+        (grid(64, bat::State::Charging, false), Some(0.5)),
+        (grid(100, bat::State::Plugged, false), None),
+        (grid(100, bat::State::Discharging, false), None),
+        (grid(64, bat::State::Discharging, true), None),
+        (grid(64, bat::State::Charging, true), None),
+        (grid(0, bat::State::Discharging, false), None),
     ];
     for (i, (icon, t)) in states.iter().enumerate() {
         let tile = tile(i, 2);
         canvas.save();
         canvas.translate((tile.left() + 6.5, tile.top() + 2.0));
-        icons::power(canvas, icon, &ink, *t);
+        icons::battery(canvas, icon, &ink, *t);
         canvas.restore();
     }
 

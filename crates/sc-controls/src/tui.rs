@@ -1351,11 +1351,11 @@ mod tests {
         assert!(frame.text()[2].ends_with("below │"));
     }
 
-    /// The Power spec's laptop, as its tool has it: on battery at
+    /// The Battery spec's laptop, as its tool has it: on battery at
     /// `percent`, after a morning that went down, up at the wall, and down.
-    fn laptop(percent: f64) -> sc_controls_power::Tool {
+    fn laptop(percent: f64) -> sc_controls_battery::Tool {
+        use sc_controls_battery::{Battery, Health, Profiles, Snapshot, DISCHARGING};
         use sc_controls_model::Point;
-        use sc_controls_power::{Battery, Health, Profiles, Snapshot, DISCHARGING};
         let snapshot = Snapshot {
             battery: Some(Battery {
                 percent,
@@ -1385,7 +1385,7 @@ mod tests {
             ],
             ..Snapshot::default()
         };
-        let mut tool = sc_controls_power::Tool::default();
+        let mut tool = sc_controls_battery::Tool::default();
         tool.snapshot(Some(snapshot), 0);
         tool
     }
@@ -1401,7 +1401,7 @@ mod tests {
         let model = laptop(64.0).model();
         let (frame, shell) = after(&model, &[]);
         let text = frame.text();
-        assert_eq!(text[0], "┌─ Power ────────────────────────────────┐");
+        assert_eq!(text[0], "┌─ Battery ──────────────────────────────┐");
         assert_eq!(text[1], line("   charge", "64%"));
         // The meter, as wide as the small print may run: the charge in
         // its colour and the rest faint.

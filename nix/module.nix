@@ -102,7 +102,7 @@ in
     controls = {
       enable =
         lib.mkEnableOption ''
-          the tools behind the drawers by the rail (Wi-Fi, Tailscale, Power,
+          the tools behind the drawers by the rail (Wi-Fi, Tailscale, Battery,
           Agents, Bluetooth, Sound, Displays):
           a socket-activated user service each, and their manifests where
           springchick and `sc-controls` look for them. Turned off, those
@@ -310,7 +310,7 @@ in
     systemd.user.sockets = lib.mkIf cfg.controls.enable {
       sc-controls-wifi.wantedBy = [ "sockets.target" ];
       sc-controls-tailscale.wantedBy = [ "sockets.target" ];
-      sc-controls-power.wantedBy = [ "sockets.target" ];
+      sc-controls-battery.wantedBy = [ "sockets.target" ];
       sc-controls-agents.wantedBy = [ "sockets.target" ];
       sc-controls-bluetooth.wantedBy = [ "sockets.target" ];
       sc-controls-sound.wantedBy = [ "sockets.target" ];

@@ -22,7 +22,7 @@ no tool: the shell draws it with these crates. The generic model is at
 | `sc-controls-client` | The client's side of the socket: connect, subscribe, call. |
 | `sc-controls-wifi` | The Wi-Fi tool, `org.springchick.wifi`: a state machine with no D-Bus code in it, the NetworkManager backend it runs on, and the service binary. |
 | `sc-controls-tailscale` | The Tailscale tool, `org.springchick.tailscale`: a state machine with no socket code in it, the backend that talks to tailscaled's LocalAPI, and the service binary. |
-| `sc-controls-power` | The Power tool, `org.springchick.power`: a state machine with no D-Bus code in it, the backend for UPower, power-profiles-daemon and logind, and the service binary. |
+| `sc-controls-battery` | The Battery tool, `org.springchick.battery`: a state machine with no D-Bus code in it, the backend for UPower, power-profiles-daemon and logind, and the service binary. |
 | `sc-controls-agents` | The Agents tool, `org.springchick.agents`: a state machine with no socket code in it, the backend that talks to the Rex servers of the sessions a shell has attached, and the service binary. |
 | `sc-controls-bluetooth` | The Bluetooth tool, `org.springchick.bluetooth`: a state machine with no D-Bus code in it, the BlueZ backend with its pairing agent, desktop notifications for low batteries, and the service binary. |
 | `sc-controls-sound` | The Sound tool, `org.springchick.sound`: a state machine with no PipeWire in it, the backend that follows PipeWire with `pw-dump` and changes it with `wpctl`, and the service binary. |
@@ -46,8 +46,8 @@ nix build            # springchick, with the tools, the command, manifests and s
 
 The preview writes the scenarios from the specs to `target/preview` as PNGs,
 in both themes and with every icon state. The Wi-Fi drawer's files are named
-after their scenarios, the Tailscale drawer's are `ts-*`, the Power drawer's
-`pw-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*`, the
+after their scenarios, the Tailscale drawer's are `ts-*`, the Battery drawer's
+`bat-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*`, the
 Sound drawer's `snd-*`, the Displays drawer's `dsp-*` and the clock's
 `clock-*`.
 
@@ -237,7 +237,7 @@ sc-controls tailscale copy-address fox   # prints fox.tail3f2a.ts.net
 A login link is in the model only while it is waiting to be used. It is
 never written to a log.
 
-## Power
+## Battery
 
 The tool reads from four places:
 
@@ -250,16 +250,16 @@ The tool reads from four places:
 It listens for property changes on all of them, so the icon reacts within a
 second when a cable is plugged in or pulled out. While no drawer is open, a
 change in charge alone is sent at most every ten seconds. A computer without
-a battery has no Power control at all: the model is `absent` and `unlisted`,
+a battery has no Battery control at all: the model is `absent` and `unlisted`,
 whatever else is plugged into it.
 
 ```bash
-sc-controls power                    # the drawer, in the terminal
-sc-controls power list               # the charge, the profiles, staying awake
-sc-controls power use power-saver    # a profile, by its row's name
-sc-controls power toggle awake       # stay awake for the length last used, or stop
-sc-controls power longer awake       # 30 min, 1 h, 2 h, 4 h, until off
-sc-controls power list --json        # with the history's readings
+sc-controls battery                    # the drawer, in the terminal
+sc-controls battery list               # the charge, the profiles, staying awake
+sc-controls battery use power-saver    # a profile, by its row's name
+sc-controls battery toggle awake       # stay awake for the length last used, or stop
+sc-controls battery longer awake       # 30 min, 1 h, 2 h, 4 h, until off
+sc-controls battery list --json        # with the history's readings
 ```
 
 Staying awake uses logind's `block` inhibitor on `sleep`. The tool's own
@@ -525,7 +525,7 @@ tool in every user's session. `programs.springchick.controls.enable = false;`
 leaves out the manifests and the units.
 `programs.springchick.controls.tailscale.operator = "arne";` makes that user
 tailscaled's operator, which the Tailscale drawer needs before it can change
-anything. The Power tool needs `services.upower.enable`, and
+anything. The Battery tool needs `services.upower.enable`, and
 `services.power-profiles-daemon.enable` for its profiles. The Bluetooth
 tool needs `hardware.bluetooth.enable`. The Sound tool
 needs `services.pipewire.enable` with WirePlumber. Its switching between
@@ -564,7 +564,7 @@ symlink in `sockets.target.wants` turns each socket unit on.
   are `list`, `use balanced` and `toggle awake`, and the readings are in
   `list --json`. Staying awake from a terminal for as long as a command
   runs, as `systemd-inhibit` does, is not built.
-- Power's rail icon, and the rest of what the Power spec changes in
+- Battery's rail icon, and the rest of what the Power spec changes in
   springchick. The icon still comes from `sc-status`, which reads UPower
   itself and fades the dot when full. Nothing in springchick checks for a
   `sleep` inhibitor before suspending yet.
@@ -574,7 +574,7 @@ symlink in `sockets.target.wants` turns each socket unit on.
   `less-fine`, `more-fine`; the Sound spec says `quieter` and `louder`).
 - `sc-controls TOOL set ROW LEVEL` sets a slider from a terminal. The
   terminal's drawer steps a slider with its keys but can't drag it.
-- The Power drawer's footer says `h/l change` on its choice, as every
+- The Battery drawer's footer says `h/l change` on its choice, as every
   drawer's has since Tailscale's. Its spec has `h shorter` and `l longer`. A
   profile's verb is `use`, as in the spec's table, where the spec's prototype
   says `set`.
@@ -587,7 +587,7 @@ symlink in `sockets.target.wants` turns each socket unit on.
   leaves when it starts are lost, and with them the record of when the
   computer was off. The charge UPower acts at is read from
   `/etc/UPower/UPower.conf`, because it is not on the bus.
-- The Power tool has been run against UPower, power-profiles-daemon and
+- The Battery tool has been run against UPower, power-profiles-daemon and
   logind as python-dbusmock plays them, and against a real logind and
   power-profiles-daemon on a desktop. It has not yet run on a computer with
   a battery.

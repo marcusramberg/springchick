@@ -31,7 +31,7 @@ members = [
   "crates/sc-controls-shell",
   "crates/sc-controls-wifi",
   "crates/sc-controls-tailscale",
-  "crates/sc-controls-power",
+  "crates/sc-controls-battery",
   "crates/sc-controls-agents",
   "crates/sc-controls-bluetooth",
   "crates/sc-controls-sound",

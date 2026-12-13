@@ -1,4 +1,0 @@
-id = "org.springchick.power"
-name = "Power"
-socket = "power.sock"
-icon = "power.svg"

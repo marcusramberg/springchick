@@ -18,5 +18,5 @@ sc-controls-server = { path = "../sc-controls-server" }
 # Models to draw in tests; the command itself knows no tool.
 sc-controls-wifi = { path = "../sc-controls-wifi", default-features = false }
 sc-controls-tailscale = { path = "../sc-controls-tailscale", default-features = false }
-sc-controls-power = { path = "../sc-controls-power", default-features = false }
+sc-controls-battery = { path = "../sc-controls-battery", default-features = false }
 sc-controls-bluetooth = { path = "../sc-controls-bluetooth", default-features = false }

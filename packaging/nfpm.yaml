@@ -51,7 +51,7 @@ overrides:
       - libglib2.0-bin
       - foot
       - network-manager
-      # The Power drawer: without UPower there is none, and without
+      # The Battery drawer: without UPower there is none, and without
       # power-profiles-daemon it has no profiles. The Wi-Fi drawer is
       # NetworkManager's, above.
       - upower
@@ -85,7 +85,7 @@ overrides:
       - foot
       - networkmanager
       - bluetui
-      # The Power drawer: see the deb list.
+      # The Battery drawer: see the deb list.
       - upower
       - power-profiles-daemon
       # The Sound drawer: see the deb list.
@@ -170,19 +170,19 @@ contents:
   - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-tailscale.socket
     type: symlink
     src: ../sc-controls-tailscale.socket
-  - src: ${PKG_BIN}/sc-controls-power
-    dst: /usr/bin/sc-controls-power
-  - src: crates/sc-controls-power/share/power.toml
-    dst: /usr/share/springchick/controls/power.toml
-  - src: crates/sc-controls-power/share/power.svg
-    dst: /usr/share/springchick/controls/power.svg
-  - src: crates/sc-controls-power/systemd/sc-controls-power.socket
-    dst: /usr/lib/systemd/user/sc-controls-power.socket
-  - src: ${PKG_BIN}/sc-controls-power.service
-    dst: /usr/lib/systemd/user/sc-controls-power.service
-  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-power.socket
+  - src: ${PKG_BIN}/sc-controls-battery
+    dst: /usr/bin/sc-controls-battery
+  - src: crates/sc-controls-battery/share/battery.toml
+    dst: /usr/share/springchick/controls/battery.toml
+  - src: crates/sc-controls-battery/share/battery.svg
+    dst: /usr/share/springchick/controls/battery.svg
+  - src: crates/sc-controls-battery/systemd/sc-controls-battery.socket
+    dst: /usr/lib/systemd/user/sc-controls-battery.socket
+  - src: ${PKG_BIN}/sc-controls-battery.service
+    dst: /usr/lib/systemd/user/sc-controls-battery.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-battery.socket
     type: symlink
-    src: ../sc-controls-power.socket
+    src: ../sc-controls-battery.socket
   - src: ${PKG_BIN}/sc-controls-agents
     dst: /usr/bin/sc-controls-agents
   - src: crates/sc-controls-agents/share/agents.toml
