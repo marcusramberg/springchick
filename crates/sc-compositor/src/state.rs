@@ -503,6 +503,7 @@ pub(crate) struct State {
     pub deck_mirror: bool,
     pub layout: sc_config::Layout,
     pub center_focused_column: bool,
+    pub minimap_names: bool,
     /// Columns on screen at the app level of a wide output, left to right.
     pub columns: Vec<(usize, sc_layout::Rect)>,
     /// The wide view's left edge, in area widths, and the workspace it is over.
@@ -601,6 +602,7 @@ impl State {
         let natural_scroll = config.natural_scroll;
         let deck_mirror = config.side == sc_config::Side::Left;
         let (layout, center_focused_column) = (config.layout, config.center_focused_column);
+        let minimap_names = config.minimap_names;
         let lock_on_blank = config.lock_on_blank;
         let locker = config.locker.clone();
         let rex = crate::rex::Rex::with_config(&config.rex);
@@ -910,6 +912,7 @@ impl State {
             deck_mirror,
             layout,
             center_focused_column,
+            minimap_names,
             columns: Vec::new(),
             column_scroll: sc_anim::Spring::new(0.0),
             column_row: 0,
@@ -1009,6 +1012,7 @@ impl State {
         self.deck_mirror = config.side == sc_config::Side::Left;
         self.layout = config.layout;
         self.center_focused_column = config.center_focused_column;
+        self.minimap_names = config.minimap_names;
         self.lock_on_blank = config.lock_on_blank;
         self.locker = config.locker.clone();
         self.rex.set_config(&config.rex);

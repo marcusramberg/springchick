@@ -369,6 +369,8 @@ pub struct Config {
     /// Keep the focused column mid-view on a wide output, instead of
     /// scrolling only as far as needed.
     pub center_focused_column: bool,
+    /// Workspace names beside the minimap's strips.
+    pub minimap_names: bool,
     /// Ask logind to lock the session whenever the panel goes dark.
     pub lock_on_blank: bool,
     /// A `sh -c` command that locks the session (an `ext-session-lock-v1`
@@ -1157,6 +1159,7 @@ struct RawMain {
     side: Option<String>,
     layout: Option<String>,
     center_focused_column: Option<bool>,
+    minimap_names: Option<bool>,
     lock_on_blank: Option<bool>,
     locker: Option<String>,
     prefer_no_csd: Option<bool>,
@@ -1383,6 +1386,7 @@ impl Config {
             side,
             layout,
             center_focused_column: main.center_focused_column.unwrap_or(false),
+            minimap_names: main.minimap_names.unwrap_or(true),
             lock_on_blank,
             locker,
             prefer_no_csd,
@@ -1806,6 +1810,8 @@ mod tests {
             Layout::Auto
         );
         assert!(Config::parse("[main]\ncenter_focused_column = true").center_focused_column);
+        assert!(Config::parse("").minimap_names);
+        assert!(!Config::parse("[main]\nminimap_names = false").minimap_names);
     }
 
     #[test]
