@@ -7,6 +7,7 @@ mod bar_hint;
 mod blank;
 mod capture;
 mod catalog_watch;
+mod clock;
 mod columns;
 mod content_type;
 mod cpu_boost;

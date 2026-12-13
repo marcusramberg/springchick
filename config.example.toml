@@ -171,6 +171,16 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true
 
+# The drawer under the rail's clock: the time with its seconds and this
+# month's calendar, whose weeks start on LC_TIME's first_weekday.
+#   zones  other places to tell the time of under the calendar, in this
+#          order, each by its name in the tz database
+#   names  what to call them, by that name; without one a zone goes by its
+#          city, as "New York"
+[clock]
+zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
+# names = { "America/New_York" = "the office" }
+
 # sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
 # set here: a long press on a Home icon adds or removes one.
 #   lock           answer logind's lock requests (`loginctl lock-session`,
@@ -317,7 +327,8 @@ long_press_ms = 800
 # clear-notices (every notice, screenshot and copy goes),
 # wifi (the Wi-Fi drawer by the rail, or away again),
 # drawer:NAME (the drawer of any fjordxy/controls tool installed, the same
-# way: by its id, such as drawer:org.example.mpd, or its short name),
+# way: by its id, such as drawer:org.example.mpd, or its short name; and
+# drawer:clock, the one under the rail's clock),
 # none (frees a built-in trigger).
 #
 # `springchick run NAME` runs one by the same name, and the omnibar

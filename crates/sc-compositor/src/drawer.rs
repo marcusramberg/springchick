@@ -2,15 +2,16 @@
 //! by its manifest and reached over its socket; this is one more client of
 //! it, drawing the model it is sent and sending back what was picked.
 //! fjordxy/controls' own tools and anyone else's come in by the same door:
-//! nothing of a tool is linked here. Drawn by
-//! `skia_gl::draw_drawer_overlay`.
+//! nothing of a tool is linked here. The clock's drawer is the one with no
+//! tool (`clock.rs`), and opens, closes and takes the keys as the others
+//! do. Drawn by `skia_gl::draw_drawer_overlay`.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use controls_client::{Client, Event, Model};
 use controls_model::{manifest, Manifest, Message, Scope, ShellVerb, Status, Tone, Verb};
-use controls_shell::{metrics, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
+use controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use controls_skia::Fonts;
 use sc_config::style::wash;
 use sc_config::RailIcon;
@@ -20,6 +21,7 @@ use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 use smithay::wayland::selection::data_device::set_data_device_selection;
 use tracing::{info, warn};
 
+use crate::clock::{self, ClockState, CLOCK};
 use crate::skia_gl::{fill, washed};
 use crate::state::State;
 
@@ -252,6 +254,8 @@ pub(crate) struct DrawerState {
     /// The open drawer: whose it is by id, and its selection, keys and
     /// typing.
     open: Option<(String, Shell)>,
+    /// The clock's drawer, open in place of any tool's.
+    pub(crate) clock: ClockState,
     /// Asked for before its tool had said anything.
     wanted: Option<(String, Instant)>,
     /// Asked for with no such tool installed: the name it was asked for
@@ -263,6 +267,14 @@ pub(crate) struct DrawerState {
 }
 
 impl DrawerState {
+    /// No tools found yet, and the clock's drawer as `[clock]` has it.
+    pub fn with_clock(config: &sc_config::Clock) -> Self {
+        DrawerState {
+            clock: ClockState::new(config),
+            ..DrawerState::default()
+        }
+    }
+
     /// Reads the manifests again: a tool installed since is found, one
     /// removed is let go, and the rest keep their sockets.
     pub fn rescan(&mut self) {
@@ -293,7 +305,7 @@ impl DrawerState {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() || self.clock.open.is_some()
     }
 
     /// Opening, or its switch's knob on the way over.
@@ -359,9 +371,25 @@ impl DrawerState {
     }
 }
 
+/// What is on a drawer's sheet: a tool's model laid out, or the clock.
+enum Sheet {
+    Tool(Layout),
+    Clock(controls_shell::clock::Layout),
+}
+
+impl Sheet {
+    /// What is at a point, from the drawer's top left.
+    fn hit(&self, x: f32, y: f32) -> Hit {
+        match self {
+            Sheet::Tool(layout) => layout.hit(x, y),
+            Sheet::Clock(layout) => layout.hit(x, y),
+        }
+    }
+}
+
 /// What the renderer needs for one frame.
 pub(crate) struct DrawerView {
-    layout: Layout,
+    sheet: Sheet,
     fonts: Fonts,
     /// The drawer's top left, physical px.
     at: (f32, f32),
@@ -380,6 +408,7 @@ fn theme(theme: &sc_config::Theme) -> controls_skia::Theme {
         border_strong: theme.dim,
         fg: theme.foreground,
         fg_muted: theme.muted,
+        fg_faint: theme.dim,
         primary: theme.accent,
         positive: theme.positive,
         amber: theme.warning,
@@ -409,14 +438,15 @@ pub(crate) fn draw(
     canvas.save();
     canvas.translate(view.at);
     let theme = theme(colours);
-    controls_skia::drawer(
-        canvas,
-        &view.layout,
-        &view.fonts,
-        &theme,
-        scale,
-        view.entering,
-    );
+    let (fonts, entering) = (&view.fonts, view.entering);
+    match &view.sheet {
+        Sheet::Tool(layout) => {
+            controls_skia::drawer(canvas, layout, fonts, &theme, scale, entering)
+        }
+        Sheet::Clock(layout) => {
+            controls_skia::clock(canvas, layout, fonts, &theme, scale, entering)
+        }
+    }
     canvas.restore();
 }
 
@@ -438,6 +468,7 @@ impl State {
     /// and takes their news.
     pub(crate) fn poll_drawer(&mut self, rail_shown: bool) {
         let now = Instant::now();
+        self.poll_clock(rail_shown, now);
         let drawer = &mut self.drawer;
         if !drawer.started {
             if !rail_shown {
@@ -490,9 +521,47 @@ impl State {
         }
     }
 
+    /// The clock's drawer has no tool to hear from. A time zone that
+    /// changes moves the rail's clock at once, and while the drawer is open
+    /// each second is a frame, and the rail turns the minute with it.
+    fn poll_clock(&mut self, rail_shown: bool, now: Instant) {
+        let zone = self.drawer.clock.poll(rail_shown);
+        let open = self.drawer.clock.open.is_some();
+        let second = open && self.drawer.clock.stale(crate::rail_status::wall().0);
+        let mut changed = second || zone && open;
+        if zone || second {
+            changed |= self.rail_status.retime(now);
+        }
+        if open && (!rail_shown || self.session_lock.is_locked()) {
+            self.close_drawer();
+        } else if changed {
+            self.needs_render = true;
+        }
+    }
+
+    /// Opens the clock's drawer under the rail's clock, in place of any
+    /// other, or closes it when it is the one open.
+    pub(crate) fn toggle_clock(&mut self) {
+        self.drawer.wanted = None;
+        let was = self.drawer.clock.open.is_some();
+        self.close_drawer();
+        if was || self.rail_rect().is_none() || self.session_lock.is_locked() {
+            return;
+        }
+        self.close_omnibar();
+        self.drawer.clock.open();
+        self.drawer.ticked = None;
+        self.drawer.moving = true;
+        self.needs_render = true;
+    }
+
     /// Opens the drawer of the tool called `name` by the rail, in place of
-    /// any other, or closes it when it is the one open.
+    /// any other, or closes it when it is the one open. The clock's goes
+    /// by `clock`.
     pub(crate) fn toggle_drawer(&mut self, name: &str) {
+        if name == CLOCK {
+            return self.toggle_clock();
+        }
         self.drawer.wanted = None;
         let was = self.drawer.open.as_ref().map(|(id, _)| id.clone());
         self.close_drawer();
@@ -552,6 +621,9 @@ impl State {
             self.drawer.missing = None;
             self.needs_render = true;
         }
+        if self.drawer.clock.open.take().is_some() {
+            self.needs_render = true;
+        }
     }
 
     /// Every key while a drawer is open lands here instead of a client.
@@ -559,6 +631,13 @@ impl State {
         let Some(key) = key(sym, mods) else {
             return;
         };
+        // Escape is the clock's only key.
+        if let Some(clock) = &mut self.drawer.clock.open {
+            if clock.key(key).close {
+                self.close_drawer();
+            }
+            return;
+        }
         let Some((shell, model)) = self.drawer.parts() else {
             return;
         };
@@ -609,8 +688,16 @@ impl State {
         };
         let scale = self.dpi as f32;
         let hit = view
-            .layout
+            .sheet
             .hit((x - view.at.0) / scale, (y - view.at.1) / scale);
+        // Nothing in the clock's drawer is pressed: a day is not a button.
+        if let Some(clock) = &mut self.drawer.clock.open {
+            if !clock.click(&hit).close {
+                return true;
+            }
+            self.close_drawer();
+            return self.rail_dot_at(x, y).is_none();
+        }
         let Some((shell, model)) = self.drawer.parts() else {
             return false;
         };
@@ -655,10 +742,45 @@ impl State {
         [WIFI, TAILSCALE].into_iter().find(under)
     }
 
+    /// Whether a press here is on the rail's clock, which opens its drawer
+    /// or closes it: across the rail's width, down to half way to the dots.
+    pub(crate) fn clock_at(&self, x: f32, y: f32) -> bool {
+        let reach = clock::REACH * self.dpi as f32;
+        self.rail_rect()
+            .is_some_and(|r| r.contains(x, y) && y < reach)
+    }
+
+    /// The clock's drawer this frame: hanging down from the clock, its top
+    /// level with the clock's. A drawer grows away from its item's end of
+    /// the rail.
+    fn clock_view(&mut self, now: Instant) -> Option<DrawerView> {
+        let rail = self.rail_rect()?;
+        let fonts = self.drawer.fonts()?;
+        let scale = self.dpi as f32;
+        let margin = metrics::MARGIN * scale;
+        let lit = clock::lit(rail.w, scale);
+        let ticked = self.drawer.ticked.replace(now);
+        let dt = ticked.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        let wall = crate::rail_status::wall();
+        let (layout, entering, moving) = self.drawer.clock.view(wall, dt, &fonts)?;
+        self.drawer.moving = moving;
+        Some(DrawerView {
+            sheet: Sheet::Clock(layout),
+            fonts,
+            at: (rail.w + margin, lit.y.max(margin)),
+            entering,
+            left: rail.w,
+            lit: Some(lit),
+        })
+    }
+
     /// The open drawer this frame: its foot level with its icon, or the
     /// rail's foot without one, growing up to a margin under the output's
     /// top.
     pub(crate) fn drawer_view(&mut self, now: Instant) -> Option<DrawerView> {
+        if self.drawer.clock.open.is_some() {
+            return self.clock_view(now);
+        }
         let (id, _) = self.drawer.open.as_ref()?;
         let rail = self.rail_rect()?;
         let icon = self.drawer_icon(id);
@@ -687,7 +809,7 @@ impl State {
         let at = (rail.w + margin, (foot - layout.height * scale).round());
         Some(DrawerView {
             entering,
-            layout,
+            sheet: Sheet::Tool(layout),
             fonts,
             at,
             left: rail.w,
@@ -730,6 +852,7 @@ mod tests {
         let theirs = theme(&ours);
         assert_eq!(theirs.surface, ours.surface);
         assert_eq!(theirs.fg, ours.foreground);
+        assert_eq!(theirs.fg_faint, controls_skia::Theme::DARK.fg_faint);
         assert_eq!(theirs.primary, ours.accent);
         // The design's own dark palette is springchick's default theme.
         assert_eq!(theirs.primary, controls_skia::Theme::DARK.primary);

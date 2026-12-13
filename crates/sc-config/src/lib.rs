@@ -112,7 +112,8 @@ pub enum Action {
     /// The Wi-Fi drawer by the rail, or away again.
     Wifi,
     /// The drawer of any tool that is installed, the same way:
-    /// `drawer:NAME`, by its id or short name.
+    /// `drawer:NAME`, by its id or short name. `drawer:clock` is the
+    /// clock's, which has no tool.
     Drawer(String),
 }
 
@@ -396,6 +397,7 @@ pub struct Config {
     pub xkb: Xkb,
     pub predict: Predict,
     pub rex: Rex,
+    pub clock: Clock,
     pub bar: Bar,
     pub theme: Theme,
     pub osk: OskColors,
@@ -487,6 +489,15 @@ impl Default for Rex {
             local_terminals: true,
         }
     }
+}
+
+/// The drawer under the rail's clock.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    /// `[clock] zones`: other places to tell the time of, in the file's
+    /// order, each a name in the tz database with what `[clock] names`
+    /// calls it, if anything.
+    pub zones: Vec<(String, Option<String>)>,
 }
 
 /// `sc-bar`'s control sheet.
@@ -1027,6 +1038,7 @@ struct RawConfigFile {
     xkb: Option<RawXkb>,
     predict: Option<RawPredict>,
     rex: Option<RawRex>,
+    clock: Option<RawClock>,
     bar: Option<RawBar>,
     theme: Option<RawTheme>,
     osk: Option<RawOsk>,
@@ -1079,6 +1091,14 @@ struct RawPredict {
 struct RawRex {
     hosts: Option<Vec<String>>,
     local_terminals: Option<bool>,
+    #[serde(flatten)]
+    unknown: toml::Table,
+}
+
+#[derive(Deserialize, Default)]
+struct RawClock {
+    zones: Option<Vec<String>>,
+    names: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1186,6 +1206,9 @@ fn unknown_keys(file: &RawConfigFile) -> Vec<String> {
     if let Some(rex) = &file.rex {
         add("rex.", &rex.unknown);
     }
+    if let Some(clock) = &file.clock {
+        add("clock.", &clock.unknown);
+    }
     if let Some(bar) = &file.bar {
         add("bar.", &bar.unknown);
     }
@@ -1289,6 +1312,16 @@ impl Config {
             hosts: r.hosts.unwrap_or_default(),
             local_terminals: r.local_terminals.unwrap_or(true),
         });
+        let clock = file.clock.map_or_else(Clock::default, |c| {
+            let mut names = c.names.unwrap_or_default();
+            let named = |zone: String| {
+                let name = names.remove(&zone).filter(|name| !name.is_empty());
+                (zone, name)
+            };
+            Clock {
+                zones: c.zones.unwrap_or_default().into_iter().map(named).collect(),
+            }
+        });
         let mut bar = Bar::default();
         if let Some(raw) = file.bar {
             bar.long_press.extend(raw.long_press.unwrap_or_default());
@@ -1364,6 +1397,7 @@ impl Config {
             xkb,
             predict,
             rex,
+            clock,
             bar,
             theme,
             osk,
@@ -2360,6 +2394,27 @@ mod tests {
                 .rex
                 .local_terminals
         );
+    }
+
+    #[test]
+    fn the_clock_s_zones_are_optional_and_named_by_the_file_or_not_at_all() {
+        assert!(Config::parse("").clock.zones.is_empty());
+        assert!(Config::defaults().clock.zones.is_empty());
+        let text = "[clock]\nzones = [\"America/New_York\", \"Asia/Tokyo\"]\n\
+            names = { \"America/New_York\" = \"New York\", \"Asia/Tokyo\" = \"\" }\n";
+        let zone = |id: &str, name: Option<&str>| (id.to_string(), name.map(String::from));
+        assert_eq!(
+            Config::parse(text).clock.zones,
+            [
+                zone("America/New_York", Some("New York")),
+                zone("Asia/Tokyo", None)
+            ]
+        );
+        // A name for a zone that isn't listed names nothing.
+        let text = "[clock]\nnames = { \"Asia/Tokyo\" = \"Tokyo\" }\n";
+        assert!(Config::parse(text).clock.zones.is_empty());
+        let keys = unknown_keys(&toml::from_str("[clock]\nzone = [\"UTC\"]\n").unwrap());
+        assert_eq!(keys, ["clock.zone"]);
     }
 
     #[test]

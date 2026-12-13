@@ -81,15 +81,23 @@ impl RailStatus {
             self.status = status;
         }
         if now >= self.next_minute {
-            let (clock, left) = clock();
-            changed |= clock != self.clock;
-            self.clock = clock;
-            self.next_minute = now + left;
+            changed |= self.retime(now);
         }
         if self.moving() && now >= self.next_fade {
             self.next_fade = now + FADE_STEP;
             changed = true;
         }
+        changed
+    }
+
+    /// Reads the clock now and not at the minute's end: the time zone has
+    /// changed, or the clock's drawer is showing the seconds go by. `true`
+    /// when it reads differently.
+    pub fn retime(&mut self, now: Instant) -> bool {
+        let (clock, left) = clock();
+        let changed = clock != self.clock;
+        self.clock = clock;
+        self.next_minute = now + left;
         changed
     }
 
@@ -104,21 +112,36 @@ impl RailStatus {
     }
 }
 
-/// `HH:MM` in local time, and how long until it changes.
-fn clock() -> (String, Duration) {
+/// The time now, and as local time has it.
+fn local() -> (libc::time_t, libc::tm) {
     extern "C" {
         fn tzset();
     }
     // SAFETY: plain libc calls on a zeroed out-struct. tzset because
     // localtime_r alone never notices the zone changing.
-    let tm = unsafe {
+    unsafe {
         let mut tm = std::mem::zeroed::<libc::tm>();
         tzset();
-        libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut tm);
-        tm
-    };
+        let now = libc::time(std::ptr::null_mut());
+        libc::localtime_r(&now, &mut tm);
+        (now, tm)
+    }
+}
+
+/// `HH:MM` in local time, and how long until it changes.
+fn clock() -> (String, Duration) {
+    let (_, tm) = local();
     let left = Duration::from_secs(60 - tm.tm_sec.clamp(0, 59) as u64);
     (format!("{:02}:{:02}", tm.tm_hour, tm.tm_min), left)
+}
+
+/// Seconds since 1970 and how far east of UTC local time is, in seconds:
+/// the reading the rail's clock is made from, for the drawer under it.
+pub fn wall() -> (i64, i32) {
+    let (now, tm) = local();
+    // `time_t` is not as wide everywhere.
+    #[allow(clippy::unnecessary_cast)]
+    (now as i64, tm.tm_gmtoff as i32)
 }
 
 #[cfg(test)]
@@ -191,5 +214,20 @@ mod tests {
         assert_eq!(clock.len(), 5);
         assert_eq!(&clock[2..3], ":");
         assert!((1..=60).contains(&left.as_secs()));
+    }
+
+    #[test]
+    fn the_clock_read_again_is_the_time_now() {
+        let (mut rail, _tx) = rail(Status::default());
+        let now = Instant::now();
+        rail.retime(now);
+        assert_eq!(rail.clock.len(), 5);
+        assert!(rail.next_minute > now && rail.next_minute <= now + Duration::from_secs(60));
+        // The drawer's reading is the rail's: the same hour and minute,
+        // unless the minute turned between the two.
+        let (unix, offset) = wall();
+        let minutes = (unix + i64::from(offset)).rem_euclid(86_400) / 60;
+        let reads = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        assert!(rail.clock == reads || clock().0 == reads);
     }
 }

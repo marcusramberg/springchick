@@ -336,7 +336,9 @@ impl State {
     /// bar docked there has the rest.
     pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
         let docked = self.layers.usable(self.dpi).x > 0.0;
-        let shell = |s: &Self| s.rail_dot_at(x, y).is_some() || s.drawer_icon_at(x, y).is_some();
+        let shell = |s: &Self| {
+            s.rail_dot_at(x, y).is_some() || s.drawer_icon_at(x, y).is_some() || s.clock_at(x, y)
+        };
         self.rail_rect()
             .is_some_and(|r| r.contains(x, y) && (!docked || shell(self)))
     }
@@ -350,8 +352,9 @@ impl State {
         (line >= 0.0 && (line as usize) < rows).then_some(line as usize)
     }
 
-    /// A press on the rail: a dot goes to its workspace, the rest does
-    /// nothing. False off the rail.
+    /// A press on the rail: a dot goes to its workspace, the clock and the
+    /// icons with a drawer open theirs, the rest does nothing. False off
+    /// the rail.
     pub(crate) fn press_rail(&mut self, x: f32, y: f32) -> bool {
         if !self.on_rail(x, y) {
             return false;
@@ -360,6 +363,8 @@ impl State {
             self.workspace_go(row);
         } else if let Some(tool) = self.drawer_icon_at(x, y) {
             self.toggle_drawer(tool);
+        } else if self.clock_at(x, y) {
+            self.toggle_clock();
         }
         true
     }

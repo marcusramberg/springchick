@@ -604,6 +604,7 @@ impl State {
         let lock_on_blank = config.lock_on_blank;
         let locker = config.locker.clone();
         let rex = crate::rex::Rex::with_config(&config.rex);
+        let drawer = crate::drawer::DrawerState::with_clock(&config.clock);
         let uclamp_min = config.uclamp_min;
         let gpu_min_mhz = config.gpu_min_mhz;
         let vrr = config.vrr;
@@ -878,7 +879,7 @@ impl State {
             rotation_await_size: None,
             sensor: sensor::spawn(),
             rail_status: crate::rail_status::RailStatus::new(reduce_motion, rail_order),
-            drawer: Default::default(),
+            drawer,
             haptics: sc_haptics::Haptics::new("springchick")
                 .map_err(|e| info!("no session bus ({e}); no haptics"))
                 .ok(),
@@ -1016,6 +1017,7 @@ impl State {
         self.rail_status.reduce_motion = config.bar.reduce_motion;
         self.rail_status.order = config.bar.rail.clone();
         self.drawer.rescan();
+        self.drawer.clock.configure(&config.clock);
         self.skia.theme = config.theme;
         self.wallpaper.set(
             config.wallpaper.clone(),
