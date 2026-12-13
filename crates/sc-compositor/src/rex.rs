@@ -1172,7 +1172,8 @@ impl State {
         quiet.retain(|block| open_blocks.contains(block));
         for (id, session) in attached.iter_mut() {
             let attaching = launching.contains(id);
-            if session.attaching && !attaching && !session.ended {
+            // A session here is made, not attached: a new terminal says nothing.
+            if session.attaching && !attaching && !session.ended && session.host != HERE {
                 said.push(Said::Done(format!(
                     "attached {} on {}",
                     session.name, session.host
