@@ -42,6 +42,8 @@ mkTest {
     # The drawers' tools: a socket each in the session, their manifests where
     # a shell looks for them, and one that systemd starts when it is asked.
     machine.succeed("systemctl --user -M tester@.host is-active sc-controls-wifi.socket")
+    machine.succeed("systemctl --user -M tester@.host is-active sc-controls-sound.socket")
+    machine.succeed("test -e /run/current-system/sw/share/springchick/controls/sound.toml")
     machine.succeed("test -e /run/current-system/sw/share/springchick/controls/wifi.toml")
     machine.succeed("systemctl --user -M tester@.host is-active sc-controls-bluetooth.socket")
     machine.succeed("test -e /run/current-system/sw/share/springchick/controls/bluetooth.toml")

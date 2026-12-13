@@ -1,5 +1,6 @@
-//! Volume and brightness OSD state. The `wpctl` calls live in `keybinds`.
-//! Drawn in the rail where there is one, else on the right edge.
+//! Volume and brightness OSD state. The volume keys go to the Sound tool,
+//! or to `wpctl` without it (`keybinds`). Drawn in the rail where there is
+//! one, else on the right edge.
 
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,15 @@ impl Osd {
         self.level = level;
         self.muted = muted;
         self.shown_at = Some(now);
+    }
+
+    /// What a level showing came to, when its tool says so after the key:
+    /// the meter keeps its place in time, and one not showing stays hidden.
+    pub fn refresh(&mut self, kind: Level, level: f32, muted: bool, now: Instant) {
+        if self.kind == kind && self.is_active(now) {
+            self.level = level;
+            self.muted = muted;
+        }
     }
 
     pub fn alpha(&self, now: Instant) -> f32 {
@@ -152,5 +162,23 @@ mod tests {
         assert_eq!(view(Level::Volume, 0.45, true), "mute");
         assert_eq!(view(Level::Brightness, 0.0, false), "min");
         assert_eq!(view(Level::Brightness, 1.0, false), "100");
+    }
+
+    #[test]
+    fn a_level_showing_takes_what_its_tool_says_and_a_hidden_one_stays_hidden() {
+        let mut osd = Osd::new();
+        let t0 = Instant::now();
+        osd.refresh(Level::Volume, 0.5, false, t0);
+        assert!(osd.view(t0).is_none());
+        osd.show(Level::Volume, 0.63, false, t0);
+        osd.refresh(Level::Volume, 0.6, true, t0 + Duration::from_millis(100));
+        let view = osd.view(t0 + Duration::from_millis(200)).unwrap();
+        assert_eq!((view.level, view.muted), (0.6, true));
+        // Its time runs from the key, not from the news.
+        assert!(osd.view(t0 + Duration::from_millis(1900)).is_none());
+        // Brightness's news is not the volume's.
+        osd.show(Level::Brightness, 0.3, false, t0);
+        osd.refresh(Level::Volume, 0.9, false, t0);
+        assert_eq!(osd.view(t0).unwrap().level, 0.3);
     }
 }

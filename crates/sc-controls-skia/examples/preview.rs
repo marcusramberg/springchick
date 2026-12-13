@@ -1,6 +1,6 @@
-//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power, Agents and
-//! Bluetooth drawers in each of their states and the clock's, beside a
-//! rail, in both themes.
+//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power, Agents,
+//! Bluetooth and Sound drawers in each of their states and the clock's,
+//! beside a rail, in both themes.
 //!
 //!     cargo run -p sc-controls-skia --example preview [DIR]
 //!
@@ -16,6 +16,7 @@ use sc_controls_power as pw;
 use sc_controls_shell::clock::{Clock, Face, Moment, Setup, Weekday, Zone};
 use sc_controls_shell::{metrics, Key, Shell, DESK_DIM};
 use sc_controls_skia::{drawer, icons, Fonts, Ink, Theme};
+use sc_controls_sound as snd;
 use sc_controls_tailscale as ts;
 use sc_controls_wifi::{AccessPoint, Event, Icon, Snapshot, Tool};
 use skia_safe::{surfaces, Canvas, Color, EncodedImageFormat, Font, Paint, RRect, Rect};
@@ -92,6 +93,7 @@ enum Rail {
     Power(pw::Icon),
     Agents(ag::Icon),
     Bluetooth(bt::Icon),
+    Sound(snd::Icon),
 }
 
 /// A scene of any tool: its drawer, its icon, and the keys pressed.
@@ -102,6 +104,8 @@ struct Scene {
     keys: Vec<Key>,
     /// The time ages are said from, when not the clock's.
     now: Option<u64>,
+    /// A slider held by a finger, and where.
+    slide: Option<(&'static str, f32)>,
 }
 
 impl From<Wifi> for Scene {
@@ -113,6 +117,7 @@ impl From<Wifi> for Scene {
             model: model.map(|m| m.map_icon(|_| ())),
             keys: wifi.keys,
             now: None,
+            slide: None,
         }
     }
 }
@@ -246,6 +251,7 @@ fn tailscale_scenes() -> Vec<Scene> {
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
             now: None,
+            slide: None,
         }
     };
     let state = |state| ts::Snapshot {
@@ -393,6 +399,7 @@ fn power_scenes() -> Vec<Scene> {
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
             now: None,
+            slide: None,
         }
     };
     let on_battery = || laptop(64.0, pw::DISCHARGING);
@@ -527,6 +534,7 @@ fn agent_scenes() -> Vec<Scene> {
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
             now: Some(NOW),
+            slide: None,
         }
     };
     let mut scenes = vec![scene("bench", &bench(), Vec::new())];
@@ -625,6 +633,7 @@ fn bluetooth_scenes() -> Vec<Scene> {
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
             now: None,
+            slide: None,
         }
     };
     let asked = |tool: &mut bt::Tool, ask| {
@@ -733,12 +742,178 @@ fn bluetooth_scenes() -> Vec<Scene> {
     scenes
 }
 
+/// The Sound spec's bench: at the desk, with Bluetooth headphones, with no
+/// output, and the states its tables describe.
+fn sound_scenes() -> Vec<Scene> {
+    const NOW: u64 = 1_797_108_380_000;
+    let device = |id: u32, name: &str, label: &str, volume: f32, place| snd::Device {
+        id,
+        name: name.into(),
+        label: label.into(),
+        volume,
+        muted: false,
+        place,
+    };
+    let speakers = device(
+        50,
+        "alsa_output.speaker",
+        "Speakers",
+        0.58,
+        snd::Place::BuiltIn(Some("speakers".into())),
+    );
+    let music = |mode| snd::Place::Bluetooth {
+        mode: Some(mode),
+        codec: Some(match mode {
+            snd::Mode::Music => "LDAC".into(),
+            snd::Mode::Calls => "mSBC".into(),
+        }),
+    };
+    let headphones = device(
+        51,
+        "bluez_output.AC_80_0A.1",
+        "WH-1000XM5",
+        0.45,
+        music(snd::Mode::Music),
+    );
+    let display = device(
+        52,
+        "alsa_output.hdmi",
+        "LG 27UL850",
+        1.0,
+        snd::Place::Display {
+            port: "DisplayPort",
+            name: Some("LG 27UL850".into()),
+        },
+    );
+    let mic = device(
+        53,
+        "alsa_input.mic",
+        "Built-in microphone",
+        0.7,
+        snd::Place::BuiltIn(Some("microphone".into())),
+    );
+    let stream = |id: u32, app: &str, volume: f32, sink: u32| snd::Stream {
+        id,
+        app: app.into(),
+        volume,
+        muted: false,
+        sink: Some(sink),
+    };
+    let desk = || snd::Snapshot {
+        sinks: vec![speakers.clone(), headphones.clone(), display.clone()],
+        sources: vec![mic.clone()],
+        default_sink: Some(speakers.name.clone()),
+        default_source: Some(mic.name.clone()),
+        streams: vec![
+            stream(60, "Firefox", 1.0, 50),
+            stream(61, "Spotify", 0.8, 50),
+        ],
+        recording: Vec::new(),
+    };
+    let on_headphones = || snd::Snapshot {
+        default_sink: Some(headphones.name.clone()),
+        streams: vec![
+            stream(60, "Firefox", 1.0, 51),
+            stream(61, "Spotify", 0.8, 51),
+        ],
+        ..desk()
+    };
+    let tool = |snapshot: snd::Snapshot| {
+        let mut tool = snd::Tool::default();
+        tool.snapshot(Some(snapshot), NOW);
+        tool
+    };
+    let scene = |name: &str, tool: &snd::Tool, keys: Vec<Key>, slide| {
+        let model = tool.model().expect("PipeWire has said something");
+        Scene {
+            name: format!("snd-{name}"),
+            rail: model.icon.map(Rail::Sound),
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+            now: None,
+            slide,
+        }
+    };
+    let mut scenes = vec![scene("desk", &tool(desk()), Vec::new(), None)];
+    scenes.push(scene("output", &tool(desk()), vec![Key::Char('j')], None));
+    scenes.push(scene("mic", &tool(desk()), vec![Key::Char('j'); 4], None));
+    scenes.push(scene(
+        "drag",
+        &tool(desk()),
+        Vec::new(),
+        Some(("volume", 0.31)),
+    ));
+    scenes.push(scene("bluetooth", &tool(on_headphones()), Vec::new(), None));
+
+    // An app joins a call: WirePlumber switches the headphones to calls,
+    // and their microphone comes with it.
+    let calls = {
+        let mut snapshot = on_headphones();
+        snapshot.sinks[1].place = music(snd::Mode::Calls);
+        let mut theirs = headphones.clone();
+        theirs.id = 54;
+        theirs.name = "bluez_input.AC_80_0A.0".into();
+        theirs.volume = 0.8;
+        theirs.place = music(snd::Mode::Calls);
+        snapshot.default_source = Some(theirs.name.clone());
+        snapshot.sources.push(theirs);
+        snapshot.recording = vec!["Firefox".into()];
+        snapshot
+    };
+    scenes.push(scene("calls", &tool(calls), vec![Key::Char('j'); 4], None));
+
+    let mut muted = desk();
+    muted.sinks[0].muted = true;
+    scenes.push(scene("muted", &tool(muted), Vec::new(), None));
+    let mut boosted = desk();
+    boosted.sinks[0].volume = 1.2;
+    scenes.push(scene("over", &tool(boosted), Vec::new(), None));
+    let recording = snd::Snapshot {
+        recording: vec!["Zoom".into()],
+        ..desk()
+    };
+    scenes.push(scene("recording", &tool(recording), Vec::new(), None));
+    let quiet = snd::Snapshot {
+        streams: Vec::new(),
+        ..desk()
+    };
+    scenes.push(scene("quiet", &tool(quiet), Vec::new(), None));
+    let none = snd::Snapshot {
+        sinks: Vec::new(),
+        default_sink: None,
+        streams: vec![snd::Stream {
+            sink: None,
+            ..stream(60, "Firefox", 1.0, 0)
+        }],
+        ..desk()
+    };
+    scenes.push(scene("no-output", &tool(none), Vec::new(), None));
+
+    // The headphones walk away, and the sound goes back to the speakers.
+    let mut gone = tool(on_headphones());
+    let mut left = desk();
+    left.sinks.remove(1);
+    gone.snapshot(Some(left), NOW + 1000);
+    scenes.push(scene("gone", &gone, Vec::new(), None));
+
+    let mut failed = tool(desk());
+    let call = failed.act(Some("volume"), "more", NOW).remove(0);
+    failed.event(snd::Event::Failed(call), NOW);
+    scenes.push(scene("failed", &failed, Vec::new(), None));
+    // PipeWire stopped: no drawer, and nothing on the rail.
+    let mut stopped = snd::Tool::default();
+    stopped.snapshot(None, NOW);
+    scenes.push(scene("stopped", &stopped, Vec::new(), None));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
     wifi.chain(tailscale_scenes())
         .chain(power_scenes())
         .chain(agent_scenes())
         .chain(bluetooth_scenes())
+        .chain(sound_scenes())
         .collect()
 }
 
@@ -982,6 +1157,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Power(_) => icons::POWER,
             Rail::Agents(_) => icons::AGENTS,
             Rail::Bluetooth(_) => icons::BLUETOOTH,
+            Rail::Sound(_) => icons::SOUND,
         };
         // The battery's grid is taller than the others' 19 px of button.
         let lit_h = (icon_h + 6.0).max(19.0);
@@ -997,6 +1173,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Power(icon) => icons::power(canvas, icon, &Ink::new(theme), None),
             Rail::Agents(icon) => icons::agents(canvas, icon, &Ink::new(theme)),
             Rail::Bluetooth(icon) => icons::bluetooth(canvas, icon, &Ink::new(theme)),
+            Rail::Sound(icon) => icons::sound(canvas, icon, &Ink::new(theme)),
         }
         canvas.restore();
     }
@@ -1011,6 +1188,9 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
     }
     for key in &scene.keys {
         shell.key(model, *key);
+    }
+    if let Some((row, level)) = scene.slide {
+        shell.slide(model, row, level);
     }
     shell.tick(1.0);
     let layout = shell.layout(model, fonts, h - 2.0 * metrics::MARGIN);
@@ -1102,7 +1282,7 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         (icon(State::Hotspot, None, None, None), None),
     ];
     canvas.scale((SCALE * 2.0, SCALE * 2.0));
-    canvas.draw_rect(Rect::from_wh(1000.0, 158.0), &rgb(bench.theme.surface, 1.0));
+    canvas.draw_rect(Rect::from_wh(1000.0, 186.0), &rgb(bench.theme.surface, 1.0));
     let ink = Ink::new(&bench.theme);
     let tile = |i: usize, row: usize| {
         let tile = Rect::from_xywh(6.0 + 32.0 * i as f32, 6.0 + 28.0 * row as f32, 26.0, 22.0);
@@ -1207,6 +1387,29 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         icons::bluetooth(canvas, &bt::Icon { state, status }, &ink);
         canvas.restore();
     }
+
+    // And the speaker's, as the Sound spec's table has them.
+    let speaker = |volume, muted, status| snd::Icon {
+        volume,
+        muted,
+        status,
+    };
+    let states = [
+        speaker(0.7, false, None),
+        speaker(0.3, false, None),
+        speaker(0.0, false, None),
+        speaker(0.6, true, None),
+        speaker(1.2, false, Some(Tone::Attention)),
+        speaker(0.6, false, Some(Tone::Failed)),
+        speaker(0.0, true, None),
+    ];
+    for (i, icon) in states.iter().enumerate() {
+        let tile = tile(i, 5);
+        canvas.save();
+        canvas.translate((tile.left() + 5.5, tile.top() + 4.5));
+        icons::sound(canvas, icon, &ink);
+        canvas.restore();
+    }
 }
 
 fn main() {
@@ -1237,7 +1440,7 @@ fn main() {
             );
         }
         let path = dir.join(format!("icons-{look}.png"));
-        save(|canvas| icon_sheet(canvas, bench), (844.0, 292.0), &path);
+        save(|canvas| icon_sheet(canvas, bench), (844.0, 348.0), &path);
     }
     println!("previews are in {}", dir.display());
 }

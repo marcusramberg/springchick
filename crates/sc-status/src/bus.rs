@@ -1,8 +1,9 @@
 //! UPower for the battery, NetworkManager and ModemManager for the radios,
 //! BlueZ for airplane mode: all on the system bus. A service that isn't
-//! there is left out. The volume and Tailscale have no bus signals here, so
-//! `watch` polls them. The Bluetooth rune is the Bluetooth tool's, which
-//! knows what rfkill holds off and what is being paired.
+//! there is left out. Tailscale has no bus signals here, so `watch` polls
+//! it. The Bluetooth rune is the Bluetooth tool's, which knows what rfkill
+//! holds off and what is being paired, and the volume is the Sound tool's,
+//! which a shell hears itself.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -22,7 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const REREAD: Duration = Duration::from_secs(60);
 /// Changes come in bursts; this collects one before reading.
 const SETTLE: Duration = Duration::from_millis(50);
-/// How often the volume and Tailscale are read.
+/// How often Tailscale is read.
 const POLL: Duration = Duration::from_secs(2);
 
 pub const NM: &str = "org.freedesktop.NetworkManager";
@@ -68,7 +69,7 @@ pub fn airplane(
 }
 
 /// Calls `send` with the status now and whenever it changes, from a thread
-/// of its own. Without a system bus only the volume and Tailscale change.
+/// of its own. Without a system bus only Tailscale changes.
 pub fn watch(send: impl Fn(Status) + Send + 'static) {
     let (changed, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -85,7 +86,6 @@ pub fn watch(send: impl Fn(Status) + Send + 'static) {
         let mut last = None;
         loop {
             let status = Status {
-                sound: crate::sound::read(),
                 tailscale: crate::tailscale::read(),
                 ..system.clone()
             };

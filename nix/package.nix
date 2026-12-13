@@ -24,6 +24,7 @@
   sqlite,
   xwayland,
   wireplumber,
+  pipewire,
   glib,
   aws-lc,
   src ? ../.,
@@ -194,6 +195,8 @@ rustPlatform.buildRustPackage {
     "sc-controls-agents"
     "-p"
     "sc-controls-bluetooth"
+    "-p"
+    "sc-controls-sound"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -217,6 +220,11 @@ rustPlatform.buildRustPackage {
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --prefix PATH : "${lib.makeBinPath [ wireplumber glib ]}"
 
+    # The Sound tool follows PipeWire with pw-dump and changes it with
+    # wpctl. Suffixed, so a system's own PipeWire is the one asked.
+    wrapProgram $out/bin/sc-controls-sound \
+      --suffix PATH : "${lib.makeBinPath [ pipewire wireplumber ]}"
+
     # How a drawer's tool is found: its manifest, and its icon beside it.
     install -Dm444 -t $out/share/springchick/controls \
       crates/sc-controls-wifi/share/wifi.toml \
@@ -228,7 +236,9 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-agents/share/agents.toml \
       crates/sc-controls-agents/share/agents.svg \
       crates/sc-controls-bluetooth/share/bluetooth.toml \
-      crates/sc-controls-bluetooth/share/bluetooth.svg
+      crates/sc-controls-bluetooth/share/bluetooth.svg \
+      crates/sc-controls-sound/share/sound.toml \
+      crates/sc-controls-sound/share/sound.svg
 
     # systemd starts a tool the first time something connects to its socket.
     install -Dm444 -t $out/lib/systemd/user \
@@ -241,13 +251,16 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-agents/systemd/sc-controls-agents.socket \
       crates/sc-controls-agents/systemd/sc-controls-agents.service \
       crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.socket \
-      crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.service
+      crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.service \
+      crates/sc-controls-sound/systemd/sc-controls-sound.socket \
+      crates/sc-controls-sound/systemd/sc-controls-sound.service
     substituteInPlace \
       $out/lib/systemd/user/sc-controls-wifi.service \
       $out/lib/systemd/user/sc-controls-tailscale.service \
       $out/lib/systemd/user/sc-controls-power.service \
       $out/lib/systemd/user/sc-controls-agents.service \
       $out/lib/systemd/user/sc-controls-bluetooth.service \
+      $out/lib/systemd/user/sc-controls-sound.service \
       --replace-fail '@bin@' "$out/bin"
 
     mkdir -p $out/share/springchick/predict

@@ -56,6 +56,9 @@ overrides:
       # NetworkManager's, above.
       - upower
       - power-profiles-daemon
+      # The Sound drawer: pw-dump to follow PipeWire, and wpctl, above, to
+      # change it.
+      - pipewire-bin
   apk:
     depends:
       - wayland-libs-client
@@ -85,6 +88,8 @@ overrides:
       # The Power drawer: see the deb list.
       - upower
       - power-profiles-daemon
+      # The Sound drawer: see the deb list.
+      - pipewire
 
 contents:
   - src: ${PKG_BIN}/springchick
@@ -204,6 +209,19 @@ contents:
   - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-bluetooth.socket
     type: symlink
     src: ../sc-controls-bluetooth.socket
+  - src: ${PKG_BIN}/sc-controls-sound
+    dst: /usr/bin/sc-controls-sound
+  - src: crates/sc-controls-sound/share/sound.toml
+    dst: /usr/share/springchick/controls/sound.toml
+  - src: crates/sc-controls-sound/share/sound.svg
+    dst: /usr/share/springchick/controls/sound.svg
+  - src: crates/sc-controls-sound/systemd/sc-controls-sound.socket
+    dst: /usr/lib/systemd/user/sc-controls-sound.socket
+  - src: ${PKG_BIN}/sc-controls-sound.service
+    dst: /usr/lib/systemd/user/sc-controls-sound.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-sound.socket
+    type: symlink
+    src: ../sc-controls-sound.socket
 
   # sc-bar's lock screen checks the PIN against the login password, by each
   # distro's own stack.

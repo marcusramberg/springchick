@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Sound (org.springchick.sound)
+Requires=sc-controls-sound.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-sound

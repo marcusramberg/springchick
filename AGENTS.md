@@ -18,7 +18,7 @@ nix develop --command bash -c 'cargo check --tests'              # fast compile 
 
 A cold skia build is long, so build in the background or with a large timeout.
 
-The rail's drawers are the `crates/sc-controls*` crates; `docs/controls.md` says what each holds and how a tool and its clients talk. `sc-compositor` links the model, the client of a tool's socket, the layout and the Skia drawing. The tools themselves (`sc-controls-wifi`, `sc-controls-tailscale`, `sc-controls-power`, `sc-controls-agents`, `sc-controls-bluetooth`) are services of their own, which the compositor reaches over their sockets, and `sc-controls` is their client in a terminal. They ship in the same package, with a manifest and a systemd socket unit each (`nix/package.nix`, `packaging/nfpm.yaml`), and `programs.springchick.controls` turns them on.
+The rail's drawers are the `crates/sc-controls*` crates; `docs/controls.md` says what each holds and how a tool and its clients talk. `sc-compositor` links the model, the client of a tool's socket, the layout and the Skia drawing. The tools themselves (`sc-controls-wifi`, `sc-controls-tailscale`, `sc-controls-power`, `sc-controls-agents`, `sc-controls-bluetooth`, `sc-controls-sound`) are services of their own, which the compositor reaches over their sockets, and `sc-controls` is their client in a terminal. They ship in the same package, with a manifest and a systemd socket unit each (`nix/package.nix`, `packaging/nfpm.yaml`), and `programs.springchick.controls` turns them on.
 
 VM checks exercise the real DRM path headless. They are listed in `flake.nix`:
 

@@ -5,6 +5,7 @@ use sc_controls_bluetooth as bt;
 use sc_controls_model::Tone;
 use sc_controls_power as power;
 use sc_controls_shell::{ninths, Grade};
+use sc_controls_sound as sound;
 use sc_controls_tailscale as ts;
 use sc_controls_wifi::{Alert, Icon, State};
 use skia_safe::{paint, Canvas, Color, Paint, PathBuilder, RRect, Rect};
@@ -234,6 +235,44 @@ pub fn agents(canvas: &Canvas, icon: &agents::Icon, ink: &Ink) {
     canvas.draw_rrect(rrect(2.4, 6.9, 11.2, 8.2, 1.6), &stroke(ink.lit, 1.8));
     canvas.draw_rrect(rrect(4.6, 9.4, 2.2, 2.6, 0.6), &fill(ink.lit));
     canvas.draw_rrect(rrect(9.2, 9.4, 2.2, 2.6, 0.6), &fill(ink.lit));
+}
+
+pub const SOUND: (f32, f32) = (15.0, 13.0);
+
+/// A speaker, the square at its back the spot that carries the state, and
+/// two arcs for the level: none when silent, one below half. Muted, it is
+/// ghosted with a slash. Past 100% the square is amber, and red when a
+/// change came to nothing.
+pub fn sound(canvas: &Canvas, icon: &sound::Icon, ink: &Ink) {
+    let color = if icon.muted { ink.ghost } else { ink.lit };
+    let percent = (icon.volume * 100.0).round();
+    let lit = match () {
+        _ if icon.muted || percent <= 0.0 => 0,
+        _ if percent < 50.0 => 1,
+        _ => 2,
+    };
+    let square = match icon.status {
+        Some(Tone::Failed) => ink.red,
+        Some(Tone::Attention) => ink.amber,
+        _ => color,
+    };
+    canvas.draw_rect(Rect::from_xywh(0.0, 5.0, 3.0, 3.0), &fill(square));
+    let mut cone = PathBuilder::new();
+    cone.move_to((3.0, 5.0))
+        .line_to((6.5, 2.0))
+        .line_to((6.5, 11.0))
+        .line_to((3.0, 8.0))
+        .close();
+    canvas.draw_path(&cone.detach(), &fill(color));
+    let unlit = if icon.muted { ink.ghost } else { ink.off };
+    for (i, r) in [3.5_f32, 7.0].into_iter().enumerate() {
+        let oval = Rect::from_ltrb(6.5 - r, 6.5 - r, 6.5 + r, 6.5 + r);
+        let paint = stroke(if i < lit { ink.lit } else { unlit }, 2.0);
+        canvas.draw_arc(oval, -45.0, 90.0, false, &paint);
+    }
+    if icon.muted {
+        canvas.draw_line((1.0, 1.0), (14.0, 12.0), &stroke(ink.slash, 1.5));
+    }
 }
 
 pub const APP: f32 = 14.0;

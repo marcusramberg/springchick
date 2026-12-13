@@ -591,8 +591,18 @@ enum VolumeChange {
 
 const SINK: &str = "@DEFAULT_SINK@";
 
-/// Synchronous (a few ms) so the read-back reflects the change.
+/// Through the Sound tool, which steps, caps at 100% and unmutes as its
+/// drawer's keys do. Without it, `wpctl` directly: synchronous (a few ms)
+/// so the read-back reflects the change.
 fn adjust_volume(state: &mut State, change: VolumeChange) {
+    let verb = match change {
+        VolumeChange::Up => "more",
+        VolumeChange::Down => "less",
+        VolumeChange::Mute => "mute",
+    };
+    if state.sound_key(verb).is_some() {
+        return;
+    }
     let set_args: &[&str] = match change {
         VolumeChange::Up => &["set-volume", "-l", "1.0", SINK, "5%+"],
         VolumeChange::Down => &["set-volume", SINK, "5%-"],
@@ -610,7 +620,7 @@ fn adjust_volume(state: &mut State, change: VolumeChange) {
                 state
                     .osd
                     .show(crate::osd::Level::Volume, level, muted, Instant::now());
-                if state.rail_status.set_sound(sound) {
+                if state.rail_status.set_sound(Some(sound)) {
                     state.needs_render = true;
                 }
             } else {

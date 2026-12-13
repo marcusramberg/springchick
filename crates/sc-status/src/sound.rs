@@ -1,19 +1,10 @@
-//! The default output's volume, from `wpctl`.
-
-use std::process::Command;
+//! The default output's volume as `wpctl get-volume` prints it. The rail's
+//! icon comes from the Sound tool; this is for a shell without it, which
+//! asks `wpctl` after a volume key.
 
 use crate::Sound;
 
 pub const SINK: &str = "@DEFAULT_AUDIO_SINK@";
-
-/// `None` without PipeWire or an output.
-pub fn read() -> Option<Sound> {
-    let out = Command::new("wpctl")
-        .args(["get-volume", SINK])
-        .output()
-        .ok()?;
-    parse(&String::from_utf8_lossy(&out.stdout))
-}
 
 /// Parses `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
 pub fn parse(output: &str) -> Option<Sound> {

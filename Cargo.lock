@@ -3280,9 +3280,20 @@ dependencies = [
  "sc-controls-model",
  "sc-controls-power",
  "sc-controls-shell",
+ "sc-controls-sound",
  "sc-controls-tailscale",
  "sc-controls-wifi",
  "skia-safe",
+]
+
+[[package]]
+name = "sc-controls-sound"
+version = "0.1.0"
+dependencies = [
+ "sc-controls-model",
+ "sc-controls-server",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

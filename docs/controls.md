@@ -9,9 +9,9 @@ change anything themselves.
 
 Arne designed this. One document, "controls as services", covers how the
 parts talk. Each tool has a spec of its own (Wi-Fi, Tailscale, Power,
-Agents, Bluetooth). The
-clock's drawer has a spec too, but no tool: the shell draws it with these
-crates. The generic model is at <https://fjordxy.azf.no/controls/model/>.
+Agents, Bluetooth, Sound). The clock's drawer has a spec too, but no tool:
+the shell draws it with these crates. The generic model is at
+<https://fjordxy.azf.no/controls/model/>.
 
 ## The parts
 
@@ -25,6 +25,7 @@ crates. The generic model is at <https://fjordxy.azf.no/controls/model/>.
 | `sc-controls-power` | The Power tool, `org.springchick.power`: a state machine with no D-Bus code in it, the backend for UPower, power-profiles-daemon and logind, and the service binary. |
 | `sc-controls-agents` | The Agents tool, `org.springchick.agents`: a state machine with no socket code in it, the backend that talks to the Rex servers of the sessions a shell has attached, and the service binary. |
 | `sc-controls-bluetooth` | The Bluetooth tool, `org.springchick.bluetooth`: a state machine with no D-Bus code in it, the BlueZ backend with its pairing agent, desktop notifications for low batteries, and the service binary. |
+| `sc-controls-sound` | The Sound tool, `org.springchick.sound`: a state machine with no PipeWire in it, the backend that follows PipeWire with `pw-dump` and changes it with `wpctl`, and the service binary. |
 | `sc-controls` | The command line, a client for any installed tool. `sc-controls wifi` opens the Wi-Fi drawer in the terminal, and `sc-controls wifi connect fjordnett` runs one of its verbs. It has no tool names built in. |
 | `sc-controls-shell` | The shell's half of a drawer, without any drawing: selection by row id, keys, the prompt's text, scrolling and layout. It also holds everything about the clock's drawer except the painting. |
 | `sc-controls-skia` | Paints the drawer, the clock's drawer and the rail icons with Skia, from that layout. |
@@ -45,8 +46,8 @@ nix build            # springchick, with the tools, the command, manifests and s
 The preview writes the scenarios from the specs to `target/preview` as PNGs,
 in both themes and with every icon state. The Wi-Fi drawer's files are named
 after their scenarios, the Tailscale drawer's are `ts-*`, the Power drawer's
-`pw-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*` and the
-clock's `clock-*`.
+`pw-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*`, the
+Sound drawer's `snd-*` and the clock's `clock-*`.
 
 ## A tool
 
@@ -397,6 +398,53 @@ busy scan, keeps what was last read. With
 installed, there is no rune at all: `sc-status` no longer reads BlueZ for
 it.
 
+## Sound
+
+The tool shows the default output's volume, the outputs and inputs with the
+default of each marked, the microphone's volume, and a slider for each app
+playing now. Enter on an output or input makes it the default, and apps
+that follow the default move with it. A Bluetooth output's small print says
+whether WirePlumber has it in music or calls, with its codec. A built-in
+output's says which route it is on, so plugging headphones into the jack
+changes it. WirePlumber's dummy output is never listed: with no other output
+the drawer says `no output device` and has no volume row.
+
+Volumes are WirePlumber's, on the cubic scale `wpctl` and pavucontrol show.
+`h` and `l` step 5%, `H` and `L` 1%. Up stops at 100%, but a volume another
+app has put past it stays there, amber on the icon and the slider, and `h`
+brings it down 5% at a time. Any change to a level unmutes it. The
+compositor's volume keys send `more`, `less` and `mute` on the `volume` row,
+so they go through the same steps. While the Sound drawer is open they move
+its slider and the rail's meter stays hidden.
+
+The tool reads PipeWire with `pw-dump --monitor`, which writes each object
+as PipeWire's registry and its parameters change, so nothing is polled. It
+changes things with `wpctl` (`set-volume`, `set-mute`, `set-default`), which
+is WirePlumber's mixer-api and default-nodes-api. A level is shown as asked
+for until PipeWire says the same. While a slider is dragged, a level still
+waiting for `wpctl` is replaced by the next, and the shells are sent at most
+one model every 50 ms. When PipeWire stops, `pw-dump` ends and the model is
+`absent`; the tool looks for PipeWire again every two seconds.
+
+Recording is a capture stream linked to an input, or to an output's monitor
+as a screen recorder's is. It shows under the microphone as `Zoom is
+recording`, and not on the icon. When the default output goes, the status
+line says which and where the sound went:
+`WH-1000XM5 went away. Sound is on Speakers.`
+
+```bash
+sc-controls sound                         # the drawer, in the terminal
+sc-controls sound list                    # the volume, outputs, inputs and apps
+sc-controls sound more volume             # 5% up, to 100% at most
+sc-controls sound set volume 58%          # as a drag would
+sc-controls sound mute mic
+sc-controls sound use bluez_output.AC_80_0A_3F_12_9E.1
+```
+
+The tool runs as you against your own PipeWire, needs no polkit and never
+opens a stream of its own. Names come from properties any client can set:
+they are cut to 40 characters and drawn as text.
+
 ## On NixOS
 
 ```nix
@@ -411,7 +459,11 @@ leaves out the manifests and the units.
 tailscaled's operator, which the Tailscale drawer needs before it can change
 anything. The Power tool needs `services.upower.enable`, and
 `services.power-profiles-daemon.enable` for its profiles. The Bluetooth
-tool needs `hardware.bluetooth.enable`.
+tool needs `hardware.bluetooth.enable`. The Sound tool
+needs `services.pipewire.enable` with WirePlumber. Its switching between
+music and calls is WirePlumber's own, and needs `bluez5.roles` to keep
+`hfp_hf` and `a2dp_sink` and `bluetooth.autoswitch-to-headset-profile` to
+stay on, as they are by default.
 
 The distro packages ship the same files (`packaging/nfpm.yaml`). There, a
 symlink in `sockets.target.wants` turns each socket unit on.
@@ -525,3 +577,39 @@ symlink in `sockets.target.wants` turns each socket unit on.
   prototype has it amber.
 - Bluetooth has been run in its unit tests and drawn in the preview. It has
   not yet been run against a real BlueZ, a phone, a keyboard or a speaker.
+- The Sound spec has the tool use WirePlumber's mixer-api and
+  default-nodes-api through `wireplumber-rs`. That crate is only a
+  placeholder on crates.io, and the bindings in its repository would link
+  libwireplumber and GLib into the tool and have to follow WirePlumber's
+  releases. Here the tool reads
+  `pw-dump --monitor` and calls `wpctl`, which is those same APIs, so the
+  volumes, the cubic scale and a route's volume are WirePlumber's own. It
+  links no PipeWire or GLib code. A change costs a `wpctl` process, which a
+  drag keeps to one at a time.
+- The Sound spec's own command line (`status`, `volume 58|+5|-5`,
+  `mute output on`, `output NAME`). `sc-controls` is built from the model's
+  verbs, so the commands are `list`, `more volume`, `set volume 58%`,
+  `mute volume` and `use NAME`.
+- The volume keys go through the Sound tool once the rail has connected to
+  it. A phone with no rail never does, and its keys still call
+  `wpctl set-volume -l 1.0` themselves: the same cap, but a step doesn't
+  unmute.
+- The rail's speaker in springchick comes from `sc-status`, drawn from the
+  tool's volume and mute. Its square is amber past 100%, but it has no red
+  for a change that failed; the drawer's status line says that. The speaker
+  `sc-controls-skia` draws has both.
+- An app is listed while its stream runs, so a paused player drops out, and
+  an app with several streams is one row, moving all of them. Streams that
+  are a filter's own insides (`node.link-group`) are not apps, and a
+  filter's capture doesn't count as recording. pavucontrol's level meters
+  are capture streams, so with it open the drawer says pavucontrol is
+  recording.
+- The status lines `keys stop at 100%` and `sound is on Speakers` are the
+  Sound spec's prototype's, not its tables'.
+- With no `default.audio.sink` from WirePlumber, the default is the one the
+  user chose last (`default.configured.audio.sink`).
+- The Sound tool has been run against a PipeWire of null sinks with
+  WirePlumber: the volume and its steps, the cap and 120%, muting, making an
+  output the default, an output going away, and PipeWire stopping and
+  starting. It has not been run with a Bluetooth headset, a headphone jack,
+  apps playing or recording, or on a phone.

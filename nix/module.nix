@@ -103,7 +103,7 @@ in
       enable =
         lib.mkEnableOption ''
           the tools behind the drawers by the rail (Wi-Fi, Tailscale, Power,
-          Agents, Bluetooth):
+          Agents, Bluetooth, Sound):
           a socket-activated user service each, and their manifests where
           springchick and `sc-controls` look for them. Turned off, those
           drawers say their tool isn't installed''
@@ -313,6 +313,7 @@ in
       sc-controls-power.wantedBy = [ "sockets.target" ];
       sc-controls-agents.wantedBy = [ "sockets.target" ];
       sc-controls-bluetooth.wantedBy = [ "sockets.target" ];
+      sc-controls-sound.wantedBy = [ "sockets.target" ];
     };
 
     # The Bluetooth tool pairs keyboards, and a keyboard can type into the

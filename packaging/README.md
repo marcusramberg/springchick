@@ -9,7 +9,7 @@ unit that starts with the compositor; `systemctl --user mask sc-bar.service`
 turns it off for another bar.
 
 Every package ships the tools behind the drawers by the rail too (Wi-Fi,
-Tailscale, Power, Agents), with `sc-controls`, their client in a terminal: a manifest
+Tailscale, Power, Agents, Sound), with `sc-controls`, their client in a terminal: a manifest
 and a socket unit each, so a tool starts the first time something connects to
 it. `systemctl --user mask sc-controls-wifi.socket` turns one off. Nothing
 here lets a session save a Wi-Fi network for everyone, as

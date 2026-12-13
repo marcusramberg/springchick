@@ -41,6 +41,8 @@ pub(crate) const TAILSCALE: &str = "org.springchick.tailscale";
 pub(crate) const AGENTS: &str = "org.springchick.agents";
 /// The rune, which is on the rail while there is an adapter.
 pub(crate) const BLUETOOTH: &str = "org.springchick.bluetooth";
+/// The speaker, which the volume keys also go to.
+pub(crate) const SOUND: &str = "org.springchick.sound";
 
 /// The rail's icon for a tool, for those that have one there.
 fn rail_icon(id: &str) -> Option<RailIcon> {
@@ -49,7 +51,32 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
         TAILSCALE => Some(RailIcon::Tailscale),
         AGENTS => Some(RailIcon::Agents),
         BLUETOOTH => Some(RailIcon::Bluetooth),
+        SOUND => Some(RailIcon::Sound),
         _ => None,
+    }
+}
+
+/// The default output's row in the Sound tool's model, which the volume
+/// keys step.
+const VOLUME: &str = "volume";
+
+/// What a volume key comes to on `sound`, as the Sound tool does it: 5% a
+/// step, up no further than 100% and never down from past it by more than
+/// a step, and a step unmutes. The rail shows this until the tool says.
+fn stepped(sound: sc_status::Sound, verb: &str) -> sc_status::Sound {
+    let level = (sound.volume * 100.0).round() / 100.0;
+    let volume = match verb {
+        "more" if level >= 1.0 => level,
+        "more" => (level + 0.05).min(1.0),
+        "less" => (level - 0.05).max(0.0),
+        _ => level,
+    };
+    sc_status::Sound {
+        volume: (volume * 100.0).round() / 100.0,
+        muted: match verb {
+            "mute" => !sound.muted,
+            _ => false,
+        },
     }
 }
 
@@ -115,6 +142,7 @@ fn not_installed(name: &str) -> Model {
         TAILSCALE => ("Tailscale", TAILSCALE),
         AGENTS => ("Agents", AGENTS),
         BLUETOOTH => ("Bluetooth", BLUETOOTH),
+        SOUND => ("Sound", SOUND),
         other => (other, other),
     };
     notice(
@@ -303,6 +331,33 @@ impl Tool {
         };
         Some(sc_status::Bluetooth { radio, status })
     }
+
+    /// The speaker as the Sound tool has it: none while PipeWire isn't
+    /// running.
+    fn speaker(&self) -> Option<sc_status::Sound> {
+        let icon = self.model.as_ref()?.icon.as_object()?;
+        Some(sc_status::Sound {
+            volume: icon.get("volume")?.as_f64()? as f32,
+            muted: icon.get("muted").and_then(|m| m.as_bool()).unwrap_or(false),
+        })
+    }
+
+    /// Sends a volume key's verb to the Sound tool, when it has a default
+    /// output to step. Hands back what the speaker comes to.
+    fn volume_key(&self, verb: &str) -> Option<sc_status::Sound> {
+        let model = self.model.as_ref()?;
+        model.verb(verb)?;
+        model.row(VOLUME)?;
+        let speaker = self.speaker()?;
+        let Link::Up { client, .. } = &self.link else {
+            return None;
+        };
+        client.send(Message::Act {
+            row: Some(VOLUME.into()),
+            verb: verb.into(),
+        });
+        Some(stepped(speaker, verb))
+    }
 }
 
 #[derive(Default)]
@@ -326,6 +381,8 @@ pub(crate) struct DrawerState {
     /// A finger or the pointer is on a slider of the open drawer: it has
     /// every move until it lifts.
     sliding: bool,
+    /// The speaker as the Sound tool last said it.
+    speaker: Option<sc_status::Sound>,
 }
 
 impl DrawerState {
@@ -592,6 +649,20 @@ impl State {
         if self.rail_status.set_bluetooth(rune.and_then(Tool::rune)) {
             self.needs_render = true;
         }
+        // The speaker shows what the Sound tool says, and so does a volume
+        // meter a key has just put up.
+        // Only news counts: a key's step shows until the tool says.
+        let speaker = self.drawer.tool(SOUND).map(Tool::speaker);
+        if let Some(speaker) = speaker.filter(|s| *s != self.drawer.speaker) {
+            self.drawer.speaker = speaker;
+            if self.rail_status.set_sound(speaker) {
+                if let Some(s) = speaker {
+                    let level = crate::osd::Level::Volume;
+                    self.osd.refresh(level, s.volume, s.muted, now);
+                }
+                self.needs_render = true;
+            }
+        }
         // Nothing to control any more, the rail gone or the screen locked:
         // an open drawer closes. A tool whose socket went stays, to say so.
         let drawer = &mut self.drawer;
@@ -614,6 +685,25 @@ impl State {
                 self.drawer.wanted = Some((id, at));
             }
         }
+    }
+
+    /// A volume key, through the Sound tool: `more`, `less` or `mute` on
+    /// the default output, with the tool's cap at 100% and its unmuting.
+    /// Hands back what the speaker comes to, for the meter, or `None` when
+    /// the tool isn't there to take it. With the Sound drawer open its
+    /// slider moves, and the rail's meter stays hidden.
+    pub(crate) fn sound_key(&mut self, verb: &str) -> Option<sc_status::Sound> {
+        let speaker = self.drawer.tool(SOUND)?.volume_key(verb)?;
+        let open = self.drawer.open.as_ref().is_some_and(|(id, _)| id == SOUND);
+        if !open {
+            let level = crate::osd::Level::Volume;
+            self.osd
+                .show(level, speaker.volume, speaker.muted, Instant::now());
+        }
+        if self.rail_status.set_sound(Some(speaker)) || open {
+            self.needs_render = true;
+        }
+        Some(speaker)
     }
 
     /// The clock's drawer has no tool to hear from. A time zone that
@@ -897,7 +987,9 @@ impl State {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
         };
-        [WIFI, TAILSCALE, AGENTS, BLUETOOTH].into_iter().find(under)
+        [WIFI, TAILSCALE, AGENTS, BLUETOOTH, SOUND]
+            .into_iter()
+            .find(under)
     }
 
     /// Whether a press here is on the rail's clock, which opens its drawer
@@ -1151,6 +1243,36 @@ mod tests {
         assert_eq!(not_installed(BLUETOOTH).title, "Bluetooth");
         assert_eq!(not_installed(TAILSCALE).title, "Tailscale");
         assert_eq!(not_installed(AGENTS).title, "Agents");
+    }
+
+    #[test]
+    fn the_speaker_is_the_sound_tool_s_and_a_key_steps_it_as_the_tool_will() {
+        use sc_status::Sound;
+        let mut sound = tool(SOUND, "Sound");
+        assert_eq!(rail_icon(SOUND), Some(RailIcon::Sound));
+        assert_eq!(sound.speaker(), None);
+        sound.take(said(
+            r#"{"title":"Sound","icon":{"volume":0.58,"muted":false},"sections":[]}"#,
+        ));
+        let at = |volume, muted| Some(Sound { volume, muted });
+        assert_eq!(sound.speaker(), at(0.58, false));
+        sound.take(said(
+            r#"{"title":"Sound","absent":"PipeWire isn't running"}"#,
+        ));
+        assert_eq!(sound.speaker(), None);
+        // A key with no socket to send it on is not taken.
+        assert_eq!(sound.volume_key("more"), None);
+
+        let speaker = |volume, muted| Sound { volume, muted };
+        assert_eq!(stepped(speaker(0.58, false), "more"), speaker(0.63, false));
+        assert_eq!(stepped(speaker(0.58, true), "less"), speaker(0.53, false));
+        assert_eq!(stepped(speaker(0.98, false), "more"), speaker(1.0, false));
+        assert_eq!(stepped(speaker(1.0, true), "more"), speaker(1.0, false));
+        assert_eq!(stepped(speaker(1.2, false), "more"), speaker(1.2, false));
+        assert_eq!(stepped(speaker(1.2, false), "less"), speaker(1.15, false));
+        assert_eq!(stepped(speaker(0.02, false), "less"), speaker(0.0, false));
+        assert_eq!(stepped(speaker(0.58, false), "mute"), speaker(0.58, true));
+        assert_eq!(stepped(speaker(0.58, true), "mute"), speaker(0.58, false));
     }
 
     #[test]

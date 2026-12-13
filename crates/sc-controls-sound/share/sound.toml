@@ -1,0 +1,4 @@
+id = "org.springchick.sound"
+name = "Sound"
+socket = "sound.sock"
+icon = "sound.svg"

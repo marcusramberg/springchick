@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Sound (org.springchick.sound)
+
+[Socket]
+ListenStream=%t/springchick/controls/sound.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

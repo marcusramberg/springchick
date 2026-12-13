@@ -1,7 +1,8 @@
 //! What the rail shows besides the workspaces: the clock, the displays as
-//! the compositor drives them, the robot and the rune as their tools have
-//! them, and the rest from `sc_status`'s thread, drained once a tick. The thread starts when the rail first shows, so a
-//! phone never runs it.
+//! the compositor drives them, the robot, the rune and the speaker as their
+//! tools have them, and the rest from `sc_status`'s thread, drained once a
+//! tick. The thread starts when the rail first shows, so a phone never runs
+//! it.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ pub struct RailStatus {
     displays: Option<Displays>,
     agents: Option<Agents>,
     bluetooth: Option<Bluetooth>,
+    sound: Option<Sound>,
 }
 
 impl RailStatus {
@@ -45,13 +47,16 @@ impl RailStatus {
             displays: None,
             agents: None,
             bluetooth: None,
+            sound: None,
         }
     }
 
-    /// The volume as the keys just set it, ahead of the next poll.
-    pub fn set_sound(&mut self, sound: Sound) -> bool {
-        let changed = self.status.sound != Some(sound);
-        self.status.sound = Some(sound);
+    /// The speaker as the Sound tool last had it, or as the keys just set
+    /// it: `None` hides it.
+    pub fn set_sound(&mut self, sound: Option<Sound>) -> bool {
+        self.sound = sound;
+        let changed = self.status.sound != sound;
+        self.status.sound = sound;
         changed
     }
 
@@ -97,6 +102,7 @@ impl RailStatus {
                 displays: self.displays,
                 agents: self.agents,
                 bluetooth: self.bluetooth,
+                sound: self.sound,
                 ..status
             };
             changed |= status != self.status;
@@ -185,6 +191,7 @@ mod tests {
             displays: None,
             agents: None,
             bluetooth: None,
+            sound: None,
         };
         (rail, tx)
     }
@@ -260,6 +267,22 @@ mod tests {
         assert!(!rail.poll(Instant::now(), true));
         assert_eq!(rail.status.bluetooth, Some(rune));
         assert!(rail.set_bluetooth(None));
+    }
+
+    #[test]
+    fn the_speaker_outlasts_the_threads_news() {
+        let (mut rail, tx) = rail(Status::default());
+        let speaker = Sound {
+            volume: 0.58,
+            muted: false,
+        };
+        assert!(rail.set_sound(Some(speaker)));
+        assert!(!rail.set_sound(Some(speaker)));
+        tx.send(Status::default()).unwrap();
+        assert!(!rail.poll(Instant::now(), true));
+        assert_eq!(rail.status.sound, Some(speaker));
+        // PipeWire gone, the speaker goes.
+        assert!(rail.set_sound(None));
     }
 
     #[test]
