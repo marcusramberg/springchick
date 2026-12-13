@@ -59,15 +59,25 @@ impl Bluez {
         Path::new(format!("{adapter}/dev_{}", address.replace(':', "_"))).ok()
     }
 
-    /// What BlueZ says now, or why there is nothing.
-    pub fn read(&mut self) -> Result<Snapshot, Absent> {
+    /// What BlueZ says now, or why there is nothing; `None` when it
+    /// couldn't be read for now, such as a reply too slow during a scan,
+    /// with bluetoothd still there.
+    pub fn read(&mut self) -> Option<Result<Snapshot, Absent>> {
         let read: Result<(Objects,), _> =
             self.proxy("/", TIMEOUT)
                 .method_call(OBJECT_MANAGER, "GetManagedObjects", ());
-        let Ok((objects,)) = read else {
-            self.adapter = None;
-            return Err(Absent::Daemon);
+        let objects = match read {
+            Ok((objects,)) => objects,
+            Err(e) if gone(e.name().unwrap_or("")) => {
+                self.adapter = None;
+                return Some(Err(Absent::Daemon));
+            }
+            Err(_) => return None,
         };
+        Some(self.adapter(objects))
+    }
+
+    fn adapter(&mut self, objects: Objects) -> Result<Snapshot, Absent> {
         // The default adapter is the first: hci0, as a rule.
         let mut adapters: Vec<&Path> = (objects.iter())
             .filter(|(_, interfaces)| interfaces.contains_key(ADAPTER))
@@ -151,7 +161,8 @@ impl Bluez {
             Call::Connect(_)
             | Call::Disconnect(_)
             | Call::Pair(_)
-            | Call::Reply(_)
+            | Call::Reply { .. }
+            | Call::Authorize { .. }
             | Call::Notify(_) => {}
         }
         Ok(())
@@ -195,6 +206,14 @@ fn rfkill() -> Option<Blocked> {
     blocked
 }
 
+/// Whether a failed call means bluetoothd isn't on the bus, or the bus
+/// itself has gone, rather than that it was slow to answer.
+pub(crate) fn gone(error: &str) -> bool {
+    ["ServiceUnknown", "NameHasNoOwner", "Disconnected"]
+        .iter()
+        .any(|gone| error.rsplit('.').next() == Some(gone))
+}
+
 /// The address a device's path ends with: `…/dev_AC_80_0A_3F_12_9E`.
 pub(crate) fn address(path: &str) -> Option<String> {
     let end = path.rsplit('/').next()?.strip_prefix("dev_")?;
@@ -212,6 +231,17 @@ mod tests {
             Some("AC:80:0A:3F:12:9E")
         );
         assert_eq!(address("/org/bluez/hci0"), None);
+    }
+
+    #[test]
+    fn only_bluetoothd_leaving_the_bus_is_bluetoothd_gone() {
+        assert!(gone("org.freedesktop.DBus.Error.ServiceUnknown"));
+        assert!(gone("org.freedesktop.DBus.Error.NameHasNoOwner"));
+        assert!(gone("org.freedesktop.DBus.Error.Disconnected"));
+        // A reply too slow under a scan's load is not.
+        assert!(!gone("org.freedesktop.DBus.Error.NoReply"));
+        assert!(!gone("org.freedesktop.DBus.Error.Timeout"));
+        assert!(!gone("org.bluez.Error.Failed"));
     }
 
     #[test]

@@ -347,17 +347,23 @@ a phone asking to pair is asked about even with no drawer open: the rune
 turns amber and the prompt is on the device's row when the drawer opens.
 A comparison and an incoming pairing are never accepted by themselves. A
 pairing begun from the drawer sets `Trusted` and connects; one the other
-device began is trusted only once you have accepted it and it has paired.
-A device that isn't trusted and asks for a service is turned away and said
-so. The computer is never made discoverable. A scan stops after 30 s, on
+device began is trusted only once you have accepted it and it has paired,
+within a minute; if it hasn't by then, or goes, the drawer says the pairing
+didn't finish. For a minute after you agree to pair with a device it may
+connect its services before it is trusted, as phones and headsets do at
+once. Any other device that isn't trusted and asks for a service is turned
+away and said so. Each answer to the agent names the device it is about,
+and one that no longer matches the question waiting answers nothing. The
+computer is never made discoverable. A scan stops after 30 s, on
 `s`, or when the last drawer closes (`visible`), and pairing stops it too.
 
 A connected, paired device's battery warns once through
 `org.freedesktop.Notifications` when it drops below 15% and once more at
 5%, critical, and neither again until it has charged past 20%. A device's
-new warning replaces its last. The names in a notification are escaped, as
-its text may be markup, and every name drawn has its control characters
-taken out and is cut to BlueZ's 248 bytes. A PIN or passkey typed in goes to
+new warning replaces its last. The name is in the summary, which is plain
+text; the body, which may be markup, is escaped. Every name drawn has its
+control characters and direction overrides taken out and is cut to BlueZ's
+248 bytes. A PIN or passkey typed in goes to
 BlueZ in the agent's reply and is in no model, status line or log.
 
 A keyboard can type into the session once it is paired. The tool relies on
@@ -366,7 +372,11 @@ NixOS module warns when it is turned off. Which rfkill block holds the
 radio off is read from `/sys/class/rfkill`, to say `airplane mode` or
 `hardware switch`. The rail's rune is the tool's: with no adapter, or
 with bluetoothd stopped, the model is absent and the rune goes, and it
-comes back when bluetoothd does.
+comes back when bluetoothd does. A read that is only slow, as under a
+busy scan, keeps what was last read. With
+`programs.springchick.controls.enable = false`, or no Bluetooth manifest
+installed, there is no rune at all: `sc-status` no longer reads BlueZ for
+it.
 
 ## On NixOS
 

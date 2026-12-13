@@ -17,6 +17,10 @@ use crate::{Icon, Model, State};
 const FAILED_MS: u64 = 10_000;
 /// A scan lasts this long, unless stopped.
 const SCAN_MS: u64 = 30_000;
+/// A pairing the other device began is given this long to finish once it
+/// was answered, as BlueZ gives an agent; and a device the user agreed to
+/// pair with may ask for its services this long after.
+const PAIRING_MS: u64 = 60_000;
 
 /// A connected device's battery is low under this, in percent, and warned
 /// about once on its way down.
@@ -55,8 +59,11 @@ pub enum Call {
     CancelPairing(String),
     /// `Adapter1.RemoveDevice`.
     Forget(String),
-    /// The answer to the agent call that is waiting.
-    Reply(Reply),
+    /// The answer to the agent's question about `device`. One about a
+    /// device that isn't the one asked about is not given.
+    Reply { device: String, reply: Reply },
+    /// The answer to `AuthorizeService` from `device`.
+    Authorize { device: String, allow: bool },
     /// A desktop notification, in place of the device's last one.
     Notify(Notice),
 }
@@ -76,8 +83,8 @@ pub enum Reply {
     Cancel,
 }
 
-/// A warning for the desktop's notifications. The text is escaped already:
-/// the body allows markup, and anyone nearby can name a device.
+/// A warning for the desktop's notifications. The summary is plain text;
+/// the body allows markup, so it is escaped already.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Notice {
     /// The device it is about, so its next warning replaces this one.
@@ -181,9 +188,9 @@ pub enum Event {
     Asked(Ask),
     /// `Agent1.Cancel`: BlueZ gave up on its question.
     Withdrawn,
-    /// `AuthorizeService` from a device that isn't trusted, which the agent
-    /// turned down.
-    Untrusted(String),
+    /// `AuthorizeService` from a device that isn't trusted yet, waiting on
+    /// [`Call::Authorize`].
+    Service(String),
     /// A long call came back.
     Done {
         op: Op,
@@ -200,6 +207,8 @@ struct Asked {
     ask: Ask,
     prompt: Prompt,
     here: bool,
+    /// When it was asked.
+    at: u64,
 }
 
 /// How far a device's battery warnings have gone since it was last charged.
@@ -221,9 +230,12 @@ pub struct Tool {
     /// The long call under way, and its device.
     busy: Option<(String, Op)>,
     asked: Option<Asked>,
-    /// A pairing the device began and the user accepted: it is trusted once
-    /// it has paired.
-    trusting: Option<String>,
+    /// A pairing the device began and the user accepted, and when: it is
+    /// trusted once it has paired, if it does so in time.
+    trusting: Option<(String, u64)>,
+    /// The device the user last agreed to pair with, and when: it may ask
+    /// for its services before it is trusted.
+    approved: Option<(String, u64)>,
     /// When the scan under way ends.
     scan: Option<u64>,
     /// When each device was last seen connected.
@@ -405,7 +417,12 @@ impl Tool {
         let row = |device: &Device| {
             let doing = match &self.busy {
                 Some((address, op)) if *address == device.address => Some(op.doing()),
-                _ if self.trusting.as_deref() == Some(&device.address) && !device.paired => {
+                _ if self
+                    .trusting
+                    .as_ref()
+                    .is_some_and(|(a, _)| *a == device.address)
+                    && !device.paired =>
+                {
                     Some("pairing")
                 }
                 _ => None,
@@ -511,6 +528,11 @@ impl Tool {
         let snapshot = match read {
             Ok(snapshot) => snapshot,
             Err(absent) => {
+                // A scan on a connection that outlived bluetoothd is ended
+                // all the same.
+                if self.scan.is_some() {
+                    calls.push(Call::Discover(false));
+                }
                 // What is kept is what lasts: a battery already warned
                 // about isn't warned about again for bluetoothd restarting.
                 let (last, warned) = (
@@ -538,6 +560,7 @@ impl Tool {
             if was_on {
                 (self.status, self.failed, self.confirm) = (None, None, None);
                 (self.busy, self.asked, self.trusting, self.scan) = (None, None, None, None);
+                self.approved = None;
             }
             return calls;
         }
@@ -547,14 +570,13 @@ impl Tool {
             self.last.insert(device.address.clone(), now);
         }
         // A device the user let pair with it is trusted once it has.
-        if let Some(device) = self.trusting.as_deref().and_then(find) {
-            if device.paired {
-                if !device.trusted {
-                    calls.push(Call::Trust(device.address.clone()));
-                }
-                self.status = status(format!("paired with {}", device.name()), None);
-                self.trusting = None;
+        let accepted = self.trusting.as_ref().and_then(|(a, _)| find(a));
+        if let Some(device) = accepted.filter(|d| d.paired) {
+            if !device.trusted {
+                calls.push(Call::Trust(device.address.clone()));
             }
+            self.status = status(format!("paired with {}", device.name()), None);
+            self.trusting = None;
         }
         // A code to type on a device that began pairing is done with once
         // it has paired; one begun here ends with its call.
@@ -577,6 +599,7 @@ impl Tool {
         {
             (self.confirm, self.status) = (None, None);
         }
+        self.lapse(now, true);
         calls.extend(self.warn());
         calls
     }
@@ -606,18 +629,20 @@ impl Tool {
                 _ => continue,
             };
             self.warned.insert(device.address.clone(), due);
-            let name = escape(&device.name());
+            // The summary is plain text, and the name is in it as such;
+            // the body may be markup, and is escaped.
+            let name = device.name();
             calls.push(Call::Notify(match due {
                 Warned::Low => Notice {
                     device: device.address.clone(),
                     summary: format!("{name} battery low"),
-                    body: format!("{left}% left"),
+                    body: escape(&format!("{left}% left")),
                     critical: false,
                 },
                 Warned::Empty => Notice {
                     device: device.address.clone(),
                     summary: format!("{name} almost empty"),
-                    body: format!("{left}% left. It will disconnect soon."),
+                    body: escape(&format!("{left}% left. It will disconnect soon.")),
                     critical: true,
                 },
             }));
@@ -691,6 +716,8 @@ impl Tool {
                     calls.push(Call::Discover(false));
                 }
                 let name = device.name();
+                // Pressing Enter was the consent.
+                self.approved = Some((device.address.clone(), now));
                 self.busy = Some((device.address.clone(), Op::Pair));
                 self.status = status(format!("pairing with {name}"), Some(Tone::Progress));
                 calls.push(Call::Pair(device.address.clone()));
@@ -738,7 +765,8 @@ impl Tool {
             }
             Ask::Pin { .. } => {
                 let typed = text.expose_secret();
-                if typed.is_empty() || typed.chars().count() > PIN {
+                // BlueZ's limit is in bytes.
+                if typed.is_empty() || typed.len() > PIN {
                     asked.prompt.error = Some("A PIN is 1 to 16 characters.".into());
                     return Vec::new();
                 }
@@ -753,10 +781,14 @@ impl Tool {
         };
         let name = self.name(row);
         self.status = status(format!("pairing with {name}"), Some(Tone::Progress));
+        self.approved = Some((row.to_string(), now));
         if !asked.here {
-            self.trusting = Some(row.to_string());
+            self.trusting = Some((row.to_string(), now));
         }
-        vec![Call::Reply(reply)]
+        vec![Call::Reply {
+            device: row.to_string(),
+            reply,
+        }]
     }
 
     /// Escape with a prompt or confirmation open, or the drawer closing on
@@ -769,11 +801,19 @@ impl Tool {
             }
             return Vec::new();
         };
+        let device = row.to_string();
         let call = match asked.ask {
-            Ask::Confirm { .. } | Ask::Authorize { .. } => Call::Reply(Reply::Reject),
-            Ask::Passkey { .. } | Ask::Pin { .. } => Call::Reply(Reply::Cancel),
-            Ask::Display { .. } | Ask::DisplayPin { .. } => Call::CancelPairing(row.into()),
+            Ask::Confirm { .. } | Ask::Authorize { .. } => Call::Reply {
+                device,
+                reply: Reply::Reject,
+            },
+            Ask::Passkey { .. } | Ask::Pin { .. } => Call::Reply {
+                device,
+                reply: Reply::Cancel,
+            },
+            Ask::Display { .. } | Ask::DisplayPin { .. } => Call::CancelPairing(device),
         };
+        self.approved.take_if(|(a, _)| a == row);
         self.status = status("pairing cancelled", None);
         vec![call]
     }
@@ -850,7 +890,16 @@ impl Tool {
                         None,
                     ),
                 };
-                // One question at a time: the agent turns the older down.
+                // One question at a time: an older one that waits on an
+                // answer, about another device, is turned down.
+                if let Some(old) = self.asked.take() {
+                    if old.ask.waits() && old.ask.device() != device {
+                        calls.push(Call::Reply {
+                            device: old.ask.device().to_string(),
+                            reply: Reply::Cancel,
+                        });
+                    }
+                }
                 let prompt = Prompt {
                     row: device,
                     kind,
@@ -864,19 +913,33 @@ impl Tool {
                     true => None,
                     false => status(format!("{name} wants to pair"), Some(Tone::Attention)),
                 };
-                self.asked = Some(Asked { ask, prompt, here });
+                self.asked = Some(Asked {
+                    ask,
+                    prompt,
+                    here,
+                    at: now,
+                });
             }
             Event::Withdrawn => {
                 if self.asked.take().is_some() || self.trusting.take().is_some() {
                     self.status = status("pairing cancelled", None);
                 }
             }
-            Event::Untrusted(device) => {
-                let name = self.name(&device);
-                self.status = status(
-                    format!("{name} tried to connect but isn't trusted"),
-                    Some(Tone::Attention),
-                );
+            Event::Service(device) => {
+                // A device the user has just agreed to pair with connects
+                // its services before it is trusted: that is allowed.
+                let allow = self
+                    .approved
+                    .as_ref()
+                    .is_some_and(|(a, at)| *a == device && now < at + PAIRING_MS);
+                if !allow {
+                    let name = self.name(&device);
+                    self.status = status(
+                        format!("{name} tried to connect but isn't trusted"),
+                        Some(Tone::Attention),
+                    );
+                }
+                calls.push(Call::Authorize { device, allow });
             }
             Event::Done { op, device, result } => {
                 if self
@@ -898,6 +961,7 @@ impl Tool {
                     (Outcome::Done, Op::Pair) => {
                         // Begun here, so pressing Enter was the consent:
                         // it may connect again by itself from now on.
+                        self.approved = Some((device.clone(), now));
                         self.busy = Some((device.clone(), Op::Connect));
                         self.status = status(format!("connecting to {name}"), Some(Tone::Progress));
                         calls.push(Call::Trust(device.clone()));
@@ -909,7 +973,17 @@ impl Tool {
                     (Outcome::Done, Op::Disconnect) => {
                         self.status = status(format!("disconnected {name}"), None)
                     }
-                    (Outcome::Nothing, _) => {}
+                    // The call already under way will say how it went; what
+                    // this one said it was doing is no longer so.
+                    (Outcome::Nothing, _) => {
+                        if self
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.tone == Some(Tone::Progress))
+                        {
+                            self.status = None;
+                        }
+                    }
                     (Outcome::Say(text), _) => self.status = status(text, None),
                     (Outcome::Fail(text), _) => self.fail(text, now),
                 }
@@ -959,13 +1033,46 @@ impl Tool {
             self.scan = None;
             calls.push(Call::Discover(false));
         }
+        self.lapse(now, false);
         calls
+    }
+
+    /// Gives up on a pairing the other device began that hasn't finished
+    /// in time, or, with a snapshot just read, whose device has gone: BlueZ
+    /// says nothing when the other side gives up after it was answered. A
+    /// device that pairs later, some other way, is not trusted on the
+    /// strength of this one.
+    fn lapse(&mut self, now: u64, read: bool) {
+        let gone = |address: &str| {
+            let devices = self.snapshot.iter().flat_map(|s| &s.devices);
+            read && !devices.into_iter().any(|d| d.address == address)
+        };
+        let late = |at: u64| now >= at + PAIRING_MS;
+        let unfinished = (self.trusting.as_ref())
+            .filter(|(device, at)| late(*at) || gone(device))
+            .map(|(device, _)| device.clone());
+        let shown = |a: &Asked| !a.here && !a.ask.waits();
+        let unread =
+            (self.asked.as_ref()).is_some_and(|a| shown(a) && (late(a.at) || gone(a.ask.device())));
+        if let Some(device) = unfinished {
+            self.trusting = None;
+            let name = self.name(&device);
+            self.fail(format!("pairing with {name} didn't finish"), now);
+        }
+        if unread {
+            (self.asked, self.status) = (None, None);
+        }
+        self.approved.take_if(|(_, at)| late(*at));
     }
 
     /// When [`Tool::tick`] next has something to do: a failure to let
     /// lapse, or the scan's next second.
     pub fn deadline(&self) -> Option<u64> {
         let lapse = self.failed.map(|at| at + FAILED_MS);
+        let pairing = self.trusting.as_ref().map(|(_, at)| at + PAIRING_MS);
+        let shown = (self.asked.as_ref())
+            .filter(|a| !a.here && !a.ask.waits())
+            .map(|a| a.at + PAIRING_MS);
         let second = self.scan.map(|end| {
             let left = end.saturating_sub(self.now);
             self.now
@@ -974,7 +1081,7 @@ impl Tool {
                     part => part,
                 }
         });
-        [lapse, second].into_iter().flatten().min()
+        [lapse, second, pairing, shown].into_iter().flatten().min()
     }
 
     /// The device at `address`, by name; by its address when unknown.
@@ -1106,11 +1213,14 @@ mod tests {
                 Call::Trust(d) => format!("Trusted {d}"),
                 Call::CancelPairing(d) => format!("CancelPairing {d}"),
                 Call::Forget(d) => format!("RemoveDevice {d}"),
-                Call::Reply(Reply::Accept) => "accept".into(),
-                Call::Reply(Reply::Passkey(p)) => format!("passkey {p}"),
-                Call::Reply(Reply::Pin(pin)) => format!("pin {}", pin.expose_secret()),
-                Call::Reply(Reply::Reject) => "Rejected".into(),
-                Call::Reply(Reply::Cancel) => "Canceled".into(),
+                Call::Reply { reply, .. } => match reply {
+                    Reply::Accept => "accept".into(),
+                    Reply::Passkey(p) => format!("passkey {p}"),
+                    Reply::Pin(pin) => format!("pin {}", pin.expose_secret()),
+                    Reply::Reject => "Rejected".into(),
+                    Reply::Cancel => "Canceled".into(),
+                },
+                Call::Authorize { device, allow } => format!("Authorize {device} = {allow}"),
                 Call::Notify(n) => format!("Notify {} · {}", n.summary, n.body),
             })
             .collect()
@@ -1706,7 +1816,10 @@ mod tests {
     #[test]
     fn a_device_that_isn_t_trusted_is_turned_away_and_said_so() {
         let mut tool = tool(scanned());
-        tool.event(Event::Untrusted(JBL.into()), 0);
+        assert_eq!(
+            said(&tool.event(Event::Service(JBL.into()), 0)),
+            [format!("Authorize {JBL} = false")]
+        );
         assert_eq!(
             says(&tool),
             (
@@ -1924,12 +2037,209 @@ mod tests {
         let [Call::Notify(notice)] = &calls[..] else {
             panic!("one warning: {calls:?}");
         };
-        assert_eq!(
-            notice.summary,
-            "&lt;b&gt;Bob&#39;s&lt;/b&gt; &amp; &quot;co&quot; battery low"
-        );
+        // The summary is plain text: the name as it is drawn, with no
+        // control characters, and not escaped. The body is markup.
+        assert_eq!(notice.summary, "<b>Bob's</b> & \"co\" battery low");
+        assert_eq!(notice.body, "10% left");
         assert_eq!((notice.device.as_str(), notice.critical), (XM5, false));
-        assert_eq!(escape("10% left"), "10% left");
+        assert_eq!(
+            escape("<b>Bob's</b> & \"co\""),
+            "&lt;b&gt;Bob&#39;s&lt;/b&gt; &amp; &quot;co&quot;"
+        );
+    }
+
+    fn incoming() -> (Tool, Snapshot) {
+        let ingrid = Device {
+            rssi: Some(-50),
+            ..device(IPHONE, "Ingrid's iPhone", "phone")
+        };
+        let mut snapshot = desk();
+        snapshot.devices.push(ingrid);
+        let tool = tool(snapshot.clone());
+        (tool, snapshot)
+    }
+
+    #[test]
+    fn an_accepted_pairing_that_never_finishes_is_given_up_and_not_trusted_later() {
+        let (mut tool, snapshot) = incoming();
+        let ask = Ask::Confirm {
+            device: IPHONE.into(),
+            passkey: 617_250,
+        };
+        tool.event(Event::Asked(ask), 0);
+        tool.answer(IPHONE, secret(""), 1_000);
+        assert_eq!(tool.model().icon.status, Some(Tone::Progress));
+        assert_eq!(tool.deadline(), Some(61_000));
+        // The phone said no on its side: BlueZ tells the agent nothing.
+        assert!(tool.tick(60_999).is_empty());
+        assert_eq!(row(&tool, IPHONE).sub.as_deref(), Some("pairing"));
+        tool.tick(61_000);
+        assert_eq!(
+            says(&tool),
+            (
+                "pairing with Ingrid's iPhone didn't finish".into(),
+                Some(Tone::Failed)
+            )
+        );
+        assert_eq!(row(&tool, IPHONE).sub.as_deref(), Some("phone · 5E:17"));
+        // Paired later with bluetoothctl, it is not made trusted from here.
+        let paired = with(snapshot, IPHONE, |d| d.paired = true);
+        assert!(tool.snapshot(Ok(paired), 70_000).is_empty());
+        tool.tick(80_000);
+        assert_eq!(tool.model().icon.status, None);
+    }
+
+    #[test]
+    fn an_accepted_pairing_whose_device_goes_is_given_up() {
+        let (mut tool, _) = incoming();
+        tool.event(
+            Event::Asked(Ask::Authorize {
+                device: IPHONE.into(),
+            }),
+            0,
+        );
+        tool.answer(IPHONE, secret(""), 0);
+        tool.snapshot(Ok(desk()), 5_000);
+        assert_eq!(says(&tool).1, Some(Tone::Failed));
+        assert_eq!(tool.model().icon.status, Some(Tone::Failed));
+        tool.tick(15_000);
+        assert_eq!(tool.model().icon.status, None);
+    }
+
+    #[test]
+    fn a_code_shown_for_a_pairing_the_device_began_lapses_too() {
+        let (mut tool, _) = incoming();
+        let shown = Ask::DisplayPin {
+            device: IPHONE.into(),
+            pin: "0571".into(),
+        };
+        tool.event(Event::Asked(shown), 0);
+        assert!(tool.model().prompt.is_some());
+        tool.tick(60_000);
+        assert_eq!(tool.model().prompt, None);
+        assert_eq!(tool.model().icon.status, None);
+    }
+
+    #[test]
+    fn a_device_just_agreed_to_may_connect_its_services() {
+        let (mut tool, snapshot) = incoming();
+        let ask = Ask::Confirm {
+            device: IPHONE.into(),
+            passkey: 617_250,
+        };
+        tool.event(Event::Asked(ask), 0);
+        // Not before the user says yes.
+        assert_eq!(
+            said(&tool.event(Event::Service(IPHONE.into()), 0)),
+            [format!("Authorize {IPHONE} = false")]
+        );
+        tool.answer(IPHONE, secret(""), 1_000);
+        // Bonded, the phone connects its profiles before it is trusted.
+        let paired = with(snapshot, IPHONE, |d| d.paired = true);
+        tool.snapshot(Ok(paired), 1_200);
+        assert_eq!(
+            said(&tool.event(Event::Service(IPHONE.into()), 1_300)),
+            [format!("Authorize {IPHONE} = true")]
+        );
+        assert_eq!(says(&tool), ("paired with Ingrid's iPhone".into(), None));
+        // Another device is not, and a minute on neither is this one.
+        assert_eq!(
+            said(&tool.event(Event::Service(K3.into()), 1_300)),
+            [format!("Authorize {K3} = false")]
+        );
+        tool.tick(61_000);
+        assert_eq!(
+            said(&tool.event(Event::Service(IPHONE.into()), 61_000)),
+            [format!("Authorize {IPHONE} = false")]
+        );
+    }
+
+    #[test]
+    fn a_pairing_begun_here_may_connect_its_services_before_it_is_trusted() {
+        let mut tool = tool(scanned());
+        tool.act(Some(JBL), "pair", 0);
+        tool.event(done(Op::Pair, JBL), 2_000);
+        assert_eq!(
+            said(&tool.event(Event::Service(JBL.into()), 2_010)),
+            [format!("Authorize {JBL} = true")]
+        );
+    }
+
+    #[test]
+    fn a_reply_names_the_device_it_answers() {
+        let mut tool = tool(scanned());
+        tool.act(Some(PIXEL), "pair", 0);
+        let ask = Ask::Confirm {
+            device: PIXEL.into(),
+            passkey: 1,
+        };
+        tool.event(Event::Asked(ask), 0);
+        let calls = tool.answer(PIXEL, secret(""), 0);
+        assert!(
+            matches!(&calls[..], [Call::Reply { device, reply: Reply::Accept }] if device == PIXEL)
+        );
+        // A newer question about another device turns the older down, by
+        // name, and an answer meant for the older answers nothing.
+        tool.event(Event::Asked(Ask::Passkey { device: K8.into() }), 0);
+        let calls = tool.event(Event::Asked(Ask::Pin { device: JBL.into() }), 0);
+        assert!(
+            matches!(&calls[..], [Call::Reply { device, reply: Reply::Cancel }] if device == K8)
+        );
+        assert!(tool.answer(K8, secret("123456"), 0).is_empty());
+        assert!(tool.cancel(K8, 0).is_empty());
+        let calls = tool.cancel(JBL, 0);
+        assert!(
+            matches!(&calls[..], [Call::Reply { device, reply: Reply::Cancel }] if device == JBL)
+        );
+        // A code shown is answered already: nothing waits to be turned down.
+        tool.event(
+            Event::Asked(Ask::Display {
+                device: K8.into(),
+                passkey: 2,
+                entered: 0,
+            }),
+            0,
+        );
+        assert!(tool
+            .event(Event::Asked(Ask::Pin { device: JBL.into() }), 0)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_connect_already_under_way_leaves_no_blue_line_behind() {
+        let mut tool = tool(desk());
+        tool.act(Some(K3), "connect", 0);
+        assert!(tool
+            .event(
+                failed(Op::Connect, K3, "org.bluez.Error.InProgress", ""),
+                100
+            )
+            .is_empty());
+        assert_eq!(says(&tool), (String::new(), None));
+        assert_eq!(tool.model().icon.status, None);
+        assert_eq!(row(&tool, K3).sub.as_deref(), Some("keyboard"));
+    }
+
+    #[test]
+    fn bluetoothd_going_ends_the_scan_on_the_connection_that_outlived_it() {
+        let mut tool = tool(desk());
+        tool.act(None, "scan", 0);
+        assert_eq!(
+            said(&tool.snapshot(Err(Absent::Daemon), 1_000)),
+            ["StopDiscovery"]
+        );
+        assert!(tool.snapshot(Err(Absent::Daemon), 2_000).is_empty());
+    }
+
+    #[test]
+    fn a_pin_is_at_most_16_bytes() {
+        let mut tool = tool(scanned());
+        tool.act(Some(JBL), "pair", 0);
+        tool.event(Event::Asked(Ask::Pin { device: JBL.into() }), 0);
+        // Nine characters, eighteen bytes.
+        assert!(tool.answer(JBL, secret(&"ø".repeat(9)), 0).is_empty());
+        assert!(tool.model().prompt.unwrap().error.is_some());
+        assert_eq!(said(&tool.answer(JBL, secret(&"9".repeat(16)), 0)).len(), 1);
     }
 
     #[test]

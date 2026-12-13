@@ -108,11 +108,18 @@ pub fn kind(icon: Option<&str>) -> &'static str {
     }
 }
 
+/// The characters that turn text's direction around, with which a name can
+/// be made to read as another: embeddings, overrides and isolates.
+fn bidi(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// A name anyone nearby may have chosen, made safe to show: no control
-/// characters, and no longer than BlueZ allows.
+/// characters, nothing that turns its direction around, and no longer than
+/// BlueZ allows.
 pub fn clean(name: &str) -> String {
     let mut out = String::with_capacity(name.len().min(NAME));
-    for c in name.chars().filter(|c| !c.is_control()) {
+    for c in name.chars().filter(|c| !c.is_control() && !bidi(*c)) {
         if out.len() + c.len_utf8() > NAME {
             break;
         }
@@ -148,6 +155,8 @@ mod tests {
     fn a_name_loses_its_control_characters_and_what_bluez_wouldn_t_keep() {
         assert_eq!(clean("Your\u{1b}[2J keyboard\n"), "Your[2J keyboard");
         assert_eq!(clean("WH-1000XM5"), "WH-1000XM5");
+        // A right-to-left override would show this as "Keyboard.exe".
+        assert_eq!(clean("Key\u{202E}exe.draob\u{2069}"), "Keyexe.draob");
         let long = "ø".repeat(200);
         let cut = clean(&long);
         assert!(cut.len() <= NAME && cut.len() == 248);

@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use sc_controls_model::SecretString;
 
-use crate::agent;
+use crate::agent::{self, Answer};
 use crate::bluez::{self, Bluez};
 use crate::notify::Notifier;
-use crate::tool::{Ask, Call, Event, Failure, Op, Reply, Tool};
+use crate::tool::{Ask, Call, Event, Failure, Op, Tool};
 use crate::Model;
 
 /// Bursts of signals are gathered this long before a read.
@@ -32,8 +32,8 @@ pub(crate) enum Input {
     Asked(Ask),
     /// And no longer is.
     Withdrawn,
-    /// A device that isn't trusted tried to connect.
-    Untrusted(String),
+    /// A device that isn't trusted asks for a service.
+    Service(String),
     /// A long call came back.
     Done {
         op: Op,
@@ -129,9 +129,13 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
                 }
                 let read = match &mut out.bluez {
                     Some(bluez) => bluez.read(),
-                    None => Err(crate::Absent::Daemon),
+                    None => Some(Err(crate::Absent::Daemon)),
                 };
-                calls.extend(tool.snapshot(read, now()));
+                // Read again soon after a slow answer; the last stands.
+                match read {
+                    Some(read) => calls.extend(tool.snapshot(read, now())),
+                    None => due = Some(Instant::now() + FAINTER),
+                }
             }
             calls.extend(tool.tick(now()));
             if out.carry(calls, &mut tool, now()) {
@@ -170,7 +174,7 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
                     tool.event(Event::Asked(ask), now())
                 }
                 Ok(Input::Withdrawn) => tool.event(Event::Withdrawn, now()),
-                Ok(Input::Untrusted(device)) => tool.event(Event::Untrusted(device), now()),
+                Ok(Input::Service(device)) => tool.event(Event::Service(device), now()),
                 Ok(Input::Done { op, device, result }) => {
                     due = soon(due, settled);
                     tool.event(Event::Done { op, device, result }, now())
@@ -193,7 +197,7 @@ struct Out {
     bluez: Option<Bluez>,
     notifier: Notifier,
     /// The answers to the agent's questions, back the way they came.
-    replies: Sender<Reply>,
+    replies: Sender<Answer>,
     /// The long calls' results, back to the tool.
     done: Sender<Input>,
 }
@@ -205,10 +209,15 @@ impl Out {
         let mut asked = false;
         while let Some(call) = calls.pop_front() {
             let op = match &call {
-                Call::Reply(_) => {
-                    if let Call::Reply(reply) = call {
-                        let _ = self.replies.send(reply);
+                Call::Reply { .. } => {
+                    if let Call::Reply { device, reply } = call {
+                        let _ = self.replies.send(Answer::Reply { device, reply });
                     }
+                    continue;
+                }
+                Call::Authorize { device, allow } => {
+                    let (device, allow) = (device.clone(), *allow);
+                    let _ = self.replies.send(Answer::Service { device, allow });
                     continue;
                 }
                 Call::Notify(notice) => {
