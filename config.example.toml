@@ -90,7 +90,8 @@ layout = "auto"
 center_focused_column = false
 
 # Show workspace names beside the minimap's strips. A remote Rex session's
-# marks are in `charging`, and in `danger` while its link is down.
+# machine is named right after its strip either way, with "· offline" and
+# fainter marks while its link is down.
 minimap_names = true
 
 # Lock the session whenever the screen goes dark (power key, idle, suspend),

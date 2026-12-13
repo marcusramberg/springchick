@@ -2,7 +2,8 @@
 //! shown briefly when a step changes the window or workspace under an app.
 //! Each mark is as wide as its window's column, and the strips get thinner
 //! and fainter the further they are from the current workspace, and a named
-//! workspace's name sits left of its strip. Timed like the volume OSD.
+//! workspace's name sits left of its strip. A remote workspace's host sits
+//! right after its own strip. Timed like the volume OSD.
 
 use sc_layout::Rect;
 use std::time::Instant;
@@ -26,6 +27,12 @@ const NAME_WASHES: [f32; 4] = [1.0, 0.55, 0.4, 0.3];
 /// The widest a name gets before it is cut short, logical px.
 pub const NAME_MAX: f32 = 88.0;
 const NAME_GAP: f32 = 8.0;
+/// A host's size by distance, logical px, and how opaque it is.
+const HOST_SIZES: [f32; 4] = [10.0, 8.0, 7.0, 7.0];
+const HOST_WASHES: [f32; 4] = [1.0, 0.6, 0.45, 0.35];
+const HOST_GAP: f32 = 6.0;
+/// What a cut workspace's marks keep of their wash.
+const CUT_WASH: f32 = 0.5;
 /// The least kept clear between the panel and the screen's sides.
 const MARGIN: f32 = 16.0;
 /// The panel's bottom, as a fraction of the screen height.
@@ -55,22 +62,24 @@ pub struct Minimap {
     shown_at: Option<Instant>,
 }
 
-/// Where a workspace runs, which colours its marks.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Place {
-    #[default]
-    Here,
-    /// A Rex session on another machine.
-    Remote,
-    /// One whose link is down.
-    Cut,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Label {
     /// Empty: none drawn.
     pub name: String,
-    pub place: Place,
+    /// The machine a Rex session runs on; empty for this one.
+    pub host: String,
+    /// Its link is down.
+    pub cut: bool,
+}
+
+impl Label {
+    fn host_text(&self) -> Option<String> {
+        match (self.host.is_empty(), self.cut) {
+            (true, _) => None,
+            (false, false) => Some(self.host.clone()),
+            (false, true) => Some(format!("{} · offline", self.host)),
+        }
+    }
 }
 
 /// A name to draw, right-aligned on `right` and centred on `mid`.
@@ -83,12 +92,23 @@ pub struct Name {
     pub wash: f32,
 }
 
+/// A remote workspace's host, left-aligned on `left` and centred on `mid`;
+/// `cut` is drawn in `foreground`, the rest in `muted`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    pub text: String,
+    pub left: f32,
+    pub mid: f32,
+    pub size: f32,
+    pub wash: f32,
+    pub cut: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
     pub rect: Rect,
-    /// Its place's colour at this alpha.
+    /// `foreground` at this alpha.
     pub wash: f32,
-    pub place: Place,
 }
 
 /// Where everything goes, in physical px.
@@ -97,6 +117,7 @@ pub struct Layout {
     pub panel: Rect,
     pub marks: Vec<Mark>,
     pub names: Vec<Name>,
+    pub hosts: Vec<Host>,
     /// What the screen shows of the current row, when that isn't all of it.
     pub bracket: Option<Rect>,
 }
@@ -149,13 +170,14 @@ impl Minimap {
 
     /// On a `width` by `height` screen: centred, its bottom at [`BOTTOM`].
     /// `None` with no windows anywhere. `measure` gives a name's width in
-    /// physical px at a size in physical px.
+    /// physical px at a size in physical px, `measure_mono` a host's.
     pub fn layout(
         &self,
         width: f32,
         height: f32,
         scale: f32,
         measure: impl Fn(&str, f32) -> f32,
+        measure_mono: impl Fn(&str, f32) -> f32,
     ) -> Option<Layout> {
         let total = |row: &Vec<f32>| row.iter().sum::<f32>();
         let widest = self.rows.iter().map(total).fold(0.0, f32::max);
@@ -176,13 +198,35 @@ impl Minimap {
         } else {
             0.0
         };
+        let host = |j: usize| {
+            let l = self.labels.get(j)?;
+            let text = l.host_text()?;
+            let size = by_distance(HOST_SIZES, distance(j)) * scale;
+            let w = measure_mono(&text, size);
+            Some((l, text, size, HOST_GAP * scale + w))
+        };
+        let tails: Vec<f32> = (0..self.rows.len())
+            .map(|j| host(j).map_or(0.0, |(.., tail)| tail))
+            .collect();
         // Narrower marks before a panel wider than the screen.
         let room = width - (MARGIN + PAD) * 2.0 * scale - names_w + gap;
-        let unit = (UNIT * scale).min(room / widest);
+        let unit = self
+            .rows
+            .iter()
+            .zip(&tails)
+            .filter(|(row, _)| total(row) > 0.0)
+            .map(|(row, tail)| (room - tail) / total(row))
+            .fold(UNIT * scale, f32::min);
         let strips: f32 = (0..self.rows.len())
             .map(|j| by_distance(HEIGHTS, distance(j)) * scale)
             .sum();
-        let panel_w = names_w + widest * unit - gap + pad * 2.0;
+        let content = self
+            .rows
+            .iter()
+            .zip(&tails)
+            .map(|(row, tail)| total(row) * unit + tail)
+            .fold(0.0, f32::max);
+        let panel_w = names_w + content - gap + pad * 2.0;
         let panel_h = strips + (self.rows.len() - 1) as f32 * ROW_GAP * scale + pad * 2.0;
         let panel = Rect {
             x: (width - panel_w) / 2.0,
@@ -193,6 +237,7 @@ impl Minimap {
 
         let mut marks = Vec::new();
         let mut names = Vec::new();
+        let mut hosts = Vec::new();
         let mut bracket = None;
         let (x, mut y) = (panel.x + pad + names_w, panel.y + pad);
         for (j, row) in self.rows.iter().enumerate() {
@@ -207,6 +252,10 @@ impl Minimap {
                     wash: by_distance(NAME_WASHES, d),
                 });
             }
+            let cut = self
+                .labels
+                .get(j)
+                .is_some_and(|l| l.cut && !l.host.is_empty());
             let mut left = 0.0;
             for (i, &w) in row.iter().enumerate() {
                 marks.push(Mark {
@@ -220,10 +269,19 @@ impl Minimap {
                         1.0
                     } else {
                         by_distance(WASHES, d)
-                    },
-                    place: self.labels.get(j).map_or(Place::Here, |l| l.place),
+                    } * if cut { CUT_WASH } else { 1.0 },
                 });
                 left += w;
+            }
+            if let Some((l, text, size, _)) = host(j) {
+                hosts.push(Host {
+                    text,
+                    left: x + left * unit - gap + HOST_GAP * scale,
+                    mid: y + h / 2.0,
+                    size,
+                    wash: by_distance(HOST_WASHES, d),
+                    cut: l.cut,
+                });
             }
             if d == 0 && left > 1.0 + 1e-3 {
                 let out = BRACKET_OUT * scale;
@@ -240,6 +298,7 @@ impl Minimap {
             panel,
             marks,
             names,
+            hosts,
             bracket,
         })
     }
@@ -280,7 +339,7 @@ mod tests {
     fn strips_taper_and_fade_with_distance_from_the_current_workspace() {
         let one: &[f32] = &[1.0];
         let m = map(&[one; 6], (1, 0), 0.0);
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         let heights: Vec<f32> = l.marks.iter().map(|m| m.rect.h).collect();
         assert_eq!(heights, vec![10.0, 16.0, 10.0, 7.0, 5.0, 5.0]);
         let washes: Vec<f32> = l.marks.iter().map(|m| m.wash).collect();
@@ -293,7 +352,7 @@ mod tests {
     #[test]
     fn a_mark_is_as_wide_as_its_column_and_only_the_front_one_is_solid() {
         let m = map(&[&[0.5, 0.5, 1.0 / 3.0], &[1.0]], (0, 1), 0.0);
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         let spans: Vec<(f32, f32)> = l
             .marks
             .iter()
@@ -310,25 +369,30 @@ mod tests {
     #[test]
     fn the_panel_is_centred_with_its_bottom_at_91_percent() {
         let m = map(&[&[0.5, 0.5, 1.0 / 3.0], &[0.5]], (1, 0), 0.0);
-        let l = m.layout(1280.0, 800.0, 2.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 2.0, measure, measure).unwrap();
         // Widest row 4/3 of 132, less a gap, in 20 of padding.
         assert_eq!(l.panel.w, 176.0 - 4.0 + 40.0);
         assert_eq!(l.panel.h, 40.0 + 20.0 + 10.0 + 32.0);
         assert_eq!(l.panel.x, (1280.0 - l.panel.w) / 2.0);
         assert_eq!(l.panel.y + l.panel.h, 728.0);
-        assert_eq!(Minimap::default().layout(1280.0, 800.0, 1.0, measure), None);
+        assert_eq!(
+            Minimap::default().layout(1280.0, 800.0, 1.0, measure, measure),
+            None
+        );
     }
 
     #[test]
     fn the_bracket_frames_the_view_only_over_a_row_wider_than_the_screen() {
         let fits = map(&[&[0.5, 0.5], &[1.0, 1.0]], (0, 0), 0.0);
         assert_eq!(
-            fits.layout(1280.0, 800.0, 1.0, measure).unwrap().bracket,
+            fits.layout(1280.0, 800.0, 1.0, measure, measure)
+                .unwrap()
+                .bracket,
             None
         );
 
         let m = map(&[&[0.5, 0.5, 0.5]], (0, 2), 0.5);
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         let b = l.bracket.unwrap();
         let (second, third) = (l.marks[1].rect, l.marks[2].rect);
         assert_eq!(b.x, second.x - 3.0);
@@ -339,7 +403,7 @@ mod tests {
     #[test]
     fn a_long_row_gets_narrower_marks_before_it_leaves_the_screen() {
         let m = map(&[&[1.0; 10]], (0, 9), 9.0);
-        let l = m.layout(360.0, 720.0, 1.0, measure).unwrap();
+        let l = m.layout(360.0, 720.0, 1.0, measure, measure).unwrap();
         assert!((l.panel.x - 16.0).abs() < 1e-3, "{:?}", l.panel);
         assert!((l.panel.w - 328.0).abs() < 1e-3);
         let b = l.bracket.unwrap();
@@ -350,24 +414,18 @@ mod tests {
     #[test]
     fn names_sit_left_of_the_strips_and_taper_with_them() {
         let mut m = map(&[&[1.0], &[1.0], &[1.0]], (1, 0), 0.0);
-        let label = |name: &str, place| Label {
+        let label = |name: &str| Label {
             name: name.into(),
-            place,
+            ..Default::default()
         };
-        m.labels = vec![
-            label("web", Place::Here),
-            label("code", Place::Remote),
-            label("", Place::Cut),
-        ];
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        m.labels = vec![label("web"), label("code"), label("")];
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         let names: Vec<(&str, f32, f32)> = l
             .names
             .iter()
             .map(|n| (n.text.as_str(), n.size, n.wash))
             .collect();
         assert_eq!(names, vec![("web", 9.0, 0.55), ("code", 11.0, 1.0)]);
-        let places: Vec<Place> = l.marks.iter().map(|m| m.place).collect();
-        assert_eq!(places, vec![Place::Here, Place::Remote, Place::Cut]);
         assert_eq!(l.marks[0].rect.x - l.panel.x, 10.0 + 22.0 + 8.0);
         assert_eq!(l.names[0].right, l.panel.x + 10.0 + 22.0);
         assert_eq!(l.names[1].mid, l.marks[1].rect.y + 8.0);
@@ -381,19 +439,67 @@ mod tests {
             name: "a".repeat(40),
             ..Default::default()
         }];
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         assert_eq!(l.marks[0].rect.x - l.panel.x, 10.0 + NAME_MAX + 8.0);
 
         m.labels = vec![Label::default()];
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         assert_eq!(l.marks[0].rect.x - l.panel.x, 10.0);
         assert!(l.names.is_empty());
     }
 
     #[test]
+    fn a_remote_workspaces_host_hugs_the_end_of_its_own_strip() {
+        let mut m = map(&[&[1.0, 1.0, 1.0], &[0.5], &[1.0]], (0, 0), 0.0);
+        let host = |host: &str, cut| Label {
+            host: host.into(),
+            cut,
+            ..Default::default()
+        };
+        m.labels = vec![Label::default(), host("fox", false), host("pi", true)];
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
+        let hosts: Vec<(&str, f32, f32, bool)> = l
+            .hosts
+            .iter()
+            .map(|h| (h.text.as_str(), h.size, h.wash, h.cut))
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![("fox", 8.0, 0.6, false), ("pi · offline", 7.0, 0.45, true)]
+        );
+        let (fox, pi) = (l.marks[3].rect, l.marks[4].rect);
+        assert_eq!(l.hosts[0].left, fox.x + fox.w + 6.0);
+        assert_eq!(l.hosts[0].mid, fox.y + fox.h / 2.0);
+        assert_eq!(l.hosts[1].left, pi.x + pi.w + 6.0);
+        // The widest strip, not the tags, sets the panel.
+        assert_eq!(l.panel.w, 20.0 + 3.0 * 66.0 - 2.0);
+        assert_eq!(l.marks[4].wash, 0.25 * 0.5);
+        assert_eq!(l.marks[3].wash, 0.4);
+    }
+
+    #[test]
+    fn a_host_after_the_widest_strip_widens_the_panel() {
+        let mut m = map(&[&[1.0]], (0, 0), 0.0);
+        m.labels = vec![Label {
+            host: "fox".into(),
+            ..Default::default()
+        }];
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
+        assert_eq!(l.panel.w, 20.0 + 64.0 + 6.0 + 15.0);
+
+        let mut m = map(&[&[1.0; 10]], (0, 9), 9.0);
+        m.labels = vec![Label {
+            host: "fox".into(),
+            ..Default::default()
+        }];
+        let l = m.layout(360.0, 720.0, 1.0, measure, measure).unwrap();
+        assert!((l.panel.w - 328.0).abs() < 1e-3, "{:?}", l.panel);
+    }
+
+    #[test]
     fn the_frost_stays_inside_the_panels_round_corners() {
         let m = map(&[&[1.0]], (0, 0), 0.0);
-        let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
+        let l = m.layout(1280.0, 800.0, 1.0, measure, measure).unwrap();
         let f = l.frost(1.0);
         // The frost's corner, from the centre of the panel's corner arc.
         let d = PANEL_RADIUS - (f.x - l.panel.x);

@@ -1082,14 +1082,22 @@ impl SkiaGl {
         let Some(layout) = self.minimap_layout(map, width as f32, height as f32) else {
             return;
         };
-        let font = self.font.clone();
+        let (font, mono) = (self.font.clone(), self.mono_font());
         self.with_overlay_canvas(|canvas| {
-            draw_minimap(canvas, &layout, font.as_ref(), alpha, theme, scale);
+            draw_minimap(
+                canvas,
+                &layout,
+                font.as_ref(),
+                mono.as_ref(),
+                alpha,
+                theme,
+                scale,
+            );
         });
     }
 
     /// The minimap on a `width` by `height` view, its names measured in the
-    /// shell's sans.
+    /// shell's sans and its hosts in mono.
     pub fn minimap_layout(
         &mut self,
         map: &crate::minimap::Minimap,
@@ -1097,8 +1105,8 @@ impl SkiaGl {
         height: f32,
     ) -> Option<crate::minimap::Layout> {
         self.ensure_font();
-        let font = self.font.clone();
-        let measure = |text: &str, size: f32| {
+        let (font, mono) = (self.font.clone(), self.mono_font());
+        let measure_in = |font: &Option<Font>, text: &str, size: f32| {
             font.as_ref().map_or(0.0, |f| {
                 f.with_size(size)
                     .unwrap_or_else(|| f.clone())
@@ -1106,7 +1114,13 @@ impl SkiaGl {
                     .0
             })
         };
-        map.layout(width, height, self.scale, measure)
+        map.layout(
+            width,
+            height,
+            self.scale,
+            |text, size| measure_in(&font, text, size),
+            |text, size| measure_in(&mono, text, size),
+        )
     }
 
     /// What the overlays' logical px are scaled by.
@@ -1465,12 +1479,13 @@ fn draw_minimap(
     canvas: &skia_safe::Canvas,
     layout: &crate::minimap::Layout,
     font: Option<&Font>,
+    mono: Option<&Font>,
     alpha: f32,
     theme: Theme,
     scale: f32,
 ) {
     use crate::minimap::{
-        Place, BRACKET_RADIUS, BRACKET_STROKE, MARK_RADIUS, NAME_MAX, PANEL_FILL, PANEL_HAIRLINE,
+        BRACKET_RADIUS, BRACKET_STROKE, MARK_RADIUS, NAME_MAX, PANEL_FILL, PANEL_HAIRLINE,
         PANEL_RADIUS,
     };
     // `r` is the outer corner; a stroke `stroke` wide is drawn inside it.
@@ -1494,14 +1509,26 @@ fn draw_minimap(
         &stroke(washed(theme.foreground, PANEL_HAIRLINE * alpha), scale),
     );
     for mark in &layout.marks {
-        let ink = match mark.place {
-            Place::Here => theme.foreground,
-            Place::Remote => theme.charging,
-            Place::Cut => theme.danger,
-        };
         canvas.draw_rrect(
             rounded(mark.rect, MARK_RADIUS, 0.0),
-            &fill(washed(ink, mark.wash * alpha)),
+            &fill(washed(theme.foreground, mark.wash * alpha)),
+        );
+    }
+    for host in &layout.hosts {
+        let Some(font) = mono.and_then(|f| f.with_size(host.size)) else {
+            continue;
+        };
+        let ink = if host.cut {
+            theme.foreground
+        } else {
+            theme.muted
+        };
+        let (_, metrics) = font.metrics();
+        canvas.draw_str(
+            &host.text,
+            (host.left, host.mid + metrics.cap_height / 2.0),
+            &font,
+            &fill(washed(ink, host.wash * alpha)),
         );
     }
     for name in &layout.names {

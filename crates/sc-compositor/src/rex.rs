@@ -1393,6 +1393,18 @@ impl State {
         marks
     }
 
+    /// The machine of each workspace that is a remote session.
+    pub(crate) fn rex_remote_hosts(&self) -> Vec<Option<String>> {
+        let (rows, _) = self.workspaces.layout();
+        let mut hosts = vec![None; rows.len()];
+        let places = self.rex_rows();
+        for (id, session) in self.rex.attached.iter().filter(|(_, s)| s.host != HERE) {
+            let row = places.get(id.as_str()).copied().unwrap_or(rows.len() - 1);
+            hosts[row] = Some(session.host.clone());
+        }
+        hosts
+    }
+
     /// How opaque a breathing dot is now.
     pub(crate) fn rex_breath(&self, now: Instant) -> f32 {
         static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();

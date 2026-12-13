@@ -690,12 +690,13 @@ impl State {
     }
 
     /// One per workspace with windows: its name, unless `minimap_names` is
-    /// off, and where it runs.
+    /// off, and the machine it runs on.
     fn minimap_labels(&self, now: std::time::Instant) -> Vec<crate::minimap::Label> {
-        use crate::minimap::{Label, Place};
+        use crate::minimap::Label;
         let (rows, _) = self.workspaces.layout();
         let names = self.workspaces.names();
         let marks = self.rex_marks(now);
+        let hosts = self.rex_remote_hosts();
         rows.iter()
             .enumerate()
             .filter(|(_, windows)| !windows.is_empty())
@@ -705,11 +706,8 @@ impl State {
                 } else {
                     String::new()
                 },
-                place: match marks.get(i).copied().flatten() {
-                    Some(m) if m.remote && m.cut => Place::Cut,
-                    Some(m) if m.remote => Place::Remote,
-                    _ => Place::Here,
-                },
+                host: hosts.get(i).cloned().flatten().unwrap_or_default(),
+                cut: marks.get(i).copied().flatten().is_some_and(|m| m.cut),
             })
             .collect()
     }
