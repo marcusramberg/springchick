@@ -2667,20 +2667,24 @@ mod tests {
             .unwrap();
         assert_eq!(carry.action, Action::MoveWindowDown);
         assert!(carry.mods.logo && carry.mods.shift);
-        let maximize = cfg
-            .bindings
-            .iter()
-            .find(|b| b.key == "f" && !b.mods.shift)
-            .unwrap();
-        assert_eq!(maximize.action, Action::MaximizeColumnWidth);
-        assert!(maximize.mods.logo);
-        let fullscreen = cfg
-            .bindings
-            .iter()
-            .find(|b| b.key == "f" && b.mods.shift)
-            .unwrap();
-        assert_eq!(fullscreen.action, Action::ToggleFullscreen);
-        assert!(fullscreen.mods.logo && fullscreen.mods.shift);
+        let super_key = |key: &str| {
+            cfg.bindings
+                .iter()
+                .find(|b| b.key == key && b.mods.logo && !b.mods.shift)
+                .map(|b| b.action.clone())
+        };
+        assert_eq!(super_key("m"), Some(Action::MaximizeColumnWidth));
+        assert_eq!(super_key("f"), Some(Action::ToggleFullscreen));
+        assert_eq!(super_key("plus"), Some(Action::GrowColumnWidth));
+        assert_eq!(super_key("equal"), Some(Action::GrowColumnWidth));
+        assert_eq!(super_key("minus"), Some(Action::ShrinkColumnWidth));
+        assert!(
+            cfg.bindings
+                .iter()
+                .find(|b| b.key == "plus" && b.mods.logo && b.mods.shift)
+                .is_some_and(|b| b.action == Action::GrowColumnWidth),
+            "Super+Shift+= on a US layout is Super+Shift+plus"
+        );
         let quit = find("q", PressKind::Short).unwrap();
         assert_eq!(quit.action, Action::CloseApp);
         assert!(quit.mods.logo && !quit.mods.shift, "Super+q, not a bare q");
