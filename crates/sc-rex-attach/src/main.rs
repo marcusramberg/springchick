@@ -281,6 +281,7 @@ impl State {
                 // Full reset, so the seed lands on a blank default terminal.
                 out.write_all(b"\x1bc")?;
                 out.write_all(seed.as_bytes())?;
+                out.write_all(osc_title(&title(&mut control, &session, &block)).as_bytes())?;
                 out.flush()?;
                 let link = sc_rex::connect(&self.server)?;
                 let hangup = link.hangup()?;
@@ -357,6 +358,7 @@ fn read(
 
 const WRITE: &str = "com.superlogical.terminal.write";
 const RESIZE: &str = "com.superlogical.terminal.resize";
+const TITLE: &str = "com.superlogical.terminal.title";
 
 fn block_payload(session: &str, block: &str, args: Value) -> Value {
     json!({"session_id": session, "block_id": block, "args": args})
@@ -415,6 +417,30 @@ fn seed(control: &mut Control<Link>, session: &str, block: &str) -> Result<Strin
         }
     }
     Ok(content)
+}
+
+/// What a program in the block last titled it, else the block's label. Not
+/// in the seed, and without it the host shows its own command line.
+fn title(control: &mut Control<Link>, session: &str, block: &str) -> String {
+    let set = control
+        .call(TITLE, block_payload(session, block, json!({})))
+        .ok()
+        .and_then(|(v, _)| v["title"].as_str().map(str::to_owned))
+        .filter(|t| !t.is_empty());
+    set.or_else(|| {
+        let about = json!({"session_id": session, "block_id": block});
+        let (v, _) = control.call("session.describe_block", about).ok()?;
+        v["block"]["label"].as_str().map(str::to_owned)
+    })
+    .unwrap_or_default()
+}
+
+fn osc_title(title: &str) -> String {
+    let clean: String = title.chars().filter(|c| !c.is_control()).collect();
+    if clean.is_empty() {
+        return clean;
+    }
+    format!("\x1b]2;{clean}\x1b\\")
 }
 
 /// Raw mode on stdin until dropped.
@@ -548,6 +574,12 @@ fn run() -> Result<u8, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_cannot_end_its_own_sequence() {
+        assert_eq!(osc_title("vim a\x1b\\b\x07"), "\x1b]2;vim a\\b\x1b\\");
+        assert_eq!(osc_title(""), "");
+    }
 
     #[test]
     fn an_exit_code_that_does_not_fit_is_still_a_failure() {
