@@ -220,6 +220,10 @@ pub(crate) struct Rex {
     /// Blocks that come back on start: their windows map without moving
     /// the screen.
     quiet: HashSet<(String, String)>,
+    /// New blocks of a session in view, by id: they open beside the focused
+    /// window, as any new window does, not where the session's order has
+    /// them.
+    beside: HashSet<String>,
     /// By session id.
     attached: HashMap<String, Attached>,
     /// By endpoint.
@@ -1107,6 +1111,7 @@ impl State {
         about.blocks.extend(new);
         let endpoint = about.endpoint.clone();
         for block in blocks {
+            self.rex.beside.insert(block.clone());
             self.open_block(session, &endpoint, block, "shell");
         }
         self.needs_render = true;
@@ -1121,7 +1126,9 @@ impl State {
             let Some(endpoint) = self.rex.attached.get(&session).map(|s| s.endpoint.clone()) else {
                 continue;
             };
-            if in_view.as_deref() != Some(session.as_str()) {
+            if in_view.as_deref() == Some(session.as_str()) {
+                self.rex.beside.insert(block.id.clone());
+            } else {
                 self.rex.quiet.insert((session.clone(), block.id.clone()));
             }
             let label = if block.label.is_empty() {
@@ -1148,6 +1155,7 @@ impl State {
             ended,
             homes,
             quiet,
+            beside,
             ..
         } = &mut self.rex;
         let mut said = Vec::new();
@@ -1216,6 +1224,7 @@ impl State {
         attached.retain(|id, _| open.contains(id));
         homes.retain(|id, _| attached.contains_key(id));
         quiet.retain(|block| open_blocks.contains(block));
+        beside.retain(|block| open_blocks.iter().any(|(_, b)| b == block));
 
         watches.retain(|endpoint, watch| {
             let mine = |s: &&Attached| s.endpoint == *endpoint;
@@ -1628,11 +1637,15 @@ impl State {
 
     /// A Rex block's window, once it is in its row: moved to where the
     /// session's order has it among the blocks already there. Windows map
-    /// in any order.
+    /// in any order. A new block of the session in view stays beside the
+    /// focused window.
     pub(crate) fn place_block(&mut self, id: ToplevelId) {
         let Some((session, block)) = self.rex_windows.get(&id) else {
             return;
         };
+        if self.rex.beside.remove(block) {
+            return;
+        }
         let Some(about) = self.rex.attached.get(session) else {
             return;
         };
