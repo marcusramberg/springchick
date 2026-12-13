@@ -216,13 +216,17 @@ impl Screens {
         Ok(())
     }
 
-    /// Applies `wanted`, as [`Screens::check`] allows.
+    /// Applies `wanted`, as [`Screens::check`] allows. The built-in under a
+    /// closed lid is shown off, so a client that hands back what it was
+    /// shown asks for it off: that is no choice, and it comes back as it
+    /// was when the lid opens.
     pub fn apply(&mut self, wanted: &[(String, bool)]) -> Result<(), Refused> {
         self.check(wanted)?;
         for (name, on) in wanted {
+            let lidded = self.head(name).is_some_and(|h| self.lidded(h));
             if *on {
                 self.off.remove(name);
-            } else {
+            } else if !lidded {
                 self.off.insert(name.clone());
             }
         }
@@ -394,6 +398,28 @@ mod tests {
         let mut alone = screens(&["eDP-1"]);
         alone.set_lid(true);
         assert_eq!(lit(&alone), ["eDP-1"]);
+    }
+
+    #[test]
+    fn a_setup_applied_under_a_closed_lid_doesn_t_switch_the_built_in_off() {
+        let mut s = screens(&["eDP-1", "DP-3"]);
+        s.set_lid(true);
+        // What a client was shown, handed back: the built-in off.
+        s.apply(&want(&[("eDP-1", false), ("DP-3", true)])).unwrap();
+        assert_eq!(lit(&s), ["DP-3"]);
+        s.set_lid(false);
+        assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
+        // Switched off before the lid closed, it stays off after.
+        s.apply(&want(&[("eDP-1", false)])).unwrap();
+        s.set_lid(true);
+        s.apply(&want(&[("eDP-1", false), ("DP-3", true)])).unwrap();
+        s.set_lid(false);
+        assert_eq!(lit(&s), ["DP-3"]);
+        // And switched on under the lid, it is on when the lid opens.
+        s.set_lid(true);
+        s.apply(&want(&[("eDP-1", true), ("DP-3", true)])).unwrap();
+        s.set_lid(false);
+        assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
     }
 
     #[test]
