@@ -147,6 +147,10 @@ pub enum Op {
         #[serde(default)]
         thumb: u64,
     },
+    /// The client's own word: a notification no app owns.
+    Say {
+        item: Box<Item>,
+    },
     /// An item's data, or its thumbnail: an [`Event::Data`] with an fd.
     Get {
         id: u32,

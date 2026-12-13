@@ -84,6 +84,20 @@ impl Notices {
         (id, out)
     }
 
+    /// A client's own word. No app hears what becomes of it.
+    pub fn say(&mut self, mut item: Item) -> Out {
+        let mut out = Out::default();
+        item.kind = Kind::Notification;
+        item.read = false;
+        self.store.insert(&mut item);
+        out.events.push(Event::Added {
+            item: self.with_live(item),
+        });
+        let gone = self.store.prune();
+        self.closed(gone, EXPIRED, &mut out);
+        out
+    }
+
     /// A client kept something for later: a screenshot or a copy. Quiet:
     /// it comes in read. The same copy again moves to the top.
     pub fn add(
@@ -150,6 +164,7 @@ impl Notices {
         let mut out = Out::default();
         match op {
             Op::Subscribe | Op::Add { .. } | Op::Get { .. } => {}
+            Op::Say { item } => return self.say(*item),
             Op::Open { id, action, keep } => {
                 let Some(item) = self.store.get(id) else {
                     return out;
@@ -420,6 +435,18 @@ mod tests {
         item.kind = Kind::Clip;
         item.source = "clipboard".into();
         (item, vec![("text/plain".into(), text.as_bytes().to_vec())])
+    }
+
+    #[test]
+    fn a_clients_word_is_announced_unread_and_owned_by_no_app() {
+        let mut n = Notices::new(Store::memory());
+        let out = n.op(Op::Say {
+            item: Box::new(note("detached")),
+        });
+        let item = added(&out);
+        assert!(!item.read && !item.live);
+        assert_eq!(item.kind, Kind::Notification);
+        assert!(n.op(Op::Dismiss { ids: vec![item.id] }).signals.is_empty());
     }
 
     #[test]

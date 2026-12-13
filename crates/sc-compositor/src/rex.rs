@@ -36,6 +36,7 @@ use serde_json::{json, Value};
 use tracing::{debug, warn};
 
 use crate::columns::Mark;
+use crate::notices::Said;
 use crate::state::State;
 use crate::ui_state::{self, ToplevelId};
 
@@ -56,9 +57,6 @@ const SHELL: &str = "com.superlogical.terminal.shell";
 /// the server may come up after the compositor.
 const RESTORE_EVERY: Duration = Duration::from_secs(2);
 const RESTORE_TRIES: u32 = 15;
-
-/// How long a toast stays.
-const TOAST: Duration = Duration::from_millis(2600);
 
 /// How long a block that refused a key shakes, and how far, logical px.
 const SHAKE: Duration = Duration::from_millis(260);
@@ -160,7 +158,7 @@ enum Ask {
     Undo,
 }
 
-/// What a watch tells. A failure comes as the words for a toast.
+/// What a watch tells. A failure comes as the words to say.
 enum Told {
     Beat(Beat),
     /// The session asked to end.
@@ -230,7 +228,6 @@ pub(crate) struct Rex {
     watches: HashMap<String, Watch>,
     /// The latest last.
     ended: Vec<Ended>,
-    toast: Option<(String, Instant)>,
     /// The block that refused a key, and when.
     shake: Option<(ToplevelId, Instant)>,
     /// What the last frame was told to draw.
@@ -267,8 +264,7 @@ pub(crate) struct RexView {
     /// their last screen, dimmed.
     pub stale: Vec<Rect>,
     pub notice: Option<Notice>,
-    pub toast: Option<String>,
-    /// What the notice and the toast are centred in.
+    /// What the notice is centred in.
     pub area: Rect,
 }
 
@@ -654,7 +650,7 @@ fn undo(control: &mut Control<sc_rex::Link>) -> Result<String, sc_rex::Error> {
         .ok_or_else(|| sc_rex::Error::Protocol("nothing came back".into()))
 }
 
-/// Why a watch could not do what it was asked, for a toast.
+/// Why a watch could not do what it was asked, as it is said.
 fn why(e: sc_rex::Error) -> String {
     match e {
         sc_rex::Error::Rpc(e) if e.code == "not_found" => "Rex no longer holds it".to_owned(),
@@ -928,8 +924,7 @@ impl State {
                 Ok(Ok((session, blocks))) => self.open_new_blocks(&session, &blocks),
                 Ok(Err(e)) => {
                     warn!(e, "the Rex server would not make a block");
-                    self.rex.toast = Some(("no block from the server".into(), Instant::now()));
-                    self.needs_render = true;
+                    self.say("rex", Said::News("no block from the server".into()));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.making.push(rx),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
@@ -978,8 +973,7 @@ impl State {
                     warn!(why, "no Rex session from this machine's server");
                     self.plain_terminal(cmd);
                     let text = format!("no Rex session here · {why} · a plain terminal");
-                    self.rex.toast = Some((text, Instant::now()));
-                    self.needs_render = true;
+                    self.say("rex", Said::News(text));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.creating.push(c),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.plain_terminal(cmd),
@@ -1075,8 +1069,7 @@ impl State {
     fn say_no_server(&mut self) {
         if !std::mem::replace(&mut self.rex.said_no_server, true) {
             let text = "no Rex server here · a plain terminal".to_owned();
-            self.rex.toast = Some((text, Instant::now()));
-            self.needs_render = true;
+            self.say("rex", Said::News(text));
         }
     }
 
@@ -1103,7 +1096,7 @@ impl State {
     }
 
     /// Takes what the watches tell, forgets the sessions whose last block
-    /// closed, and says what changed in a toast.
+    /// closed, and says what changed.
     fn poll_rex_watches(&mut self, now: Instant) {
         if self.rex.attached.is_empty() && self.rex.watches.is_empty() {
             return;
@@ -1119,12 +1112,11 @@ impl State {
             attached,
             watches,
             ended,
-            toast,
             homes,
             quiet,
             ..
         } = &mut self.rex;
-        let mut say = |text: String| *toast = Some((text, now));
+        let mut said = Vec::new();
         ended.retain(|e| now.saturating_duration_since(e.at) < HELD);
         let mut answers = Vec::new();
         let mut relabelled = Vec::new();
@@ -1155,7 +1147,10 @@ impl State {
                         Some(others) => session.others = others,
                         None if !session.ended => {
                             session.ended = true;
-                            say(format!("{} was ended on {}", session.name, session.host));
+                            said.push(Said::News(format!(
+                                "{} was ended on {}",
+                                session.name, session.host
+                            )));
                         }
                         None => {}
                     }
@@ -1178,7 +1173,10 @@ impl State {
         for (id, session) in attached.iter_mut() {
             let attaching = launching.contains(id);
             if session.attaching && !attaching && !session.ended {
-                say(format!("attached {} on {}", session.name, session.host));
+                said.push(Said::Done(format!(
+                    "attached {} on {}",
+                    session.name, session.host
+                )));
             }
             session.attaching = attaching;
         }
@@ -1198,7 +1196,10 @@ impl State {
             let cut =
                 !Link::after(now.saturating_duration_since(watch.heard), watch.rtt).accepts_input();
             if let (true, false, Some(session)) = (watch.cut, cut, attached.values().find(mine)) {
-                say(format!("back on {} · nothing was lost", session.host));
+                said.push(Said::News(format!(
+                    "back on {} · nothing was lost",
+                    session.host
+                )));
             }
             watch.cut = cut;
             // One that ended a session is who can bring it back.
@@ -1206,6 +1207,9 @@ impl State {
                 || ended.iter().any(|e| e.about.endpoint == *endpoint)
         });
 
+        for said in said {
+            self.say("rex", said);
+        }
         for (endpoint, answer) in answers {
             match answer {
                 Told::Ended(id, how) => self.rex_ended(&id, how, now),
@@ -1254,7 +1258,7 @@ impl State {
         let Some(session) = self.rex.attached.get_mut(id) else {
             return;
         };
-        let text = match how {
+        let said = match how {
             Ok(()) => {
                 session.ended = true;
                 let about = session.clone();
@@ -1266,12 +1270,11 @@ impl State {
                 });
                 self.rex.found.retain(|f| f.session.id != id);
                 self.close_session(id);
-                text
+                Said::Done(text)
             }
-            Err(why) => format!("{} was not ended · {why}", session.name),
+            Err(why) => Said::News(format!("{} was not ended · {why}", session.name)),
         };
-        self.rex.toast = Some((text, now));
-        self.needs_render = true;
+        self.say("rex", said);
     }
 
     /// A watch answered an [`Ask::Undo`]: the session that came back is
@@ -1289,8 +1292,7 @@ impl State {
             Ok(_) => self.open_session(&id, about, true),
             Err(why) => {
                 let text = format!("{} did not come back · {why}", about.name);
-                self.rex.toast = Some((text, Instant::now()));
-                self.needs_render = true;
+                self.say("rex", Said::News(text));
             }
         }
     }
@@ -1435,15 +1437,12 @@ impl State {
 
     /// What this frame draws of the sessions in view; `None` with nothing.
     pub(crate) fn rex_view(&self, now: Instant) -> Option<RexView> {
-        let toast = self.rex.toast.as_ref();
-        let toast = toast.filter(|(_, at)| now.saturating_duration_since(*at) < TOAST);
-        if self.rex.attached.is_empty() && toast.is_none() {
+        if self.rex.attached.is_empty() {
             return None;
         }
         let mut view = RexView {
             stale: Vec::new(),
             notice: None,
-            toast: toast.map(|(text, _)| text.clone()),
             area: self.columns_area(self.layers.usable(self.dpi)),
         };
         for &(id, rect) in &self.columns {
@@ -1465,8 +1464,7 @@ impl State {
                 });
             }
         }
-        let nothing = view.stale.is_empty() && view.toast.is_none();
-        (!nothing).then_some(view)
+        (!view.stale.is_empty()).then_some(view)
     }
 
     /// The session and block of every Rex window here and every one on its
@@ -1629,8 +1627,7 @@ impl State {
         }
         let text = format!("detached {} · still running on {}", about.name, about.host);
         self.close_session(session);
-        self.rex.toast = Some((text, Instant::now()));
-        self.needs_render = true;
+        self.say("rex", Said::Done(text));
     }
 
     /// Asks the session's windows to close.
@@ -1678,8 +1675,7 @@ impl State {
                 "{} was not ended · its machine is not answering",
                 about.name
             );
-            self.rex.toast = Some((text, Instant::now()));
-            self.needs_render = true;
+            self.say("rex", Said::News(text));
         }
     }
 
@@ -1741,8 +1737,8 @@ impl State {
         // A block made on a machine that is not answering opens on a screen
         // nobody is sure of; the workspace's notice already says why.
         if self.rex_state(&session, about, now).cut() {
-            self.rex.toast = Some((format!("{} is not answering", about.host), now));
-            self.needs_render = true;
+            let text = format!("{} is not answering", about.host);
+            self.say("rex", Said::News(text));
             return true;
         }
         let endpoint = about.endpoint.clone();

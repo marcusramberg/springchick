@@ -208,7 +208,13 @@ fn read_all(pipes: Vec<(String, OwnedFd)>) -> Option<Vec<(String, Vec<u8>)>> {
     (!parts.is_empty()).then_some(parts)
 }
 
-fn kept_item(kind: Kind, source: &str, title: String, body: String, path: Option<String>) -> Item {
+pub(crate) fn kept_item(
+    kind: Kind,
+    source: &str,
+    title: String,
+    body: String,
+    path: Option<String>,
+) -> Item {
     Item {
         id: 0,
         kind,
