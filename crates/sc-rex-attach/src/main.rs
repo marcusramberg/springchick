@@ -45,6 +45,8 @@ const TICK: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(6);
 /// For each read and write while connecting.
 const HANDSHAKE: Duration = Duration::from_secs(3);
+/// How often a block that moves on while it is followed is followed again.
+const FOLLOWS: usize = 3;
 
 /// Why the server could not be joined.
 enum Fail {
@@ -322,22 +324,26 @@ impl State {
         Ok(())
     }
 
-    /// [`Self::up`], and when the block is not in its session, up again in
-    /// the session that holds it now: Rex moves windows between sessions.
+    /// [`Self::up`] in the session that holds the block now: Rex moves
+    /// windows between sessions. Gone once none does.
     fn rejoin(&mut self) -> Result<(), Fail> {
-        let Err(Fail::Gone(why)) = self.up() else {
-            return Ok(());
-        };
-        match holder(&self.server, &self.block) {
-            Some(session) if session != self.session => {
+        let mut why = "the block is closed".to_owned();
+        for _ in 0..FOLLOWS {
+            let Some(session) = holder(&self.server, &self.block)? else {
+                return Err(Fail::Gone(why));
+            };
+            if session != self.session {
                 self.session = session;
                 // A client resumed would not attach to the new session.
                 self.token = None;
                 self.parked = None;
-                self.up()
             }
-            _ => Err(Fail::Gone(why)),
+            match self.up() {
+                Err(Fail::Gone(gone)) => why = gone,
+                done => return done,
+            }
         }
+        Err(Fail::Gone(why))
     }
 
     /// Every [`TICK`]: is the server still there, or is it back.
@@ -402,24 +408,30 @@ fn size() -> std::io::Result<Value> {
     Ok(json!({"columns": size.ws_col, "rows": size.ws_row}))
 }
 
-/// The session on the server at `endpoint` whose view has `block`.
-fn holder(endpoint: &str, block: &str) -> Option<String> {
-    let link = sc_rex::connect(endpoint).ok()?;
-    link.set_timeout(Some(HANDSHAKE)).ok()?;
-    let mut control = Control::open(link, NAME, None).ok()?;
+/// The session on the server at `endpoint` whose view has `block`; `None`
+/// when none has it. A server that does not answer is away.
+fn holder(endpoint: &str, block: &str) -> Result<Option<String>, Fail> {
+    let away = |e: sc_rex::Error| Fail::Away(e.to_string());
+    let link = sc_rex::connect(endpoint)?;
+    link.set_timeout(Some(HANDSHAKE))?;
+    let mut control = Control::open(link, NAME, None).map_err(away)?;
     let (all, _) = control
         .call("session.attach_all", json!({"event_scope": "session"}))
-        .ok()?;
+        .map_err(away)?;
     let ids = all["sessions"].as_array().into_iter().flatten();
-    let found = ids
-        .filter_map(|s| s["session_id"].as_str())
-        .find(|id| {
-            let view = control.call("session.view", json!({"session_id": id}));
-            view.is_ok_and(|(view, _)| sc_rex::view::terminals(&view).iter().any(|b| b.id == block))
-        })
-        .map(str::to_owned);
+    let mut found = None;
+    for id in ids.filter_map(|s| s["session_id"].as_str()) {
+        match control.call("session.view", json!({"session_id": id})) {
+            Ok((view, _)) if sc_rex::view::terminals(&view).iter().any(|b| b.id == block) => {
+                found = Some(id.to_owned());
+                break;
+            }
+            Ok(_) | Err(sc_rex::Error::Rpc(_)) => {}
+            Err(e) => return Err(away(e)),
+        }
+    }
     control.close();
-    found
+    Ok(found)
 }
 
 /// The block's screen and scrollback as escape sequences the host can draw.

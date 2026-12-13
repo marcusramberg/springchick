@@ -407,6 +407,32 @@ impl Workspaces {
         true
     }
 
+    /// [`Self::move_to`], but the view stays on the workspace it was on, and
+    /// `row` keeps its focused window. Onto the empty last row, it makes a
+    /// new workspace.
+    pub fn move_aside(&mut self, id: ToplevelId, row: usize) -> bool {
+        let Some((from, i)) = self.find(id) else {
+            return false;
+        };
+        if from == row || row >= self.rows.len() {
+            return false;
+        }
+        let on_empty = self.current == self.rows.len() - 1;
+        self.take(from, i);
+        let target = &mut self.rows[row];
+        let at = if target.windows.is_empty() {
+            0
+        } else {
+            target.focus + 1
+        };
+        target.windows.insert(at, id);
+        self.normalize();
+        if on_empty {
+            self.current = self.rows.len() - 1;
+        }
+        true
+    }
+
     /// Swaps workspace `row` with its neighbour `dy` down the stack, windows,
     /// name and all; the view stays on the workspace it was on. False at
     /// the stack's ends, and the empty last workspace stays last.
@@ -962,6 +988,26 @@ mod tests {
         assert!(!w.move_to(1, 7));
         assert!(w.move_to(3, 1));
         assert_eq!(w.describe(), "[2] / *1 [3] / ");
+    }
+
+    #[test]
+    fn moving_aside_leaves_the_view_and_the_focus_alone() {
+        let mut w = with(&[1, 2, 3]);
+        w.move_focused(1, open);
+        w.go_to(0);
+        assert!(w.move_aside(1, 1));
+        assert_eq!(layout(&w), vec![vec![2], vec![3, 1], vec![]]);
+        assert_eq!((w.current, w.focused()), (0, Some(2)));
+        w.go_to(1);
+        assert!(w.move_aside(2, 2), "the row left goes");
+        assert_eq!(layout(&w), vec![vec![3, 1], vec![2], vec![]]);
+        assert_eq!((w.current, w.focused()), (0, Some(3)));
+        w.go_to(2);
+        assert!(w.move_aside(1, 2), "the empty row makes a workspace");
+        assert_eq!(layout(&w), vec![vec![3], vec![2], vec![1], vec![]]);
+        assert_eq!((w.current, w.focused()), (3, None));
+        assert!(!w.move_aside(1, 2));
+        assert!(!w.move_aside(9, 0));
     }
 
     #[test]

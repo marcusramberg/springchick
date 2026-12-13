@@ -528,10 +528,17 @@ impl State {
     /// on a wide output, also to or from the empty one.
     pub(crate) fn slide_rows(&mut self, from: usize) {
         let (_, (row, _)) = self.workspaces.marks();
-        if row == from {
+        self.slide_rows_toward(row.cmp(&from) as i32);
+    }
+
+    /// [`Self::slide_rows`] down (`dir` > 0) or up, for a change of
+    /// workspace that removed the one left, whose row says nothing.
+    pub(crate) fn slide_rows_toward(&mut self, dir: i32) {
+        let (_, (row, _)) = self.workspaces.marks();
+        if dir == 0 {
             return;
         }
-        let dir = if row > from { 1.0 } else { -1.0 };
+        let dir = if dir > 0 { 1.0 } else { -1.0 };
         self.row_slide.start(std::mem::take(&mut self.columns), dir);
         self.column_row = row;
         self.needs_render = true;

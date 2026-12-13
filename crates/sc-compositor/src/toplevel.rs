@@ -589,13 +589,15 @@ impl State {
         if !ok {
             return;
         }
-        let from = self.workspaces.marks().1 .0;
-        let moved = if carry {
-            self.carry_focused(dy)
+        if carry {
+            // The row left may be gone, so only `dy` tells the way.
+            let moved = self.carry_focused(dy);
+            self.show_workspace_toward(moved, dy);
         } else {
-            self.workspaces.step_row(dy)
-        };
-        self.show_workspace(moved, from);
+            let from = self.workspaces.marks().1 .0;
+            let moved = self.workspaces.step_row(dy);
+            self.show_workspace(moved, from);
+        }
     }
 
     /// Straight to workspace `row`, counted from 0; past the end is the
@@ -654,8 +656,15 @@ impl State {
     /// Puts the current workspace's focused window in front after a change
     /// of workspace from row `from`. An empty workspace shows Home.
     pub(crate) fn show_workspace(&mut self, moved: bool, from: usize) {
+        let row = self.workspaces.marks().1 .0;
+        self.show_workspace_toward(moved, row.cmp(&from) as i32);
+    }
+
+    /// [`Self::show_workspace`] after a change of workspace down (`dir` > 0)
+    /// or up.
+    pub(crate) fn show_workspace_toward(&mut self, moved: bool, dir: i32) {
         if moved && self.columns_mode() {
-            self.slide_rows(from);
+            self.slide_rows_toward(dir);
         }
         match self.workspaces.focused() {
             Some(tid) if moved => self.raise_toplevel_centered(tid, false),
