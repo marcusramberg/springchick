@@ -624,6 +624,23 @@ impl State {
         self.needs_render = true;
     }
 
+    /// To `tid` where it lives: on a wide output its workspace slides in and
+    /// the columns scroll to it, so it arrives among its neighbours.
+    pub(crate) fn go_to_window(&mut self, tid: ToplevelId) {
+        let here = matches!(
+            self.ui,
+            ui_state::UiState::App { .. } | ui_state::UiState::Home { .. }
+        );
+        if !self.columns_mode() || !here || self.awaiting_buffer.contains(&tid) {
+            return self.raise_toplevel_activated(tid);
+        }
+        let from = self.workspaces.marks().1 .0;
+        self.workspaces.focus(tid);
+        self.slide_rows(from);
+        self.raise_toplevel_centered(tid, false);
+        self.show_minimap();
+    }
+
     /// Puts the current workspace's focused window in front after a change
     /// of workspace from row `from`. An empty workspace shows Home.
     fn show_workspace(&mut self, moved: bool, from: usize) {

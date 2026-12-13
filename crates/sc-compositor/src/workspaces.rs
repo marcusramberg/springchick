@@ -279,6 +279,20 @@ impl Workspaces {
         .copied()
     }
 
+    /// Like [`Self::peek`], but past the last window it comes round to the
+    /// first, and before the first to the last.
+    pub fn peek_round(&self, dx: i32) -> Option<ToplevelId> {
+        self.peek(dx).or_else(|| {
+            let mut rows = self.rows.iter().filter(|r| !r.windows.is_empty());
+            if dx > 0 {
+                rows.next()?.windows.first()
+            } else {
+                rows.next_back()?.windows.last()
+            }
+            .copied()
+        })
+    }
+
     pub fn step(&mut self, dx: i32) -> Option<ToplevelId> {
         let id = self.peek(dx)?;
         self.focus(id);
@@ -714,6 +728,17 @@ mod tests {
         assert_eq!(w.step(1), Some(4), "and the row below's left end");
         w.go_to(2);
         assert_eq!(w.peek(-1), Some(3), "back in from the empty workspace");
+    }
+
+    #[test]
+    fn peeking_round_comes_back_past_the_ends() {
+        let mut w = with(&[1, 2, 3]);
+        w.move_focused(1, open);
+        assert_eq!(w.describe(), "1 [2] / *[3] / ");
+        assert_eq!(w.peek_round(1), Some(1));
+        w.focus(1);
+        assert_eq!(w.peek_round(-1), Some(3));
+        assert_eq!(w.peek_round(1), Some(2));
     }
 
     #[test]

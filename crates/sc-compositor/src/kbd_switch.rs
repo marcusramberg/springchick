@@ -19,6 +19,14 @@ pub struct KbdSwitch {
 impl State {
     /// Positive walks toward the cards fanned behind the front one.
     pub(crate) fn switcher_step(&mut self, delta: i32) {
+        // A wide output has no deck: Tab goes straight to the next window,
+        // in its place, as the deck would order them.
+        if self.columns_mode() && matches!(self.ui, UiState::App { .. } | UiState::Home { .. }) {
+            if let Some(tid) = self.workspaces.peek_round(-delta.signum()) {
+                self.go_to_window(tid);
+            }
+            return;
+        }
         match &self.ui {
             // Adopt the session so releasing the modifier commits.
             UiState::Switcher { .. } => {
