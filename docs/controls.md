@@ -698,13 +698,14 @@ symlink in `sockets.target.wants` turns each socket unit on.
 - The lid's state at start comes only from libinput, which may not report a
   lid that is already closed. The tool reads logind's `LidClosed` whenever
   the screens change.
-- Switching the main screen at runtime has been run on the nested backend
-  and in the VM check, which have one head each. It has not run on hardware
-  with a second screen: the swap of the primary swapchain onto another
-  connector, the lid and hotplug are untested there. A VM can't stand in
-  for it yet: QEMU's virtio-gpu with `max_outputs=2` and no display
-  attached reports its second output disconnected, and nothing headless
-  plugs it in.
+- Switching the main screen runs in the `vm-outputs-multi` check: vkms,
+  set up through configfs on the newest kernel, gives one device two
+  screens, and the check switches the main screen to the other connector
+  and back, unplugs the only screen on and plugs it in again. vkms has no
+  built-in panel and no lid, so the built-in rules and the lid run only in
+  the unit tests, and nothing has run on hardware with a second screen.
+  (QEMU's virtio-gpu with `max_outputs=2` and no display attached reports
+  its second output disconnected, so it can't stand in.)
 - The one `wl_output` is called `springchick-0`, and no head is. It is the
   main screen's picture, which moves from connector to connector, so it
   matches no head, and smithay can't rename an output once made. A tool
