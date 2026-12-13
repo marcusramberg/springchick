@@ -471,8 +471,11 @@ the lid closed the built-in is off and out of the choices.
 
 The tool reads and sets the screens over the compositor's
 `wlr-output-management-unstable-v1`. `show on` is chosen with `h` and `l`
-and switched with Enter. A switch then waits 15 seconds to be kept, and
-goes back by itself, or at once with Escape or by closing the drawer. A
+and switched with Enter. A switch that leaves the built-in off then waits
+15 seconds to be kept, and goes back by itself, or at once with Escape or
+by closing the drawer. One that lights the built-in doesn't: it is main,
+the person switching is looking at it, and on a phone the rail (and with
+it the drawer) can't exist once a narrow panel is main. A
 scale is applied with no countdown, since a wrong one is still readable.
 The brightness is logind's `Session.SetBrightness` on `sc-light`'s scale,
 whose least is the panel's minimum, so holding `h` never blanks the panel.

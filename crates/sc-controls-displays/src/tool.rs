@@ -345,15 +345,23 @@ impl Tool {
                 let Some(option) = options.get(pick) else {
                     return Vec::new();
                 };
-                self.keep = Some(Keep {
-                    until: now + KEEP_SECS * 1000,
-                    back: self.now_on(),
-                    why: None,
-                });
+                let setup = self.setup(pick);
+                // A setup with the built-in on has it as main, and the person
+                // switching is looking at it: it can't leave them blind, so
+                // it isn't on a countdown. On a phone the rail goes with a
+                // narrow panel main, and nothing could keep it anyway.
+                let lights_builtin = setup.iter().any(|(n, on)| *on && sc_heads::is_builtin(n));
+                if !lights_builtin {
+                    self.keep = Some(Keep {
+                        until: now + KEEP_SECS * 1000,
+                        back: self.now_on(),
+                        why: None,
+                    });
+                }
                 self.asked = Some(Asked::Switch(option.clone()));
                 self.note = None;
                 vec![Call::Apply {
-                    on: self.setup(pick),
+                    on: setup,
                     scale: None,
                 }]
             }
@@ -854,6 +862,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_switch_that_lights_the_built_in_needs_no_keeping() {
+        // Back to both, or to the built-in alone: no countdown.
+        for pick in ["longer", "shorter"] {
+            let mut tool = switched();
+            tool.act(Some("show"), "keep", 2000);
+            tool.act(Some("show"), pick, 2000);
+            let calls = tool.act(Some("show"), "apply", 2000);
+            assert_eq!(calls.len(), 1);
+            let m = tool.model(2000);
+            assert!(m.confirm.is_none(), "{pick}");
+            assert!(m.verb("keep").is_none());
+            assert_ne!(m.icon.unwrap().status, Some(Tone::Attention));
+            applied(&mut tool, &calls, 2000);
+            assert!(tool.tick(30_000).is_empty());
+        }
+        // Switching the built-in off still waits to be kept.
+        let m = switched().model(1000);
+        assert!(m.confirm.is_some());
+    }
+
+    #[test]
     fn enter_on_what_is_already_on_does_nothing() {
         let mut tool = docked();
         assert!(tool.act(Some("show"), "apply", 0).is_empty());
@@ -1171,6 +1200,7 @@ pub(crate) mod tests {
         // Asked again before the answer: nothing, for scale or show.
         tool.act(Some("scale"), "shorter", 0);
         assert!(tool.act(Some("scale"), "apply", 0).is_empty());
+        tool.act(Some("show"), "longer", 0);
         tool.act(Some("show"), "longer", 0);
         assert!(tool.act(Some("show"), "apply", 0).is_empty());
         tool.event(Event::Applied(true), 0);
