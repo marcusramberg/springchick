@@ -24,6 +24,7 @@ usage: sc-controls                      the tools installed
        sc-controls TOOL on | off        its switch
        sc-controls TOOL VERB [ROW] [--password-stdin] [--no-wait]
                                         one of its verbs, as its key would
+       sc-controls TOOL set ROW LEVEL   a slider, to 58% or 0.58
 
 TOOL is a tool's short name, its id or its name: wifi, org.springchick.wifi.
 VERB is a verb's id from its model, and ROW a row's id, or its name when

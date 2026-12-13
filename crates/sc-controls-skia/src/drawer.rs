@@ -496,11 +496,21 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
 }
 
 /// A level: its name and what it comes to, the meter, and its small print.
+/// A slider is highlighted like a row and filled in plain ink: amber past
+/// full, and faint while muted.
 fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
     let rect = skia(meter.rect);
     let bar = skia(meter.bar);
     let muted = rgba(theme.fg_muted, 1.0);
     let top = rect.top() + ROW_PAD_Y;
+    let wash = match (meter.selected, meter.hover) {
+        (true, _) => Some(wash::OFF),
+        (false, true) => Some(wash::HOVER),
+        (false, false) => None,
+    };
+    if let Some(alpha) = wash {
+        canvas.draw_rrect(rounded(rect, RADIUS), &fill(rgba(theme.fg, alpha)));
+    }
     text(
         canvas,
         &fonts.mono,
@@ -520,16 +530,23 @@ fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
             trailing,
             at,
             SMALL_LINE,
-            muted,
+            if meter.over {
+                rgba(theme.amber, 1.0)
+            } else {
+                muted
+            },
             Align::End,
         );
     }
 
     canvas.draw_rrect(rounded(bar, METER_RADIUS), &fill(rgba(theme.fg, wash::OFF)));
-    let grade = match meter.grade {
-        Grade::Low => theme.red,
-        Grade::Fair => theme.amber,
-        Grade::Good => theme.positive,
+    let ink = match (meter.slider, meter.grade) {
+        _ if meter.over => rgba(theme.amber, 1.0),
+        (true, _) if meter.muted => rgba(theme.fg, wash::OFF),
+        (true, _) => rgba(theme.fg, wash::LIT),
+        (false, Grade::Low) => rgba(theme.red, 1.0),
+        (false, Grade::Fair) => rgba(theme.amber, 1.0),
+        (false, Grade::Good) => rgba(theme.positive, 1.0),
     };
     let filled = Rect::from_xywh(
         bar.left(),
@@ -537,7 +554,7 @@ fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
         bar.width() * meter.level,
         bar.height(),
     );
-    canvas.draw_rrect(rounded(filled, METER_RADIUS), &fill(rgba(grade, 1.0)));
+    canvas.draw_rrect(rounded(filled, METER_RADIUS), &fill(ink));
 
     if let Some(sub) = &meter.sub {
         // Small print on a line as tall as the name's, on the baseline

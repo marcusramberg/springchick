@@ -92,6 +92,21 @@ impl<I> Model<I> {
     }
 }
 
+/// A slider's verbs: a step down and up, the same by a little, and muting.
+/// The shell gives them `h`, `l`, `H`, `L` and `m` on a slider.
+pub const LESS: &str = "less";
+pub const MORE: &str = "more";
+pub const LESS_FINE: &str = "less-fine";
+pub const MORE_FINE: &str = "more-fine";
+pub const MUTE: &str = "mute";
+
+impl Row {
+    /// A level that is set from here, not only read.
+    pub fn is_slider(&self) -> bool {
+        self.level.is_some() && self.verbs.iter().any(|v| v == LESS || v == MORE)
+    }
+}
+
 /// The device and whether it is on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Switch {
@@ -137,9 +152,15 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
     /// How full, from 0 to 1, drawn as a meter under the name: a battery's
-    /// charge.
+    /// charge. A row with the verbs [`LESS`] or [`MORE`] is a slider:
+    /// selectable, stepped with `h` and `l`, and dragged with [`Message::Set`].
+    /// Above 1 it is drawn full, in amber.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<f32>,
+    /// The level is held and not heard: drawn faint, with `muted` at the
+    /// row's end, so that unmuting goes back to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
     /// How something went over time, drawn as a chart in place of the row.
     /// A shell draws only the time there are points for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -333,6 +354,10 @@ pub enum Message {
     Answer { row: String, text: SecretString },
     /// The open prompt or confirmation, dismissed.
     Cancel { row: String },
+    /// A slider dragged to `level`, from 0 to 1. A shell sends one at most
+    /// every 50 ms while it moves and the last when it is let go, and the
+    /// tool takes the latest.
+    Set { row: String, level: f32 },
 }
 
 #[cfg(test)]
@@ -552,5 +577,28 @@ mod tests {
         );
         let charge = &out["sections"][0]["rows"][0];
         assert!(charge.get("series").is_none() && charge.get("key").is_none());
+        assert!(charge.get("muted").is_none());
+    }
+
+    #[test]
+    fn a_level_with_less_and_more_is_a_slider_and_can_be_muted() {
+        let json = r#"{
+            "title": "Sound", "icon": null, "sections": [{"rows": [
+                {"id": "volume", "name": "volume", "level": 1.2, "muted": true, "trailing": "muted",
+                 "verbs": ["less", "more", "less-fine", "more-fine", "mute"]},
+                {"id": "charge", "name": "charge", "level": 0.64, "verbs": []},
+                {"id": "speakers", "name": "Speakers", "verbs": ["use", "more"]}
+            ]}]
+        }"#;
+        let model: Model<serde_json::Value> = serde_json::from_str(json).unwrap();
+        let volume = model.row("volume").unwrap();
+        assert!(volume.is_slider() && volume.muted);
+        assert_eq!(volume.level, Some(1.2));
+        assert!(!model.row("charge").unwrap().is_slider());
+        // Without a level there is nothing to slide.
+        assert!(!model.row("speakers").unwrap().is_slider());
+        let again: Model<serde_json::Value> =
+            serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
+        assert_eq!(again, model);
     }
 }

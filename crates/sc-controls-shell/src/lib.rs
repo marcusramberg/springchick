@@ -12,7 +12,10 @@ mod ease;
 mod layout;
 mod qr;
 
-use sc_controls_model::{Message, Model, PromptKind, Row, Scope, SecretString, ShellVerb};
+use sc_controls_model::{
+    Message, Model, PromptKind, Row, Scope, SecretString, ShellVerb, LESS, LESS_FINE, MORE,
+    MORE_FINE, MUTE,
+};
 use zeroize::Zeroize;
 
 pub use chart::{ninths, Chart, Grade};
@@ -35,6 +38,16 @@ const KNOB_SECS: f32 = 0.14;
 const TYPED: usize = 256;
 /// How long a row says `copied` or `opened` in place of its trailing text.
 pub const FLASH_SECS: f32 = 1.5;
+/// A slider being dragged tells its tool no more often than this.
+pub const SET_SECS: f32 = 0.05;
+
+/// A slider under a finger: where it has it, and whether the tool has yet
+/// to hear that.
+struct Slide {
+    row: String,
+    level: f32,
+    held: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -87,6 +100,9 @@ pub struct Shell {
     flash: Option<(String, &'static str, f32)>,
     /// The time to say how long ago from, when not the clock's.
     now: Option<u64>,
+    slide: Option<Slide>,
+    /// When, by `age`, a slider's level was last sent.
+    set_at: Option<f32>,
 }
 
 impl Default for Shell {
@@ -104,6 +120,8 @@ impl Default for Shell {
             on: false,
             flash: None,
             now: None,
+            slide: None,
+            set_at: None,
         }
     }
 }
@@ -223,6 +241,12 @@ impl Shell {
                     self.run(model, row, verb, &mut out);
                 }
             }
+            // A slider's keys are the same in every drawer.
+            Key::Char(c) if slider_verb(row, c).is_some() => {
+                if let Some(verb) = slider_verb(row, c) {
+                    self.run(model, row, verb, &mut out);
+                }
+            }
             Key::Char(c) => {
                 // Several verbs may share a key: the one this row answers.
                 let answers = |v: &&sc_controls_model::Verb| match v.scope {
@@ -306,6 +330,12 @@ impl Shell {
                     }
                 }
             }
+            // The level is for `slide`, which has where along it.
+            Hit::Slider(id) => {
+                if let Some(index) = pickable(model).position(|r| &r.id == id) {
+                    self.select(model, index);
+                }
+            }
             Hit::Switch => {
                 let verb = model
                     .verbs
@@ -339,6 +369,68 @@ impl Shell {
             .collect()
     }
 
+    /// A finger or the pointer pressed or moved on the slider `row`, at
+    /// `level` ([`Layout::level_at`]). The bar follows it at once; the tool
+    /// is sent [`Message::Set`] at most every [`SET_SECS`], the level in
+    /// between held back for [`Shell::due`] or [`Shell::release`].
+    pub fn slide<I>(&mut self, model: &Model<I>, row: &str, level: f32) -> Outcome {
+        self.sync(model);
+        let mut out = Outcome::default();
+        let Some(index) = pickable(model).position(|r| r.id == row && r.is_slider()) else {
+            return out;
+        };
+        self.select(model, index);
+        out.handled = true;
+        self.slide = Some(Slide {
+            row: row.into(),
+            level: level.clamp(0.0, 1.0),
+            held: true,
+        });
+        out.messages = self.due();
+        out
+    }
+
+    /// The finger lifted: the tool hears the level it was let go at, if
+    /// it hasn't yet.
+    pub fn release(&mut self) -> Outcome {
+        let mut out = Outcome::default();
+        if let Some(slide) = self.slide.take() {
+            out.handled = true;
+            if slide.held {
+                self.set_at = Some(self.age);
+                out.messages.push(Message::Set {
+                    row: slide.row,
+                    level: slide.level,
+                });
+            }
+        }
+        out
+    }
+
+    /// A slider's level held back while it was dragged, now that it may be
+    /// sent: for the shell to send each frame.
+    pub fn due(&mut self) -> Vec<Message> {
+        let ready = self
+            .set_at
+            .is_none_or(|at| self.age - at >= SET_SECS - f32::EPSILON);
+        match self.slide.as_mut().filter(|s| s.held && ready) {
+            Some(slide) => {
+                slide.held = false;
+                self.set_at = Some(self.age);
+                vec![Message::Set {
+                    row: slide.row.clone(),
+                    level: slide.level,
+                }]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The slider under a finger, and where it has it.
+    pub fn sliding(&self) -> Option<(&str, f32)> {
+        self.slide.as_ref().map(|s| (s.row.as_str(), s.level))
+    }
+
     /// What the pointer is over.
     pub fn hover(&mut self, hit: Option<Hit>) {
         self.hover = hit;
@@ -370,7 +462,12 @@ impl Shell {
                 self.flash = None;
             }
         }
-        self.age < ENTER_SECS || knob.is_some_and(|knob| knob != target) || self.flash.is_some()
+        // And a slider's level waits for its turn to be sent.
+        let held = self.slide.as_ref().is_some_and(|s| s.held);
+        self.age < ENTER_SECS
+            || knob.is_some_and(|knob| knob != target)
+            || self.flash.is_some()
+            || held
     }
 
     /// The row a shell verb was just done on, and what it says of it.
@@ -407,6 +504,7 @@ impl Shell {
                 let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
                 since.map_or(0, |d| d.as_secs())
             }),
+            dragging: self.sliding(),
         };
         let layout = layout::layout(model, &view, measure, max_height);
         self.scroll = layout.scroll;
@@ -459,6 +557,21 @@ fn is(key: &str, c: char) -> bool {
     key == &*c.encode_utf8(&mut [0; 4])
 }
 
+/// The verb a slider's own key `c` is on `row`, when `row` is a slider
+/// that answers it: `h` and `l` step, `H` and `L` step a little, `m` mutes.
+fn slider_verb(row: Option<&Row>, c: char) -> Option<&'static str> {
+    let row = row.filter(|row| row.is_slider())?;
+    let verb = match c {
+        'h' => LESS,
+        'l' => MORE,
+        'H' => LESS_FINE,
+        'L' => MORE_FINE,
+        'm' => MUTE,
+        _ => return None,
+    };
+    row.verbs.iter().any(|v| v == verb).then_some(verb)
+}
+
 /// The verb Enter or a click does on `row`.
 fn primary<'a, I>(model: &Model<I>, row: Option<&'a Row>) -> Option<&'a str> {
     let enters = |id: &&String| model.verb(id).is_some_and(|v| v.key == ENTER);
@@ -483,11 +596,13 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
     }
     let row = selected.and_then(|id| model.row(id));
     let any = pickable(model).next().is_some();
+    let stepping = [LESS, MORE, LESS_FINE, MORE_FINE];
     let mut keys: Vec<(String, String)> = model
         .verbs
         .iter()
-        // A verb with no label has no room in the footer.
-        .filter(|v| !v.label.is_empty())
+        // A verb with no label has no room in the footer, and a slider's
+        // steps are named as one below.
+        .filter(|v| !v.label.is_empty() && !stepping.contains(&v.id.as_str()))
         .filter(|v| match v.scope {
             Scope::Drawer => v.id != "move" || any,
             Scope::Row => row.is_some_and(|r| r.verbs.contains(&v.id)),
@@ -497,6 +612,22 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
     // A row's choice is stepped through with the same two keys everywhere.
     if row.is_some_and(|r| r.choice.is_some()) {
         keys.insert(1.min(keys.len()), ("h/l".into(), "change".into()));
+    }
+    // And a slider's: by what its tool calls a step up, or else `change`.
+    if let Some(row) = row.filter(|r| r.is_slider()) {
+        let named = |id: &str, or: &str| -> String {
+            let label = model.verb(id).map(|v| v.label.as_str()).unwrap_or("");
+            match label {
+                "" => or.into(),
+                label => label.into(),
+            }
+        };
+        let mut steps = vec![("h/l".to_string(), named(MORE, "change"))];
+        if row.verbs.iter().any(|v| v == LESS_FINE || v == MORE_FINE) {
+            steps.push(("H/L".into(), named(MORE_FINE, "fine")));
+        }
+        let at = 1.min(keys.len());
+        keys.splice(at..at, steps);
     }
     keys
 }
@@ -630,6 +761,65 @@ pub(crate) mod fixtures {
         }
     }
 
+    /// A drawer with what Sound's has: two sliders, one muted and one past
+    /// full, an output to use, and a meter only to be read.
+    pub fn mixer() -> Model<()> {
+        let slider = |id: &str, level: f32, verbs: &[&str]| Row {
+            id: id.into(),
+            name: id.into(),
+            sub: Some("Speakers".into()),
+            level: Some(level),
+            trailing: Some(format!("{}%", (level * 100.0).round())),
+            verbs: verbs.iter().map(|v| v.to_string()).collect(),
+            ..Row::default()
+        };
+        let all = ["less", "more", "less-fine", "more-fine", "mute"];
+        Model {
+            title: "Sound".into(),
+            sections: vec![Section {
+                title: None,
+                count: None,
+                rows: vec![
+                    slider("volume", 1.2, &all),
+                    Row {
+                        muted: true,
+                        ..slider("mic", 0.7, &all)
+                    },
+                    Row {
+                        verbs: vec!["use".into()],
+                        level: None,
+                        ..slider("speakers", 0.0, &[])
+                    },
+                    slider("coarse", 0.5, &["less", "more"]),
+                    slider("battery", 0.3, &[]),
+                ],
+            }],
+            verbs: vec![
+                verb("move", "j/k", Scope::Drawer),
+                Verb {
+                    label: String::new(),
+                    ..verb("less", "h", Scope::Row)
+                },
+                Verb {
+                    label: "volume".into(),
+                    ..verb("more", "l", Scope::Row)
+                },
+                Verb {
+                    label: String::new(),
+                    ..verb("less-fine", "H", Scope::Row)
+                },
+                Verb {
+                    label: "1%".into(),
+                    ..verb("more-fine", "L", Scope::Row)
+                },
+                verb("mute", "m", Scope::Row),
+                verb("use", "↵", Scope::Row),
+                verb("close", "esc", Scope::Drawer),
+            ],
+            ..Model::default()
+        }
+    }
+
     pub fn prompt(row: &str, error: Option<&str>) -> Prompt {
         Prompt {
             row: row.into(),
@@ -673,6 +863,7 @@ mod tests {
                 },
                 Message::Answer { row, text } => format!("answer({row}, {})", text.expose_secret()),
                 Message::Cancel { row } => format!("cancel({row})"),
+                Message::Set { row, level } => format!("set({row}, {level})"),
             })
             .collect()
     }
@@ -1205,6 +1396,199 @@ mod tests {
             shell.key(&m, Key::Char('j'));
         }
         assert_eq!(shell.selected(), Some("awake"));
+    }
+
+    #[test]
+    fn a_slider_is_selected_stepped_and_muted_with_its_own_keys() {
+        let m = mixer();
+        let mut shell = Shell::default();
+        shell.sync(&m);
+        assert_eq!(shell.selected(), Some("volume"));
+        let keys = [('h', "less"), ('l', "more"), ('H', "less-fine")];
+        for (key, verb) in keys.into_iter().chain([('L', "more-fine"), ('m', "mute")]) {
+            assert_eq!(
+                sent(&shell.key(&m, Key::Char(key))),
+                [format!("act(volume, {verb})")]
+            );
+        }
+        // Enter does nothing on a slider: it has no verb of that key.
+        assert!(shell.key(&m, Key::Enter).messages.is_empty());
+        shell.key(&m, Key::Char('j'));
+        assert_eq!(sent(&shell.key(&m, Key::Char('l'))), ["act(mic, more)"]);
+        // On an output h and l are nobody's, and Enter uses it.
+        shell.key(&m, Key::Char('j'));
+        assert_eq!(shell.selected(), Some("speakers"));
+        assert!(!shell.key(&m, Key::Char('l')).handled);
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["act(speakers, use)"]);
+        // A slider without fine steps has no H and L, and a meter only to
+        // be read is passed by.
+        shell.key(&m, Key::Char('j'));
+        assert_eq!(shell.selected(), Some("coarse"));
+        assert!(!shell.key(&m, Key::Char('L')).handled);
+        assert_eq!(sent(&shell.key(&m, Key::Char('h'))), ["act(coarse, less)"]);
+        shell.key(&m, Key::Char('j'));
+        assert_eq!(shell.selected(), Some("coarse"));
+    }
+
+    #[test]
+    fn a_slider_s_steps_are_named_once_in_the_footer() {
+        let m = mixer();
+        let keys = |id| -> Vec<String> {
+            footer(&m, Some(id))
+                .into_iter()
+                .map(|(key, label)| format!("{key} {label}"))
+                .collect()
+        };
+        assert_eq!(
+            keys("volume"),
+            ["j/k move", "h/l volume", "H/L 1%", "m mute", "esc close"]
+        );
+        assert_eq!(keys("speakers"), ["j/k move", "↵ use", "esc close"]);
+        assert_eq!(keys("coarse"), ["j/k move", "h/l volume", "esc close"]);
+        // A tool that names no step gets the word every drawer has.
+        let mut plain = mixer();
+        plain
+            .verbs
+            .retain(|v| v.id != "more" && v.id != "more-fine");
+        let named: Vec<String> = footer(&plain, Some("volume"))
+            .into_iter()
+            .map(|(key, label)| format!("{key} {label}"))
+            .collect();
+        assert_eq!(named[1..3], ["h/l change", "H/L fine"]);
+    }
+
+    #[test]
+    fn a_drag_tells_the_tool_at_most_every_50_ms_and_the_last_level_always() {
+        let m = mixer();
+        let mut shell = Shell::default();
+        shell.key(&m, Key::Char('j'));
+        // The first touch is sent at once, and selects its slider.
+        let out = shell.slide(&m, "volume", 0.4);
+        assert!(out.handled);
+        assert_eq!(sent(&out), ["set(volume, 0.4)"]);
+        assert_eq!(shell.selected(), Some("volume"));
+        assert_eq!(shell.sliding(), Some(("volume", 0.4)));
+        // Moves inside the 50 ms are held, and only the latest is kept.
+        assert!(sent(&shell.slide(&m, "volume", 0.45)).is_empty());
+        assert!(sent(&shell.slide(&m, "volume", 0.5)).is_empty());
+        assert!(shell.tick(0.02));
+        assert!(shell.due().is_empty());
+        shell.tick(0.03);
+        let due = Outcome {
+            messages: shell.due(),
+            ..Outcome::default()
+        };
+        assert_eq!(sent(&due), ["set(volume, 0.5)"]);
+        assert!(shell.due().is_empty());
+        // Let go before its turn, the level it was let go at is sent.
+        shell.slide(&m, "volume", 0.6);
+        assert_eq!(sent(&shell.release()), ["set(volume, 0.6)"]);
+        assert_eq!(shell.sliding(), None);
+        // And let go after it was sent, nothing more is.
+        shell.tick(0.1);
+        assert_eq!(sent(&shell.slide(&m, "volume", 0.7)), ["set(volume, 0.7)"]);
+        assert!(shell.release().messages.is_empty());
+        // Past either end is at that end, and what isn't a slider isn't slid.
+        shell.tick(0.1);
+        assert_eq!(sent(&shell.slide(&m, "volume", 1.3)), ["set(volume, 1)"]);
+        shell.release();
+        let out = shell.slide(&m, "battery", 0.5);
+        assert!(!out.handled && out.messages.is_empty());
+        assert!(!shell.slide(&m, "speakers", 0.5).handled);
+    }
+
+    #[test]
+    fn two_seconds_of_dragging_is_forty_sets_and_the_last_wins() {
+        let m = mixer();
+        let mut shell = Shell::default();
+        shell.tick(1.0);
+        let mut sets = Vec::new();
+        // A pointer that reports 125 times a second, a frame every 1/60 s.
+        let mut frame = 0.0;
+        for i in 0..250 {
+            let level = (i as f32 / 250.0 * 100.0).round() / 100.0;
+            sets.extend(shell.slide(&m, "volume", level).messages);
+            shell.tick(0.008);
+            frame += 0.008;
+            if frame >= 1.0 / 60.0 {
+                frame = 0.0;
+                sets.extend(shell.due());
+            }
+        }
+        sets.extend(shell.release().messages);
+        assert!(sets.len() <= 41, "{} sets", sets.len());
+        assert!(sets.len() >= 30, "{} sets", sets.len());
+        let Some(Message::Set { level, .. }) = sets.last() else {
+            panic!("a set");
+        };
+        assert_eq!(*level, 1.0);
+    }
+
+    #[test]
+    fn a_slider_is_drawn_where_the_finger_has_it_and_says_so() {
+        let m = mixer();
+        let mut shell = Shell::default();
+        let meters = |layout: &Layout| -> Vec<MeterBox> {
+            let meters = layout.items.iter().filter_map(|item| match item {
+                Item::Meter(meter) => Some(meter.clone()),
+                _ => None,
+            });
+            meters.collect()
+        };
+        let layout = shell.layout(&m, &Fixed, 1000.0);
+        let all = meters(&layout);
+        // Past full: full, and amber; muted: faint, and saying so.
+        assert!(all[0].slider && all[0].over && all[0].selected);
+        assert_eq!(
+            (all[0].level, all[0].trailing.as_deref()),
+            (1.0, Some("120%"))
+        );
+        assert!(all[1].muted && !all[1].over);
+        assert_eq!(
+            (all[1].level, all[1].trailing.as_deref()),
+            (0.7, Some("muted"))
+        );
+        assert!(!all[3].slider && all[3].info && !all[3].selected);
+        shell.slide(&m, "mic", 0.25);
+        let all = meters(&shell.layout(&m, &Fixed, 1000.0));
+        assert!(!all[1].muted && all[1].selected);
+        assert_eq!(
+            (all[1].level, all[1].trailing.as_deref()),
+            (0.25, Some("25%"))
+        );
+        shell.release();
+        let all = meters(&shell.layout(&m, &Fixed, 1000.0));
+        assert!(all[1].muted);
+    }
+
+    #[test]
+    fn a_press_on_a_slider_s_bar_is_where_along_it() {
+        let m = mixer();
+        let mut shell = Shell::default();
+        let layout = shell.layout(&m, &Fixed, 1000.0);
+        let Some(Item::Meter(mic)) = layout.items.get(1) else {
+            panic!("the mic is a slider");
+        };
+        let (bar, list) = (mic.bar, layout.list);
+        let on = |x: f32, y: f32| layout.hit(x, list.y + y - layout.scroll);
+        assert_eq!(on(bar.x + 1.0, bar.y + 2.0), Hit::Slider("mic".into()));
+        // A little above it still is; its name is the row.
+        assert_eq!(on(bar.x + 1.0, bar.y - 6.0), Hit::Slider("mic".into()));
+        assert_eq!(on(bar.x + 1.0, mic.rect.y + 6.0), Hit::Row("mic".into()));
+        // A meter only to be read is not pressed.
+        let Some(Item::Meter(battery)) = layout.items.get(4) else {
+            panic!("the battery is a meter");
+        };
+        assert_eq!(on(battery.bar.x + 1.0, battery.bar.y + 2.0), Hit::Inside);
+        assert_eq!(layout.level_at("mic", bar.x), Some(0.0));
+        assert_eq!(layout.level_at("mic", bar.x + bar.w / 4.0), Some(0.25));
+        assert_eq!(layout.level_at("mic", bar.right() + 40.0), Some(1.0));
+        assert_eq!(layout.level_at("mic", bar.x - 40.0), Some(0.0));
+        assert_eq!(layout.level_at("battery", bar.x), None);
+        // A press on the bar selects; the level is for slide.
+        let out = shell.click(&m, &Hit::Slider("mic".into()));
+        assert!(out.messages.is_empty());
+        assert_eq!(shell.selected(), Some("mic"));
     }
 
     #[test]

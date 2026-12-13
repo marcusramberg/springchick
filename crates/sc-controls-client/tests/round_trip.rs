@@ -52,6 +52,9 @@ impl Tool for Heard {
     fn visible(&self, open: bool) {
         self.note(format!("visible({open})"));
     }
+    fn set(&self, row: &str, level: f32) {
+        self.note(format!("set({row}, {level})"));
+    }
 }
 
 fn model(status: &str) -> Value {
@@ -164,7 +167,15 @@ fn a_tool_says_what_was_wrong_with_a_call() {
         code(client.tell(act(Some("fjordnett"), "dance"))),
         Code::BadRequest
     );
+    let set = |row: &str| Message::Set {
+        row: row.into(),
+        level: 0.5,
+    };
+    assert_eq!(code(client.tell(set("nowhere"))), Code::UnknownRow);
     assert!(heard.take().is_empty());
+    // A slider's level reaches the tool as it was sent.
+    assert_eq!(client.tell(set("fjordnett")), Ok(()));
+    assert_eq!(heard.soon(), ["set(fjordnett, 0.5)"]);
     // And about itself.
     let described = client.describe().unwrap();
     assert_eq!(described["id"], "org.example.tool");

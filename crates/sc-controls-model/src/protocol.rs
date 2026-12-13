@@ -11,6 +11,8 @@
 //! ← {"event":"model","model":{"title":"Wi-Fi",…}}
 //! → {"id":3,"call":"act","args":{"row":"fjordnett","verb":"connect"}}
 //! ← {"id":3,"ok":null}
+//! → {"id":4,"call":"set","args":{"row":"volume","level":0.58}}
+//! ← {"id":4,"ok":null}
 //! ```
 
 use secrecy::{ExposeSecret, SecretString};
@@ -134,6 +136,12 @@ struct Row {
 }
 
 #[derive(Deserialize)]
+struct Set {
+    row: String,
+    level: f32,
+}
+
+#[derive(Deserialize)]
 struct Visible {
     open: bool,
 }
@@ -190,6 +198,13 @@ impl Call {
                 let Row { row } = args(line).ok_or_else(|| bad("cancel takes {row}"))?;
                 Call::Message(Message::Cancel { row })
             }
+            "set" => {
+                let Set { row, level } = args(line).ok_or_else(|| bad("set takes {row, level}"))?;
+                if !level.is_finite() {
+                    return Err(bad("a level is a number from 0 to 1"));
+                }
+                Call::Message(Message::Set { row, level })
+            }
             other => {
                 let error = Error::new(Code::MethodNotFound, format!("no method {other:?}"));
                 return Err((Some(id), error));
@@ -221,6 +236,10 @@ pub fn request(id: u64, call: &Call) -> Zeroizing<String> {
         }
         Call::Message(Message::Cancel { row }) => {
             let line = json!({"id": id, "call": "cancel", "args": {"row": row}});
+            return Zeroizing::new(line.to_string());
+        }
+        Call::Message(Message::Set { row, level }) => {
+            let line = json!({"id": id, "call": "set", "args": {"row": row, "level": level}});
             return Zeroizing::new(line.to_string());
         }
         Call::Message(Message::Answer { row, text }) => {
@@ -352,6 +371,14 @@ pub fn describe(id: &str) -> Value {
                 "args": object(json!({"row": row()}), &["row"]),
                 "returns": nothing(),
             },
+            "set": {
+                "description": "A slider dragged: its row's level, from 0 to 1. Sent at most every 50 ms while it moves, and the latest wins",
+                "args": object(
+                    json!({"row": row(), "level": {"type": "number", "minimum": 0, "maximum": 1}}),
+                    &["row", "level"],
+                ),
+                "returns": nothing(),
+            },
         },
         "events": {
             "model": {
@@ -433,6 +460,24 @@ mod tests {
     }
 
     #[test]
+    fn a_slider_dragged_is_a_set_with_its_row_and_level() {
+        let set = Call::Message(Message::Set {
+            row: "volume".into(),
+            level: 0.5,
+        });
+        assert_eq!(
+            *request(8, &set),
+            r#"{"args":{"level":0.5,"row":"volume"},"call":"set","id":8}"#
+        );
+        assert_eq!(there_and_back(&set), *request(7, &set));
+        let line = r#"{"id":1,"call":"set","args":{"row":"volume","level":1}}"#;
+        let Ok((1, Call::Message(Message::Set { row, level }))) = Call::parse(line) else {
+            panic!("{line} is a set");
+        };
+        assert_eq!((row.as_str(), level), ("volume", 1.0));
+    }
+
+    #[test]
     fn a_shell_says_which_sessions_it_has_attached() {
         let line = r#"{"id":1,"call":"sessions","args":{"sessions":[
             {"id":"session:a","server":"/run/user/1000/rex/server.sock","place":"ws 2"},
@@ -467,8 +512,16 @@ mod tests {
         assert_eq!(code(r#"{"call":"describe"}"#), (None, Code::BadRequest));
         assert_eq!(code(r#"{"id":1}"#), (Some(1), Code::BadRequest));
         assert_eq!(
-            code(r#"{"id":2,"call":"set"}"#),
+            code(r#"{"id":2,"call":"slide"}"#),
             (Some(2), Code::MethodNotFound)
+        );
+        assert_eq!(
+            code(r#"{"id":6,"call":"set","args":{"row":"volume"}}"#),
+            (Some(6), Code::BadRequest)
+        );
+        assert_eq!(
+            code(r#"{"id":7,"call":"set","args":{"row":"volume","level":"loud"}}"#),
+            (Some(7), Code::BadRequest)
         );
         assert_eq!(
             code(r#"{"id":3,"call":"act"}"#),
@@ -529,6 +582,7 @@ mod tests {
                 "cancel",
                 "describe",
                 "sessions",
+                "set",
                 "subscribe",
                 "visible"
             ]

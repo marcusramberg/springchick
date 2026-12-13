@@ -405,6 +405,9 @@ fn pointer_motion_view(state: &mut State, x: f32, y: f32, time: InputTime) {
         state.pip_drag_motion(x, y);
         return;
     }
+    if state.drawer_slide(x, y) {
+        return;
+    }
     if state.pointer_grab {
         if let Some(target) = surface_under(state, x, y) {
             send_motion(state, Some(target), x, y, time);
@@ -487,6 +490,9 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         }
         input_common::on_press(state);
     } else {
+        if button == BTN_LEFT && state.drawer_release() {
+            return;
+        }
         if let Some(drag) = state.pip_drag.as_ref() {
             if drag.input == DragInput::Pointer && button == drag.button {
                 // The client that handed the press over never sees it end,
@@ -746,6 +752,9 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
         state.pip_drag_motion(x, y);
         return;
     }
+    if state.drawer_slide(x, y) {
+        return;
+    }
     if let Some((_, _, at)) = state.pip_touch.as_mut().filter(|(s, ..)| *s == slot) {
         *at = (x, y);
     }
@@ -846,6 +855,9 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
     }
     if state.bar_candidate.is_some_and(|(s, ..)| s == slot) {
         state.bar_candidate = None;
+    }
+    if state.drawer_release() {
+        return;
     }
     if state.pip_touch.is_some_and(|(s, ..)| s == slot) {
         state.pip_touch = None;

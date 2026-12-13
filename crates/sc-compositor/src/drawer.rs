@@ -323,6 +323,9 @@ pub(crate) struct DrawerState {
     fonts: Option<Fonts>,
     ticked: Option<Instant>,
     moving: bool,
+    /// A finger or the pointer is on a slider of the open drawer: it has
+    /// every move until it lifts.
+    sliding: bool,
 }
 
 impl DrawerState {
@@ -702,8 +705,11 @@ impl State {
     /// Closes the drawer; what was open in it is cancelled, and nothing
     /// typed is kept.
     pub(crate) fn close_drawer(&mut self) {
+        self.drawer.sliding = false;
         if let Some((shell, model)) = self.drawer.parts() {
-            let messages = shell.close(model);
+            // A slider let go by closing still ends where it was.
+            let mut messages = shell.release().messages;
+            messages.extend(shell.close(model));
             self.drawer.send(messages);
         }
         if let Some((id, _)) = self.drawer.open.take() {
@@ -792,15 +798,74 @@ impl State {
             self.close_drawer();
             return self.rail_dot_at(x, y).is_none();
         }
+        // On a slider's bar the press sets the level, and the moves after
+        // it drag it.
+        let level = match (&hit, &view.sheet) {
+            (Hit::Slider(id), Sheet::Tool(layout)) => layout
+                .level_at(id, (x - view.at.0) / scale)
+                .map(|level| (id.clone(), level)),
+            _ => None,
+        };
         let Some((shell, model)) = self.drawer.parts() else {
             return false;
         };
+        if let Some((id, level)) = level {
+            let outcome = shell.slide(model, &id, level);
+            self.drawer.sliding = outcome.handled;
+            self.drawer.send(outcome.messages);
+            self.needs_render = true;
+            return true;
+        }
         let outcome = shell.click(model, &hit);
         self.needs_render = true;
         if self.drawer_did(outcome) {
             self.close_drawer();
             return self.rail_dot_at(x, y).is_none();
         }
+        true
+    }
+
+    /// A finger or the pointer moved while on a slider: the bar follows
+    /// it along, wherever it has gone. True while there is a slider to
+    /// move, so the move goes nowhere else.
+    pub(crate) fn drawer_slide(&mut self, x: f32, _y: f32) -> bool {
+        if !self.drawer.sliding {
+            return false;
+        }
+        let Some(view) = self.drawer_view(Instant::now()) else {
+            self.drawer.sliding = false;
+            return false;
+        };
+        let scale = self.dpi as f32;
+        let Some((shell, model)) = self.drawer.parts() else {
+            return false;
+        };
+        let Some(id) = shell.sliding().map(|(id, _)| id.to_string()) else {
+            return false;
+        };
+        let level = match &view.sheet {
+            Sheet::Tool(layout) => layout.level_at(&id, (x - view.at.0) / scale),
+            Sheet::Clock(_) => None,
+        };
+        if let Some(level) = level {
+            let messages = shell.slide(model, &id, level).messages;
+            self.drawer.send(messages);
+        }
+        self.needs_render = true;
+        true
+    }
+
+    /// The finger or button lifted from a slider: the tool hears where it
+    /// was let go. True when one was being dragged.
+    pub(crate) fn drawer_release(&mut self) -> bool {
+        if !std::mem::take(&mut self.drawer.sliding) {
+            return false;
+        }
+        if let Some((shell, _)) = self.drawer.parts() {
+            let messages = shell.release().messages;
+            self.drawer.send(messages);
+        }
+        self.needs_render = true;
         true
     }
 
@@ -896,8 +961,11 @@ impl State {
         let dt = ticked.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let (shell, model) = self.drawer.parts()?;
         let moving = shell.tick(dt);
+        // A slider's level held back while dragging, now its turn has come.
+        let due = shell.due();
         let layout = shell.layout(model, &fonts, (foot - margin) / scale);
         let entering = shell.entering();
+        self.drawer.send(due);
         self.drawer.moving = moving;
         let at = (rail.w + margin, (foot - layout.height * scale).round());
         Some(DrawerView {

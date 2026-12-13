@@ -78,11 +78,14 @@ changes, or `null` when there is nothing to control:
 ← {"id":4,"ok":null}
 → {"id":5,"call":"answer","args":{"row":"fjordnett","text":"…"}}
 → {"id":6,"call":"cancel","args":{"row":"fjordnett"}}
+→ {"id":9,"call":"set","args":{"row":"volume","level":0.58}}
 → {"id":8,"call":"sessions","args":{"sessions":[{"id":"session:…","server":"/run/user/1000/rex/server.sock","place":"ws 2"}]}}
 ← {"id":7,"error":{"code":"unknown_row","message":"no row \"x\""}}
 ```
 
 The error codes are `bad_request`, `unknown_row` and `method_not_found`.
+`set` is checked like `act`: a row that isn't in the model is an
+`unknown_row`, and a level that isn't a number is a `bad_request`.
 
 A tool that is running but has nothing to show sends a model that only says
 why: `{"title":"Tailscale","absent":"tailscaled isn't running"}`. A shell
@@ -125,6 +128,19 @@ ninth and amber when it is in its lowest third, like the battery icon. With
 row's place. The readings are spaced evenly, so only time that has readings
 takes up room. A tick marks any gap more than one and a half times the
 shortest, and the time of the first reading is shown under the left end.
+
+A row with a `level` and the verbs `less` or `more` is a slider. It is
+drawn in plain ink rather than by how full it is, and the selection stops on
+it. `h` and `l` send `less` and `more`, `H` and `L` send `less-fine` and
+`more-fine`, and `m` sends `mute`, whatever keys the model gives those verbs.
+The footer names the steps once, as `h/l` and `H/L` with the labels of
+`more` and `more-fine`. Dragging the bar sends `set` with the row and a level
+from 0 to 1, at most every 50 ms while the finger moves and once more when
+it lets go if the last level wasn't sent. The bar follows the finger
+in the meantime. A tool takes the latest `set` and drops any it hasn't got
+to. A level above 1, on a slider or a meter, is drawn full in amber, with the
+trailing text in amber too. A row with `muted` keeps its level, draws the
+fill faint and says `muted` at its end.
 
 A row with `marker` has a dot where the connected mark would be. The dot is
 round for this machine and square for another, in the colour of the row's
@@ -412,7 +428,6 @@ symlink in `sockets.target.wants` turns each socket unit on.
 - The reserved keys. Controls as services has the shell own `j` `k` `↵` `esc`
   `t` and ignore any verb that claims one. The Wi-Fi model gives those keys
   to its verbs, and both shells here follow the model.
-- `set` is named in the design, but nothing in either model uses it.
 - Wi-Fi's sign-in page. The Tailscale spec would have the shell open it with
   an `open` verb, but the Wi-Fi tool still opens it itself.
 - The Tailscale spec's own command line (`status`, `up`, `exit-node`,
@@ -433,8 +448,12 @@ symlink in `sockets.target.wants` turns each socket unit on.
   springchick. The icon still comes from `sc-status`, which reads UPower
   itself and fades the dot when full. Nothing in springchick checks for a
   `sleep` inhibitor before suspending yet.
-- A slider. A `level` is a meter in every shell here. The Power spec makes it
-  a slider when one of the row's verbs sets it, and no tool has one yet.
+- The Power spec makes a `level` a slider when one of the row's verbs sets
+  it. Here a slider is a level with `less` or `more`, as the Sound spec has
+  it, under the names the Displays spec gives the steps (`less`, `more`,
+  `less-fine`, `more-fine`; the Sound spec says `quieter` and `louder`).
+- `sc-controls TOOL set ROW LEVEL` sets a slider from a terminal. The
+  terminal's drawer steps a slider with its keys but can't drag it.
 - The Power drawer's footer says `h/l change` on its choice, as every
   drawer's has since Tailscale's. Its spec has `h shorter` and `l longer`. A
   profile's verb is `use`, as in the spec's table, where the spec's prototype

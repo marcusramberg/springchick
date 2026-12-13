@@ -34,6 +34,10 @@ pub trait Tool: Send + Sync + 'static {
     fn answer(&self, row: &str, text: SecretString);
     /// The open prompt or confirmation, dismissed.
     fn cancel(&self, row: &str);
+    /// A slider dragged to `level`. Shells send these as often as every
+    /// 50 ms while a finger moves, so a tool takes the latest and drops any
+    /// it hasn't got to.
+    fn set(&self, _row: &str, _level: f32) {}
     /// Some client is showing the drawer, or none is any more.
     fn visible(&self, _open: bool) {}
     /// The Rex sessions a shell has attached, the last a shell said; `None`
@@ -309,6 +313,13 @@ fn answer(
         }
         Call::Message(Message::Cancel { row }) => {
             tool.cancel(&row);
+            done
+        }
+        Call::Message(Message::Set { row, level }) => {
+            if !shared.state().rows.contains(&row) {
+                return Err(Error::new(Code::UnknownRow, format!("no row {row:?}")));
+            }
+            tool.set(&row, level);
             done
         }
     }

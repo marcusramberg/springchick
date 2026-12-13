@@ -22,7 +22,7 @@ const QUIET: Duration = Duration::from_secs(2);
 /// the connectivity check) is given this long.
 const LIMIT: Duration = Duration::from_secs(90);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     /// The drawer, in the terminal.
     Tui,
@@ -39,6 +39,20 @@ pub(crate) enum Command {
         stdin: bool,
         wait: bool,
     },
+    /// A slider, set as a drag that ends at `level` would.
+    Set {
+        row: String,
+        level: f32,
+    },
+}
+
+/// `58%` or `0.58`: from 0 to 1, as a model has it.
+fn level(text: &str) -> Option<f32> {
+    let level = match text.strip_suffix('%') {
+        Some(percent) => percent.parse::<f32>().ok()? / 100.0,
+        None => text.parse().ok()?,
+    };
+    (level.is_finite() && (0.0..=1.0).contains(&level)).then_some(level)
 }
 
 /// What follows the tool's name.
@@ -55,6 +69,10 @@ pub(crate) fn parse(args: &[&str]) -> Option<Command> {
         ["describe"] if flags.is_empty() => Some(Command::Describe),
         ["on"] if flags.is_empty() => Some(Command::Switch(true)),
         ["off"] if flags.is_empty() => Some(Command::Switch(false)),
+        ["set", row, to] if flags.is_empty() => Some(Command::Set {
+            row: row.to_string(),
+            level: level(to)?,
+        }),
         [verb, row @ ..] if row.len() <= 1 && only(&["--password-stdin", "--no-wait"]) => {
             Some(Command::Verb {
                 verb: verb.to_string(),
@@ -233,6 +251,18 @@ pub(crate) fn run(tool: &str, command: Command) -> Result<(), Fail> {
             stdin,
             wait,
         } => act(&mut session, &verb, row, stdin, wait)?,
+        Command::Set { row, level } => {
+            let model = session.model()?;
+            let slider = model
+                .row(&row)
+                .or_else(|| model.rows().find(|r| r.name == row))
+                .ok_or_else(|| Fail::new(format!("{row} is not listed")))?;
+            if !slider.is_slider() {
+                return Err(Fail::new(format!("{row} is not a slider")));
+            }
+            let row = slider.id.clone();
+            session.tell(Message::Set { row, level })?;
+        }
     }
     Ok(())
 }
@@ -567,6 +597,19 @@ mod tests {
                 wait: false,
             })
         );
+        // A slider is set to a level, in percent or as a model has it.
+        let set = |level| {
+            Some(Command::Set {
+                row: "volume".into(),
+                level,
+            })
+        };
+        assert_eq!(parse(&["set", "volume", "50%"]), set(0.5));
+        assert_eq!(parse(&["set", "volume", "0.25"]), set(0.25));
+        assert_eq!(parse(&["set", "volume", "120%"]), None);
+        assert_eq!(parse(&["set", "volume", "loud"]), None);
+        // With a row and no level, `set` is a verb like any other.
+        assert_eq!(parse(&["set", "volume"]), Some(verb("set", Some("volume"))));
     }
 
     #[test]

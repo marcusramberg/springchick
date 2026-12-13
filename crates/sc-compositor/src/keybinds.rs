@@ -292,8 +292,18 @@ fn key_input(
                 state.keys.swallowed.insert(keysym);
                 return FilterResult::Intercept(());
             }
-            // An open drawer has the keys, as the omnibar does below.
-            if pressed && state.drawer.is_open() && !mods.logo && !state.session_lock.is_locked() {
+            // An open drawer has the keys, as the omnibar does below, but
+            // for the labelled hardware ones: the volume keys move the
+            // Sound drawer's slider as they would the volume without it.
+            let hardware = HARDWARE
+                .iter()
+                .any(|a| state.keys.tracker.bindings().binds_action(keysym, mask, a));
+            if pressed
+                && state.drawer.is_open()
+                && !mods.logo
+                && !hardware
+                && !state.session_lock.is_locked()
+            {
                 state.drawer_key(handle.modified_sym(), mods);
                 state.keys.swallowed.insert(keysym);
                 return FilterResult::Intercept(());
@@ -391,6 +401,18 @@ pub fn poll(state: &mut State) {
     reap(&mut children);
     state.keys.children = children;
 }
+
+/// The labelled keys an open drawer lets through to their bindings.
+const HARDWARE: [Action; 8] = [
+    Action::VolumeUp,
+    Action::VolumeDown,
+    Action::VolumeMute,
+    Action::BrightnessUp,
+    Action::BrightnessDown,
+    Action::MediaPlayPause,
+    Action::MediaNext,
+    Action::MediaPrevious,
+];
 
 /// Only the labelled hardware keys (volume, brightness, media, display)
 /// and sleep survive the lock; nothing that reaches the shell or spawns a

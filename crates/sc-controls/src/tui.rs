@@ -260,14 +260,19 @@ fn chart_lines(series: &[sc_controls_model::Point], inner: usize) -> Vec<Line> {
 }
 
 /// How full a row's level is, as a line under its name: in the colour of
-/// how much there is, with the rest of it faint.
-fn meter_line(level: f32, inner: usize) -> Line {
+/// how much there is, with the rest of it faint. A slider's is plain, dim
+/// while muted, and yellow past full.
+fn meter_line(row: &Row, level: f32, inner: usize) -> Line {
+    let over = level > 1.0;
     let level = level.clamp(0.0, 1.0);
     let columns = (inner - 2).saturating_sub(INDENT.len());
     // Never empty with something in it.
     let filled = (level * columns as f32).round() as usize;
     let filled = filled.max((level > 0.0) as usize).min(columns);
     let style = match Grade::of(level) {
+        _ if over => Style::Yellow,
+        _ if row.is_slider() && row.muted => Style::Dim,
+        _ if row.is_slider() => Style::Plain,
         Grade::Low => Style::Red,
         Grade::Fair => Style::Yellow,
         Grade::Good => Style::Green,
@@ -342,7 +347,7 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
     ];
     let mut lines = vec![boxed(left, end, inner)];
     if let Some(level) = row.level {
-        lines.push(meter_line(level, inner));
+        lines.push(meter_line(row, level, inner));
     }
     if let Some(sub) = &row.sub {
         let style = Style::of(row.tone);

@@ -110,6 +110,8 @@ pub mod metrics {
     pub const METER_H: f32 = 6.0;
     pub const METER_BOTTOM: f32 = 2.0;
     pub const METER_RADIUS: f32 = 2.0;
+    /// A press this far above or below a slider's bar is on the bar.
+    pub const SLIDER_REACH: f32 = 8.0;
 
     /// A series: a chart as wide as a row's text, drawn on `CHART` and
     /// scaled to fit, over the times at its two ends.
@@ -158,6 +160,9 @@ impl Rect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
     Row(String),
+    /// A slider's bar, where a press or a drag sets the level:
+    /// [`Layout::level_at`] says to what.
+    Slider(String),
     Switch,
     /// The drawer, where a click does nothing.
     Inside,
@@ -239,7 +244,7 @@ pub struct RowBox {
     pub hover: bool,
 }
 
-/// A row that shows a level: there to be read.
+/// A row that shows a level: a meter there to be read, or a slider.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeterBox {
     pub rect: Rect,
@@ -248,10 +253,22 @@ pub struct MeterBox {
     pub trailing: Option<String>,
     /// The whole meter, of which `level` is filled.
     pub bar: Rect,
+    /// From 0 to 1: a level past full is full.
     pub level: f32,
     pub grade: crate::Grade,
     pub sub: Option<String>,
     pub tone: Option<Tone>,
+    /// Set from here: drawn in plain ink, not in the colour of its grade,
+    /// and selectable like a row.
+    pub slider: bool,
+    /// Past full: the bar and the trailing text in amber.
+    pub over: bool,
+    /// Held but not heard: the fill faint.
+    pub muted: bool,
+    /// There to be read: no highlight, and a press does nothing.
+    pub info: bool,
+    pub selected: bool,
+    pub hover: bool,
 }
 
 /// A row that shows a series: there to be read.
@@ -329,14 +346,41 @@ impl Layout {
         if self.list.contains(x, y) {
             let y = y - self.list.y + self.scroll;
             for item in &self.items {
-                if let Item::Row(row) = item {
-                    if row.rect.contains(x, y) && !row.info {
+                match item {
+                    Item::Row(row) if row.rect.contains(x, y) && !row.info => {
                         return Hit::Row(row.id.clone());
                     }
+                    Item::Meter(meter) if meter.rect.contains(x, y) && !meter.info => {
+                        let bar = meter.bar;
+                        let reach = Rect {
+                            x: bar.x - SLIDER_REACH,
+                            y: bar.y - SLIDER_REACH,
+                            w: bar.w + 2.0 * SLIDER_REACH,
+                            h: bar.h + 2.0 * SLIDER_REACH,
+                        };
+                        return match meter.slider && reach.contains(x, y) {
+                            true => Hit::Slider(meter.id.clone()),
+                            false => Hit::Row(meter.id.clone()),
+                        };
+                    }
+                    _ => {}
                 }
             }
         }
         Hit::Inside
+    }
+
+    /// The level a press or drag at `x` sets the slider `id` to: from 0 at
+    /// its bar's left to 1 at its right, in hundredths, wherever along the
+    /// drawer the finger has gone since.
+    pub fn level_at(&self, id: &str, x: f32) -> Option<f32> {
+        self.items.iter().find_map(|item| match item {
+            Item::Meter(meter) if meter.slider && meter.id == id => {
+                let along = ((x - meter.bar.x) / meter.bar.w).clamp(0.0, 1.0);
+                Some((along * 100.0).round() / 100.0)
+            }
+            _ => None,
+        })
     }
 
     /// The list fades at its top, at its bottom: there is more that way.
@@ -359,6 +403,9 @@ pub(crate) struct View<'a> {
     pub flash: Option<(&'a str, &'static str)>,
     /// Seconds since 1970, for how long ago a row's `since` was.
     pub now: u64,
+    /// The slider under a finger, and where the finger has it: drawn
+    /// there, ahead of the tool.
+    pub dragging: Option<(&'a str, f32)>,
 }
 
 /// How long ago `since` was at `now`, both in seconds since 1970.
@@ -438,7 +485,7 @@ pub(crate) fn layout<I>(
             let item = if !row.series.is_empty() {
                 Item::Chart(chart_box(row, content))
             } else if let Some(level) = row.level {
-                Item::Meter(meter_box(row, level, content, measure))
+                Item::Meter(meter_box(row, level, content, view, measure))
             } else {
                 Item::Row(row_box(row, content, view, measure))
             };
@@ -636,13 +683,27 @@ fn text_span() -> (f32, f32) {
     (x, WIDTH - PAD - ROW_PAD_X - x)
 }
 
-fn meter_box(row: &Row, level: f32, y: f32, measure: &dyn Measure) -> MeterBox {
+fn meter_box(row: &Row, level: f32, y: f32, view: &View, measure: &dyn Measure) -> MeterBox {
     let (x, w) = text_span();
-    let level = level.clamp(0.0, 1.0);
-    let trailing = row
-        .trailing
+    let slider = row.is_slider();
+    let info = row.verbs.is_empty();
+    // Under a finger it is where the finger has it, and heard.
+    let dragged = view
+        .dragging
+        .filter(|(id, _)| slider && *id == row.id)
+        .map(|(_, level)| level);
+    let level = dragged.unwrap_or(level);
+    let muted = row.muted && dragged.is_none();
+    let trailing_text = match (dragged, muted) {
+        (Some(level), _) => Some(format!("{}%", (level * 100.0).round())),
+        (None, true) => Some("muted".to_string()),
+        (None, false) => row.trailing.clone(),
+    };
+    let trailing = trailing_text
         .as_deref()
         .map_or(0.0, |trailing| ROW_GAP + measure.mono(trailing, SMALL));
+    let over = level > 1.0;
+    let level = level.clamp(0.0, 1.0);
     let bar = Rect {
         x,
         y: y + ROW_PAD_Y + LINE + METER_TOP,
@@ -659,12 +720,18 @@ fn meter_box(row: &Row, level: f32, y: f32, measure: &dyn Measure) -> MeterBox {
         },
         id: row.id.clone(),
         name: elide(measure, &row.name, TEXT, w - trailing),
-        trailing: row.trailing.clone(),
+        trailing: trailing_text,
         bar,
         level,
         grade: crate::Grade::of(level),
         sub: row.sub.as_ref().map(|s| elide(measure, s, SMALL, w)),
         tone: row.tone,
+        slider,
+        over,
+        muted,
+        info,
+        selected: !info && view.selected == Some(row.id.as_str()),
+        hover: !info && matches!(view.hover, Some(Hit::Row(id) | Hit::Slider(id)) if *id == row.id),
     }
 }
 
