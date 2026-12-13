@@ -1,6 +1,6 @@
 //! The drawer: a title, a switch, the rows, a status line and the keys.
 
-use controls_model::Tone;
+use controls_model::{Shape, Tone};
 use controls_shell::metrics::*;
 use controls_shell::{
     ChartBox, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
@@ -51,6 +51,7 @@ fn tone(tone: Option<Tone>, theme: &Theme) -> Color {
         Some(Tone::Progress) => theme.blue,
         Some(Tone::Attention) => theme.amber,
         Some(Tone::Failed) => theme.red,
+        Some(Tone::Done) => theme.positive,
     };
     rgba(rgb, 1.0)
 }
@@ -345,8 +346,28 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     if let Some(alpha) = wash {
         canvas.draw_rrect(rounded(rect, RADIUS), &fill(rgba(theme.fg, alpha)));
     }
-    if row.mark {
-        let centre = (rect.left() + ROW_PAD_X + MARK / 2.0, rect.center_y());
+    let centre = (rect.left() + ROW_PAD_X + MARK / 2.0, rect.center_y());
+    if let Some(marker) = row.marker {
+        let color = match marker.tone {
+            None => rgba(theme.fg, wash::IDLE),
+            tone => self::tone(tone, theme),
+        };
+        let r = MARK_DOT / 2.0;
+        let paint = if marker.hollow {
+            stroke(color, MARK_RING)
+        } else {
+            fill(color)
+        };
+        let inset = if marker.hollow { MARK_RING / 2.0 } else { 0.0 };
+        match marker.shape {
+            Shape::Round => canvas.draw_circle(centre, r - inset, &paint),
+            Shape::Square => canvas.draw_rect(
+                Rect::from_xywh(centre.0 - r, centre.1 - r, MARK_DOT, MARK_DOT)
+                    .with_inset((inset, inset)),
+                &paint,
+            ),
+        };
+    } else if row.mark {
         canvas.draw_circle(centre, MARK_DOT / 2.0, &fill(rgba(theme.positive, 1.0)));
     }
 
@@ -355,21 +376,30 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     let x = rect.left() + ROW_PAD_X + MARK + ROW_GAP;
     let fg = rgba(theme.fg, 1.0);
     let muted = rgba(theme.fg_muted, 1.0);
+    let named = match &row.icon {
+        Some(icon) => {
+            canvas.save();
+            canvas.translate((x, top + (LINE - ICON) / 2.0));
+            crate::icons::app(canvas, icon, muted);
+            canvas.restore();
+            x + ICON + ICON_GAP
+        }
+        None => x,
+    };
     text(
         canvas,
         &fonts.mono,
         TEXT,
         &row.name,
-        (x, top),
+        (named, top),
         LINE,
         fg,
         Align::Start,
     );
     if let Some(sub) = &row.sub {
         let color = match row.tone {
-            Some(Tone::Attention) => rgba(theme.amber, 1.0),
-            Some(Tone::Failed) => rgba(theme.red, 1.0),
-            _ => muted,
+            None => muted,
+            tone => self::tone(tone, theme),
         };
         let at = (x, top + LINE);
         text(
@@ -425,6 +455,34 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
         );
         x -= pad;
     };
+    if let (None, None, Some(age)) = (row.flash, &row.choice, &row.age) {
+        let right = rect.right() - ROW_PAD_X;
+        let at = |line: f32| (right, top + line + (LINE - SMALL_LINE) / 2.0);
+        text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            age,
+            at(0.0),
+            SMALL_LINE,
+            muted,
+            Align::End,
+        );
+        if let Some(trailing) = &row.trailing {
+            let at = (right, top + LINE);
+            text(
+                canvas,
+                &fonts.mono,
+                SMALL,
+                trailing,
+                at,
+                SMALL_LINE,
+                muted,
+                Align::End,
+            );
+        }
+        return;
+    }
     match (row.flash, &row.choice, &row.trailing) {
         (Some(says), ..) => end(says, rgba(theme.primary, 1.0), 0.0),
         (None, Some(shown), _) => {

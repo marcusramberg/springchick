@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use controls_model::{Model, Prompt, Row, ShellVerb, Tone};
+use controls_model::{Model, Prompt, Row, Shape, ShellVerb, Tone};
 use controls_shell::{footer, Chart, Grade, Key, Qr, Shell};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use unicode_width::UnicodeWidthStr;
@@ -68,6 +68,7 @@ impl Style {
             Some(Tone::Progress) => Style::Blue,
             Some(Tone::Attention) => Style::Yellow,
             Some(Tone::Failed) => Style::Red,
+            Some(Tone::Done) => Style::Green,
         }
     }
 }
@@ -279,6 +280,11 @@ fn meter_line(level: f32, inner: usize) -> Line {
     boxed(left, Vec::new(), inner)
 }
 
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
 /// `flash` is what was just done to the row, said where it ends.
 fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Vec<Line> {
     // A series is a chart in the row's place.
@@ -296,14 +302,41 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
             span(" ›", Style::Dim),
         ],
         (None, None, Some(key), _) => vec![span(format!("[{key}]"), Style::Dim)],
-        (None, None, None, Some(trailing)) => vec![span(trailing.as_str(), Style::Dim)],
-        (None, None, None, None) => Vec::new(),
+        (None, None, None, trailing) => {
+            let age = row.since.map(|since| controls_shell::ago(now(), since));
+            let said: Vec<&str> = [age.as_deref(), trailing.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect();
+            match said.is_empty() {
+                true => Vec::new(),
+                false => vec![span(said.join(" · "), Style::Dim)],
+            }
+        }
     };
     let name_room = room.saturating_sub(3 + width(&end) + 1);
     let name_style = if selected { Style::Bold } else { Style::Plain };
     let left = vec![
         span(if selected { ">" } else { " " }, Style::Bold),
-        span(if row.mark { "●" } else { " " }, Style::Green),
+        match row.marker {
+            Some(m) => {
+                let glyph = match (m.shape, m.hollow) {
+                    (Shape::Round, false) => "●",
+                    (Shape::Round, true) => "○",
+                    (Shape::Square, false) => "■",
+                    (Shape::Square, true) => "□",
+                };
+                span(
+                    glyph,
+                    if m.tone.is_some() {
+                        Style::of(m.tone)
+                    } else {
+                        Style::Dim
+                    },
+                )
+            }
+            None => span(if row.mark { "●" } else { " " }, Style::Green),
+        },
         span(" ", Style::Plain),
         span(fit(&row.name, name_room), name_style),
     ];
@@ -312,11 +345,7 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
         lines.push(meter_line(level, inner));
     }
     if let Some(sub) = &row.sub {
-        let style = match row.tone {
-            Some(Tone::Attention) => Style::Yellow,
-            Some(Tone::Failed) => Style::Red,
-            _ => Style::Dim,
-        };
+        let style = Style::of(row.tone);
         let sub = fit(sub, room.saturating_sub(INDENT.len()));
         let left = vec![span(INDENT, Style::Plain), span(sub, style)];
         lines.push(boxed(left, Vec::new(), inner));
@@ -749,6 +778,8 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
                             let _ = out.write_all(copy.as_bytes()).and_then(|_| out.flush());
                         }
                         ShellVerb::Open => link = Some(action.value),
+                        // Only a shell knows where a block's window is.
+                        ShellVerb::Focus => {}
                     }
                 }
                 if outcome.close {

@@ -1,0 +1,39 @@
+[package]
+name = "controls-agents"
+version = "0.1.0"
+edition.workspace = true
+
+[features]
+default = ["rex"]
+# Rex servers, here and on the tailnet, and the tool's socket. A shell that
+# only draws the icon needs none of them.
+rex = [
+  "dep:controls-server",
+  "dep:serde_json",
+  "dep:tungstenite",
+  "dep:rustls",
+  "dep:webpki-roots",
+  "dep:chrono",
+]
+
+# The tool itself: `org.fjordxy.agents` on its socket.
+[[bin]]
+name = "controls-agents"
+path = "src/main.rs"
+required-features = ["rex"]
+
+[dependencies]
+controls-model = { path = "../controls-model" }
+controls-server = { path = "../controls-server", optional = true }
+# When a report arrived, from Rex's RFC 3339.
+chrono = { version = "0.4", default-features = false, features = ["alloc"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+# A Rex server's control connection: blocking WebSocket framing over its
+# Unix socket, or over TLS to its name on the tailnet.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+[dev-dependencies]
+serde_json = "1"

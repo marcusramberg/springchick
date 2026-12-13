@@ -1,5 +1,6 @@
-//! The specs' benches as PNGs: the Wi-Fi, Tailscale and Power drawers in
-//! each of their states and the clock's, beside a rail, in both themes.
+//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power and Agents
+//! drawers in each of their states and the clock's, beside a rail, in both
+//! themes.
 //!
 //!     cargo run -p controls-skia --example preview [DIR]
 //!
@@ -7,7 +8,9 @@
 
 use std::path::Path;
 
-use controls_model::{Point, SecretString};
+use controls_agents as ag;
+use controls_model::protocol::LinkState;
+use controls_model::{Point, SecretString, Session};
 use controls_power as pw;
 use controls_shell::clock::{Clock, Face, Moment, Setup, Weekday, Zone};
 use controls_shell::{metrics, Key, Shell, DESK_DIM};
@@ -86,6 +89,7 @@ enum Rail {
     Wifi(Icon),
     Tailscale(ts::Icon),
     Power(pw::Icon),
+    Agents(ag::Icon),
 }
 
 /// A scene of any tool: its drawer, its icon, and the keys pressed.
@@ -94,6 +98,8 @@ struct Scene {
     model: Option<controls_model::Model<()>>,
     rail: Option<Rail>,
     keys: Vec<Key>,
+    /// The time ages are said from, when not the clock's.
+    now: Option<u64>,
 }
 
 impl From<Wifi> for Scene {
@@ -104,6 +110,7 @@ impl From<Wifi> for Scene {
             rail: model.as_ref().map(|m| Rail::Wifi(m.icon)),
             model: model.map(|m| m.map_icon(|_| ())),
             keys: wifi.keys,
+            now: None,
         }
     }
 }
@@ -236,6 +243,7 @@ fn tailscale_scenes() -> Vec<Scene> {
             rail: model.icon.map(Rail::Tailscale),
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
+            now: None,
         }
     };
     let state = |state| ts::Snapshot {
@@ -382,6 +390,7 @@ fn power_scenes() -> Vec<Scene> {
             rail: model.icon.map(Rail::Power),
             model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
             keys,
+            now: None,
         }
     };
     let on_battery = || laptop(64.0, pw::DISCHARGING);
@@ -447,10 +456,113 @@ fn power_scenes() -> Vec<Scene> {
     scenes
 }
 
+/// The Agents spec's bench: three machines' agents, some needing you.
+fn agent_scenes() -> Vec<Scene> {
+    const HERE: &str = "/run/user/1000/rex/server.sock";
+    const FOX: &str = "https://fox.tail3f2a.ts.net";
+    const MEOW: &str = "https://meow.tail3f2a.ts.net";
+    const NOW: u64 = 1_797_108_380;
+    let session = |id: &str, server: &str, host: Option<&str>, place: &str| Session {
+        id: id.into(),
+        server: server.into(),
+        host: host.map(Into::into),
+        place: Some(place.into()),
+        link: LinkState::Up,
+    };
+    let told = |fox: LinkState| {
+        let mut sessions = vec![
+            session("s1", HERE, None, "ws 2"),
+            session("s3", FOX, Some("fox"), "ws 4"),
+            session("s5", MEOW, Some("meow"), "ws 5"),
+        ];
+        sessions[1].link = fox;
+        sessions
+    };
+    let agent = |app: &str, state: &str, ago: u64, msg: &str| ag::Record {
+        state: state.into(),
+        app: Some(app.into()),
+        msg: Some(msg.into()).filter(|m: &String| !m.is_empty()),
+        at: NOW - ago,
+        ..ag::Record::default()
+    };
+    let bench = || {
+        let mut tool = ag::Tool::new(HERE);
+        for server in [HERE, FOX, MEOW] {
+            tool.up(server, ag::Snapshot::default());
+        }
+        tool.sessions(Some(told(LinkState::Up)));
+        let mut asks = agent("claude-code", "blocked", 40, "Run cargo test?");
+        asks.kind = Some("permission".into());
+        tool.status(HERE, "s1", "b7", "", asks);
+        tool.title(HERE, "s1", "b7", "springchick · rail");
+        let mut builds = agent("codex", "working", 5, "Building /controls/agents");
+        builds.progress = Some(62);
+        tool.status(FOX, "s3", "b2", "", builds);
+        tool.title(FOX, "s3", "b2", "fjordxy-web");
+        let done = agent("claude-code", "done", 190, "Tests passed, 48 files changed");
+        tool.status(HERE, "s1", "b9", "", done);
+        tool.title(HERE, "s1", "b9", "fjordxy/controls");
+        let failed = agent("claude-code", "error", 720, "API error 529, overloaded");
+        tool.status(MEOW, "s5", "b4", "", failed);
+        tool.title(MEOW, "s5", "b4", "fjordxy/login");
+        tool.status(HERE, "s1", "b1", "", agent("codex", "idle", 4000, ""));
+        tool.title(HERE, "s1", "b1", "dotfiles");
+        tool.status(
+            FOX,
+            "s3",
+            "b5",
+            "",
+            agent("claude-code", "idle", 90_000, ""),
+        );
+        tool.title(FOX, "s3", "b5", "springchick-ci");
+        tool
+    };
+    let scene = |name: &str, tool: &ag::Tool, keys: Vec<Key>| {
+        let model = tool.model();
+        Scene {
+            name: format!("ag-{name}"),
+            rail: model.icon.map(Rail::Agents),
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+            now: Some(NOW),
+        }
+    };
+    let mut scenes = vec![scene("bench", &bench(), Vec::new())];
+    scenes.push(scene("moved", &bench(), vec![Key::Char('j'); 2]));
+    for (name, link) in [
+        ("reconnecting", LinkState::Reconnecting),
+        ("offline", LinkState::Offline),
+    ] {
+        let mut tool = bench();
+        tool.sessions(Some(told(link)));
+        scenes.push(scene(name, &tool, Vec::new()));
+    }
+    let mut calm = ag::Tool::new(HERE);
+    calm.up(HERE, ag::Snapshot::default());
+    calm.sessions(Some(told(LinkState::Up)));
+    calm.status(
+        HERE,
+        "s1",
+        "b9",
+        "",
+        agent("claude-code", "working", 12, "Reading files"),
+    );
+    calm.title(HERE, "s1", "b9", "fjordxy/controls");
+    calm.status(HERE, "s1", "b1", "", agent("codex", "done", 300, ""));
+    calm.title(HERE, "s1", "b1", "dotfiles");
+    scenes.push(scene("calm", &calm, Vec::new()));
+    let mut none = ag::Tool::new(HERE);
+    none.up(HERE, ag::Snapshot::default());
+    none.sessions(Some(Vec::new()));
+    scenes.push(scene("none", &none, Vec::new()));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
     wifi.chain(tailscale_scenes())
         .chain(power_scenes())
+        .chain(agent_scenes())
         .collect()
 }
 
@@ -692,6 +804,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Wifi(_) => icons::WIFI,
             Rail::Tailscale(_) => icons::TAILSCALE,
             Rail::Power(_) => icons::POWER,
+            Rail::Agents(_) => icons::AGENTS,
         };
         // The battery's grid is taller than the others' 19 px of button.
         let lit_h = (icon_h + 6.0).max(19.0);
@@ -705,6 +818,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Wifi(icon) => icons::wifi(canvas, icon, &Ink::new(theme), Some(0.6)),
             Rail::Tailscale(icon) => icons::tailscale(canvas, icon, &Ink::new(theme), Some(0.6)),
             Rail::Power(icon) => icons::power(canvas, icon, &Ink::new(theme), None),
+            Rail::Agents(icon) => icons::agents(canvas, icon, &Ink::new(theme)),
         }
         canvas.restore();
     }
@@ -714,6 +828,9 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
         return;
     };
     let mut shell = Shell::default();
+    if let Some(now) = scene.now {
+        shell.at(now);
+    }
     for key in &scene.keys {
         shell.key(model, *key);
     }
@@ -807,7 +924,7 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         (icon(State::Hotspot, None, None, None), None),
     ];
     canvas.scale((SCALE * 2.0, SCALE * 2.0));
-    canvas.draw_rect(Rect::from_wh(1000.0, 100.0), &rgb(bench.theme.surface, 1.0));
+    canvas.draw_rect(Rect::from_wh(1000.0, 130.0), &rgb(bench.theme.surface, 1.0));
     let ink = Ink::new(&bench.theme);
     let tile = |i: usize, row: usize| {
         let tile = Rect::from_xywh(6.0 + 32.0 * i as f32, 6.0 + 28.0 * row as f32, 26.0, 22.0);
@@ -878,6 +995,22 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         icons::power(canvas, icon, &ink, *t);
         canvas.restore();
     }
+
+    // And the robot's antenna, most serious first.
+    use controls_model::Tone;
+    let tips = [
+        Some(Tone::Failed),
+        Some(Tone::Attention),
+        Some(Tone::Progress),
+        None,
+    ];
+    for (i, status) in tips.into_iter().enumerate() {
+        let tile = tile(i, 3);
+        canvas.save();
+        canvas.translate((tile.left() + 5.0, tile.top() + 2.5));
+        icons::agents(canvas, &ag::Icon { status }, &ink);
+        canvas.restore();
+    }
 }
 
 fn main() {
@@ -908,7 +1041,7 @@ fn main() {
             );
         }
         let path = dir.join(format!("icons-{look}.png"));
-        save(|canvas| icon_sheet(canvas, bench), (844.0, 180.0), &path);
+        save(|canvas| icon_sheet(canvas, bench), (844.0, 236.0), &path);
     }
     println!("previews are in {}", dir.display());
 }

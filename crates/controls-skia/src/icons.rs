@@ -1,10 +1,12 @@
 //! The rail icons, on a whole-px grid from their top left.
 
+use controls_agents as agents;
+use controls_model::Tone;
 use controls_power as power;
 use controls_shell::{ninths, Grade};
 use controls_tailscale as ts;
 use controls_wifi::{Alert, Icon, State};
-use skia_safe::{paint, Canvas, Color, Paint, Rect};
+use skia_safe::{paint, Canvas, Color, Paint, PathBuilder, RRect, Rect};
 
 use crate::Ink;
 
@@ -177,5 +179,73 @@ pub fn power(canvas: &Canvas, icon: &power::Icon, ink: &Ink, t: Option<f32>) {
     for cell in 0..9 {
         let color = if lit.contains(&cell) { grid } else { ink.off };
         dot(cell % 3, cell / 3 + 1, color);
+    }
+}
+
+pub const AGENTS: (f32, f32) = (16.0, 17.0);
+
+/// A robot's head, its antenna's tip the dot that carries the state: red
+/// when an agent has failed, amber when one waits for you, blue while one
+/// works.
+pub fn agents(canvas: &Canvas, icon: &agents::Icon, ink: &Ink) {
+    let tip = match icon.status {
+        Some(Tone::Failed) => ink.red,
+        Some(Tone::Attention) => ink.amber,
+        Some(Tone::Progress) => ink.blue,
+        Some(Tone::Done) | None => ink.lit,
+    };
+    canvas.draw_line((8.0, 3.5), (8.0, 6.0), &stroke(ink.lit, 1.6));
+    let rrect = |x, y, w, h, r| RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), r, r);
+    canvas.draw_rrect(rrect(6.0, 0.0, 4.0, 4.0, 1.0), &fill(tip));
+    canvas.draw_rrect(rrect(2.4, 6.9, 11.2, 8.2, 1.6), &stroke(ink.lit, 1.8));
+    canvas.draw_rrect(rrect(4.6, 9.4, 2.2, 2.6, 0.6), &fill(ink.lit));
+    canvas.draw_rrect(rrect(9.2, 9.4, 2.2, 2.6, 0.6), &fill(ink.lit));
+}
+
+pub const APP: f32 = 14.0;
+
+/// An agent's own icon, `APP` square, in one colour. Placeholders until
+/// the tools' manifests bring masks of their own; an app with none is a
+/// robot.
+pub fn app(canvas: &Canvas, name: &str, color: Color) {
+    let line = stroke(color, 1.5);
+    let mut line = line;
+    line.set_stroke_cap(paint::Cap::Round);
+    line.set_stroke_join(paint::Join::Round);
+    match name {
+        "claude-code" => {
+            for (a, b) in [
+                ((7.0, 1.5), (7.0, 12.5)),
+                ((1.5, 7.0), (12.5, 7.0)),
+                ((3.1, 3.1), (10.9, 10.9)),
+                ((10.9, 3.1), (3.1, 10.9)),
+            ] {
+                canvas.draw_line(a, b, &line);
+            }
+        }
+        "codex" => {
+            let mut hex = PathBuilder::new();
+            hex.move_to((7.0, 1.5))
+                .line_to((11.8, 4.25))
+                .line_to((11.8, 9.75))
+                .line_to((7.0, 12.5))
+                .line_to((2.2, 9.75))
+                .line_to((2.2, 4.25))
+                .close();
+            canvas.draw_path(&hex.detach(), &line);
+            let mut prompt = PathBuilder::new();
+            prompt
+                .move_to((5.0, 6.0))
+                .line_to((6.6, 7.2))
+                .line_to((5.0, 8.4))
+                .move_to((7.6, 8.6))
+                .line_to((9.2, 8.6));
+            canvas.draw_path(&prompt.detach(), &line);
+        }
+        _ => {
+            let body = RRect::new_rect_xy(Rect::from_xywh(2.0, 4.5, 10.0, 8.0), 1.5, 1.5);
+            canvas.draw_rrect(body, &line);
+            canvas.draw_line((7.0, 1.5), (7.0, 4.5), &line);
+        }
     }
 }

@@ -70,8 +70,39 @@ pub enum Call {
     Subscribe,
     /// This client is showing the drawer, or no longer is.
     Visible { open: bool },
+    /// The Rex sessions this client, a shell, has attached, for a tool that
+    /// looks inside them. Each call replaces the last.
+    Sessions(Vec<Session>),
     /// What was picked in the drawer.
     Message(Message),
+}
+
+/// A Rex session a shell has attached, and where it put it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// Rex's id for it: `session:…`.
+    pub id: String,
+    /// Its server: a Unix socket's path, or `https://` and a name on the
+    /// tailnet.
+    pub server: String,
+    /// The machine it runs on, as the shell names it; `None` for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Where the shell shows it: `ws 2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// How the shell's link to it is doing.
+    #[serde(default)]
+    pub link: LinkState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkState {
+    #[default]
+    Up,
+    Reconnecting,
+    Offline,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +138,11 @@ struct Visible {
     open: bool,
 }
 
+#[derive(Deserialize)]
+struct Sessions {
+    sessions: Vec<Session>,
+}
+
 impl Call {
     /// A line a client wrote: its id and what it asks. The error is what to
     /// reply, under the line's id if it had one.
@@ -132,6 +168,11 @@ impl Call {
             "visible" => {
                 let Visible { open } = args(line).ok_or_else(|| bad("visible takes {open}"))?;
                 Call::Visible { open }
+            }
+            "sessions" => {
+                let Sessions { sessions } =
+                    args(line).ok_or_else(|| bad("sessions takes {sessions}"))?;
+                Call::Sessions(sessions)
             }
             "act" => {
                 let Act { row, verb } = args(line).ok_or_else(|| bad("act takes {row, verb}"))?;
@@ -168,6 +209,10 @@ pub fn request(id: u64, call: &Call) -> Zeroizing<String> {
         }
         Call::Visible { open } => {
             let line = json!({"id": id, "call": "visible", "args": {"open": open}});
+            return Zeroizing::new(line.to_string());
+        }
+        Call::Sessions(sessions) => {
+            let line = json!({"id": id, "call": "sessions", "args": {"sessions": sessions}});
             return Zeroizing::new(line.to_string());
         }
         Call::Message(Message::Act { row, verb }) => {
@@ -267,6 +312,23 @@ pub fn describe(id: &str) -> Value {
             "visible": {
                 "description": "This client is showing the drawer, or no longer is",
                 "args": object(json!({"open": {"type": "boolean"}}), &["open"]),
+                "returns": nothing(),
+            },
+            "sessions": {
+                "description": "The Rex sessions this client, a shell, has attached. Each call replaces the last, and they are forgotten when the client goes",
+                "args": object(
+                    json!({"sessions": {"type": "array", "items": object(
+                        json!({
+                            "id": {"type": "string"},
+                            "server": {"type": "string", "description": "A Unix socket's path, or https:// and a name"},
+                            "host": {"type": ["string", "null"], "description": "The machine, as the shell names it; null for this one"},
+                            "place": {"type": ["string", "null"], "description": "Where the shell shows it, such as ws 2"},
+                            "link": {"enum": ["up", "reconnecting", "offline"]},
+                        }),
+                        &["id", "server"],
+                    )}}),
+                    &["sessions"],
+                ),
                 "returns": nothing(),
             },
             "act": {
@@ -371,6 +433,22 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_says_which_sessions_it_has_attached() {
+        let line = r#"{"id":1,"call":"sessions","args":{"sessions":[
+            {"id":"session:a","server":"/run/user/1000/rex/server.sock","place":"ws 2"},
+            {"id":"session:b","server":"https://fox.tail3f2a.ts.net","host":"fox","link":"reconnecting"}]}}"#;
+        let Ok((1, Call::Sessions(sessions))) = Call::parse(line) else {
+            panic!("{line} is a call");
+        };
+        assert_eq!(sessions[0].host, None);
+        assert_eq!(sessions[0].link, LinkState::Up);
+        assert_eq!(sessions[1].host.as_deref(), Some("fox"));
+        assert_eq!(sessions[1].link, LinkState::Reconnecting);
+        let call = Call::Sessions(sessions);
+        assert_eq!(there_and_back(&call), *request(7, &call));
+    }
+
+    #[test]
     fn a_row_left_out_is_no_row() {
         let (_, call) = Call::parse(r#"{"id":1,"call":"act","args":{"verb":"scan"}}"#).unwrap();
         assert!(matches!(
@@ -450,6 +528,7 @@ mod tests {
                 "answer",
                 "cancel",
                 "describe",
+                "sessions",
                 "subscribe",
                 "visible"
             ]
