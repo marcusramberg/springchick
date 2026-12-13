@@ -79,6 +79,7 @@
           vm-lock = import ./nix/vm-lock-test.nix { inherit self pkgs; };
           vm-bar-lock = import ./nix/vm-bar-lock-test.nix { inherit self pkgs; };
           vm-capture = import ./nix/vm-capture-test.nix { inherit self pkgs; };
+          vm-outputs = import ./nix/vm-outputs-test.nix { inherit self pkgs; };
           vm-portal = import ./nix/vm-portal-test.nix { inherit self pkgs; };
           vm-pointer = import ./nix/vm-pointer-test.nix { inherit self pkgs; };
           vm-card-mask = import ./nix/vm-card-mask-test.nix { inherit self pkgs; };

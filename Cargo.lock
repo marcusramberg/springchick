@@ -3142,6 +3142,7 @@ dependencies = [
  "sc-controls-skia",
  "sc-fonts",
  "sc-haptics",
+ "sc-heads",
  "sc-icons",
  "sc-input",
  "sc-keys",
@@ -3330,6 +3331,10 @@ version = "0.1.0"
 dependencies = [
  "dbus",
 ]
+
+[[package]]
+name = "sc-heads"
+version = "0.1.0"
 
 [[package]]
 name = "sc-icons"

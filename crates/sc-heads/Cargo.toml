@@ -1,0 +1,10 @@
+[package]
+name = "sc-heads"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# Pure: which screens are on, which one is main, and what a screen says of
+# itself in its EDID. Shared by the compositor and the Displays tool, so
+# both pick the same main screen.
+[dependencies]

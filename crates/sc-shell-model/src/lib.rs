@@ -104,6 +104,10 @@ pub struct ShellModel {
     pub shortcuts: Vec<AppId>,
     #[serde(default)]
     pub frecency: FrecencyStore,
+    /// Each screen's scale, by what its EDID says it is (`sc_heads::Head::key`):
+    /// set from the Displays drawer, and given back on replug and at start.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub scales: std::collections::BTreeMap<String, f64>,
 }
 
 /// Puts `app` in `cells[cell]`, shifting occupants toward `from` (the cell

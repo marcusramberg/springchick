@@ -54,6 +54,21 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_each_screen_s_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("springchick/state.toml");
+        let mut m = ShellModel::default();
+        m.frecency.record_launch("org.gnome.Maps", 12345);
+        m.scales.insert("LG|LG 27UL850|905NTAB1C123".into(), 1.25);
+        save(&m, &path).unwrap();
+        let back = load(&path).unwrap();
+        assert_eq!(back.scales, m.scales);
+        // A file from before there were scales still loads.
+        std::fs::write(&path, "dock = []\n").unwrap();
+        assert!(load(&path).unwrap().scales.is_empty());
+    }
+
+    #[test]
     fn missing_file_yields_default() {
         let dir = tempfile::tempdir().unwrap();
         let m = load(&dir.path().join("nope.toml")).unwrap();

@@ -75,6 +75,8 @@ pub(crate) fn run_winit() {
         main_device,
     );
 
+    state.nested_head((actual_size.w, actual_size.h));
+
     let debug_chan = debug_input::spawn_listener(state.panel_size);
     let catalog_dirty = crate::catalog_watch::spawn();
 
@@ -121,6 +123,7 @@ pub(crate) fn run_winit() {
         state.output_power.sync(blanked);
 
         display.dispatch_clients(&mut state).ok();
+        state.apply_nested_output_configs();
         display.flush_clients().ok();
 
         if let Err(err) = render_frame(&mut gfx_backend, &mut state, &rounded_tex_shader) {

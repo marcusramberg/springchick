@@ -47,9 +47,12 @@ pub(crate) fn publish_wayland_display(socket_name: &str, import_to_systemd: bool
 
 pub(crate) fn accept_client(display: &Display<State>, listener: &ListeningSocket) {
     if let Some(stream) = listener.accept().ok().flatten() {
-        debug!("new wayland client connected");
-        let _ = display
-            .handle()
-            .insert_client(stream, Arc::new(ClientState::default()));
+        let trusted = crate::trust::trusted(&stream);
+        debug!(trusted, "new wayland client connected");
+        let client = ClientState {
+            trusted,
+            ..ClientState::default()
+        };
+        let _ = display.handle().insert_client(stream, Arc::new(client));
     }
 }

@@ -14,6 +14,18 @@ use crate::render_scale::Resolved;
 use crate::state::State;
 
 impl State {
+    /// The main screen's own scale: what `dpi` is at render scale 1. The
+    /// frame keeps its size and render scale.
+    pub(crate) fn set_base_scale(&mut self, scale: f64) {
+        self.base_dpi = scale;
+        let base = (
+            (f64::from(self.panel_size.0) / self.render_scale).round() as i32,
+            (f64::from(self.panel_size.1) / self.render_scale).round() as i32,
+        );
+        let r = crate::render_scale::resolve(scale, base, self.render_scale);
+        self.set_render_scale(r);
+    }
+
     /// Called by the backend once it has a target of `r.size`.
     pub(crate) fn set_render_scale(&mut self, r: Resolved) {
         let k = r.scale / self.render_scale;

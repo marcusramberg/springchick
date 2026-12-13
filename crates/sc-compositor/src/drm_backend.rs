@@ -68,6 +68,8 @@ struct Drm {
     refused_size: Option<(i32, i32)>,
     /// Connectors whose mirror gave up; skipped until the next udev hotplug.
     refused_mirrors: Vec<connector::Handle>,
+    /// The connected connectors by name, as `State::screens` knows them.
+    heads: Vec<(connector::Handle, String)>,
     rounded_tex_shader: GlesTexProgram,
     nv12_shader: GlesTexProgram,
     /// Allocates the recorder's buffers where the renderer draws.
@@ -116,6 +118,55 @@ struct PanelTurn {
     transform: Transform,
     mode_size: Size<i32, Physical>,
     scene: GlesTexture,
+}
+
+type PrimarySurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FlipData>;
+
+/// The main screen's swapchain on `crtc`: scanout buffers from the render
+/// GPU, or the KMS device's where the display won't import those.
+fn primary_surface(
+    device: &mut DrmDevice,
+    scanout_gbm: &GbmDevice<DrmDeviceFd>,
+    kms_gbm: &GbmDevice<DrmDeviceFd>,
+    renderer: &GlesRenderer,
+    (crtc, mode, conn): (
+        crtc::Handle,
+        smithay::reexports::drm::control::Mode,
+        connector::Handle,
+    ),
+) -> Result<PrimarySurface, Box<dyn std::error::Error>> {
+    let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+    let formats = renderer.dmabuf_formats();
+    let surface = device.create_surface(crtc, mode, &[conn])?;
+    match GbmBufferedSurface::new(
+        surface,
+        GbmAllocator::new(scanout_gbm.clone(), flags),
+        &[Fourcc::Argb8888, Fourcc::Xrgb8888],
+        formats.clone(),
+    ) {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            warn!("render-GPU scanout buffers rejected ({e}); falling back to the KMS device");
+            let surface = device.create_surface(crtc, mode, &[conn])?;
+            Ok(GbmBufferedSurface::new(
+                surface,
+                GbmAllocator::new(kms_gbm.clone(), flags),
+                &[Fourcc::Argb8888, Fourcc::Xrgb8888],
+                formats,
+            )?)
+        }
+    }
+}
+
+/// Whether the connector is a panel built into the computer.
+fn is_builtin(device: &DrmDevice, conn: connector::Handle) -> bool {
+    use smithay::reexports::drm::control::connector::Interface;
+    device.get_connector(conn, false).is_ok_and(|c| {
+        matches!(
+            c.interface(),
+            Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI
+        )
+    })
 }
 
 /// Per `drm_mode.h`.
@@ -171,6 +222,11 @@ impl Drm {
         }
     }
 
+    /// The connector called `name`, while it is connected.
+    fn handle_of(&self, name: &str) -> Option<connector::Handle> {
+        self.heads.iter().find(|(_, n)| n == name).map(|(h, _)| *h)
+    }
+
     fn set_primary_dpms(&self, on: bool) {
         self.set_connector_dpms(self.connector, self.dpms_prop, on);
     }
@@ -193,17 +249,7 @@ impl Drm {
     /// For the rail: external when the main connector isn't a built-in
     /// panel, or something mirrors it.
     fn displays(&self) -> sc_status::Displays {
-        use smithay::reexports::drm::control::connector::Interface;
-        let builtin = self
-            .device
-            .get_connector(self.connector, false)
-            .is_ok_and(|c| {
-                matches!(
-                    c.interface(),
-                    Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI
-                )
-            });
-        if builtin && !self.mirroring() {
+        if is_builtin(&self.device, self.connector) && !self.mirroring() {
             sc_status::Displays::BuiltIn
         } else {
             sc_status::Displays::External
@@ -404,11 +450,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let rounded_tex_shader = crate::render::compile_rounded_tex_shader(&mut renderer)?;
     let nv12_shader = crate::capture::compile_nv12_shader(&mut renderer)?;
 
-    let (connector_handle, crtc_handle, mode) = find_output(&drm_device)?;
+    // Every screen comes on at start; the main one is the built-in, else
+    // the first connector.
+    let connected = crate::mirror::connected(&drm_device);
+    let mut screens = sc_heads::Screens::default();
+    screens.connect(connected.iter().map(|(_, h)| h.clone()).collect());
+    let heads: Vec<(connector::Handle, String)> = connected
+        .iter()
+        .map(|(c, h)| (*c, h.name.clone()))
+        .collect();
+    let main_conn = screens
+        .main()
+        .and_then(|m| heads.iter().find(|(_, n)| *n == m.name).map(|(c, _)| *c));
+    let (connector_handle, crtc_handle, mode) = find_output(&drm_device, main_conn)?;
     let (mw, mh) = mode.size();
     let mode_size: Size<i32, Physical> = (mw as i32, mh as i32).into();
     info!(w = mw, h = mh, "selected mode");
-    let turn = panel_transform(&device_fd, connector_handle);
+    let turn = if is_builtin(&drm_device, connector_handle) {
+        panel_transform(&device_fd, connector_handle)
+    } else {
+        Transform::Normal
+    };
     let output_size = turn.transform_size(mode_size);
     let panel = if turn == Transform::Normal {
         None
@@ -424,33 +486,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
     };
 
-    let drm_surface = drm_device.create_surface(crtc_handle, mode, &[connector_handle])?;
-    let render_formats = renderer.dmabuf_formats();
     // Not every display imports the render GPU's buffers; fall back rather than
     // leave a console-less phone dark.
-    let gbm_surface = match GbmBufferedSurface::new(
-        drm_surface,
-        GbmAllocator::new(scanout_gbm, flags),
-        &[Fourcc::Argb8888, Fourcc::Xrgb8888],
-        render_formats.clone(),
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("render-GPU scanout buffers rejected ({e}); falling back to the KMS device");
-            let drm_surface = drm_device.create_surface(crtc_handle, mode, &[connector_handle])?;
-            GbmBufferedSurface::new(
-                drm_surface,
-                GbmAllocator::new(gbm.clone(), flags),
-                &[Fourcc::Argb8888, Fourcc::Xrgb8888],
-                render_formats,
-            )?
-        }
-    };
+    let gbm_surface = primary_surface(
+        &mut drm_device,
+        &scanout_gbm,
+        &gbm,
+        &renderer,
+        (crtc_handle, mode, connector_handle),
+    )?;
 
     let (display, listener, socket_name) = create_display()?;
     // Publish to systemd/dbus so user services (wvkbd) find our socket.
     crate::publish_wayland_display(&socket_name, true);
     let mut state = State::new(&display, socket_name, (output_size.w, output_size.h));
+    state.screens = screens;
     state.perf_log = true;
     state.record_requests = Some(Vec::new());
     // Nothing else draws a cursor on bare KMS.
@@ -522,8 +572,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         &mut drm_device,
         &gbm,
         &renderer,
-        connector_handle,
-        crtc_handle,
+        (connector_handle, crtc_handle),
+        &[],
     );
 
     let drm = Drm {
@@ -534,6 +584,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         mirrors,
         mirrors_stale: false,
         refused_mirrors: Vec::new(),
+        heads,
         refused_size: None,
         renderer,
         rounded_tex_shader,
@@ -739,6 +790,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| format!("insert lock watch source: {e}"))?;
 
+    // The main screen's remembered scale, and the heads for clients.
+    if let Err(e) = app.reconcile_outputs() {
+        warn!("screens at start: {e}");
+    }
     info!("entering DRM frame loop");
     app.render();
 
@@ -794,7 +849,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.refresh_outputs();
         }
         // After hotplug and debug verbs, before anything lays out this tick.
-        app.sync_render_scale();
+        app.sync_render_scale(false);
+        // Configurations clients applied, now that their requests are in.
+        app.apply_output_configs();
 
         // Before housekeeping so a synthetic gesture lands this tick.
         if let Some(chan) = &debug_chan {
@@ -1038,6 +1095,12 @@ impl App {
                 if device.has_capability(DeviceCapability::Touch) =>
             {
                 self.touch_devices.push(device);
+            }
+            InputEvent::SwitchToggle { event } => {
+                use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent as Toggle};
+                if Toggle::switch(&event) == Some(Switch::Lid) {
+                    self.set_lid(Toggle::state(&event) == SwitchState::On);
+                }
             }
             InputEvent::DeviceRemoved { device } => self.touch_devices.retain(|d| *d != device),
             // Only touchpads report tap fingers; mouse wheels keep their direction.
@@ -1513,7 +1576,7 @@ impl App {
 
     /// Renders finer than the panel while a larger mirror is attached (or a
     /// debug verb forces it), so the mirror gets its pixels 1:1.
-    fn sync_render_scale(&mut self) {
+    fn sync_render_scale(&mut self, force: bool) {
         let base = (self.drm.base_size.w, self.drm.base_size.h);
         let want = self.state.forced_render_scale.unwrap_or_else(|| {
             crate::render_scale::for_mirrors(
@@ -1524,7 +1587,7 @@ impl App {
         let r = crate::render_scale::resolve(self.state.base_dpi, base, want);
         let current =
             r.size == (self.drm.output_size.w, self.drm.output_size.h) && r.dpi == self.state.dpi;
-        if current || self.drm.refused_size == Some(r.size) {
+        if !force && (current || self.drm.refused_size == Some(r.size)) {
             return;
         }
         let before = self.drm.output_size;
@@ -1599,28 +1662,140 @@ impl App {
         );
     }
 
-    /// Re-derive the mirrors after hotplug and repaint, so a new panel doesn't
-    /// stay black until something animates.
+    /// Re-reads what is plugged in after hotplug, and makes the screens so:
+    /// a new one mirrors at once, and with the one screen that was on gone
+    /// the built-in comes back.
     fn refresh_outputs(&mut self) {
         self.drm.mirrors_stale = false;
+        let connected = crate::mirror::connected(&self.drm.device);
+        self.drm.heads = connected
+            .iter()
+            .map(|(c, h)| (*c, h.name.clone()))
+            .collect();
+        let heads = connected.into_iter().map(|(_, h)| h).collect();
+        if let Some(rescued) = self.state.screens.connect(heads) {
+            info!(
+                gone = rescued.gone,
+                back = rescued.back,
+                "the only screen on was unplugged"
+            );
+        }
+        if let Err(e) = self.reconcile_outputs() {
+            warn!("screens after hotplug: {e}");
+        }
+    }
+
+    /// Applies what clients asked of the screens over wlr-output-management,
+    /// and answers them. One that can't be made so is undone.
+    fn apply_output_configs(&mut self) {
+        for config in self.state.take_output_configs() {
+            let before = self.state.screens.clone();
+            // Checked against these screens already.
+            let _ = self.state.screens.apply(&config.change.wanted);
+            let scales_before = self.state.model.scales.clone();
+            self.state.remember_scales(&config.change.scales);
+            match self.reconcile_outputs() {
+                Ok(()) => config.succeeded(),
+                Err(e) => {
+                    warn!("output configuration failed: {e}; going back");
+                    self.state.screens = before;
+                    if self.state.model.scales != scales_before {
+                        self.state.model.scales = scales_before;
+                        let path = sc_shell_model::persist::state_path();
+                        let _ = sc_shell_model::persist::save(&self.state.model, &path);
+                    }
+                    if let Err(e) = self.reconcile_outputs() {
+                        error!("could not go back to the screens as they were: {e}");
+                    }
+                    config.failed();
+                }
+            }
+        }
+    }
+
+    /// The lid closed or opened: the built-in screen goes off under it, and
+    /// comes back as it was.
+    fn set_lid(&mut self, closed: bool) {
+        if !self.state.screens.set_lid(closed) {
+            return;
+        }
+        info!(closed, "lid");
+        if let Err(e) = self.reconcile_outputs() {
+            warn!("screens after the lid: {e}");
+        }
+    }
+
+    /// Makes the connectors what `State::screens` says: the main one is the
+    /// primary, the others that are on mirror it, and the rest are dark. Then
+    /// apps get the main screen's size and scale, and clients hear of it.
+    fn reconcile_outputs(&mut self) -> Result<(), String> {
+        let lit: Vec<connector::Handle> = self
+            .state
+            .screens
+            .lit()
+            .iter()
+            .filter_map(|h| self.drm.handle_of(&h.name))
+            .collect();
+        let main = self
+            .state
+            .screens
+            .main()
+            .and_then(|h| self.drm.handle_of(&h.name))
+            .ok_or("no screen to show on")?;
         let before = self.drm.mirrors.len();
         let was_mirroring = self.drm.mirroring();
+        // Those going dark, or about to be main, first: their CRTCs may be
+        // the ones free for it.
+        self.drm
+            .mirrors
+            .retain(|m| m.connector != main && lit.contains(&m.connector));
+        let swapped = main != self.drm.connector;
+        if swapped {
+            self.swap_primary(main).map_err(|e| e.to_string())?;
+        }
+        let off: Vec<connector::Handle> = self
+            .drm
+            .heads
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|c| !lit.contains(c))
+            .collect();
         crate::mirror::refresh(
             &mut self.drm.mirrors,
             &mut self.drm.refused_mirrors,
             &mut self.drm.device,
             &self.drm.gbm,
             &self.drm.renderer,
-            self.drm.connector,
-            self.drm.crtc,
+            (self.drm.connector, self.drm.crtc),
+            &off,
         );
+
+        // The main screen's own scale, remembered for it.
+        let scale = self.state.main_scale();
+        let rescale = scale != self.state.base_dpi;
+        if rescale {
+            info!(scale, "main screen's scale");
+            self.state.base_dpi = scale;
+        }
+        if swapped {
+            let mode = smithay::output::Mode {
+                size: (self.drm.base_size.w, self.drm.base_size.h).into(),
+                refresh: self.drm.refresh_mhz,
+            };
+            self.state
+                .output
+                .change_current_state(Some(mode), None, None, None);
+        }
+        self.sync_render_scale(swapped || rescale);
+
         self.state.external_display = self.drm.mirroring();
-        if crate::blank::wake_for_lost_mirror(
+        let lost = crate::blank::wake_for_lost_mirror(
             was_mirroring,
             self.drm.mirroring(),
             self.state.blank.is_blanked(),
-        ) {
-            info!("last external display gone while the panel was dark; waking it");
+        );
+        if lost || (swapped && self.state.blank.is_blanked()) {
+            info!("the screen shown on changed while dark; waking it");
             self.state.blank.set(false);
             self.state.idle.activity(Instant::now());
             self.apply_blanking();
@@ -1632,10 +1807,86 @@ impl App {
         {
             self.state.needs_render = true;
         }
-        if self.drm.mirrors.len() != before {
+        self.state.publish_heads();
+        if swapped || self.drm.mirrors.len() != before {
             self.state.needs_render = true;
             self.render();
         }
+        Ok(())
+    }
+
+    /// Makes `conn` the main screen: its own CRTC and swapchain, the old
+    /// main's let go. What the old one owed clients is answered now.
+    fn swap_primary(&mut self, conn: connector::Handle) -> Result<(), Box<dyn std::error::Error>> {
+        let info = self.drm.device.get_connector(conn, false)?;
+        let mode = info
+            .modes()
+            .iter()
+            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .or(info.modes().first())
+            .copied()
+            .ok_or("the screen has no mode")?;
+        let res = self.drm.device.resource_handles()?;
+        let mut taken: Vec<crtc::Handle> = self.drm.mirrors.iter().map(|m| m.crtc).collect();
+        taken.push(self.drm.crtc);
+        let crtc = info
+            .encoders()
+            .iter()
+            .filter_map(|&enc| self.drm.device.get_encoder(enc).ok())
+            .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
+            .find(|c| !taken.contains(c))
+            .ok_or("no CRTC is free for it")?;
+        let surface = primary_surface(
+            &mut self.drm.device,
+            &self.drm.render_gbm,
+            &self.drm.gbm,
+            &self.drm.renderer,
+            (crtc, mode, conn),
+        )?;
+        let name = crate::mirror::connector_name(&info);
+        info!(screen = name, "main screen");
+
+        crate::presentation::discard(std::mem::take(&mut self.drm.pending_presentation));
+        // The old CRTC's own ramp back before it goes dark.
+        if let Some([r, g, b]) = &self.drm.orig_gamma {
+            let _ = self.drm.device_fd.set_gamma(self.drm.crtc, r, g, b);
+        }
+        // Dropping the old swapchain switches its CRTC off.
+        drop(std::mem::replace(&mut self.drm.gbm_surface, surface));
+        self.drm.pending_flip = false;
+        self.drm.connector = conn;
+        self.drm.crtc = crtc;
+        let (mw, mh) = mode.size();
+        self.drm.mode_size = (i32::from(mw), i32::from(mh)).into();
+        self.drm.turn = if is_builtin(&self.drm.device, conn) {
+            panel_transform(&self.drm.device_fd, conn)
+        } else {
+            Transform::Normal
+        };
+        self.drm.base_size = self.drm.turn.transform_size(self.drm.mode_size);
+        self.drm.output_size = self.drm.base_size;
+        self.drm.refused_size = None;
+        self.drm.refresh_mhz = mode_refresh_mhz(&mode);
+        self.drm.dpms_prop = find_dpms_prop(&self.drm.device_fd, conn);
+        let gamma_size = self
+            .drm
+            .device_fd
+            .get_crtc(crtc)
+            .map(|info| info.gamma_length())
+            .unwrap_or(0);
+        self.drm.orig_gamma = capture_gamma(&self.drm.device_fd, crtc, gamma_size);
+        if gamma_size > 0 {
+            self.state.gamma.size = gamma_size;
+        }
+        let vrr = self.drm.gbm_surface.vrr_supported(conn);
+        if self.state.vrr && !matches!(vrr, Ok(VrrSupport::NotSupported) | Err(_)) {
+            if let Err(e) = self.drm.gbm_surface.use_vrr(true) {
+                warn!("enabling VRR failed: {e}");
+            }
+        }
+        self.drm.panel = None;
+        self.drm.sync_offscreen()?;
+        Ok(())
     }
 
     /// Shared by scanout and screencopy so captures are pixel-identical.
@@ -1935,7 +2186,7 @@ fn capture_gamma(device: &DrmDeviceFd, crtc: crtc::Handle, size: u32) -> Option<
 
 /// Computed from the mode timings: `vrefresh()` rounds 89.6Hz to 90. 0 for
 /// a degenerate mode.
-fn mode_refresh_mhz(mode: &smithay::reexports::drm::control::Mode) -> i32 {
+pub(crate) fn mode_refresh_mhz(mode: &smithay::reexports::drm::control::Mode) -> i32 {
     let clock = u64::from(mode.clock());
     let htotal = u64::from(mode.hsync().2);
     let vtotal = u64::from(mode.vsync().2);
@@ -1948,6 +2199,7 @@ fn mode_refresh_mhz(mode: &smithay::reexports::drm::control::Mode) -> i32 {
 
 fn find_output(
     drm: &DrmDevice,
+    want: Option<connector::Handle>,
 ) -> Result<
     (
         connector::Handle,
@@ -1956,10 +2208,12 @@ fn find_output(
     ),
     Box<dyn std::error::Error>,
 > {
-    let first = crate::mirror::scan(drm, &[], &[])?
-        .into_iter()
-        .next()
-        .ok_or("no connected connector with a usable crtc")?;
+    let found = crate::mirror::scan(drm, &[], &[])?;
+    let first = match found.iter().position(|c| Some(c.connector) == want) {
+        Some(at) => found.into_iter().nth(at),
+        None => found.into_iter().next(),
+    }
+    .ok_or("no connected connector with a usable crtc")?;
     // Log all modes: same-resolution modes at other rates are the fallback for
     // adaptive cadence on a panel without VRR.
     if let Ok(conn) = drm.get_connector(first.connector, false) {

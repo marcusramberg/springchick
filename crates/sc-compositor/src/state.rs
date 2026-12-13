@@ -185,6 +185,8 @@ pub(crate) const SEARCH_APP_EXEC: &str = "sc-search";
 #[derive(Default)]
 pub(crate) struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// May see the privileged globals; see [`crate::trust`].
+    pub trusted: bool,
 }
 
 impl ClientData for ClientState {
@@ -427,6 +429,12 @@ pub(crate) struct State {
     pub last_app_toplevel: Option<usize>,
     pub gamma: gamma_control::GammaControl,
     pub output_power: output_power::OutputPower,
+    pub output_management: crate::output_management::OutputManagement,
+    /// The screens connected, which are on and which is main; the backend
+    /// fills it in and makes it so.
+    pub screens: sc_heads::Screens,
+    /// `[main] dpi`: the scale of a screen not seen before.
+    pub default_scale: f64,
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     pub idle_notify: idle_notify::IdleNotify,
     pub idle_inhibit: idle_inhibit::IdleInhibit,
@@ -709,6 +717,7 @@ impl State {
         let gamma = gamma_control::GammaControl::new(&dh, 256);
 
         let output_power = output_power::OutputPower::new(&dh);
+        let output_management = crate::output_management::OutputManagement::new(&dh);
         let foreign_toplevels = crate::foreign_toplevel::ForeignToplevels::new(&dh);
 
         // Gamma and output-power managers must come before wl_output: dms binds its
@@ -869,6 +878,9 @@ impl State {
             last_app_toplevel: None,
             gamma,
             output_power,
+            output_management,
+            screens: sc_heads::Screens::default(),
+            default_scale: dpi,
             foreign_toplevels,
             idle_notify,
             idle_inhibit,

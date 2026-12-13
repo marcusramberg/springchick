@@ -1,6 +1,8 @@
-//! External-display mirroring (DRM). The phone panel is the only output
-//! clients see; every other connector gets its own CRTC and swapchain, and
-//! each frame the primary's scanout dmabuf is blitted in, letterboxed.
+//! External-display mirroring (DRM). The main screen is the only output
+//! clients see; every other connector that is on gets its own CRTC and
+//! swapchain, and each frame the primary's scanout dmabuf is blitted in,
+//! letterboxed. Which connectors are on and which is main is
+//! `sc_heads::Screens`'s to say; [`connected`] tells it what is plugged in.
 //!
 //! The blit undoes the fullscreen-app rotation: the external panel isn't
 //! being held sideways. It is [`crate::capture::blit_upright`], shared with
@@ -200,8 +202,70 @@ pub fn is_connected(drm: &DrmDevice, conn: connector::Handle) -> bool {
         .unwrap_or(false)
 }
 
+/// A connector's name as the kernel gives it: `eDP-1`, `DP-3`.
+pub fn connector_name(info: &connector::Info) -> String {
+    format!("{}-{}", info.interface().as_str(), info.interface_id())
+}
+
+/// What a connector's EDID says of the screen on it.
+fn edid(drm: &DrmDevice, conn: connector::Handle) -> Option<sc_heads::edid::Edid> {
+    let props = drm.get_properties(conn).ok()?;
+    let (handles, values) = props.as_props_and_values();
+    let blob = handles.iter().zip(values).find_map(|(h, v)| {
+        drm.get_property(*h)
+            .is_ok_and(|info| info.name().to_str() == Ok("EDID"))
+            .then_some(*v)
+    })?;
+    let bytes = drm.get_property_blob(blob).ok()?;
+    sc_heads::edid::parse(&bytes)
+}
+
+/// Every connected connector with a mode, in the kernel's order, as a head.
+pub fn connected(drm: &DrmDevice) -> Vec<(connector::Handle, sc_heads::Head)> {
+    let Ok(res) = drm.resource_handles() else {
+        return Vec::new();
+    };
+    let mut heads = Vec::new();
+    for &handle in res.connectors() {
+        let Ok(info) = drm.get_connector(handle, false) else {
+            continue;
+        };
+        if info.state() != connector::State::Connected || info.modes().is_empty() {
+            continue;
+        }
+        let mode = info
+            .modes()
+            .iter()
+            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .copied()
+            .unwrap_or_else(|| info.modes()[0]);
+        let (w, h) = mode.size();
+        let name = connector_name(&info);
+        let said = edid(drm, handle).unwrap_or_default();
+        let (mw, mh) = info.size().unwrap_or((0, 0));
+        heads.push((
+            handle,
+            sc_heads::Head {
+                builtin: sc_heads::is_builtin(&name),
+                name,
+                make: said.make,
+                model: said.model,
+                serial: said.serial,
+                mode: Some(sc_heads::Mode {
+                    w: i32::from(w),
+                    h: i32::from(h),
+                    refresh: crate::drm_backend::mode_refresh_mhz(&mode),
+                }),
+                size_mm: (mw as i32, mh as i32),
+            },
+        ));
+    }
+    heads
+}
+
 /// Called from the udev hotplug handler and on resume. Drops mirrors that are
-/// unplugged or have given up, then picks up anything newly connected.
+/// unplugged or have given up, then picks up anything newly connected but
+/// for the connectors in `off`.
 ///
 /// A mirror that gave up goes into `refused` and isn't re-created until the
 /// caller clears it on a real hotplug: an MST connector whose dock vanished
@@ -212,8 +276,8 @@ pub fn refresh(
     drm: &mut DrmDevice,
     gbm: &GbmDevice<DrmDeviceFd>,
     renderer: &GlesRenderer,
-    primary_conn: connector::Handle,
-    primary_crtc: crtc::Handle,
+    (primary_conn, primary_crtc): (connector::Handle, crtc::Handle),
+    off: &[connector::Handle],
 ) {
     mirrors.retain(|m| {
         if !is_connected(drm, m.connector) {
@@ -233,6 +297,7 @@ pub fn refresh(
     let mut skip = vec![primary_conn];
     skip.extend(mirrors.iter().map(|m| m.connector));
     skip.extend(refused.iter().copied());
+    skip.extend(off.iter().copied());
 
     let candidates = match scan(drm, &taken, &skip) {
         Ok(c) => c,
