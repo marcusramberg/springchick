@@ -378,7 +378,7 @@ impl State {
             self.workspaces.open(id, left_of);
             self.place_block(id);
             if quiet {
-                self.go_back_to(&was);
+                self.settle_quiet(id, &was);
                 return id;
             }
             self.before_map = Some((id, self.ui.clone(), was));
@@ -423,7 +423,7 @@ impl State {
         self.workspaces.open(id, left_of);
         if quiet {
             self.place_block(id);
-            self.go_back_to(&was);
+            self.settle_quiet(id, &was);
             return;
         }
         self.raise_toplevel_centered(id, false);
@@ -431,13 +431,23 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Back to the workspace that held `was` before a window opened
-    /// elsewhere; the screen never left it.
-    fn go_back_to(&mut self, was: &[ToplevelId]) {
-        if let Some(row) = self.workspaces.row_of_any(was) {
-            self.workspaces.go_to(row);
-        }
+    /// After a block that came back on start is placed: the screen stays on
+    /// the workspace that held `was`, unless that was empty or held only the
+    /// same session's blocks. Then it lands on the session's first block.
+    fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId]) {
         self.needs_render = true;
+        let session = self.rex_windows.get(&id).map(|(s, _)| s);
+        let same = |w: &ToplevelId| self.rex_windows.get(w).map(|(s, _)| s) == session;
+        if !was.iter().all(same) {
+            if let Some(row) = self.workspaces.row_of_any(was) {
+                self.workspaces.go_to(row);
+            }
+            return;
+        }
+        let (rows, current) = self.workspaces.layout();
+        if let Some(&first) = rows[current].first() {
+            self.raise_toplevel_centered(first, true);
+        }
     }
 
     /// A backgrounded app's commits can't change the frame. waydroid keeps
