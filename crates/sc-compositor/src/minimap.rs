@@ -55,7 +55,7 @@ pub struct Minimap {
     shown_at: Option<Instant>,
 }
 
-/// Where a workspace runs, which colours its name.
+/// Where a workspace runs, which colours its marks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Place {
     #[default]
@@ -81,14 +81,14 @@ pub struct Name {
     pub mid: f32,
     pub size: f32,
     pub wash: f32,
-    pub place: Place,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
     pub rect: Rect,
-    /// `foreground` at this alpha.
+    /// Its place's colour at this alpha.
     pub wash: f32,
+    pub place: Place,
 }
 
 /// Where everything goes, in physical px.
@@ -205,7 +205,6 @@ impl Minimap {
                     mid: y + h / 2.0,
                     size: by_distance(NAME_SIZES, d) * scale,
                     wash: by_distance(NAME_WASHES, d),
-                    place: l.place,
                 });
             }
             let mut left = 0.0;
@@ -222,6 +221,7 @@ impl Minimap {
                     } else {
                         by_distance(WASHES, d)
                     },
+                    place: self.labels.get(j).map_or(Place::Here, |l| l.place),
                 });
                 left += w;
             }
@@ -360,18 +360,14 @@ mod tests {
             label("", Place::Cut),
         ];
         let l = m.layout(1280.0, 800.0, 1.0, measure).unwrap();
-        let names: Vec<(&str, f32, f32, Place)> = l
+        let names: Vec<(&str, f32, f32)> = l
             .names
             .iter()
-            .map(|n| (n.text.as_str(), n.size, n.wash, n.place))
+            .map(|n| (n.text.as_str(), n.size, n.wash))
             .collect();
-        assert_eq!(
-            names,
-            vec![
-                ("web", 9.0, 0.55, Place::Here),
-                ("code", 11.0, 1.0, Place::Remote)
-            ]
-        );
+        assert_eq!(names, vec![("web", 9.0, 0.55), ("code", 11.0, 1.0)]);
+        let places: Vec<Place> = l.marks.iter().map(|m| m.place).collect();
+        assert_eq!(places, vec![Place::Here, Place::Remote, Place::Cut]);
         assert_eq!(l.marks[0].rect.x - l.panel.x, 10.0 + 22.0 + 8.0);
         assert_eq!(l.names[0].right, l.panel.x + 10.0 + 22.0);
         assert_eq!(l.names[1].mid, l.marks[1].rect.y + 8.0);
