@@ -94,6 +94,9 @@ struct Keep {
     until: u64,
     /// The screens that were on before, to go back to.
     back: Vec<(String, bool)>,
+    /// What going back says, when not that time ran out; `Some(None)` for
+    /// nothing, the line there already saying enough.
+    why: Option<Option<&'static str>>,
 }
 
 /// What the configuration in flight was for, to say how it went.
@@ -155,6 +158,10 @@ impl Tool {
     /// built-in back, is worth a line.
     pub fn screens(&mut self, screens: Option<Vec<Screen>>, lid_closed: bool, now: u64) {
         self.tried = true;
+        // No compositor: no answer is coming to what was asked of it.
+        if screens.is_none() {
+            self.asked = None;
+        }
         let before = self.screens.take();
         self.lid_closed = lid_closed;
         if let (Some(before), Some(after)) = (&before, &screens) {
@@ -163,6 +170,7 @@ impl Tool {
                 [only] if !after.iter().any(|s| s.name == only.name) => Some(only),
                 _ => None,
             };
+            let rescued = gone.is_some();
             if let Some(gone) = gone {
                 let back = after.iter().find(|s| s.enabled);
                 let shown = match back {
@@ -178,7 +186,15 @@ impl Tool {
             if names(before) != names(after) {
                 self.pick = None;
                 self.scale_pick = None;
-                self.keep = None;
+                // A switch not yet kept isn't kept by a screen coming or
+                // going: it goes back now, with what is still there.
+                if let Some(keep) = &mut self.keep {
+                    keep.until = now;
+                    keep.why = Some(match rescued {
+                        true => None,
+                        false => Some("The screens changed, so it went back."),
+                    });
+                }
             }
         }
         self.screens = screens;
@@ -318,6 +334,8 @@ impl Tool {
                 self.pick = Some(next);
                 Vec::new()
             }
+            // One configuration at a time, so each answer is the one asked.
+            (Some(SHOW | SCALE), "apply") if self.asked.is_some() => Vec::new(),
             (Some(SHOW), "apply") if self.keep.is_none() => {
                 let current = self.current();
                 let Some(pick) = self.pick.filter(|p| *p != current) else {
@@ -330,6 +348,7 @@ impl Tool {
                 self.keep = Some(Keep {
                     until: now + KEEP_SECS * 1000,
                     back: self.now_on(),
+                    why: None,
                 });
                 self.asked = Some(Asked::Switch(option.clone()));
                 self.note = None;
@@ -350,7 +369,7 @@ impl Tool {
                 self.scale_pick = Some(next);
                 Vec::new()
             }
-            (Some(SCALE), "apply") => {
+            (Some(SCALE), "apply") if self.keep.is_none() => {
                 let main = self.main().map(|m| (m.name.clone(), m.shown()));
                 let (Some((scales, at)), Some((name, shown))) = (self.scales(), main) else {
                     return Vec::new();
@@ -396,7 +415,11 @@ impl Tool {
         };
         self.pick = None;
         self.asked = Some(Asked::Back);
-        self.say(why, None, now);
+        match keep.why {
+            None => self.say(why, None, now),
+            Some(Some(why)) => self.say(why, Some(Tone::Attention), now),
+            Some(None) => {}
+        }
         // Only screens still there can be named.
         let screens = self.screens.as_deref().unwrap_or_default();
         let on = keep
@@ -1098,11 +1121,72 @@ pub(crate) mod tests {
             "LG 27UL850 was unplugged. Showing on the built-in screen."
         );
         assert_eq!(status.tone, Some(Tone::Attention));
-        // And unplugged mid-countdown, there is nothing left to keep.
+        // Unplugged mid-countdown, it goes back with what is still there,
+        // and the line about the unplugging stays.
         let mut tool = switched();
         tool.screens(Some(vec![builtin()]), false, 3000);
-        assert!(tool.model(3000).confirm.is_none());
+        assert_eq!(
+            tool.tick(3000),
+            [Call::Apply {
+                on: vec![("eDP-1".into(), true)],
+                scale: None
+            }]
+        );
+        let m = tool.model(3000);
+        assert!(m.confirm.is_none());
+        assert!(m
+            .status
+            .unwrap()
+            .text
+            .starts_with("LG 27UL850 was unplugged"));
         assert!(tool.tick(20_000).is_empty());
+    }
+
+    #[test]
+    fn a_screen_plugged_in_mid_countdown_sends_the_switch_back_and_says_so() {
+        let mut tool = switched();
+        let mut off = builtin();
+        off.enabled = false;
+        let dell = screen("DP-1", "Dell U2720Q", 3840, 2.0);
+        tool.screens(Some(vec![off, lg(), dell]), false, 4000);
+        assert_eq!(tool.deadline(4000), Some(4001));
+        let calls = tool.tick(4000);
+        assert_eq!(
+            calls,
+            [Call::Apply {
+                on: vec![("eDP-1".into(), true), ("DP-3".into(), true)],
+                scale: None
+            }]
+        );
+        let status = tool.model(4000).status.unwrap();
+        assert_eq!(status.text, "The screens changed, so it went back.");
+        assert_eq!(status.tone, Some(Tone::Attention));
+    }
+
+    #[test]
+    fn one_configuration_is_in_flight_at_a_time() {
+        let mut tool = docked();
+        tool.act(Some("scale"), "shorter", 0);
+        assert_eq!(tool.act(Some("scale"), "apply", 0).len(), 1);
+        // Asked again before the answer: nothing, for scale or show.
+        tool.act(Some("scale"), "shorter", 0);
+        assert!(tool.act(Some("scale"), "apply", 0).is_empty());
+        tool.act(Some("show"), "longer", 0);
+        assert!(tool.act(Some("show"), "apply", 0).is_empty());
+        tool.event(Event::Applied(true), 0);
+        assert_eq!(tool.act(Some("show"), "apply", 0).len(), 1);
+        // And no scale while a switch waits to be kept.
+        tool.event(Event::Applied(true), 0);
+        tool.act(Some("scale"), "shorter", 0);
+        assert!(tool.act(Some("scale"), "apply", 0).is_empty());
+        // A compositor gone answers nothing; asking is open again.
+        let mut lost = docked();
+        lost.act(Some("scale"), "shorter", 0);
+        lost.act(Some("scale"), "apply", 0);
+        lost.screens(None, false, 0);
+        lost.screens(Some(vec![builtin(), lg()]), false, 0);
+        lost.act(Some("scale"), "shorter", 0);
+        assert_eq!(lost.act(Some("scale"), "apply", 0).len(), 1);
     }
 
     #[test]
