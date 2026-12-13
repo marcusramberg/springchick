@@ -940,7 +940,13 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
     let mut found: Vec<Row> = all
         .into_iter()
         .filter_map(|mut r| {
-            let m = sc_catalog::scored(&q, &r.name, r.score)?;
+            let m = match &r.target {
+                Target::Attach(id) => {
+                    let s = facts.sessions.iter().find(|s| &s.id == id)?;
+                    session_match(&q, s)?
+                }
+                _ => sc_catalog::scored(&q, &r.name, r.score)?,
+            };
             r.score = m.score;
             r.hits = m.hits;
             Some(r)
@@ -1176,7 +1182,7 @@ pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
             );
             r.group = s.host.clone();
             if !q.is_empty() {
-                r.hits = sc_catalog::scored(&q, &s.name, 0.0)?.hits;
+                r.hits = session_match(&q, s)?.hits;
             }
             Some(r)
         })
@@ -1192,6 +1198,29 @@ pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
         ));
     }
     rows
+}
+
+/// A session by its name, or by its machine and then its name: "fox" finds
+/// every session on fox. Hits are only those in the name.
+fn session_match(q: &str, s: &Session) -> Option<sc_catalog::Match> {
+    let by_name = sc_catalog::scored(q, &s.name, 0.0);
+    let machine = s.machine();
+    let both = format!("{machine} {}", s.name);
+    let by_both = sc_catalog::scored(q, &both, 0.0).map(|mut m| {
+        let skip = machine.chars().count() + 1;
+        m.hits = m
+            .hits
+            .iter()
+            .filter(|&&h| h >= skip)
+            .map(|h| h - skip)
+            .collect();
+        m
+    });
+    match (by_name, by_both) {
+        (Some(a), Some(b)) if b.score > a.score => Some(b),
+        (Some(a), _) => Some(a),
+        (None, b) => b,
+    }
 }
 
 /// Under an end, before and after the first Enter.
@@ -2056,6 +2085,43 @@ mod tests {
         assert_eq!(
             o.key(Key::Enter),
             Some(Outcome::Run(Target::Attach("s2".into())))
+        );
+    }
+
+    #[test]
+    fn a_machine_s_name_finds_its_sessions() {
+        let session = |id: &str, name: &str, host: &str| Session {
+            id: id.into(),
+            name: name.into(),
+            host: host.into(),
+            blocks: 1,
+            attached: false,
+            workspace: None,
+        };
+        let f = Facts {
+            sessions: vec![
+                session("s1", "api", "fox"),
+                session("s2", "web", "fox"),
+                session("s3", "notes", "mac"),
+            ],
+            ..facts()
+        };
+        let attach = |rows: Vec<Row>| -> Vec<(String, Vec<usize>)> {
+            rows.into_iter()
+                .filter(|r| matches!(r.target, Target::Attach(_)))
+                .map(|r| (r.name, r.hits))
+                .collect()
+        };
+        let both = [("api".to_string(), vec![]), ("web".to_string(), vec![])];
+        assert_eq!(attach(search(&f, "fox")), both);
+        assert_eq!(attach(sessions(&f, "fox")), both);
+        assert_eq!(
+            attach(sessions(&f, "fox web")),
+            [("web".to_string(), vec![0, 1, 2])]
+        );
+        assert_eq!(
+            attach(sessions(&f, "notes")),
+            [("notes".to_string(), vec![0, 1, 2, 3, 4])]
         );
     }
 
