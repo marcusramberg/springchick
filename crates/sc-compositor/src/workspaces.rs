@@ -34,6 +34,8 @@ pub struct Workspaces {
     widths: HashMap<ToplevelId, f32>,
     /// What a maximized column goes back to.
     unmaximized: HashMap<ToplevelId, f32>,
+    /// Every window, the most recently used first.
+    recent: Vec<ToplevelId>,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -55,7 +57,25 @@ impl Workspaces {
             current: 0,
             widths: HashMap::new(),
             unmaximized: HashMap::new(),
+            recent: Vec::new(),
         }
+    }
+
+    /// `id` was just used: it goes to the front of [`Self::recent`].
+    pub fn used(&mut self, id: ToplevelId) {
+        if self.recent.first() == Some(&id) || self.find(id).is_none() {
+            return;
+        }
+        self.recent.retain(|&w| w != id);
+        self.recent.insert(0, id);
+    }
+
+    /// The windows, the most recently used first.
+    pub fn recent(&self) -> Vec<ToplevelId> {
+        let mut out = self.recent.clone();
+        let rest = self.rows.iter().flat_map(|r| &r.windows);
+        out.extend(rest.filter(|w| !self.recent.contains(w)));
+        out
     }
 
     /// Fraction of the tiling area the window's column takes.
@@ -250,6 +270,7 @@ impl Workspaces {
     pub fn remove(&mut self, id: ToplevelId) {
         self.widths.remove(&id);
         self.unmaximized.remove(&id);
+        self.recent.retain(|&w| w != id);
         if let Some((r, i)) = self.find(id) {
             self.take(r, i);
             self.normalize();
@@ -714,6 +735,18 @@ mod tests {
         assert_eq!(w.step(1), Some(4), "and the row below's left end");
         w.go_to(2);
         assert_eq!(w.peek(-1), Some(3), "back in from the empty workspace");
+    }
+
+    #[test]
+    fn recent_puts_the_last_used_first_and_forgets_closed_windows() {
+        let mut w = with(&[1, 2, 3]);
+        w.used(2);
+        w.used(3);
+        w.used(9);
+        assert_eq!(w.recent(), [3, 2, 1]);
+        w.used(2);
+        w.remove(3);
+        assert_eq!(w.recent(), [2, 1]);
     }
 
     #[test]

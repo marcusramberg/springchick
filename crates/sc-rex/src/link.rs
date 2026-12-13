@@ -112,19 +112,6 @@ impl State {
             State::Offline => format!("offline since {since}"),
         }
     }
-
-    /// The right end of a remote block's band.
-    pub fn corner(&self) -> String {
-        match self {
-            State::Attaching => "attaching".to_owned(),
-            State::Attached { rtt } => millis(*rtt),
-            State::Shared { rtt, others } => {
-                format!("{} too · {}", others.join(", "), millis(*rtt))
-            }
-            State::Reconnecting { secs } => format!("reconnecting {secs}s"),
-            State::Offline => "offline".to_owned(),
-        }
-    }
 }
 
 fn millis(rtt: Duration) -> String {
@@ -195,12 +182,10 @@ mod tests {
         assert_eq!(attached.tone(), None);
         assert_eq!(attached.says(true, ""), "14 ms");
         assert_eq!(attached.says(false, ""), "");
-        assert_eq!(attached.corner(), "14 ms");
 
         let shared = State::of(false, ok, &mac);
         assert_eq!(shared.tone(), None);
         assert_eq!(shared.says(true, ""), "also on mac");
-        assert_eq!(shared.corner(), "mac too · 14 ms");
 
         let reconnecting = State::of(false, stalled, &mac);
         assert_eq!(reconnecting.tone(), Some(Tone::Asks));
@@ -211,7 +196,6 @@ mod tests {
         assert_eq!(offline.tone(), Some(Tone::Failed));
         assert!(offline.cut());
         assert_eq!(offline.says(true, "14:02"), "offline since 14:02");
-        assert_eq!(offline.corner(), "offline");
     }
 
     #[test]

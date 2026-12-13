@@ -378,7 +378,7 @@ impl State {
             self.workspaces.open(id, left_of);
             self.place_block(id);
             if quiet {
-                self.go_back_to(&was);
+                self.settle_quiet(id, &was);
                 return id;
             }
             self.before_map = Some((id, self.ui.clone(), was));
@@ -423,7 +423,7 @@ impl State {
         self.workspaces.open(id, left_of);
         if quiet {
             self.place_block(id);
-            self.go_back_to(&was);
+            self.settle_quiet(id, &was);
             return;
         }
         self.raise_toplevel_centered(id, false);
@@ -431,13 +431,23 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Back to the workspace that held `was` before a window opened
-    /// elsewhere; the screen never left it.
-    fn go_back_to(&mut self, was: &[ToplevelId]) {
-        if let Some(row) = self.workspaces.row_of_any(was) {
-            self.workspaces.go_to(row);
-        }
+    /// After a block that came back on start is placed: the screen stays on
+    /// the workspace that held `was`, unless that was empty or held only the
+    /// same session's blocks. Then it lands on the session's first block.
+    fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId]) {
         self.needs_render = true;
+        let session = self.rex_windows.get(&id).map(|(s, _)| s);
+        let same = |w: &ToplevelId| self.rex_windows.get(w).map(|(s, _)| s) == session;
+        if !was.iter().all(same) {
+            if let Some(row) = self.workspaces.row_of_any(was) {
+                self.workspaces.go_to(row);
+            }
+            return;
+        }
+        let (rows, current) = self.workspaces.layout();
+        if let Some(&first) = rows[current].first() {
+            self.raise_toplevel_centered(first, true);
+        }
     }
 
     /// A backgrounded app's commits can't change the frame. waydroid keeps
@@ -622,6 +632,23 @@ impl State {
         }
         self.sync_switcher();
         self.needs_render = true;
+    }
+
+    /// To `tid` where it lives: on a wide output its workspace slides in and
+    /// the columns scroll to it, so it arrives among its neighbours.
+    pub(crate) fn go_to_window(&mut self, tid: ToplevelId) {
+        let here = matches!(
+            self.ui,
+            ui_state::UiState::App { .. } | ui_state::UiState::Home { .. }
+        );
+        if !self.columns_mode() || !here || self.awaiting_buffer.contains(&tid) {
+            return self.raise_toplevel_activated(tid);
+        }
+        let from = self.workspaces.marks().1 .0;
+        self.workspaces.focus(tid);
+        self.slide_rows(from);
+        self.raise_toplevel_centered(tid, false);
+        self.show_minimap();
     }
 
     /// Puts the current workspace's focused window in front after a change
@@ -967,6 +994,10 @@ impl State {
         }
         let front = ui_state::keyboard_focus(&self.ui);
         self.activate(front);
+        // Super+Tab reorders only once Super is up.
+        if let (None, Some(tid)) = (&self.tab_walk, ui_state::desired_focus(&self.ui)) {
+            self.workspaces.used(tid);
+        }
         let app = front
             .and_then(|tid| self.toplevels.get(tid)?.as_ref())
             .map(|tl| tl.surface.wl_surface().clone());

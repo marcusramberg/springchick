@@ -433,12 +433,7 @@ impl State {
         // A window not yet in a workspace gets the default width.
         let frac = tid.map_or(0.5, |t| self.workspaces.width(t));
         let px = |v: f32| (v as f64 / self.dpi).round() as i32;
-        // A remote Rex block's band takes the top of its column.
-        let band = tid.map_or(0.0, |t| self.rex_band(t));
-        (
-            px((area.w - gap) * frac - gap),
-            px(area.h - gap * 2.0 - band),
-        )
+        (px((area.w - gap) * frac - gap), px(area.h - gap * 2.0))
     }
 
     /// The focused column's rect, while columns are tiled.
@@ -493,10 +488,7 @@ impl State {
                 let mut rects = column_rects(&placed, self.column_scroll.value, area, gap);
                 let now = std::time::Instant::now();
                 for (t, r) in &mut rects {
-                    // The window sits under its band, if it has one.
-                    let band = self.rex_band(*t);
-                    r.y += dy + band;
-                    r.h -= band;
+                    r.y += dy;
                     r.x += self.rex_shake(*t, now).round();
                 }
                 rects
