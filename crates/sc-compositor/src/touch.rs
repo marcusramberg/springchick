@@ -208,6 +208,10 @@ fn pip_press(state: &mut State, x: f32, y: f32, input: DragInput) -> bool {
         }
         Some(PipHit::Body { tid, .. }) => {
             state.raise_pip(tid);
+            state.pip_pressed = state
+                .pip_surface(tid)
+                .and_then(|s| smithay::reexports::wayland_server::Resource::client(&s))
+                .map(|c| (c.id(), std::time::Instant::now()));
             if state.keyboard.modifier_state().logo {
                 state.begin_pip_move(tid, input, (x, y));
                 return true;

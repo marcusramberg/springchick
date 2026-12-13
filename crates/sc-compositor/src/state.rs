@@ -519,6 +519,12 @@ pub(crate) struct State {
     pub pip_drag: Option<crate::pip::PipDrag>,
     /// A touch a panel's client has, which it may hand back as a drag.
     pub pip_touch: Option<(smithay::backend::input::TouchSlot, ToplevelId, (f32, f32))>,
+    /// The client of the panel last pressed, and when: its "back to tab"
+    /// asks to raise the browser window.
+    pub pip_pressed: Option<(
+        smithay::reexports::wayland_server::backend::ClientId,
+        std::time::Instant,
+    )>,
     /// The UI as it was before the last window mapped in front of it, and
     /// the windows of the workspace in view then, for a window that turns
     /// out to be a picture-in-picture panel.
@@ -923,6 +929,7 @@ impl State {
             pips: Vec::new(),
             pip_drag: None,
             pip_touch: None,
+            pip_pressed: None,
             before_map: None,
             rex_windows: HashMap::new(),
             rex,
