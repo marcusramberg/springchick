@@ -617,12 +617,11 @@ fn adjust_volume(state: &mut State, change: VolumeChange) {
             let text = String::from_utf8_lossy(&out.stdout);
             if let Some(sound) = sc_status::sound::parse(&text) {
                 let (level, muted) = (sound.volume, sound.muted);
+                // The meter only: the rail's speaker is the Sound tool's,
+                // and without it there is none to keep up to date.
                 state
                     .osd
                     .show(crate::osd::Level::Volume, level, muted, Instant::now());
-                if state.rail_status.set_sound(Some(sound)) {
-                    state.needs_render = true;
-                }
             } else {
                 warn!(output = %text.trim(), "could not parse wpctl volume");
             }

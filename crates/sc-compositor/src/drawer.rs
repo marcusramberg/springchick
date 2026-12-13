@@ -1014,6 +1014,15 @@ impl State {
         true
     }
 
+    /// The touches were cancelled, and no lift will follow: a slider held
+    /// by a finger is let go where it was, so the tool hears the last level
+    /// and the next finger in that slot doesn't find it still held.
+    pub(crate) fn drawer_touch_cancelled(&mut self) {
+        if let Some(finger @ DragInput::Touch(_)) = self.drawer.sliding {
+            self.drawer_release(finger);
+        }
+    }
+
     /// The icon the drawer of the tool `id` opens from, physical px, while
     /// the rail shows one.
     fn drawer_icon(&self, id: &str) -> Option<Rect> {

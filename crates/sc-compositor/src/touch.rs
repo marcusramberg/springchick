@@ -844,6 +844,7 @@ pub fn cancel(state: &mut State) {
     {
         state.pip_drag_end();
     }
+    state.drawer_touch_cancelled();
     state.cancel_gestures();
     state.needs_render = true;
 }
