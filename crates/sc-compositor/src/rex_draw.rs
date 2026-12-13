@@ -1,26 +1,21 @@
-//! What a Rex session draws over its workspace: the band across each remote
-//! block, the dimmed last screen and the notice of a machine that is not
+//! What a Rex session draws over its workspace: the dimmed last screen and the notice of a machine that is not
 //! answering, and the toasts. Sizes are logical px; `scale` makes them
 //! physical.
 
 use sc_config::style::{radius, wash};
 use sc_config::Theme;
-use skia_safe::{Canvas, ClipOp, Font, Paint, RRect, Rect};
+use skia_safe::{Canvas, Font, Paint, RRect, Rect};
 
-use crate::columns::tone_colour;
 use crate::omnibar_draw::{measure, text};
-use crate::rex::{Band, Notice, RexView};
+use crate::rex::{Notice, RexView};
 use crate::skia_gl::{argb, fill, stroke, washed};
 
 const LINE: f32 = 20.0;
-/// From a band's or a notice's edge to its text.
+/// From a notice's edge to its text.
 const PAD: f32 = 14.0;
-/// The machine's square in a band, as its dot on the rail.
+/// The machine's mark in a notice, as its dot on the rail.
 const SQUARE: f32 = sc_config::style::rail::DOT;
-/// Narrower than this, a band is a column still opening: no room to read.
-const BAND_MIN: f32 = 120.0;
-/// Under the blocks' bands.
-const PILL_TOP: f32 = crate::rex::BAND + 16.0;
+const PILL_TOP: f32 = 16.0;
 const CARD: f32 = 420.0;
 const TOAST_FOOT: f32 = 20.0;
 
@@ -31,9 +26,6 @@ pub(crate) fn draw(canvas: &Canvas, view: &RexView, font: &Font, theme: Theme, s
         paint.set_anti_alias(true);
         paint.set_color(argb((wash::STALE * 255.0) as u8, theme.background));
         canvas.draw_rrect(RRect::new_rect_xy(skia(*r), corner, corner), &paint);
-    }
-    for band in &view.bands {
-        draw_band(canvas, band, font, theme, scale);
     }
     let centre = view.area.x + view.area.w / 2.0;
     match &view.notice {
@@ -75,80 +67,6 @@ fn outline(canvas: &Canvas, r: Rect, corner: f32, theme: Theme, scale: f32) {
     let paint = stroke(washed(theme.foreground, wash::HAIRLINE), scale);
     let r = r.with_inset((scale / 2.0, scale / 2.0));
     canvas.draw_rrect(RRect::new_rect_xy(r, corner, corner), &paint);
-}
-
-/// The machine's square and name, the block's title, and at the right end
-/// how the link is.
-fn draw_band(canvas: &Canvas, band: &Band, font: &Font, theme: Theme, scale: f32) {
-    let s = |v: f32| v * scale;
-    let r = skia(band.rect);
-    let corner = radius::WINDOW * scale;
-    // The window under it has round corners of its own: the ground runs on
-    // behind them, so the two read as one block.
-    canvas.save();
-    let window = Rect::from_xywh(r.left, r.bottom, r.width(), corner * 4.0);
-    canvas.clip_rrect(
-        RRect::new_rect_xy(window, corner, corner),
-        ClipOp::Difference,
-        true,
-    );
-    let ground = Rect::from_ltrb(r.left, r.top, r.right, r.bottom + corner);
-    let round = skia_safe::Point::new(corner, corner);
-    let square = skia_safe::Point::new(0.0, 0.0);
-    canvas.draw_rrect(
-        RRect::new_rect_radii(ground, &[round, round, square, square]),
-        &fill(washed(theme.surface, 1.0)),
-    );
-    canvas.restore();
-    let rule = Rect::from_xywh(r.left, r.bottom - s(1.0), r.width(), s(1.0));
-    canvas.draw_rect(rule, &fill(washed(theme.dim, 0.5)));
-    if r.width() < s(BAND_MIN) {
-        return;
-    }
-
-    let corner_ink = band
-        .tone
-        .map_or(theme.dim, |tone| tone_colour(tone, &theme));
-    let corner_x = r.right - s(PAD) - measure(font, &band.corner);
-    text(
-        canvas,
-        font,
-        &band.corner,
-        corner_x,
-        r.top,
-        r.height(),
-        corner_ink,
-    );
-
-    canvas.save();
-    canvas.clip_rect(
-        Rect::from_ltrb(r.left, r.top, corner_x - s(12.0), r.bottom),
-        None,
-        Some(true),
-    );
-    let mut x = r.left + s(PAD);
-    let mark = Rect::from_xywh(x, r.center_y() - s(SQUARE) / 2.0, s(SQUARE), s(SQUARE));
-    canvas.draw_rrect(
-        RRect::new_rect_xy(mark, scale, scale),
-        &fill(washed(theme.muted, 1.0)),
-    );
-    x += s(SQUARE + 6.0);
-    x = text(
-        canvas,
-        font,
-        &band.host,
-        x,
-        r.top,
-        r.height(),
-        theme.foreground,
-    ) + s(10.0);
-    let title_ink = if band.focused {
-        theme.accent
-    } else {
-        theme.muted
-    };
-    text(canvas, font, &band.title, x, r.top, r.height(), title_ink);
-    canvas.restore();
 }
 
 /// One line on the ground, centred on `centre`, its parts each in a colour.
