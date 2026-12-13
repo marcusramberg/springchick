@@ -250,10 +250,10 @@ pub(crate) struct Rex {
     /// Blocks that come back on start: their windows map without moving
     /// the screen.
     quiet: HashSet<(String, String)>,
-    /// New blocks of a session in view, by id: they open beside the focused
-    /// window, as any new window does, not where the session's order has
-    /// them.
-    beside: HashSet<String>,
+    /// Windows of new blocks of a session in view, mapped and not yet
+    /// placed: they open beside the focused window, as any new window does,
+    /// not where the session's order has them.
+    beside: HashSet<ToplevelId>,
     /// By session id.
     attached: HashMap<String, Attached>,
     /// By endpoint.
@@ -1275,8 +1275,7 @@ impl State {
         about.blocks.extend(new);
         let endpoint = about.endpoint.clone();
         for block in blocks {
-            self.rex.beside.insert(block.clone());
-            self.open_block(session, &endpoint, block, "shell");
+            self.open_block(session, &endpoint, block, "shell", true);
         }
         self.needs_render = true;
     }
@@ -1290,9 +1289,8 @@ impl State {
             let Some(endpoint) = self.rex.attached.get(&session).map(|s| s.endpoint.clone()) else {
                 continue;
             };
-            if in_view.as_deref() == Some(session.as_str()) {
-                self.rex.beside.insert(block.id.clone());
-            } else {
+            let beside = in_view.as_deref() == Some(session.as_str());
+            if !beside {
                 self.rex.quiet.insert((session.clone(), block.id.clone()));
             }
             let label = if block.label.is_empty() {
@@ -1300,7 +1298,7 @@ impl State {
             } else {
                 &block.label
             };
-            self.open_block(&session, &endpoint, &block.id, label);
+            self.open_block(&session, &endpoint, &block.id, label, beside);
             self.needs_render = true;
         }
     }
@@ -1327,7 +1325,6 @@ impl State {
             ended,
             homes,
             quiet,
-            beside,
             moving,
             finding,
             lost,
@@ -1433,7 +1430,6 @@ impl State {
         lost.retain(|key| open_in.contains_key(key));
         homes.retain(|id, _| attached.contains_key(id));
         quiet.retain(|block| open_blocks.contains(block));
-        beside.retain(|block| open_blocks.iter().any(|(_, b)| b == block));
 
         watches.retain(|endpoint, watch| {
             let mine = |s: &&Attached| s.endpoint == *endpoint;
@@ -1657,7 +1653,7 @@ impl State {
         }
         let Some(id) = self.rex_window_of(endpoint, block) else {
             if !launching {
-                self.open_block(to, endpoint, block, "shell");
+                self.open_block(to, endpoint, block, "shell", false);
             }
             return;
         };
@@ -2020,14 +2016,14 @@ impl State {
     /// A Rex block's window, once it is in its row: moved to where the
     /// session's order has it among the blocks already there. Windows map
     /// in any order. A new block of the session in view stays beside the
-    /// focused window.
+    /// focused window ([`Self::open_beside`]).
     pub(crate) fn place_block(&mut self, id: ToplevelId) {
+        if self.rex.beside.remove(&id) {
+            return;
+        }
         let Some((session, block)) = self.rex_windows.get(&id) else {
             return;
         };
-        if self.rex.beside.remove(block) {
-            return;
-        }
         let Some(about) = self.rex.attached.get(session) else {
             return;
         };
@@ -2346,14 +2342,33 @@ impl State {
             self.rex.quiet.extend(quiet);
         }
         for block in blocks {
-            self.open_block(id, &endpoint, &block.id, &block.label);
+            self.open_block(id, &endpoint, &block.id, &block.label, false);
         }
         self.needs_render = true;
     }
 
+    /// Window `id` of a block launched to open beside the focused window:
+    /// [`Self::place_block`] leaves it there.
+    pub(crate) fn open_beside(&mut self, id: ToplevelId) {
+        self.rex.beside.insert(id);
+    }
+
+    /// Window `id` closed, placed or not.
+    pub(crate) fn forget_beside(&mut self, id: ToplevelId) {
+        self.rex.beside.remove(&id);
+    }
+
     /// Opens a terminal window attached to the session's `block`, unless one
-    /// is already here or on its way.
-    fn open_block(&mut self, session: &str, endpoint: &str, block: &str, label: &str) {
+    /// is already here or on its way. With `beside` it opens beside the focused window, else where the
+    /// session's order has it.
+    fn open_block(
+        &mut self,
+        session: &str,
+        endpoint: &str,
+        block: &str,
+        label: &str,
+        beside: bool,
+    ) {
         if self.rex_open().any(|(s, b)| s == session && b == block) {
             return;
         }
@@ -2375,6 +2390,7 @@ impl State {
             REX_APP_ID,
             sc_layout::Side::Right,
             Some((session.to_owned(), block.to_owned())),
+            beside,
         );
     }
 }

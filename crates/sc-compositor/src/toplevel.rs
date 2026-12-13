@@ -197,7 +197,7 @@ impl State {
         for unit in units {
             self.freezer.thaw(&unit.unit, &self.resources);
         }
-        self.launch(&entry, app_id, side, None);
+        self.launch(&entry, app_id, side, None, false);
     }
 
     /// Spawns `entry` as a launch of `app_id`, which its window will be
@@ -208,6 +208,7 @@ impl State {
         app_id: &str,
         side: Side,
         rex: Option<(String, String)>,
+        beside: bool,
     ) {
         let token = self.mint_activation_token(app_id);
         let scope = crate::launcher::next_scope(app_id);
@@ -223,6 +224,7 @@ impl State {
                     Side::Right => None,
                 },
                 rex,
+                beside,
             });
         }
     }
@@ -316,6 +318,7 @@ impl State {
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
+        let beside = claimed.as_ref().is_some_and(|l| l.beside);
         let (claimed_app_id, rex) = claimed
             .map(|l| {
                 info!(
@@ -352,6 +355,9 @@ impl State {
         let id = self.toplevels.len();
         if let Some(block) = rex {
             self.rex_windows.insert(id, block);
+            if beside {
+                self.open_beside(id);
+            }
         }
         self.toplevels.push(Some(AppToplevel {
             surface,
@@ -484,6 +490,7 @@ impl State {
             // It may name the closed window.
             self.before_map = None;
             self.forget_pip(id);
+            self.forget_beside(id);
             self.close_toplevel(id);
         }
     }

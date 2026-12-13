@@ -93,6 +93,9 @@ pub(crate) struct Launching {
     pub left_of: Option<usize>,
     /// The Rex session and block the window will show; see [`crate::rex`].
     pub rex: Option<(String, String)>,
+    /// A Rex block's window that opens beside the focused window instead of
+    /// where its session's order has it.
+    pub beside: bool,
 }
 
 /// A daemonizing or hung launcher may never map a window.
