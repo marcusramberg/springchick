@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use controls_model::{Model, Prompt, Row, ShellVerb, Tone};
-use controls_shell::{footer, Key, Qr, Shell};
+use controls_shell::{footer, Chart, Grade, Key, Qr, Shell};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use unicode_width::UnicodeWidthStr;
 
@@ -224,20 +224,80 @@ fn code_lines(code: &Qr, inner: usize) -> Vec<Line> {
     lines
 }
 
+/// A series as a line of blocks, an eighth of the row's height to each
+/// step, blue where it was on its way up, over the times at its two ends.
+fn chart_lines(series: &[controls_model::Point], inner: usize) -> Vec<Line> {
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let chart = Chart::new(series);
+    let columns = (inner - 2).saturating_sub(INDENT.len());
+    let readings = chart.points.len().saturating_sub(1) as f32;
+    let mut runs: Line = Vec::new();
+    for column in 0..columns {
+        // The readings are evenly spaced, and so are the columns.
+        let along = column as f32 / columns.saturating_sub(1).max(1) as f32;
+        let Some((_, level, charging)) = chart.points.get((along * readings).round() as usize)
+        else {
+            break;
+        };
+        let block = BLOCKS[((level * 7.0).round() as usize).min(7)];
+        let style = if *charging { Style::Blue } else { Style::Plain };
+        match runs.last_mut() {
+            Some((run, drawn)) if *drawn == style => run.push(block),
+            _ => runs.push(span(block, style)),
+        }
+    }
+    let mut blocks: Line = vec![span(INDENT, Style::Plain)];
+    blocks.extend(runs);
+    let since = vec![
+        span(INDENT, Style::Plain),
+        span(fit(&chart.since, columns.saturating_sub(4)), Style::Dim),
+    ];
+    vec![
+        boxed(blocks, Vec::new(), inner),
+        boxed(since, vec![span("now", Style::Dim)], inner),
+    ]
+}
+
+/// How full a row's level is, as a line under its name: in the colour of
+/// how much there is, with the rest of it faint.
+fn meter_line(level: f32, inner: usize) -> Line {
+    let level = level.clamp(0.0, 1.0);
+    let columns = (inner - 2).saturating_sub(INDENT.len());
+    // Never empty with something in it.
+    let filled = (level * columns as f32).round() as usize;
+    let filled = filled.max((level > 0.0) as usize).min(columns);
+    let style = match Grade::of(level) {
+        Grade::Low => Style::Red,
+        Grade::Fair => Style::Yellow,
+        Grade::Good => Style::Green,
+    };
+    let left = vec![
+        span(INDENT, Style::Plain),
+        span("━".repeat(filled), style),
+        span("━".repeat(columns - filled), Style::Dim),
+    ];
+    boxed(left, Vec::new(), inner)
+}
+
 /// `flash` is what was just done to the row, said where it ends.
 fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Vec<Line> {
+    // A series is a chart in the row's place.
+    if !row.series.is_empty() {
+        return chart_lines(&row.series, inner);
+    }
     let room = inner - 2;
     // What the row ends in: the word for what was just done, its choice
-    // between chevrons, or its trailing text.
-    let end: Line = match (flash, &row.choice, &row.trailing) {
+    // between chevrons, its own key, or its trailing text.
+    let end: Line = match (flash, &row.choice, &row.key, &row.trailing) {
         (Some(says), ..) => vec![span(says, Style::Green)],
-        (None, Some(choice), _) => vec![
+        (None, Some(choice), ..) => vec![
             span("‹ ", Style::Dim),
             span(choice.shown(), Style::Plain),
             span(" ›", Style::Dim),
         ],
-        (None, None, Some(trailing)) => vec![span(trailing.as_str(), Style::Dim)],
-        (None, None, None) => Vec::new(),
+        (None, None, Some(key), _) => vec![span(format!("[{key}]"), Style::Dim)],
+        (None, None, None, Some(trailing)) => vec![span(trailing.as_str(), Style::Dim)],
+        (None, None, None, None) => Vec::new(),
     };
     let name_room = room.saturating_sub(3 + width(&end) + 1);
     let name_style = if selected { Style::Bold } else { Style::Plain };
@@ -248,6 +308,9 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
         span(fit(&row.name, name_room), name_style),
     ];
     let mut lines = vec![boxed(left, end, inner)];
+    if let Some(level) = row.level {
+        lines.push(meter_line(level, inner));
+    }
     if let Some(sub) = &row.sub {
         let style = match row.tone {
             Some(Tone::Attention) => Style::Yellow,
@@ -761,6 +824,11 @@ mod tests {
 
     const ROOMY: (usize, usize) = (80, 40);
 
+    /// The frame as it stands, in a terminal of `size`.
+    fn frame_of<I>(model: &Model<I>, shell: &Shell, size: (usize, usize)) -> Frame {
+        frame(model, shell, None, &mut 0, size)
+    }
+
     fn styles(frame: &Frame, line: usize) -> Vec<Style> {
         frame.lines[line].iter().map(|(_, style)| *style).collect()
     }
@@ -1070,7 +1138,7 @@ mod tests {
         tool
     }
 
-    fn after(model: &controls_tailscale::Model, keys: &[Key]) -> (Frame, Shell) {
+    fn after<I>(model: &Model<I>, keys: &[Key]) -> (Frame, Shell) {
         let mut shell = Shell::default();
         let mut top = 0;
         shell.sync(model);
@@ -1173,6 +1241,143 @@ mod tests {
         let frame = super::frame(&model, &shell, Some(url), &mut 0, ROOMY);
         assert_eq!(frame.text().last().unwrap(), &format!(" {url}"));
         assert!(frame.text()[2].ends_with("below │"));
+    }
+
+    /// The Power spec's laptop, as its tool has it: on battery at
+    /// `percent`, after a morning that went down, up at the wall, and down.
+    fn laptop(percent: f64) -> controls_power::Tool {
+        use controls_model::Point;
+        use controls_power::{Battery, Health, Profiles, Snapshot, DISCHARGING};
+        let snapshot = Snapshot {
+            battery: Some(Battery {
+                percent,
+                state: DISCHARGING,
+                on_battery: true,
+                to_empty: 11_400,
+                health: Some(Health {
+                    capacity: 91.0,
+                    full: 51.9,
+                    design: 57.0,
+                }),
+                ..Battery::default()
+            }),
+            profiles: Some(Profiles {
+                active: "balanced".into(),
+                offered: ["power-saver", "balanced", "performance"]
+                    .map(String::from)
+                    .into(),
+                ..Profiles::default()
+            }),
+            history: vec![
+                Point(1_797_070_000, 100.0, false),
+                Point(1_797_070_900, 0.0, false),
+                Point(1_797_071_800, 50.0, true),
+                Point(1_797_072_700, 100.0, true),
+                Point(1_797_073_600, percent as f32, false),
+            ],
+            ..Snapshot::default()
+        };
+        let mut tool = controls_power::Tool::default();
+        tool.snapshot(Some(snapshot), 0);
+        tool
+    }
+
+    /// A line in the box, with `left` and `right` at its two sides.
+    fn line(left: &str, right: &str) -> String {
+        let gap = 38 - left.width() - right.width();
+        format!("│ {left}{}{right} │", " ".repeat(gap))
+    }
+
+    #[test]
+    fn a_battery_is_a_meter_a_chart_and_profiles_with_a_key_each() {
+        let model = laptop(64.0).model();
+        let (frame, shell) = after(&model, &[]);
+        let text = frame.text();
+        assert_eq!(text[0], "┌─ Power ────────────────────────────────┐");
+        assert_eq!(text[1], line("   charge", "64%"));
+        // The meter, as wide as the small print may run: the charge in
+        // its colour and the rest faint.
+        assert_eq!(text[2], line(&format!("    {}", "━".repeat(34)), ""));
+        let meter = &frame.lines[2];
+        assert_eq!(
+            (meter[2].0.chars().count(), meter[3].0.chars().count()),
+            (22, 12)
+        );
+        assert_eq!((meter[2].1, meter[3].1), (Style::Green, Style::Dim));
+        assert_eq!(text[3], line("    3 h 10 min left", ""));
+
+        // The chart, in the row's place: five readings across as many
+        // columns as the meter, blue where it was charging.
+        let chart = &frame.lines[4];
+        let blocks: String = chart[2..chart.len() - 2]
+            .iter()
+            .map(|(run, _)| run.as_str())
+            .collect();
+        assert_eq!(blocks.chars().count(), 34);
+        assert!(blocks.starts_with("█████▁▁▁▁"), "{blocks}");
+        assert!(blocks.ends_with("████▅▅▅▅▅"), "{blocks}");
+        let drawn: Vec<Style> = chart[2..chart.len() - 2].iter().map(|s| s.1).collect();
+        assert_eq!(drawn, [Style::Plain, Style::Blue, Style::Plain]);
+        assert!(text[5].starts_with("│     since "), "{}", text[5]);
+        assert!(text[5].ends_with(" now │"), "{}", text[5]);
+        assert_eq!(text[5].width(), 42);
+
+        let rest = [
+            line("profile", ""),
+            line(">  power-saver", "[1]"),
+            line("    slower and quieter, lasts longer", ""),
+            line(" ● balanced", "[2]"),
+            line("    the default", ""),
+            line("   performance", "[3]"),
+            line("    faster, louder", ""),
+            line("   stay awake", "‹ off ›"),
+            line("    sleeps as usual", ""),
+            line("battery", ""),
+            line("   health", "91%"),
+            line("    51.9 of 57.0 Wh", ""),
+            line("", ""),
+            "└────────────────────────────────────────┘".to_string(),
+            " j/k move  ↵ use  1–3 profile  esc close".to_string(),
+        ];
+        assert_eq!(text[6..], rest);
+        // What is only read is passed by.
+        assert_eq!(shell.selected(), Some("power-saver"));
+
+        // A profile's key goes to it from anywhere.
+        let (frame, shell) = after(&model, &[Key::Down, Key::Down, Key::Down, Key::Char('3')]);
+        assert_eq!(shell.selected(), Some("performance"));
+        assert_eq!(frame.text()[11], line(">  performance", "[3]"));
+        let (frame, _) = after(&model, &[Key::Down, Key::Down, Key::Down]);
+        let text = frame.text();
+        assert_eq!(text[13], line(">  stay awake", "‹ off ›"));
+        assert_eq!(
+            text[text.len() - 2..],
+            [" j/k move  h/l change  ↵ on/off", " 1–3 profile  esc close"]
+        );
+    }
+
+    #[test]
+    fn a_meter_is_red_when_nearly_empty_and_never_empty_with_charge_in_it() {
+        let (frame, _) = after(&laptop(6.0).model(), &[]);
+        let meter = &frame.lines[2];
+        assert_eq!(
+            (meter[2].0.chars().count(), meter[3].0.chars().count()),
+            (2, 32)
+        );
+        assert_eq!(meter[2].1, Style::Red);
+        let (frame, _) = after(&laptop(1.0).model(), &[]);
+        assert_eq!(frame.lines[2][2].0.chars().count(), 1);
+        let (frame, _) = after(&laptop(28.0).model(), &[]);
+        assert_eq!(frame.lines[2][2].1, Style::Yellow);
+        // A narrow terminal gets a narrow meter and chart, and every line
+        // is as wide as the box.
+        let model = laptop(64.0).model();
+        let mut shell = Shell::default();
+        shell.sync(&model);
+        let narrow = frame_of(&model, &shell, (30, 40));
+        for line in narrow.text().iter().filter(|l| l.starts_with('│')) {
+            assert_eq!(line.width(), 30, "{line}");
+        }
     }
 
     #[test]
