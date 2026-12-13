@@ -698,7 +698,10 @@ symlink in `sockets.target.wants` turns each socket unit on.
 - Switching the main screen at runtime has been run on the nested backend
   and in the VM check, which have one head each. It has not run on hardware
   with a second screen: the swap of the primary swapchain onto another
-  connector, the lid and hotplug are untested there.
+  connector, the lid and hotplug are untested there. A VM can't stand in
+  for it yet: QEMU's virtio-gpu with `max_outputs=2` and no display
+  attached reports its second output disconnected, and nothing headless
+  plugs it in.
 - The one `wl_output` is called `springchick-0`, and no head is. It is the
   main screen's picture, which moves from connector to connector, so it
   matches no head, and smithay can't rename an output once made. A tool
