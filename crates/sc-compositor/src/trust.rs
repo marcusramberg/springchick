@@ -25,17 +25,28 @@ pub fn sandboxed(cgroup: &str, flatpak_info: bool) -> bool {
 /// a pid reused in between can't lend its cgroup. An older kernel has only
 /// the pid the peer connected with.
 pub fn trusted(stream: &impl AsFd) -> bool {
-    if let Some(pidfd) = peer_pidfd(stream) {
-        let Some(pid) = pid_of(&pidfd) else {
-            return false;
-        };
-        let verdict = judge(pid);
-        return verdict && pid_of(&pidfd) == Some(pid);
-    }
-    match rustix::net::sockopt::socket_peercred(stream) {
-        Ok(cred) => judge(cred.pid.as_raw_nonzero().get()),
+    match peer_pidfd(stream) {
+        Ok(pidfd) => {
+            let Some(pid) = pid_of(&pidfd) else {
+                return false;
+            };
+            let verdict = judge(pid);
+            verdict && pid_of(&pidfd) == Some(pid)
+        }
+        // Only a kernel without pidfds for peers gets the bare pid. Any
+        // other failure, a peer gone already among them, is untrusted.
+        Err(errno) if no_pidfds(errno) => match rustix::net::sockopt::socket_peercred(stream) {
+            Ok(cred) => judge(cred.pid.as_raw_nonzero().get()),
+            Err(_) => false,
+        },
         Err(_) => false,
     }
+}
+
+/// Whether `getsockopt(SO_PEERPIDFD)` failed with `errno` because the
+/// kernel doesn't have it.
+fn no_pidfds(errno: i32) -> bool {
+    errno == libc::ENOPROTOOPT
 }
 
 /// Whether the process `pid` is unsandboxed. A marker file that can't be
@@ -49,8 +60,8 @@ fn judge(pid: i32) -> bool {
     !sandboxed(&cgroup, flatpak_info)
 }
 
-/// A pidfd for the peer of `stream`, where the kernel gives one.
-fn peer_pidfd(stream: &impl AsFd) -> Option<OwnedFd> {
+/// A pidfd for the peer of `stream`, or the errno of why not.
+fn peer_pidfd(stream: &impl AsFd) -> Result<OwnedFd, i32> {
     let mut fd: libc::c_int = -1;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: `fd` and `len` are valid for the kernel to write an int to,
@@ -64,8 +75,12 @@ fn peer_pidfd(stream: &impl AsFd) -> Option<OwnedFd> {
             &mut len,
         )
     };
+    if got != 0 || fd < 0 {
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        return Err(errno.unwrap_or(libc::EINVAL));
+    }
     // SAFETY: on success the kernel handed us this new descriptor to own.
-    (got == 0 && fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// The pid a pidfd stands for, while that process lives.
@@ -116,6 +131,16 @@ mod tests {
         );
         assert_eq!(fdinfo_pid("pos:\t0\nPid:\t-1\n"), None);
         assert_eq!(fdinfo_pid("pos:\t0\n"), None);
+    }
+
+    #[test]
+    fn only_a_kernel_without_peer_pidfds_falls_back_to_the_pid() {
+        assert!(no_pidfds(libc::ENOPROTOOPT));
+        // A peer that has exited, or anything else: untrusted, not a pid
+        // that may belong to someone else by now.
+        for errno in [libc::ESRCH, libc::EINVAL, libc::ENOTCONN, libc::EBADF] {
+            assert!(!no_pidfds(errno), "{errno}");
+        }
     }
 
     #[test]
