@@ -1617,17 +1617,17 @@ impl State {
         }
     }
 
-    /// Takes the session out of the stack: its windows close, and the
+    /// Takes a remote session out of the stack: its windows close, and the
     /// programs in them leave the server. The session keeps running there.
+    /// A session on this machine is never detached.
     pub(crate) fn detach_session(&mut self, session: &str) {
         let Some(about) = self.rex.attached.get(session) else {
             return;
         };
-        let place = match about.host.as_str() {
-            HERE => "this machine",
-            host => host,
-        };
-        let text = format!("detached {} · still running on {place}", about.name);
+        if about.host == HERE {
+            return;
+        }
+        let text = format!("detached {} · still running on {}", about.name, about.host);
         self.close_session(session);
         self.rex.toast = Some((text, Instant::now()));
         self.needs_render = true;
