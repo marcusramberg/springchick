@@ -32,6 +32,7 @@ members = [
   "crates/sc-controls-tailscale",
   "crates/sc-controls-power",
   "crates/sc-controls-agents",
+  "crates/sc-controls-bluetooth",
   "crates/sc-controls-client",
   "crates/sc-controls-server",
   "crates/sc-controls-skia",

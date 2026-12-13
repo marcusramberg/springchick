@@ -8,7 +8,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use sc_controls_client::{CallError, Client, Event, Model};
-use sc_controls_model::{manifest, Manifest, Message, Prompt, Scope, SecretString, Tone};
+use sc_controls_model::{
+    manifest, ExposeSecret, Manifest, Message, Prompt, PromptKind, Scope, SecretString, Tone,
+};
 
 use crate::Fail;
 
@@ -308,6 +310,31 @@ fn act(
         }
         let prompt = model.prompt.clone().filter(|p| ours(&p.row));
         if let Some(prompt) = prompt.filter(|p| answered.as_ref() != Some(p)) {
+            // A code to type on the other device is only to be read: said
+            // again only as more of it is typed.
+            if prompt.kind == PromptKind::Show {
+                println!("{}", shown(&prompt));
+                answered = Some(prompt);
+                by = Instant::now() + LIMIT;
+                continue;
+            }
+            // A comparison is a yes or a no.
+            if prompt.kind == PromptKind::Compare {
+                let row = prompt.row.clone();
+                match yes(&prompt, stdin)? {
+                    true => session.tell(Message::Answer {
+                        row,
+                        text: SecretString::from(String::new()),
+                    })?,
+                    false => {
+                        session.tell(Message::Cancel { row })?;
+                        return Err(Fail::new("not paired: the answer was no"));
+                    }
+                }
+                answered = Some(prompt);
+                by = Instant::now() + LIMIT;
+                continue;
+            }
             let text = match (stdin, &answered) {
                 // Standard input had one answer, and it didn't do.
                 (true, Some(_)) => {
@@ -380,6 +407,51 @@ fn from_stdin() -> Result<SecretString, Fail> {
     Ok(SecretString::from(answer))
 }
 
+/// A prompt that is only read, with its code and how much of it has been
+/// typed elsewhere.
+fn shown(prompt: &Prompt) -> String {
+    let code = prompt.code.as_deref().unwrap_or("");
+    let digits = code.chars().filter(char::is_ascii_alphanumeric).count();
+    match prompt.entered {
+        Some(entered) if entered > 0 => {
+            format!("{} {code}  ({entered} of {digits} typed)", prompt.label)
+        }
+        _ => format!("{} {code}", prompt.label),
+    }
+}
+
+/// The answer to a comparison: y or yes, from the terminal or a line of
+/// standard input. Never taken for granted.
+fn yes(prompt: &Prompt, stdin: bool) -> Result<bool, Fail> {
+    let code = prompt
+        .code
+        .as_deref()
+        .map_or(String::new(), |c| format!(" {c}"));
+    let ask = format!("{}{code} [y/n] ", prompt.label);
+    let line = match stdin {
+        true => {
+            println!("{ask}");
+            from_stdin()?
+        }
+        false => {
+            let tty = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/tty");
+            let mut tty = tty.map_err(|_| Fail::new("no terminal to ask on"))?;
+            tty.write_all(ask.as_bytes())
+                .map_err(|_| Fail::new("no terminal to ask on"))?;
+            let mut line = String::new();
+            std::io::BufReader::new(tty)
+                .read_line(&mut line)
+                .map_err(|_| Fail::new("no answer"))?;
+            SecretString::from(line)
+        }
+    };
+    let answer = line.expose_secret().trim().to_lowercase();
+    Ok(answer == "y" || answer == "yes")
+}
+
 fn from_tty(prompt: &Prompt) -> Result<SecretString, Fail> {
     let ask = match &prompt.error {
         Some(error) => format!("{error}\n{}: ", prompt.label),
@@ -444,6 +516,27 @@ mod tests {
             stdin: false,
             wait: true,
         }
+    }
+
+    #[test]
+    fn a_code_to_type_elsewhere_is_printed_with_how_far_it_has_got() {
+        let mut prompt = Prompt {
+            row: "D4:3F:EB:62:19:3A".into(),
+            kind: PromptKind::Show,
+            label: "Type this on Keychron K8, then press Enter.".into(),
+            code: Some("291 604".into()),
+            entered: Some(0),
+            ..Prompt::default()
+        };
+        assert_eq!(
+            shown(&prompt),
+            "Type this on Keychron K8, then press Enter. 291 604"
+        );
+        prompt.entered = Some(4);
+        assert_eq!(
+            shown(&prompt),
+            "Type this on Keychron K8, then press Enter. 291 604  (4 of 6 typed)"
+        );
     }
 
     #[test]

@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Bluetooth (org.springchick.bluetooth)
+Requires=sc-controls-bluetooth.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-bluetooth

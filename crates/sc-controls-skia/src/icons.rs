@@ -1,6 +1,7 @@
 //! The rail icons, on a whole-px grid from their top left.
 
 use sc_controls_agents as agents;
+use sc_controls_bluetooth as bt;
 use sc_controls_model::Tone;
 use sc_controls_power as power;
 use sc_controls_shell::{ninths, Grade};
@@ -179,6 +180,39 @@ pub fn power(canvas: &Canvas, icon: &power::Icon, ink: &Ink, t: Option<f32>) {
     for cell in 0..9 {
         let color = if lit.contains(&cell) { grid } else { ink.off };
         dot(cell % 3, cell / 3 + 1, color);
+    }
+}
+
+pub const BLUETOOTH: (f32, f32) = (11.0, 15.0);
+
+/// The rune, slashed when off. It has no hub for a status spot, so the
+/// status colours all of it: blue while connecting or pairing, amber while
+/// something is asked or a battery is low, red when one failed.
+pub fn bluetooth(canvas: &Canvas, icon: &bt::Icon, ink: &Ink) {
+    let state = match icon.state {
+        bt::State::Off => ink.ghost,
+        bt::State::Idle => ink.idle,
+        bt::State::Connected => ink.lit,
+    };
+    let color = match icon.status {
+        Some(Tone::Progress) => ink.blue,
+        Some(Tone::Attention) => ink.amber,
+        Some(Tone::Failed) => ink.red,
+        Some(Tone::Done) | None => state,
+    };
+    let mut rune = PathBuilder::new();
+    rune.move_to((1.5, 4.5))
+        .line_to((8.5, 10.5))
+        .line_to((5.0, 14.0))
+        .line_to((5.0, 1.0))
+        .line_to((8.5, 4.5))
+        .line_to((1.5, 10.5));
+    let mut paint = stroke(color, 1.6);
+    paint.set_stroke_join(paint::Join::Miter);
+    paint.set_stroke_cap(paint::Cap::Square);
+    canvas.draw_path(&rune.detach(), &paint);
+    if icon.state == bt::State::Off {
+        canvas.draw_line((1.0, 1.5), (10.0, 13.5), &stroke(ink.slash, 1.5));
     }
 }
 

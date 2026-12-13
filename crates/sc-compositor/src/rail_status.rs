@@ -1,12 +1,12 @@
 //! What the rail shows besides the workspaces: the clock, the displays as
-//! the compositor drives them, and the rest from `sc_status`'s thread,
-//! drained once a tick. The thread starts when the rail first shows, so a
+//! the compositor drives them, the robot and the rune as their tools have
+//! them, and the rest from `sc_status`'s thread, drained once a tick. The thread starts when the rail first shows, so a
 //! phone never runs it.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use sc_status::{Agents, Displays, Sound, Status};
+use sc_status::{Agents, Bluetooth, Displays, Sound, Status};
 
 /// The charging dot's fade and a connection's steps are slow; a few
 /// frames a second do.
@@ -26,6 +26,7 @@ pub struct RailStatus {
     pub order: Option<Vec<sc_config::RailIcon>>,
     displays: Option<Displays>,
     agents: Option<Agents>,
+    bluetooth: Option<Bluetooth>,
 }
 
 impl RailStatus {
@@ -43,6 +44,7 @@ impl RailStatus {
             order,
             displays: None,
             agents: None,
+            bluetooth: None,
         }
     }
 
@@ -68,6 +70,14 @@ impl RailStatus {
         changed
     }
 
+    /// The rune as the Bluetooth tool last had it.
+    pub fn set_bluetooth(&mut self, bluetooth: Option<Bluetooth>) -> bool {
+        self.bluetooth = bluetooth;
+        let changed = self.status.bluetooth != bluetooth;
+        self.status.bluetooth = bluetooth;
+        changed
+    }
+
     /// Takes what changed since the last tick; `true` when the rail, if
     /// `shown`, looks different now.
     pub fn poll(&mut self, now: Instant, shown: bool) -> bool {
@@ -86,6 +96,7 @@ impl RailStatus {
             let status = Status {
                 displays: self.displays,
                 agents: self.agents,
+                bluetooth: self.bluetooth,
                 ..status
             };
             changed |= status != self.status;
@@ -173,6 +184,7 @@ mod tests {
             order: None,
             displays: None,
             agents: None,
+            bluetooth: None,
         };
         (rail, tx)
     }
@@ -233,6 +245,21 @@ mod tests {
         assert!(!rail.poll(Instant::now(), true));
         assert_eq!(rail.status.agents, Some(robot));
         assert!(rail.set_agents(None));
+    }
+
+    #[test]
+    fn the_rune_outlasts_the_threads_news() {
+        let (mut rail, tx) = rail(Status::default());
+        let rune = Bluetooth {
+            radio: sc_status::Radio::Connected,
+            status: Some(sc_status::Alert::Attention),
+        };
+        assert!(rail.set_bluetooth(Some(rune)));
+        assert!(!rail.set_bluetooth(Some(rune)));
+        tx.send(Status::default()).unwrap();
+        assert!(!rail.poll(Instant::now(), true));
+        assert_eq!(rail.status.bluetooth, Some(rune));
+        assert!(rail.set_bluetooth(None));
     }
 
     #[test]

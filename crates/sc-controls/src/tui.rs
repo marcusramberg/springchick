@@ -356,9 +356,14 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
     lines
 }
 
-/// The question, its field and what was wrong with the last answer. Hands
-/// back which of its lines the field is, and the column typing has reached.
-fn prompt_lines(prompt: &Prompt, typed: usize, inner: usize) -> (Vec<Line>, usize, usize) {
+/// The question, its field or its code, and what was wrong with the last
+/// answer. Hands back which of its lines the field is and the column typing
+/// has reached, for a prompt with a field.
+fn prompt_lines(
+    prompt: &Prompt,
+    typed: usize,
+    inner: usize,
+) -> (Vec<Line>, Option<(usize, usize)>) {
     let room = (inner - 2).saturating_sub(INDENT.len());
     let indented = |text: String, style| {
         let left = vec![span(INDENT, Style::Plain), span(text, style)];
@@ -368,16 +373,34 @@ fn prompt_lines(prompt: &Prompt, typed: usize, inner: usize) -> (Vec<Line>, usiz
         .into_iter()
         .map(|line| indented(line, Style::Dim))
         .collect();
-    let field = lines.len();
-    // Typed past the field's end, the last of it shows.
-    let dots = typed.min(room.saturating_sub(3));
-    let left = vec![
-        span(INDENT, Style::Plain),
-        span("› ", Style::Blue),
-        span("•".repeat(dots), Style::Plain),
-    ];
-    let column = 2 + width(&left);
-    lines.push(boxed(left, Vec::new(), inner));
+    let mut field = None;
+    if prompt.kind.typed() {
+        // Typed past the field's end, the last of it shows.
+        let dots = typed.min(room.saturating_sub(3));
+        let left = vec![
+            span(INDENT, Style::Plain),
+            span("› ", Style::Blue),
+            span("•".repeat(dots), Style::Plain),
+        ];
+        field = Some((lines.len(), 2 + width(&left)));
+        lines.push(boxed(left, Vec::new(), inner));
+    } else if let Some(code) = &prompt.code {
+        // The digits typed on the other device so far in full, the rest
+        // dim.
+        let typed = prompt.entered.unwrap_or(usize::MAX);
+        let mut digits = 0;
+        let mut left = vec![span(INDENT, Style::Plain)];
+        for c in fit(code, room.saturating_sub(INDENT.len())).chars() {
+            let digit = c.is_ascii_alphanumeric();
+            digits += usize::from(digit);
+            let style = match digit && digits > typed {
+                true => Style::Dim,
+                false => Style::Bold,
+            };
+            left.push(span(c.to_string(), style));
+        }
+        lines.push(boxed(left, Vec::new(), inner));
+    }
     if let Some(error) = &prompt.error {
         lines.extend(
             wrap(error, room)
@@ -385,7 +408,7 @@ fn prompt_lines(prompt: &Prompt, typed: usize, inner: usize) -> (Vec<Line>, usiz
                 .map(|line| indented(line, Style::Red)),
         );
     }
-    (lines, field, column)
+    (lines, field)
 }
 
 /// The drawer in a terminal of `columns` by `rows`. `top` is how far the
@@ -430,8 +453,10 @@ fn frame<I>(
     let mut cursor = None;
     let mut asked = false;
     let mut ask = |body: &mut Vec<(Line, Part)>, prompt: &Prompt| {
-        let (lines, field, column) = prompt_lines(prompt, typed, inner);
-        cursor = Some((body.len() + field, column));
+        let (lines, field) = prompt_lines(prompt, typed, inner);
+        if let Some((field, column)) = field {
+            cursor = Some((body.len() + field, column));
+        }
         body.extend(lines.into_iter().map(|line| (line, Part::Prompt)));
     };
     let mut index = 0;
@@ -938,6 +963,44 @@ mod tests {
         assert!(frame.paint().ends_with("\x1b[8;15H\x1b[?25h"));
         // Nothing typed shows as what it is.
         assert!(!frame.paint().contains("hunter"));
+    }
+
+    #[test]
+    fn a_code_to_type_elsewhere_has_no_field_and_lights_what_was_typed() {
+        use sc_controls_bluetooth::{Ask, Device, Event, Snapshot, Tool};
+        let keyboard = Device {
+            address: "D4:3F:EB:62:19:3A".into(),
+            alias: "Keychron K8".into(),
+            named: true,
+            icon: Some("input-keyboard".into()),
+            rssi: Some(-55),
+            ..Device::default()
+        };
+        let mut tool = Tool::default();
+        let snapshot = Snapshot {
+            adapter: "hci0".into(),
+            powered: true,
+            devices: vec![keyboard],
+            ..Snapshot::default()
+        };
+        tool.snapshot(Ok(snapshot), 0);
+        tool.act(Some("D4:3F:EB:62:19:3A"), "pair", 0);
+        let shown = Ask::Display {
+            device: "D4:3F:EB:62:19:3A".into(),
+            passkey: 291_604,
+            entered: 2,
+        };
+        tool.event(Event::Asked(shown), 0);
+        let (frame, _) = after(&tool.model(), &[Key::Char('1')]);
+        let text = frame.text();
+        assert_eq!(text[3], "│ >  Keychron K8                         │");
+        assert_eq!(text[5], "│     Type this on Keychron K8, then     │");
+        assert_eq!(text[7], "│     291 604                            │");
+        // Two digits typed on the keyboard; the rest still to come.
+        let styles = styles(&frame, 7);
+        assert_eq!(styles.iter().filter(|s| **s == Style::Dim).count(), 4);
+        assert_eq!(frame.cursor, None);
+        assert_eq!(text.last().unwrap(), " esc cancel");
     }
 
     #[test]

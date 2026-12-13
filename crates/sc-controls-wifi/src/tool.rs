@@ -400,6 +400,7 @@ impl Tool {
                         label: format!("Password for {}", net.name),
                         secret: true,
                         error: None,
+                        ..Prompt::default()
                     });
                     self.status = None;
                 }
@@ -519,6 +520,7 @@ impl Tool {
                     label: format!("Password for {name}"),
                     secret: true,
                     error: error.map(Into::into),
+                    ..Prompt::default()
                 };
                 match reason {
                     NO_SECRETS => {
@@ -580,6 +582,7 @@ impl Tool {
                     label: format!("{name}'s password has changed. Enter the new one."),
                     secret: true,
                     error: None,
+                    ..Prompt::default()
                 });
                 self.status = status(
                     format!("{name} needs a new password"),
@@ -641,6 +644,7 @@ impl Tool {
             label: format!("Password for {name}"),
             secret: true,
             error: Some("That password didn't work.".into()),
+            ..Prompt::default()
         });
         self.fail(format!("wrong password for {name}"), now);
         self.rejected = Some(ssid.clone());

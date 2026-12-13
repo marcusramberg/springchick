@@ -39,6 +39,8 @@ pub(crate) const WIFI: &str = "org.springchick.wifi";
 pub(crate) const TAILSCALE: &str = "org.springchick.tailscale";
 /// The robot, which is on the rail only while an agent is listed.
 pub(crate) const AGENTS: &str = "org.springchick.agents";
+/// The rune, which is on the rail while there is an adapter.
+pub(crate) const BLUETOOTH: &str = "org.springchick.bluetooth";
 
 /// The rail's icon for a tool, for those that have one there.
 fn rail_icon(id: &str) -> Option<RailIcon> {
@@ -46,6 +48,7 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
         WIFI => Some(RailIcon::Wifi),
         TAILSCALE => Some(RailIcon::Tailscale),
         AGENTS => Some(RailIcon::Agents),
+        BLUETOOTH => Some(RailIcon::Bluetooth),
         _ => None,
     }
 }
@@ -111,6 +114,7 @@ fn not_installed(name: &str) -> Model {
         WIFI => ("Wi-Fi", WIFI),
         TAILSCALE => ("Tailscale", TAILSCALE),
         AGENTS => ("Agents", AGENTS),
+        BLUETOOTH => ("Bluetooth", BLUETOOTH),
         other => (other, other),
     };
     notice(
@@ -279,6 +283,25 @@ impl Tool {
             _ => None,
         };
         Some(sc_status::Agents { lit: true, antenna })
+    }
+
+    /// The rune as the tool has it: none while it says there is no
+    /// adapter, or while its socket is gone.
+    fn rune(&self) -> Option<sc_status::Bluetooth> {
+        use sc_status::{Alert, Radio};
+        let icon = self.model.as_ref()?.icon.as_object()?;
+        let radio = match icon.get("state").and_then(|s| s.as_str()) {
+            Some("connected") => Radio::Connected,
+            Some("idle") => Radio::Idle,
+            _ => Radio::Off,
+        };
+        let status = match icon.get("status").and_then(|s| s.as_str()) {
+            Some("failed") => Some(Alert::Failed),
+            Some("attention") => Some(Alert::Attention),
+            Some("progress") => Some(Alert::Progress),
+            _ => None,
+        };
+        Some(sc_status::Bluetooth { radio, status })
     }
 }
 
@@ -560,6 +583,12 @@ impl State {
         {
             self.needs_render = true;
         }
+        // And the rune is the Bluetooth tool's.
+        let tools = &self.drawer.tools;
+        let rune = tools.iter().find(|t| t.manifest.id == BLUETOOTH);
+        if self.rail_status.set_bluetooth(rune.and_then(Tool::rune)) {
+            self.needs_render = true;
+        }
         // Nothing to control any more, the rail gone or the screen locked:
         // an open drawer closes. A tool whose socket went stays, to say so.
         let drawer = &mut self.drawer;
@@ -776,8 +805,7 @@ impl State {
     }
 
     /// The icon the drawer of the tool `id` opens from, physical px, while
-    /// the rail shows one. Only Wi-Fi and Tailscale have an icon there so
-    /// far.
+    /// the rail shows one.
     fn drawer_icon(&self, id: &str) -> Option<Rect> {
         let icon = rail_icon(id)?;
         let rail = self.rail_rect()?;
@@ -804,7 +832,7 @@ impl State {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
         };
-        [WIFI, TAILSCALE, AGENTS].into_iter().find(under)
+        [WIFI, TAILSCALE, AGENTS, BLUETOOTH].into_iter().find(under)
     }
 
     /// Whether a press here is on the rail's clock, which opens its drawer
@@ -1050,7 +1078,9 @@ mod tests {
         assert_eq!(rail_icon(WIFI), Some(RailIcon::Wifi));
         assert_eq!(rail_icon(TAILSCALE), Some(RailIcon::Tailscale));
         assert_eq!(rail_icon(AGENTS), Some(RailIcon::Agents));
+        assert_eq!(rail_icon(BLUETOOTH), Some(RailIcon::Bluetooth));
         assert_eq!(rail_icon("org.example.mpd"), None);
+        assert_eq!(not_installed(BLUETOOTH).title, "Bluetooth");
         assert_eq!(not_installed(TAILSCALE).title, "Tailscale");
         assert_eq!(not_installed(AGENTS).title, "Agents");
     }
@@ -1073,5 +1103,38 @@ mod tests {
         assert_eq!(agents.robot(), lit(None));
         agents.take(said(r#"{"title":"Agents","absent":"Rex isn't running"}"#));
         assert_eq!(agents.robot(), None);
+    }
+
+    #[test]
+    fn the_rune_is_the_bluetooth_tool_s_and_goes_with_bluetoothd() {
+        use sc_status::{Alert, Bluetooth, Radio};
+        let mut bluetooth = tool(BLUETOOTH, "Bluetooth");
+        assert_eq!(bluetooth.rune(), None);
+        let rune = |radio, status| Some(Bluetooth { radio, status });
+        bluetooth.take(said(
+            r#"{"title":"Bluetooth","icon":{"state":"connected"},"sections":[]}"#,
+        ));
+        assert_eq!(bluetooth.rune(), rune(Radio::Connected, None));
+        bluetooth.take(said(
+            r#"{"title":"Bluetooth","icon":{"state":"idle","status":"attention"}}"#,
+        ));
+        assert_eq!(bluetooth.rune(), rune(Radio::Idle, Some(Alert::Attention)));
+        bluetooth.take(said(
+            r#"{"title":"Bluetooth","icon":{"state":"off","status":"failed"}}"#,
+        ));
+        assert_eq!(bluetooth.rune(), rune(Radio::Off, Some(Alert::Failed)));
+        bluetooth.take(said(
+            r#"{"title":"Bluetooth","icon":{"state":"idle","status":"progress"}}"#,
+        ));
+        assert_eq!(bluetooth.rune(), rune(Radio::Idle, Some(Alert::Progress)));
+        // bluetoothd stops: the icon goes, and comes back with it.
+        bluetooth.take(said(
+            r#"{"title":"Bluetooth","absent":"bluetoothd isn't running"}"#,
+        ));
+        assert_eq!(bluetooth.rune(), None);
+        bluetooth.take(said(r#"{"title":"Bluetooth","icon":{"state":"idle"}}"#));
+        assert_eq!(bluetooth.rune(), rune(Radio::Idle, None));
+        bluetooth.lost("gone", Instant::now());
+        assert_eq!(bluetooth.rune(), None);
     }
 }

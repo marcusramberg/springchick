@@ -8,7 +8,7 @@ use skia_safe::{paint, Canvas, Color, Paint, Path, Rect};
 use sc_config::style::wash;
 
 use crate::rail::rgba;
-use crate::{Agents, Antenna, Bluetooth, Displays, Sound, Tailscale, Wifi};
+use crate::{Agents, Alert, Antenna, Bluetooth, Displays, Radio, Sound, Tailscale, Wifi};
 
 pub struct Ink {
     pub lit: Color,
@@ -115,12 +115,15 @@ pub fn wifi(canvas: &Canvas, wifi: Wifi, ink: &Ink, t: Option<f32>) {
 
 pub const BLUETOOTH: (f32, f32) = (11.0, 15.0);
 
-/// The rune.
+/// The rune, slashed when off. Its status colours all of it.
 pub fn bluetooth(canvas: &Canvas, state: Bluetooth, ink: &Ink) {
-    let color = match state {
-        Bluetooth::Off => ink.ghost,
-        Bluetooth::Idle => ink.idle,
-        Bluetooth::Connected => ink.lit,
+    let color = match (state.status, state.radio) {
+        (Some(Alert::Failed), _) => ink.red,
+        (Some(Alert::Attention), _) => ink.amber,
+        (Some(Alert::Progress), _) => ink.blue,
+        (None, Radio::Off) => ink.ghost,
+        (None, Radio::Idle) => ink.idle,
+        (None, Radio::Connected) => ink.lit,
     };
     if let Some(path) = Path::from_svg("M1.5 4.5 L8.5 10.5 L5 14 V1 L8.5 4.5 L1.5 10.5") {
         let mut paint = stroke(color, 1.6);
@@ -128,7 +131,7 @@ pub fn bluetooth(canvas: &Canvas, state: Bluetooth, ink: &Ink) {
         paint.set_stroke_cap(paint::Cap::Square);
         canvas.draw_path(&path, &paint);
     }
-    if state == Bluetooth::Off {
+    if state.radio == Radio::Off {
         line(canvas, (1.0, 1.5), (10.0, 13.5), ink.slash, 1.5);
     }
 }

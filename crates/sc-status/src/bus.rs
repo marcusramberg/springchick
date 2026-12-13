@@ -1,7 +1,8 @@
 //! UPower for the battery, NetworkManager and ModemManager for the radios,
-//! BlueZ for Bluetooth and airplane mode: all on the system bus. A service
-//! that isn't there is left out. The volume and Tailscale have no bus
-//! signals here, so `watch` polls them.
+//! BlueZ for airplane mode: all on the system bus. A service that isn't
+//! there is left out. The volume and Tailscale have no bus signals here, so
+//! `watch` polls them. The Bluetooth rune is the Bluetooth tool's, which
+//! knows what rfkill holds off and what is being paired.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -14,7 +15,7 @@ use dbus::blocking::{Connection, Proxy};
 use dbus::message::MatchRule;
 use dbus::Path;
 
-use crate::{Bluetooth, Status, Wifi};
+use crate::{Status, Wifi};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// Read anyway this often, for services that started or stopped meanwhile.
@@ -45,14 +46,12 @@ fn proxy<'a>(bus: &'a Connection, service: &'a str, path: &'a str) -> Proxy<'a, 
 /// What the rail shows from the system bus `bus`.
 pub fn read(bus: &Connection) -> Status {
     let (wifi_on, cellular_on) = radios(bus).unwrap_or_default();
-    let bluetooth = bluetooth_state(bus).ok().flatten();
-    let bluetooth_on = bluetooth.map(|b| b != Bluetooth::Off);
+    let bluetooth_on = bluetooth(bus).ok().flatten().map(|(_, on)| on);
     Status {
         battery: battery(bus).ok().flatten(),
         wifi: wifi_on.and_then(|on| wifi_state(bus, on).ok()),
         cellular: cellular(bus).ok().flatten(),
         airplane: airplane(wifi_on, cellular_on, bluetooth_on) == Some(true),
-        bluetooth,
         ..Status::default()
     }
 }
@@ -221,27 +220,6 @@ pub fn wifi_state(bus: &Connection, on: bool) -> Result<Wifi, dbus::Error> {
         }
     }
     Ok(state)
-}
-
-/// Off, on, or on with a device connected. `None` without an adapter.
-pub fn bluetooth_state(bus: &Connection) -> Result<Option<Bluetooth>, dbus::Error> {
-    let (objects,): (Objects,) =
-        proxy(bus, "org.bluez", "/").method_call(OBJECT_MANAGER, "GetManagedObjects", ())?;
-    let property = |interface: &'static str, name: &'static str| {
-        objects.values().filter_map(move |interfaces| {
-            prop_cast::<bool>(interfaces.get(interface)?, name).copied()
-        })
-    };
-    let Some(powered) = property("org.bluez.Adapter1", "Powered").next() else {
-        return Ok(None);
-    };
-    Ok(Some(if !powered {
-        Bluetooth::Off
-    } else if property("org.bluez.Device1", "Connected").any(|c| c) {
-        Bluetooth::Connected
-    } else {
-        Bluetooth::Idle
-    }))
 }
 
 pub fn cellular(bus: &Connection) -> Result<Option<u8>, dbus::Error> {

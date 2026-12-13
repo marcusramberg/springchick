@@ -21,6 +21,7 @@ pub struct Status {
     pub cellular: Option<u8>,
     /// Every radio there is turned off.
     pub airplane: bool,
+    /// The rune as the Bluetooth tool has it; `None` with no adapter.
     pub bluetooth: Option<Bluetooth>,
     pub sound: Option<Sound>,
     pub displays: Option<Displays>,
@@ -58,11 +59,30 @@ pub enum Wifi {
     },
 }
 
+/// The rune: off, idle or lit, and coloured all over by its status, as it
+/// has no hub for a spot of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bluetooth {
+pub struct Bluetooth {
+    pub radio: Radio,
+    pub status: Option<Alert>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Radio {
     Off,
     Idle,
     Connected,
+}
+
+/// What an icon's status says, in the icons' colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alert {
+    /// Blue: under way.
+    Progress,
+    /// Amber: needs you.
+    Attention,
+    /// Red: failed.
+    Failed,
 }
 
 /// The default output.

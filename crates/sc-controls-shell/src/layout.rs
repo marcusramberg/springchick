@@ -1,7 +1,7 @@
 //! Where a drawer's parts sit, in logical px from its top left. The title,
 //! switch, status line and keys stay put; only the rows scroll.
 
-use sc_controls_model::{Marker, Model, Row, Tone};
+use sc_controls_model::{Marker, Model, PromptKind, Row, Tone};
 
 /// The design's sizes.
 pub mod metrics {
@@ -66,6 +66,9 @@ pub mod metrics {
     pub const FIELD_H: f32 = 26.25;
     pub const FIELD_PAD_X: f32 = 6.0;
     pub const FIELD_RADIUS: f32 = 3.0;
+    /// A code to compare or to type elsewhere, large, in place of a field.
+    pub const CODE: f32 = 22.0;
+    pub const CODE_LINE: f32 = 30.0;
 
     pub const STATUS_TOP: f32 = 6.0;
     pub const STATUS_MIN: f32 = 16.0;
@@ -279,10 +282,23 @@ pub struct PromptBox {
     /// From the rule down its left.
     pub rect: Rect,
     pub label: Vec<String>,
-    pub field: Rect,
+    /// Where the text goes, for a prompt that is typed into.
+    pub field: Option<Rect>,
     /// Characters typed, each drawn as a dot.
     pub typed: usize,
+    /// The code to compare or type elsewhere: its top left, and how many
+    /// of its digits have been typed on the other device.
+    pub code: Option<CodeLine>,
     pub error: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLine {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    /// Digits typed so far, from the left; `None` for a code to compare.
+    pub entered: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -706,8 +722,31 @@ fn prompt_box(
         None => Vec::new(),
     };
     let top = y + PROMPT_TOP;
-    let field_y = top + PROMPT_PAD_TOP + label.len() as f32 * SMALL_LINE + PROMPT_GAP;
-    let mut bottom = field_y + FIELD_H;
+    let below = top + PROMPT_PAD_TOP + label.len() as f32 * SMALL_LINE;
+    let left = x + PROMPT_RULE + PROMPT_PAD_X;
+    let (mut bottom, mut field, mut code) = (below, None, None);
+    if prompt.kind.typed() {
+        let at = below + PROMPT_GAP;
+        field = Some(Rect {
+            x: left,
+            y: at,
+            w: text_w,
+            h: FIELD_H,
+        });
+        bottom = at + FIELD_H;
+    } else if let Some(text) = &prompt.code {
+        let at = below + PROMPT_GAP;
+        code = Some(CodeLine {
+            x: left,
+            y: at,
+            text: text.clone(),
+            entered: match prompt.kind {
+                PromptKind::Show => Some(prompt.entered.unwrap_or(0)),
+                _ => None,
+            },
+        });
+        bottom = at + CODE_LINE;
+    }
     if !error.is_empty() {
         bottom += PROMPT_GAP + error.len() as f32 * SMALL_LINE;
     }
@@ -719,13 +758,9 @@ fn prompt_box(
             h: bottom + PROMPT_PAD_BOTTOM - top,
         },
         label,
-        field: Rect {
-            x: x + PROMPT_RULE + PROMPT_PAD_X,
-            y: field_y,
-            w: text_w,
-            h: FIELD_H,
-        },
+        field,
         typed,
+        code,
         error,
     }
 }

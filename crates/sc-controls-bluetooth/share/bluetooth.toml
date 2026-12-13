@@ -1,0 +1,4 @@
+id = "org.springchick.bluetooth"
+name = "Bluetooth"
+socket = "bluetooth.sock"
+icon = "bluetooth.svg"

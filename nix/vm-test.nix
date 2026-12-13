@@ -43,6 +43,8 @@ mkTest {
     # a shell looks for them, and one that systemd starts when it is asked.
     machine.succeed("systemctl --user -M tester@.host is-active sc-controls-wifi.socket")
     machine.succeed("test -e /run/current-system/sw/share/springchick/controls/wifi.toml")
+    machine.succeed("systemctl --user -M tester@.host is-active sc-controls-bluetooth.socket")
+    machine.succeed("test -e /run/current-system/sw/share/springchick/controls/bluetooth.toml")
     described = machine.succeed(
         f"su - tester -c 'XDG_RUNTIME_DIR=/run/user/{uid} sc-controls tailscale describe'"
     )

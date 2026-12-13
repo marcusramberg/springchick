@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Bluetooth (org.springchick.bluetooth)
+
+[Socket]
+ListenStream=%t/springchick/controls/bluetooth.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

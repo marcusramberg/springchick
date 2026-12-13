@@ -103,7 +103,7 @@ in
       enable =
         lib.mkEnableOption ''
           the tools behind the drawers by the rail (Wi-Fi, Tailscale, Power,
-          Agents):
+          Agents, Bluetooth):
           a socket-activated user service each, and their manifests where
           springchick and `sc-controls` look for them. Turned off, those
           drawers say their tool isn't installed''
@@ -312,7 +312,24 @@ in
       sc-controls-tailscale.wantedBy = [ "sockets.target" ];
       sc-controls-power.wantedBy = [ "sockets.target" ];
       sc-controls-agents.wantedBy = [ "sockets.target" ];
+      sc-controls-bluetooth.wantedBy = [ "sockets.target" ];
     };
+
+    # The Bluetooth tool pairs keyboards, and a keyboard can type into the
+    # session: BlueZ must take input only from bonded devices (CVE-2023-45866).
+    warnings =
+      lib.optional
+        (
+          cfg.controls.enable
+          && config.hardware.bluetooth.enable
+          && !(config.hardware.bluetooth.input.General.ClassicBondedOnly or true)
+        )
+        ''
+          programs.springchick.controls: hardware.bluetooth.input.General.ClassicBondedOnly
+          is false, so a Bluetooth keyboard that never paired can type into the
+          session (CVE-2023-45866). The Bluetooth drawer pairs keyboards; set it
+          back to true.
+        '';
 
     services.tailscale.extraSetFlags =
       lib.mkIf (cfg.controls.enable && cfg.controls.tailscale.operator != null)

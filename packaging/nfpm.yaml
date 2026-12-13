@@ -191,6 +191,19 @@ contents:
   - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-agents.socket
     type: symlink
     src: ../sc-controls-agents.socket
+  - src: ${PKG_BIN}/sc-controls-bluetooth
+    dst: /usr/bin/sc-controls-bluetooth
+  - src: crates/sc-controls-bluetooth/share/bluetooth.toml
+    dst: /usr/share/springchick/controls/bluetooth.toml
+  - src: crates/sc-controls-bluetooth/share/bluetooth.svg
+    dst: /usr/share/springchick/controls/bluetooth.svg
+  - src: crates/sc-controls-bluetooth/systemd/sc-controls-bluetooth.socket
+    dst: /usr/lib/systemd/user/sc-controls-bluetooth.socket
+  - src: ${PKG_BIN}/sc-controls-bluetooth.service
+    dst: /usr/lib/systemd/user/sc-controls-bluetooth.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-bluetooth.socket
+    type: symlink
+    src: ../sc-controls-bluetooth.socket
 
   # sc-bar's lock screen checks the PIN against the login password, by each
   # distro's own stack.

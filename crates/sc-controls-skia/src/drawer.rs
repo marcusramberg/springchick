@@ -3,7 +3,7 @@
 use sc_controls_model::{Shape, Tone};
 use sc_controls_shell::metrics::*;
 use sc_controls_shell::{
-    ChartBox, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
+    ChartBox, CodeLine, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
 };
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
@@ -679,7 +679,7 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
     let rule = Rect::from_xywh(rect.left(), rect.top(), PROMPT_RULE, rect.height());
     canvas.draw_rect(rule, &fill(rgba(theme.blue, 1.0)));
 
-    let field = skia(prompt.field);
+    let left = rect.left() + PROMPT_RULE + PROMPT_PAD_X;
     let muted = rgba(theme.fg_muted, 1.0);
     let mut y = rect.top() + PROMPT_PAD_TOP;
     for line in &prompt.label {
@@ -688,21 +688,47 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
             &fonts.mono,
             SMALL,
             line,
-            (field.left(), y),
+            (left, y),
             SMALL_LINE,
             muted,
             Align::Start,
         );
         y += SMALL_LINE;
     }
+    if let Some(field) = prompt.field {
+        y = draw_field(canvas, skia(field), prompt.typed, fonts, theme);
+    } else if let Some(code) = &prompt.code {
+        draw_code(canvas, code, fonts, theme);
+        y = code.y + CODE_LINE;
+    }
 
+    let mut y = y + PROMPT_GAP;
+    for line in &prompt.error {
+        let red = rgba(theme.red, 1.0);
+        text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            line,
+            (left, y),
+            SMALL_LINE,
+            red,
+            Align::Start,
+        );
+        y += SMALL_LINE;
+    }
+}
+
+/// The field with the keys, a dot for each character typed. Hands back its
+/// foot.
+fn draw_field(canvas: &Canvas, field: Rect, typed: usize, fonts: &Fonts, theme: &Theme) -> f32 {
     // The field has the keys for as long as it is there.
     canvas.draw_rrect(rounded(field, FIELD_RADIUS), &fill(rgba(theme.bg, 1.0)));
     canvas.draw_rrect(
         rounded(field, FIELD_RADIUS),
         &stroke(rgba(theme.primary, 1.0), FOCUS),
     );
-    let dots = "•".repeat(prompt.typed);
+    let dots = "•".repeat(typed);
     let room = field.width() - 2.0 * (1.0 + FIELD_PAD_X);
     let run = width(&fonts.mono, TEXT, &dots);
     canvas.save();
@@ -724,20 +750,39 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
     let caret = Rect::from_xywh(x + run, field.center_y() - TEXT * 0.6, CARET, TEXT * 1.2);
     canvas.draw_rect(caret, &fill(fg));
     canvas.restore();
+    field.bottom()
+}
 
-    let mut y = field.bottom() + PROMPT_GAP;
-    for line in &prompt.error {
-        let red = rgba(theme.red, 1.0);
+/// A code, large. One to type elsewhere has the digits typed so far in
+/// full ink and the rest faint, so the other device's progress shows.
+fn draw_code(canvas: &Canvas, code: &CodeLine, fonts: &Fonts, theme: &Theme) {
+    let (fg, faint) = (rgba(theme.fg, 1.0), rgba(theme.fg_faint, 1.0));
+    let mut x = code.x;
+    let mut digits = 0;
+    let mut buf = [0; 4];
+    for c in code.text.chars() {
+        let glyph = c.encode_utf8(&mut buf);
+        let color = match code.entered {
+            Some(entered) if c.is_ascii_alphanumeric() => {
+                digits += 1;
+                if digits <= entered {
+                    fg
+                } else {
+                    faint
+                }
+            }
+            _ => fg,
+        };
         text(
             canvas,
             &fonts.mono,
-            SMALL,
-            line,
-            (field.left(), y),
-            SMALL_LINE,
-            red,
+            CODE,
+            glyph,
+            (x, code.y),
+            CODE_LINE,
+            color,
             Align::Start,
         );
-        y += SMALL_LINE;
+        x += width(&fonts.mono, CODE, glyph);
     }
 }

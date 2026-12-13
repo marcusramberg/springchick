@@ -12,14 +12,14 @@ mod ease;
 mod layout;
 mod qr;
 
-use sc_controls_model::{Message, Model, Row, Scope, SecretString, ShellVerb};
+use sc_controls_model::{Message, Model, PromptKind, Row, Scope, SecretString, ShellVerb};
 use zeroize::Zeroize;
 
 pub use chart::{ninths, Chart, Grade};
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    ago, metrics, ChartBox, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox, QrBox, Rect,
-    RowBox, StatusBlock, SwitchRow,
+    ago, metrics, ChartBox, CodeLine, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox, QrBox,
+    Rect, RowBox, StatusBlock, SwitchRow,
 };
 pub use qr::Qr;
 
@@ -173,8 +173,10 @@ impl Shell {
         };
         if let Some(prompt) = &model.prompt {
             let row = prompt.row.clone();
+            let kind = prompt.kind;
             match key {
-                Key::Enter => out.messages.push(Message::Answer {
+                // A code to type elsewhere has nothing to send from here.
+                Key::Enter if kind != PromptKind::Show => out.messages.push(Message::Answer {
                     row,
                     text: self.take_typed(),
                 }),
@@ -182,10 +184,11 @@ impl Shell {
                     self.typed.zeroize();
                     out.messages.push(Message::Cancel { row });
                 }
-                Key::Backspace => {
+                Key::Backspace if kind.typed() => {
                     self.typed.pop();
                 }
-                Key::Char(c) if !c.is_control() => self.push(c),
+                Key::Char(c) if kind == PromptKind::Number && !c.is_ascii_digit() => {}
+                Key::Char(c) if kind.typed() && !c.is_control() => self.push(c),
                 _ => {}
             }
             return out;
@@ -465,11 +468,18 @@ fn primary<'a, I>(model: &Model<I>, row: Option<&'a Row>) -> Option<&'a str> {
 /// The footer's keys: the drawer's verbs and the selected row's, or the
 /// field's while a prompt is open.
 pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, String)> {
-    if model.prompt.is_some() {
-        return vec![
-            (ENTER.into(), "join".into()),
-            ("esc".into(), "cancel".into()),
-        ];
+    if let Some(prompt) = &model.prompt {
+        let pair = |enter: &str, esc: &str| match enter.is_empty() {
+            true => vec![("esc".into(), esc.into())],
+            false => vec![(ENTER.into(), enter.into()), ("esc".into(), esc.into())],
+        };
+        return match prompt.kind {
+            // A password joins a network; anything else typed is sent.
+            PromptKind::Text if prompt.secret => pair("join", "cancel"),
+            PromptKind::Text | PromptKind::Number => pair("send", "cancel"),
+            PromptKind::Compare => pair("yes", "no"),
+            PromptKind::Show => pair("", "cancel"),
+        };
     }
     let row = selected.and_then(|id| model.row(id));
     let any = pickable(model).next().is_some();
@@ -626,6 +636,7 @@ pub(crate) mod fixtures {
             label: format!("Password for {row}"),
             secret: true,
             error: error.map(Into::into),
+            ..Prompt::default()
         }
     }
 
@@ -803,6 +814,68 @@ mod tests {
         let out = shell.key(&m, Key::Escape);
         assert_eq!(sent(&out), ["cancel(net-0)"]);
         assert_eq!(shell.typed(), 0);
+    }
+
+    fn keys_of(m: &Model<()>) -> Vec<String> {
+        footer(m, None)
+            .into_iter()
+            .map(|(key, label)| format!("{key} {label}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_number_takes_digits_only() {
+        let mut m = model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Number,
+            secret: false,
+            ..prompt("net-0", None)
+        });
+        let mut shell = Shell::default();
+        for c in "12a3-4".chars() {
+            assert!(shell.key(&m, Key::Char(c)).messages.is_empty());
+        }
+        assert_eq!(shell.typed(), 4);
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["answer(net-0, 1234)"]);
+        assert_eq!(keys_of(&m), ["↵ send", "esc cancel"]);
+    }
+
+    #[test]
+    fn a_comparison_is_yes_with_enter_and_no_with_escape() {
+        let mut m = model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Compare,
+            code: Some("482 913".into()),
+            ..prompt("net-0", None)
+        });
+        let mut shell = Shell::default();
+        // Nothing is typed into it, nor do the drawer's own keys do a thing.
+        for c in "123sd".chars() {
+            assert!(shell.key(&m, Key::Char(c)).messages.is_empty());
+        }
+        assert_eq!(shell.typed(), 0);
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["answer(net-0, )"]);
+        assert_eq!(sent(&shell.key(&m, Key::Escape)), ["cancel(net-0)"]);
+        assert_eq!(keys_of(&m), ["↵ yes", "esc no"]);
+    }
+
+    #[test]
+    fn a_code_to_type_elsewhere_can_only_be_cancelled() {
+        let mut m = model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Show,
+            code: Some("291 604".into()),
+            entered: Some(2),
+            ..prompt("net-0", None)
+        });
+        let mut shell = Shell::default();
+        assert!(shell.key(&m, Key::Enter).messages.is_empty());
+        assert!(shell.key(&m, Key::Char('2')).messages.is_empty());
+        assert_eq!(sent(&shell.key(&m, Key::Escape)), ["cancel(net-0)"]);
+        assert_eq!(keys_of(&m), ["esc cancel"]);
+        // The drawer closing on it cancels it as well.
+        let closed = shell.close(&m);
+        assert!(matches!(&closed[..], [Message::Cancel { row }] if row == "net-0"));
     }
 
     #[test]

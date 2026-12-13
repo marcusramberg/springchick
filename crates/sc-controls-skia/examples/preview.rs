@@ -1,6 +1,6 @@
-//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power and Agents
-//! drawers in each of their states and the clock's, beside a rail, in both
-//! themes.
+//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Power, Agents and
+//! Bluetooth drawers in each of their states and the clock's, beside a
+//! rail, in both themes.
 //!
 //!     cargo run -p sc-controls-skia --example preview [DIR]
 //!
@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use sc_controls_agents as ag;
+use sc_controls_bluetooth as bt;
 use sc_controls_model::protocol::LinkState;
 use sc_controls_model::{Point, SecretString, Session};
 use sc_controls_power as pw;
@@ -90,6 +91,7 @@ enum Rail {
     Tailscale(ts::Icon),
     Power(pw::Icon),
     Agents(ag::Icon),
+    Bluetooth(bt::Icon),
 }
 
 /// A scene of any tool: its drawer, its icon, and the keys pressed.
@@ -558,11 +560,185 @@ fn agent_scenes() -> Vec<Scene> {
     scenes
 }
 
+/// The Bluetooth spec's machine: at the desk, and what it goes through.
+fn bluetooth_scenes() -> Vec<Scene> {
+    const XM5: &str = "AC:80:0A:3F:12:9E";
+    const K3: &str = "DC:2C:26:41:7B:05";
+    const MX: &str = "E4:1F:7A:90:3C:D8";
+    const PIXEL: &str = "5C:3A:45:8E:21:F4";
+    const JBL: &str = "B8:F6:53:0D:77:A1";
+    const K8: &str = "D4:3F:EB:62:19:3A";
+    const IPHONE: &str = "3C:28:6D:A0:5E:17";
+    let device = |address: &str, alias: &str, icon: &str| bt::Device {
+        address: address.into(),
+        alias: alias.into(),
+        named: true,
+        icon: Some(icon.into()),
+        ..bt::Device::default()
+    };
+    let paired = |address, alias, icon| bt::Device {
+        paired: true,
+        trusted: true,
+        ..device(address, alias, icon)
+    };
+    let nearby = |address, alias, icon, rssi| bt::Device {
+        rssi: Some(rssi),
+        ..device(address, alias, icon)
+    };
+    let desk = |battery: u8| bt::Snapshot {
+        adapter: "hci0".into(),
+        powered: true,
+        blocked: None,
+        discovering: false,
+        devices: vec![
+            bt::Device {
+                connected: true,
+                battery: Some(battery),
+                ..paired(XM5, "WH-1000XM5", "audio-headphones")
+            },
+            paired(K3, "Keychron K3", "input-keyboard"),
+            paired(MX, "MX Master 3S", "input-mouse"),
+        ],
+    };
+    let found = || {
+        let mut snapshot = desk(80);
+        snapshot.devices.extend([
+            nearby(PIXEL, "Pixel 9", "phone", -48),
+            nearby(JBL, "JBL Flip 6", "audio-card", -60),
+            nearby(K8, "Keychron K8", "input-keyboard", -55),
+        ]);
+        snapshot
+    };
+    let tool = |snapshot: bt::Snapshot| {
+        let mut tool = bt::Tool::default();
+        tool.snapshot(Ok(snapshot), 0);
+        tool
+    };
+    let scene = |name: &str, tool: &bt::Tool, keys: Vec<Key>| {
+        let model = tool.model();
+        Scene {
+            name: format!("bt-{name}"),
+            rail: model
+                .absent
+                .is_none()
+                .then_some(Rail::Bluetooth(model.icon)),
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+            now: None,
+        }
+    };
+    let asked = |tool: &mut bt::Tool, ask| {
+        tool.event(bt::Event::Asked(ask), 700);
+    };
+    let mut scenes = vec![scene("desk", &tool(desk(80)), Vec::new())];
+
+    let mut scanning = tool(desk(80));
+    scanning.act(None, "scan", 0);
+    scanning.snapshot(Ok(found()), 3_500);
+    scenes.push(scene("scanning", &scanning, vec![Key::Down; 3]));
+
+    let mut phone = tool(found());
+    phone.act(Some(PIXEL), "pair", 0);
+    let code = bt::Ask::Confirm {
+        device: PIXEL.into(),
+        passkey: 482_913,
+    };
+    asked(&mut phone, code);
+    scenes.push(scene("phone", &phone, Vec::new()));
+
+    let mut keyboard = tool(found());
+    keyboard.act(Some(K8), "pair", 0);
+    let typing = bt::Ask::Display {
+        device: K8.into(),
+        passkey: 291_604,
+        entered: 2,
+    };
+    asked(&mut keyboard, typing);
+    scenes.push(scene("keyboard", &keyboard, Vec::new()));
+
+    let mut passkey = tool(found());
+    passkey.act(Some(K8), "pair", 0);
+    asked(&mut passkey, bt::Ask::Passkey { device: K8.into() });
+    scenes.push(scene(
+        "passkey",
+        &passkey,
+        vec![Key::Char('1'), Key::Char('3')],
+    ));
+
+    let mut pin = tool(found());
+    pin.act(Some(JBL), "pair", 0);
+    asked(&mut pin, bt::Ask::Pin { device: JBL.into() });
+    scenes.push(scene("pin", &pin, Vec::new()));
+
+    let mut speaker = tool(found());
+    speaker.act(Some(JBL), "pair", 0);
+    scenes.push(scene("pairing", &speaker, Vec::new()));
+
+    // A phone asks with the drawer closed: the rune alone, amber.
+    let mut with_iphone = desk(80);
+    with_iphone
+        .devices
+        .push(nearby(IPHONE, "Ingrid's iPhone", "phone", -50));
+    let mut incoming = tool(with_iphone);
+    let code = bt::Ask::Confirm {
+        device: IPHONE.into(),
+        passkey: 617_250,
+    };
+    asked(&mut incoming, code);
+    let closed = Scene {
+        model: None,
+        ..scene("incoming-closed", &incoming, Vec::new())
+    };
+    scenes.push(closed);
+    scenes.push(scene("incoming", &incoming, Vec::new()));
+
+    scenes.push(scene("low", &tool(desk(12)), Vec::new()));
+
+    let mut asleep = tool(desk(80));
+    asleep.act(Some(MX), "connect", 0);
+    asleep.event(
+        bt::Event::Done {
+            op: bt::Op::Connect,
+            device: MX.into(),
+            result: Err(bt::Failure::new(
+                "org.bluez.Error.Failed",
+                "br-connection-page-timeout",
+            )),
+        },
+        2_200,
+    );
+    scenes.push(scene("failed", &asleep, vec![Key::Down, Key::Down]));
+
+    let mut forget = tool(desk(80));
+    forget.act(Some(K3), "forget", 0);
+    scenes.push(scene("forget", &forget, vec![Key::Down]));
+
+    let off = bt::Snapshot {
+        powered: false,
+        devices: Vec::new(),
+        ..desk(80)
+    };
+    scenes.push(scene("off", &tool(off.clone()), Vec::new()));
+    let mut blocked = tool(bt::Snapshot {
+        blocked: Some(bt::Blocked::Airplane),
+        ..off
+    });
+    blocked.act(None, "power", 0);
+    scenes.push(scene("blocked", &blocked, Vec::new()));
+
+    // No adapter: no drawer, and nothing on the rail.
+    let mut none = bt::Tool::default();
+    none.snapshot(Err(bt::Absent::Adapter), 0);
+    scenes.push(scene("none", &none, Vec::new()));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
     wifi.chain(tailscale_scenes())
         .chain(power_scenes())
         .chain(agent_scenes())
+        .chain(bluetooth_scenes())
         .collect()
 }
 
@@ -805,6 +981,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Tailscale(_) => icons::TAILSCALE,
             Rail::Power(_) => icons::POWER,
             Rail::Agents(_) => icons::AGENTS,
+            Rail::Bluetooth(_) => icons::BLUETOOTH,
         };
         // The battery's grid is taller than the others' 19 px of button.
         let lit_h = (icon_h + 6.0).max(19.0);
@@ -819,6 +996,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
             Rail::Tailscale(icon) => icons::tailscale(canvas, icon, &Ink::new(theme), Some(0.6)),
             Rail::Power(icon) => icons::power(canvas, icon, &Ink::new(theme), None),
             Rail::Agents(icon) => icons::agents(canvas, icon, &Ink::new(theme)),
+            Rail::Bluetooth(icon) => icons::bluetooth(canvas, icon, &Ink::new(theme)),
         }
         canvas.restore();
     }
@@ -924,7 +1102,7 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         (icon(State::Hotspot, None, None, None), None),
     ];
     canvas.scale((SCALE * 2.0, SCALE * 2.0));
-    canvas.draw_rect(Rect::from_wh(1000.0, 130.0), &rgb(bench.theme.surface, 1.0));
+    canvas.draw_rect(Rect::from_wh(1000.0, 158.0), &rgb(bench.theme.surface, 1.0));
     let ink = Ink::new(&bench.theme);
     let tile = |i: usize, row: usize| {
         let tile = Rect::from_xywh(6.0 + 32.0 * i as f32, 6.0 + 28.0 * row as f32, 26.0, 22.0);
@@ -1011,6 +1189,24 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         icons::agents(canvas, &ag::Icon { status }, &ink);
         canvas.restore();
     }
+
+    // And the rune, whose status colours all of it.
+    let runes = [
+        (bt::State::Off, None),
+        (bt::State::Idle, None),
+        (bt::State::Connected, None),
+        (bt::State::Idle, Some(Tone::Progress)),
+        (bt::State::Connected, Some(Tone::Attention)),
+        (bt::State::Idle, Some(Tone::Failed)),
+        (bt::State::Off, Some(Tone::Failed)),
+    ];
+    for (i, (state, status)) in runes.into_iter().enumerate() {
+        let tile = tile(i, 4);
+        canvas.save();
+        canvas.translate((tile.left() + 7.5, tile.top() + 3.5));
+        icons::bluetooth(canvas, &bt::Icon { state, status }, &ink);
+        canvas.restore();
+    }
 }
 
 fn main() {
@@ -1041,7 +1237,7 @@ fn main() {
             );
         }
         let path = dir.join(format!("icons-{look}.png"));
-        save(|canvas| icon_sheet(canvas, bench), (844.0, 236.0), &path);
+        save(|canvas| icon_sheet(canvas, bench), (844.0, 292.0), &path);
     }
     println!("previews are in {}", dir.display());
 }

@@ -268,14 +268,53 @@ pub enum Tone {
     Done,
 }
 
-/// A question under row `row`, answered with [`Message::Answer`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A question under row `row`, answered with [`Message::Answer`] or
+/// dismissed with [`Message::Cancel`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prompt {
     pub row: String,
+    /// How it is answered. A model that doesn't say asks for text.
+    #[serde(default, skip_serializing_if = "PromptKind::is_text")]
+    pub kind: PromptKind,
     pub label: String,
+    /// The text is drawn as dots: a password.
+    #[serde(default)]
     pub secret: bool,
+    /// What to compare, or to type on the other device: `482 913`. A code
+    /// is there to be seen; what is typed in answer never comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// How many of the code's digits have been typed on the other device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// The ways a prompt asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptKind {
+    /// A field: Enter sends what was typed, Escape cancels.
+    #[default]
+    Text,
+    /// A field that takes digits only.
+    Number,
+    /// A yes or no: Enter answers with nothing typed, Escape says no.
+    Compare,
+    /// Only to be read, such as a code to type elsewhere: Escape cancels.
+    Show,
+}
+
+impl PromptKind {
+    pub fn is_text(&self) -> bool {
+        *self == PromptKind::Text
+    }
+
+    /// The prompt has a field to type into.
+    pub fn typed(self) -> bool {
+        matches!(self, PromptKind::Text | PromptKind::Number)
+    }
 }
 
 /// `verb` on `row` waits for its key a second time.
@@ -326,6 +365,34 @@ mod tests {
         assert_eq!(model.verb("scan").unwrap().scope, Scope::Drawer);
         assert_eq!(model.status.as_ref().unwrap().tone, Some(Tone::Progress));
         assert_eq!(model.confirm, None);
+    }
+
+    #[test]
+    fn a_prompt_asks_for_text_unless_it_says_otherwise() {
+        let wifi: Prompt =
+            serde_json::from_str(r#"{"row": "eduroam", "label": "Password", "secret": true}"#)
+                .unwrap();
+        assert_eq!((wifi.kind, wifi.secret), (PromptKind::Text, true));
+        assert!(PromptKind::Text.typed() && PromptKind::Number.typed());
+        assert!(!PromptKind::Compare.typed() && !PromptKind::Show.typed());
+        // And goes out as it came in: no kind for text.
+        assert_eq!(
+            serde_json::to_string(&wifi).unwrap(),
+            r#"{"row":"eduroam","label":"Password","secret":true}"#
+        );
+        let pixel: Prompt = serde_json::from_str(
+            r#"{"row": "5C:3A:45:8E:21:F4", "kind": "show", "label": "Type this",
+                "code": "291 604", "entered": 2}"#,
+        )
+        .unwrap();
+        assert_eq!(pixel.kind, PromptKind::Show);
+        assert_eq!(
+            (pixel.code.as_deref(), pixel.entered, pixel.secret),
+            (Some("291 604"), Some(2), false)
+        );
+        let out = serde_json::to_value(&pixel).unwrap();
+        assert_eq!(out["kind"], "show");
+        assert!(out.get("error").is_none());
     }
 
     #[test]

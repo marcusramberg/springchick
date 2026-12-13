@@ -9,7 +9,7 @@ change anything themselves.
 
 Arne designed this. One document, "controls as services", covers how the
 parts talk. Each tool has a spec of its own (Wi-Fi, Tailscale, Power,
-Agents). The
+Agents, Bluetooth). The
 clock's drawer has a spec too, but no tool: the shell draws it with these
 crates. The generic model is at <https://fjordxy.azf.no/controls/model/>.
 
@@ -24,6 +24,7 @@ crates. The generic model is at <https://fjordxy.azf.no/controls/model/>.
 | `sc-controls-tailscale` | The Tailscale tool, `org.springchick.tailscale`: a state machine with no socket code in it, the backend that talks to tailscaled's LocalAPI, and the service binary. |
 | `sc-controls-power` | The Power tool, `org.springchick.power`: a state machine with no D-Bus code in it, the backend for UPower, power-profiles-daemon and logind, and the service binary. |
 | `sc-controls-agents` | The Agents tool, `org.springchick.agents`: a state machine with no socket code in it, the backend that talks to the Rex servers of the sessions a shell has attached, and the service binary. |
+| `sc-controls-bluetooth` | The Bluetooth tool, `org.springchick.bluetooth`: a state machine with no D-Bus code in it, the BlueZ backend with its pairing agent, desktop notifications for low batteries, and the service binary. |
 | `sc-controls` | The command line, a client for any installed tool. `sc-controls wifi` opens the Wi-Fi drawer in the terminal, and `sc-controls wifi connect fjordnett` runs one of its verbs. It has no tool names built in. |
 | `sc-controls-shell` | The shell's half of a drawer, without any drawing: selection by row id, keys, the prompt's text, scrolling and layout. It also holds everything about the clock's drawer except the painting. |
 | `sc-controls-skia` | Paints the drawer, the clock's drawer and the rail icons with Skia, from that layout. |
@@ -44,7 +45,8 @@ nix build            # springchick, with the tools, the command, manifests and s
 The preview writes the scenarios from the specs to `target/preview` as PNGs,
 in both themes and with every icon state. The Wi-Fi drawer's files are named
 after their scenarios, the Tailscale drawer's are `ts-*`, the Power drawer's
-`pw-*`, the Agents drawer's `ag-*` and the clock's `clock-*`.
+`pw-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*` and the
+clock's `clock-*`.
 
 ## A tool
 
@@ -103,6 +105,18 @@ Some fields change how a row looks or behaves:
 - A row with `key` can be picked with that key from anywhere in the drawer,
   the same as pressing Enter on it. The key is shown in a box at the end of
   the row.
+
+A prompt asks in one of four ways, by its `kind`:
+
+| kind | the shell draws | keys |
+|---|---|---|
+| `text` (the default) | a field, dots for what is typed when `secret` | ↵ sends `answer(row, text)`, esc `cancel(row)` |
+| `number` | a field that takes digits only | the same |
+| `compare` | `code`, large, with the question | ↵ sends `answer(row)` with no text, esc `cancel(row)` |
+| `show` | `code` to type on another device, its first `entered` digits lit | esc only |
+
+A code is in the model because it is there to be seen. What is typed in
+answer goes out in `answer` and never comes back in a model.
 
 A row can also show a number as a picture. With `level`, from 0 to 1, it
 gets a meter under its name. The meter is red when the level is in its lowest
@@ -167,9 +181,9 @@ sc_controls_skia::drawer(canvas, &layout, &fonts, &theme, scale, shell.entering(
 
 springchick does this in `crates/sc-compositor/src/drawer.rs`. It reads the
 manifests and connects to each tool's socket. A drawer opens from the rail's
-Wi-Fi and Tailscale icons, from the `wifi` and `drawer:NAME` actions, or from
-a tool's name in the omnibar. If a tool's socket goes away, its drawer says
-so and springchick tries the socket again.
+Wi-Fi, Tailscale, Agents and Bluetooth icons, from the `wifi` and
+`drawer:NAME` actions, or from a tool's name in the omnibar. If a tool's
+socket goes away, its drawer says so and springchick tries the socket again.
 
 ## Tailscale
 
@@ -308,6 +322,52 @@ sc-controls agents list --json       # with the times of their last reports
 The tool only reads. Names and messages come from programs, so they are
 shown as text, cut to 120 characters, with control characters removed.
 
+## Bluetooth
+
+The tool talks to BlueZ on the system bus and uses its default adapter. It
+lists connected devices by name, then the paired ones with the one last
+connected first, then those a scan found that have a name of their own,
+strongest first. A nearby row shows the device's kind and the end of its
+address, because anyone can call a device anything. A connected device's
+battery is the row's trailing text, and below 15% the row reads
+`headphones · low` in amber and the rune turns amber.
+
+```bash
+sc-controls bluetooth                       # the drawer, in the terminal
+sc-controls bluetooth list                  # connected, paired and nearby
+sc-controls bluetooth connect "WH-1000XM5"  # by name, or by address
+sc-controls bluetooth pair 5C:3A:45:8E:21:F4
+sc-controls bluetooth forget "Keychron K3"
+sc-controls bluetooth scan                  # 30 s, while the command waits
+sc-controls bluetooth on | off
+```
+
+While it runs it is BlueZ's default pairing agent, as `KeyboardDisplay`, so
+a phone asking to pair is asked about even with no drawer open: the rune
+turns amber and the prompt is on the device's row when the drawer opens.
+A comparison and an incoming pairing are never accepted by themselves. A
+pairing begun from the drawer sets `Trusted` and connects; one the other
+device began is trusted only once you have accepted it and it has paired.
+A device that isn't trusted and asks for a service is turned away and said
+so. The computer is never made discoverable. A scan stops after 30 s, on
+`s`, or when the last drawer closes (`visible`), and pairing stops it too.
+
+A connected, paired device's battery warns once through
+`org.freedesktop.Notifications` when it drops below 15% and once more at
+5%, critical, and neither again until it has charged past 20%. A device's
+new warning replaces its last. The names in a notification are escaped, as
+its text may be markup, and every name drawn has its control characters
+taken out and is cut to BlueZ's 248 bytes. A PIN or passkey typed in goes to
+BlueZ in the agent's reply and is in no model, status line or log.
+
+A keyboard can type into the session once it is paired. The tool relies on
+BlueZ's `ClassicBondedOnly=true` in `input.conf`, its default, and the
+NixOS module warns when it is turned off. Which rfkill block holds the
+radio off is read from `/sys/class/rfkill`, to say `airplane mode` or
+`hardware switch`. The rail's rune is the tool's: with no adapter, or
+with bluetoothd stopped, the model is absent and the rune goes, and it
+comes back when bluetoothd does.
+
 ## On NixOS
 
 ```nix
@@ -321,7 +381,8 @@ leaves out the manifests and the units.
 `programs.springchick.controls.tailscale.operator = "arne";` makes that user
 tailscaled's operator, which the Tailscale drawer needs before it can change
 anything. The Power tool needs `services.upower.enable`, and
-`services.power-profiles-daemon.enable` for its profiles.
+`services.power-profiles-daemon.enable` for its profiles. The Bluetooth
+tool needs `hardware.bluetooth.enable`.
 
 The distro packages ship the same files (`packaging/nfpm.yaml`). There, a
 symlink in `sockets.target.wants` turns each socket unit on.
@@ -332,8 +393,9 @@ symlink in `sockets.target.wants` turns each socket unit on.
   an SVG mask, and the shell is meant to draw it at the shared lit, idle and
   off levels. But the Wi-Fi and Tailscale models bring their own icons (arcs
   by strength, a T of dots, a spot that carries the state), and nothing says
-  yet how a model picks a level for a mask. In springchick both icons still
-  come from `sc-status`, and other tools have none.
+  yet how a model picks a level for a mask. In springchick the icons are
+  drawn by `sc-status`; the robot and the rune from their tools' models,
+  the rest from what `sc-status` reads itself. Other tools have none.
 - The reserved keys. Controls as services has the shell own `j` `k` `↵` `esc`
   `t` and ignore any verb that claims one. The Wi-Fi model gives those keys
   to its verbs, and both shells here follow the model.
@@ -408,3 +470,26 @@ symlink in `sockets.target.wants` turns each socket unit on.
   it, because going to a block's window is the shell's job.
 - Ages past yesterday are given in days, as in `3 d`, which the spec doesn't
   cover.
+- The Bluetooth spec's own command line (`scan --seconds`, `pair` printing
+  devices as they appear, exit code 2 for a name that fits several
+  devices). `sc-controls` is built from the model's verbs: `scan` starts the
+  drawer's 30 s scan, a name that fits several rows says to use the
+  address, and `pair` asks y/n for a comparison and reads a passkey or PIN
+  from the terminal as Wi-Fi's password is read.
+- Paired devices go by when this tool last saw them connected. BlueZ keeps
+  no such time, so after the tool starts they go by name until they have
+  connected once.
+- A battery that is charging never warns, the spec says, but BlueZ's
+  `Battery1` doesn't say whether it is, so any battery that runs low warns.
+- The spec's rail hides the rune unless it has news (a device connected, or
+  a status). springchick's rail has no such rule for any icon yet, so the
+  rune shows whenever there is an adapter.
+- The tool is the default agent from the moment it starts, which is when
+  something first connects to its socket: springchick does so when the rail
+  first shows. On a phone, where the rail never shows, nothing starts it
+  until something else connects, such as `sc-controls bluetooth`. sc-bar's
+  phone panel still sets `Powered` itself, as the spec leaves it for now.
+- The prompt's rule is blue in every drawer, where the Bluetooth spec's
+  prototype has it amber.
+- Bluetooth has been run in its unit tests and drawn in the preview. It has
+  not yet been run against a real BlueZ, a phone, a keyboard or a speaker.

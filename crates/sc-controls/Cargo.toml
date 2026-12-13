@@ -19,3 +19,4 @@ sc-controls-server = { path = "../sc-controls-server" }
 sc-controls-wifi = { path = "../sc-controls-wifi", default-features = false }
 sc-controls-tailscale = { path = "../sc-controls-tailscale", default-features = false }
 sc-controls-power = { path = "../sc-controls-power", default-features = false }
+sc-controls-bluetooth = { path = "../sc-controls-bluetooth", default-features = false }
