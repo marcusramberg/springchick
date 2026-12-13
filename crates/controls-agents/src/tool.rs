@@ -219,9 +219,7 @@ impl Tool {
     /// A server that can't be reached. What it last said stays: a lost link
     /// never moves a row.
     pub fn down(&mut self, server: &str) {
-        if let Some(server) = self.servers.get_mut(plain(server)) {
-            server.up = false;
-        }
+        self.servers.entry(plain(server).into()).or_default().up = false;
     }
 
     /// Forgets servers no longer wanted.
@@ -389,8 +387,12 @@ impl Tool {
         }
     }
 
-    /// The model, when it isn't the one last sent.
+    /// The model, when it isn't the one last sent. Nothing until this
+    /// machine's server has been tried, without a shell to say otherwise.
     pub fn news(&mut self) -> Option<Model> {
+        if self.told.is_none() && !self.servers.contains_key(&self.local) {
+            return None;
+        }
         let model = self.model();
         (self.sent.as_ref() != Some(&model)).then(|| {
             self.sent = Some(model.clone());
@@ -616,6 +618,17 @@ mod tests {
         assert_eq!(verbs, ["close"]);
         assert!(tool.news().is_some());
         assert!(tool.news().is_none());
+    }
+
+    #[test]
+    fn nothing_is_said_before_the_server_here_has_been_tried() {
+        let mut tool = Tool::new(HERE);
+        assert!(tool.news().is_none());
+        tool.down(HERE);
+        assert_eq!(
+            tool.news().unwrap().absent.as_deref(),
+            Some("Rex isn't running")
+        );
     }
 
     #[test]
