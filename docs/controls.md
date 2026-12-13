@@ -505,7 +505,10 @@ once. Each screen's scale is remembered by its EDID's make, model and serial
 in `state.toml`, and `[main] dpi` is the scale of a screen not seen before.
 The output manager is offered only to clients that aren't sandboxed: a
 process in a Flatpak or snap cgroup, or with Flatpak's marker file in its
-root, never sees it.
+root (or a root that can't be looked in), never sees it. The client's
+process is held by a pidfd while it is looked at, so a reused pid can't
+pass for it. Trust is "not sandboxed", which is weaker than the spec's
+"springchick's own process and the tools it starts".
 
 ## On NixOS
 

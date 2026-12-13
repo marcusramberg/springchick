@@ -4,7 +4,7 @@
 //! the socket like anything else; what gives it away is where its process
 //! lives. Only the compositor's own user can reach the socket at all.
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 /// Whether the process `pid` runs in a sandbox, from its cgroup and whether
 /// Flatpak's marker file is in its root.
@@ -19,16 +19,66 @@ pub fn sandboxed(cgroup: &str, flatpak_info: bool) -> bool {
 
 /// A client on `stream` is trusted: its peer is a process we can see, and
 /// not one in a sandbox. Anything that can't be told is not trusted.
+///
+/// The peer is held by a pidfd (`SO_PEERPIDFD`, Linux 6.5) while its
+/// `/proc` entries are read, and must still be the same process after, so
+/// a pid reused in between can't lend its cgroup. An older kernel has only
+/// the pid the peer connected with.
 pub fn trusted(stream: &impl AsFd) -> bool {
-    let Ok(cred) = rustix::net::sockopt::socket_peercred(stream) else {
-        return false;
-    };
-    let pid = cred.pid.as_raw_nonzero().get();
+    if let Some(pidfd) = peer_pidfd(stream) {
+        let Some(pid) = pid_of(&pidfd) else {
+            return false;
+        };
+        let verdict = judge(pid);
+        return verdict && pid_of(&pidfd) == Some(pid);
+    }
+    match rustix::net::sockopt::socket_peercred(stream) {
+        Ok(cred) => judge(cred.pid.as_raw_nonzero().get()),
+        Err(_) => false,
+    }
+}
+
+/// Whether the process `pid` is unsandboxed. A marker file that can't be
+/// looked for counts as there.
+fn judge(pid: i32) -> bool {
     let Ok(cgroup) = std::fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
         return false;
     };
-    let flatpak_info = std::path::Path::new(&format!("/proc/{pid}/root/.flatpak-info")).exists();
+    let marker = std::path::PathBuf::from(format!("/proc/{pid}/root/.flatpak-info"));
+    let flatpak_info = marker.try_exists().unwrap_or(true);
     !sandboxed(&cgroup, flatpak_info)
+}
+
+/// A pidfd for the peer of `stream`, where the kernel gives one.
+fn peer_pidfd(stream: &impl AsFd) -> Option<OwnedFd> {
+    let mut fd: libc::c_int = -1;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `fd` and `len` are valid for the kernel to write an int to,
+    // and the socket outlives the call.
+    let got = unsafe {
+        libc::getsockopt(
+            stream.as_fd().as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERPIDFD,
+            (&mut fd as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    // SAFETY: on success the kernel handed us this new descriptor to own.
+    (got == 0 && fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// The pid a pidfd stands for, while that process lives.
+fn pid_of(pidfd: &OwnedFd) -> Option<i32> {
+    let fdinfo =
+        std::fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd())).ok()?;
+    fdinfo_pid(&fdinfo)
+}
+
+/// The `Pid:` of a pidfd's fdinfo: -1 once the process has gone.
+fn fdinfo_pid(fdinfo: &str) -> Option<i32> {
+    let pid = fdinfo.lines().find_map(|l| l.strip_prefix("Pid:"))?;
+    pid.trim().parse().ok().filter(|pid| *pid > 0)
 }
 
 #[cfg(test)]
@@ -56,6 +106,16 @@ mod tests {
             "12:pids:/user.slice\n1:name=systemd:/user.slice\n",
             false
         ));
+    }
+
+    #[test]
+    fn a_pidfd_s_process_is_known_while_it_lives() {
+        assert_eq!(
+            fdinfo_pid("pos:\t0\nflags:\t02000002\nPid:\t4242\n"),
+            Some(4242)
+        );
+        assert_eq!(fdinfo_pid("pos:\t0\nPid:\t-1\n"), None);
+        assert_eq!(fdinfo_pid("pos:\t0\n"), None);
     }
 
     #[test]
