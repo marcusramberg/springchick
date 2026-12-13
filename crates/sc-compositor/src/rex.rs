@@ -135,6 +135,8 @@ struct Beat {
     sessions: Vec<(String, Option<Vec<String>>)>,
     /// Every session's label on the server, by id.
     labels: HashMap<String, String>,
+    /// Each asked session's terminal blocks, as its view shows them now.
+    blocks: HashMap<String, Vec<sc_rex::view::Block>>,
 }
 
 /// What the compositor sends its watch thread.
@@ -380,6 +382,16 @@ fn labels(list: &Value) -> HashMap<String, String> {
         .collect()
 }
 
+/// The blocks in `seen` that aren't in `known`, in `seen`'s order.
+fn unknown_blocks(
+    known: &[sc_rex::view::Block],
+    seen: Vec<sc_rex::view::Block>,
+) -> Vec<sc_rex::view::Block> {
+    seen.into_iter()
+        .filter(|b| !known.iter().any(|k| k.id == b.id))
+        .collect()
+}
+
 /// Whether a beat from `endpoint` telling `label` renames the session: one
 /// on that server, with no label of ours still on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
@@ -593,7 +605,10 @@ fn beat(
 ) -> Result<Beat, sc_rex::Error> {
     let start = Instant::now();
     let mut seen = Vec::new();
+    let mut blocks = HashMap::new();
+    let mut calls = 1;
     for id in sessions {
+        calls += 1;
         let others = match control.call("session.list_clients", json!({"session_id": id})) {
             Ok((clients, _)) => Some(link::others(&clients, me, ATTACH)),
             Err(sc_rex::Error::Rpc(e)) if e.code == "session_not_found" => None,
@@ -601,6 +616,14 @@ fn beat(
             Err(sc_rex::Error::Rpc(_)) => Some(Vec::new()),
             Err(e) => return Err(e),
         };
+        if others.is_some() {
+            calls += 1;
+            match control.call("session.view", json!({"session_id": id})) {
+                Ok((view, _)) => drop(blocks.insert(id.clone(), sc_rex::view::terminals(&view))),
+                Err(sc_rex::Error::Rpc(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
         seen.push((id.clone(), others));
     }
     let labels = if sessions.is_empty() {
@@ -616,9 +639,10 @@ fn beat(
     // The connection is only called on: what it was sent meanwhile piles up.
     control.forget_events();
     Ok(Beat {
-        rtt: start.elapsed() / (sessions.len() + 1) as u32,
+        rtt: start.elapsed() / calls,
         sessions: seen,
         labels,
+        blocks,
     })
 }
 
@@ -1088,6 +1112,28 @@ impl State {
         self.needs_render = true;
     }
 
+    /// Opens windows for blocks a beat found that nothing here made, such
+    /// as `rex run`'s. Ones in a session out of view open without moving
+    /// the screen there.
+    fn open_blocks_made_elsewhere(&mut self, blocks: Vec<(String, sc_rex::view::Block)>) {
+        let in_view = self.session_in_view();
+        for (session, block) in blocks {
+            let Some(endpoint) = self.rex.attached.get(&session).map(|s| s.endpoint.clone()) else {
+                continue;
+            };
+            if in_view.as_deref() != Some(session.as_str()) {
+                self.rex.quiet.insert((session.clone(), block.id.clone()));
+            }
+            let label = if block.label.is_empty() {
+                "shell"
+            } else {
+                &block.label
+            };
+            self.open_block(&session, &endpoint, &block.id, label);
+            self.needs_render = true;
+        }
+    }
+
     /// Takes what the watches tell, forgets the sessions whose last block
     /// closed, and says what changed.
     fn poll_rex_watches(&mut self, now: Instant) {
@@ -1108,6 +1154,7 @@ impl State {
         ended.retain(|e| now.saturating_duration_since(e.at) < HELD);
         let mut answers = Vec::new();
         let mut relabelled = Vec::new();
+        let mut made_elsewhere = Vec::new();
 
         for (endpoint, watch) in watches.iter_mut() {
             while let Ok(told) = watch.told.try_recv() {
@@ -1142,6 +1189,17 @@ impl State {
                         }
                         None => {}
                     }
+                }
+                for (id, blocks) in beat.blocks {
+                    let Some(session) = attached.get_mut(&id) else {
+                        continue;
+                    };
+                    if session.endpoint != *endpoint || session.ended {
+                        continue;
+                    }
+                    let new = unknown_blocks(&session.blocks, blocks);
+                    session.blocks.extend(new.iter().cloned());
+                    made_elsewhere.extend(new.into_iter().map(|b| (id.clone(), b)));
                 }
                 for (id, label) in beat.labels {
                     let Some(session) = attached.get_mut(&id) else {
@@ -1186,6 +1244,7 @@ impl State {
                 Told::Beat(_) | Told::Labelled(_) => {}
             }
         }
+        self.open_blocks_made_elsewhere(made_elsewhere);
         let rows = self.rex_rows();
         let renames: Vec<(usize, String)> = relabelled
             .into_iter()
@@ -1921,6 +1980,26 @@ mod tests {
     fn a_session_s_view_is_found_only_with_a_terminal() {
         let view = json!({"label": "work", "windows": []});
         assert!(found(HERE, "/run/rex.sock", "session:a", &view).is_none());
+    }
+
+    #[test]
+    fn a_beat_brings_only_blocks_not_known_here() {
+        let block = |id: &str| sc_rex::view::Block {
+            id: id.into(),
+            label: String::new(),
+        };
+        let known = [block("a"), block("closed-here")];
+        let seen = vec![
+            block("a"),
+            block("run"),
+            block("closed-here"),
+            block("run-2"),
+        ];
+        let ids: Vec<String> = unknown_blocks(&known, seen)
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, ["run", "run-2"]);
     }
 
     #[test]
