@@ -350,7 +350,10 @@ impl Tool {
                 // switching is looking at it: it can't leave them blind, so
                 // it isn't on a countdown. On a phone the rail goes with a
                 // narrow panel main, and nothing could keep it anyway.
-                let lights_builtin = setup.iter().any(|(n, on)| *on && sc_heads::is_builtin(n));
+                // Under a closed lid the built-in is dark whatever it is
+                // shown as (it may be lit as a fallback), so that is no proof.
+                let lights_builtin =
+                    !self.lid_closed && setup.iter().any(|(n, on)| *on && sc_heads::is_builtin(n));
                 if !lights_builtin {
                     self.keep = Some(Keep {
                         until: now + KEEP_SECS * 1000,
@@ -880,6 +883,28 @@ pub(crate) mod tests {
         // Switching the built-in off still waits to be kept.
         let m = switched().model(1000);
         assert!(m.confirm.is_some());
+    }
+
+    #[test]
+    fn under_a_closed_lid_a_lit_built_in_doesn_t_spare_the_countdown() {
+        // The monitors failed, so the built-in is lit as a fallback under
+        // the lid, and dark: switching to a monitor must wait to be kept.
+        let mut tool = Tool::default();
+        let dell = screen("DP-1", "Dell U2720Q", 3840, 2.0);
+        let mut off_lg = lg();
+        off_lg.enabled = false;
+        let mut off_dell = dell.clone();
+        off_dell.enabled = false;
+        tool.screens(Some(vec![builtin(), off_lg, off_dell]), true, 0);
+        let options = choice(&tool.model(0), "show").options;
+        assert_eq!(options, ["both", "only LG 27UL850", "only Dell U2720Q"]);
+        tool.act(Some("show"), "shorter", 0);
+        let calls = tool.act(Some("show"), "apply", 0);
+        let Some(Call::Apply { on, .. }) = calls.first() else {
+            panic!("asked for nothing");
+        };
+        assert!(on.contains(&("DP-1".to_string(), true)));
+        assert!(tool.model(0).confirm.is_some());
     }
 
     #[test]
