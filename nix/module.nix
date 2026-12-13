@@ -98,6 +98,43 @@ in
       // {
         default = true;
       };
+
+    controls = {
+      enable =
+        lib.mkEnableOption ''
+          the tools behind the drawers by the rail (Wi-Fi, Tailscale, Power,
+          Agents):
+          a socket-activated user service each, and their manifests where
+          springchick and `sc-controls` look for them. Turned off, those
+          drawers say their tool isn't installed''
+        // {
+          default = true;
+        };
+
+      wifi.saveForEveryone = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Let the active local session save Wi-Fi networks as system profiles,
+          which is how the Wi-Fi tool saves them, so a network joined from a
+          drawer connects again before anyone logs in. Without it
+          NetworkManager asks for an administrator each time.
+        '';
+      };
+
+      tailscale.operator = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "arne";
+        description = ''
+          The user who may change Tailscale from a drawer: its switch, its
+          exit node, logging in and out. tailscaled lets anyone read, and
+          only root and this one user change anything. Sets `--operator`
+          with `services.tailscale.extraSetFlags`; left unset, the Tailscale
+          tool shows the tailnet and says how to be allowed the rest.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -113,10 +150,14 @@ in
         pkgs.whitesur-kde
       ];
 
-      pathsToLink = lib.mkIf cfg.whitesur.enable [
-        "/share/themes"
-        "/share/Kvantum"
-      ];
+      pathsToLink =
+        lib.optionals cfg.whitesur.enable [
+          "/share/themes"
+          "/share/Kvantum"
+        ]
+        # The tools' manifests, which is where every shell finds the tools:
+        # these and anyone else's.
+        ++ lib.optional cfg.controls.enable "/share/springchick/controls";
       # Kvantum falls back to this when the user has no config of their own.
       etc."xdg/Kvantum/kvantum.kvconfig" = lib.mkIf cfg.whitesur.enable {
         text = ''
@@ -261,6 +302,32 @@ in
         Restart = "on-failure";
       };
     };
+
+    # One of each tool per user, started the first time something connects
+    # to its socket in $XDG_RUNTIME_DIR/springchick/controls. The units are
+    # the package's own, and the only ones it has.
+    systemd.packages = lib.mkIf cfg.controls.enable [ cfg.package ];
+    systemd.user.sockets = lib.mkIf cfg.controls.enable {
+      sc-controls-wifi.wantedBy = [ "sockets.target" ];
+      sc-controls-tailscale.wantedBy = [ "sockets.target" ];
+      sc-controls-power.wantedBy = [ "sockets.target" ];
+      sc-controls-agents.wantedBy = [ "sockets.target" ];
+    };
+
+    services.tailscale.extraSetFlags =
+      lib.mkIf (cfg.controls.enable && cfg.controls.tailscale.operator != null)
+        [
+          "--operator=${cfg.controls.tailscale.operator}"
+        ];
+
+    security.polkit.extraConfig = lib.mkIf (cfg.controls.enable && cfg.controls.wifi.saveForEveryone) ''
+      polkit.addRule(function(action, subject) {
+        if (action.id == "org.freedesktop.NetworkManager.settings.modify.system"
+            && subject.local && subject.active) {
+          return polkit.Result.YES;
+        }
+      });
+    '';
 
     fonts.packages = lib.mkIf cfg.waybar.enable [ pkgs.nerd-fonts.jetbrains-mono ];
 

@@ -1,4 +1,0 @@
-id = "org.fjordxy.agents"
-name = "Agents"
-socket = "agents.sock"
-icon = "agents.svg"

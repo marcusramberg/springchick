@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Power (org.springchick.power)
+Requires=sc-controls-power.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-power

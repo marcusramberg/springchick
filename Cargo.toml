@@ -26,6 +26,16 @@ members = [
   "crates/sc-status",
   "crates/sc-bar",
   "crates/sc-compositor",
+  "crates/sc-controls-model",
+  "crates/sc-controls-shell",
+  "crates/sc-controls-wifi",
+  "crates/sc-controls-tailscale",
+  "crates/sc-controls-power",
+  "crates/sc-controls-agents",
+  "crates/sc-controls-client",
+  "crates/sc-controls-server",
+  "crates/sc-controls-skia",
+  "crates/sc-controls",
 ]
 
 [workspace.package]

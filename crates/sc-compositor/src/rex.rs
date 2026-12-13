@@ -1325,8 +1325,8 @@ impl State {
 
     /// The sessions attached here, as the Agents tool is told them: each
     /// one's server, its machine, its workspace and how its link is.
-    pub(crate) fn rex_attached(&self) -> Vec<controls_model::Session> {
-        use controls_model::protocol::LinkState;
+    pub(crate) fn rex_attached(&self) -> Vec<sc_controls_model::Session> {
+        use sc_controls_model::protocol::LinkState;
         let now = Instant::now();
         let rows = self.rex_rows();
         let mut sessions: Vec<_> = self
@@ -1334,7 +1334,7 @@ impl State {
             .attached
             .iter()
             .filter(|(_, about)| !about.ended)
-            .map(|(id, about)| controls_model::Session {
+            .map(|(id, about)| sc_controls_model::Session {
                 id: id.clone(),
                 server: about.endpoint.clone(),
                 host: (about.host != HERE).then(|| about.host.clone()),

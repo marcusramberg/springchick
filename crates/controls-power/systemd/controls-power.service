@@ -1,6 +1,0 @@
-[Unit]
-Description=fjordxy/controls: Power (org.fjordxy.power)
-Requires=controls-power.socket
-
-[Service]
-ExecStart=@bin@/controls-power

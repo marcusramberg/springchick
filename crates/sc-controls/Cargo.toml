@@ -1,0 +1,21 @@
+[package]
+name = "sc-controls"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sc-controls-client = { path = "../sc-controls-client" }
+sc-controls-model = { path = "../sc-controls-model" }
+sc-controls-shell = { path = "../sc-controls-shell" }
+rpassword = "7"
+rustix = { version = "1", features = ["termios"] }
+serde_json = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+sc-controls-server = { path = "../sc-controls-server" }
+# Models to draw in tests; the command itself knows no tool.
+sc-controls-wifi = { path = "../sc-controls-wifi", default-features = false }
+sc-controls-tailscale = { path = "../sc-controls-tailscale", default-features = false }
+sc-controls-power = { path = "../sc-controls-power", default-features = false }

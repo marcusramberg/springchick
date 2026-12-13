@@ -1,4 +1,0 @@
-id = "org.fjordxy.wifi"
-name = "Wi-Fi"
-socket = "wifi.sock"
-icon = "wifi.svg"

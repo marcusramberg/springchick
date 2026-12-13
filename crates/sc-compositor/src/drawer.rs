@@ -1,7 +1,7 @@
 //! The drawers by the rail. A drawer's tool is a service of its own, found
 //! by its manifest and reached over its socket; this is one more client of
 //! it, drawing the model it is sent and sending back what was picked.
-//! fjordxy/controls' own tools and anyone else's come in by the same door:
+//! springchick's own tools and anyone else's come in by the same door:
 //! nothing of a tool is linked here. The clock's drawer is the one with no
 //! tool (`clock.rs`), and opens, closes and takes the keys as the others
 //! do. Drawn by `skia_gl::draw_drawer_overlay`.
@@ -9,12 +9,14 @@
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use controls_client::{Client, Event, Model};
-use controls_model::{manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb};
-use controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
-use controls_skia::Fonts;
 use sc_config::style::wash;
 use sc_config::RailIcon;
+use sc_controls_client::{Client, Event, Model};
+use sc_controls_model::{
+    manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb,
+};
+use sc_controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
+use sc_controls_skia::Fonts;
 use sc_layout::Rect;
 use skia_safe::{Canvas, FontMgr, RRect};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
@@ -33,10 +35,10 @@ const LIT_RADIUS: f32 = 3.0;
 const REACH: f32 = 6.0;
 
 /// The tools whose icons the rail has had all along.
-pub(crate) const WIFI: &str = "org.fjordxy.wifi";
-pub(crate) const TAILSCALE: &str = "org.fjordxy.tailscale";
+pub(crate) const WIFI: &str = "org.springchick.wifi";
+pub(crate) const TAILSCALE: &str = "org.springchick.tailscale";
 /// The robot, which is on the rail only while an agent is listed.
-pub(crate) const AGENTS: &str = "org.fjordxy.agents";
+pub(crate) const AGENTS: &str = "org.springchick.agents";
 
 /// The rail's icon for a tool, for those that have one there.
 fn rail_icon(id: &str) -> Option<RailIcon> {
@@ -113,7 +115,7 @@ fn not_installed(name: &str) -> Model {
     };
     notice(
         title,
-        format!("{title} isn't installed: no fjordxy/controls tool called {id} was found"),
+        format!("{title} isn't installed: no tool called {id} was found"),
     )
 }
 
@@ -186,7 +188,7 @@ impl Tool {
     /// Connects, which is also what starts a tool systemd has a socket for.
     fn connect(&mut self, now: Instant) {
         let (tx, events) = mpsc::channel();
-        let connected = controls_client::connect(&self.manifest.socket_path(), move |event| {
+        let connected = sc_controls_client::connect(&self.manifest.socket_path(), move |event| {
             let _ = tx.send(event);
         });
         match connected {
@@ -408,7 +410,7 @@ impl DrawerState {
 /// What is on a drawer's sheet: a tool's model laid out, or the clock.
 enum Sheet {
     Tool(Layout),
-    Clock(controls_shell::clock::Layout),
+    Clock(sc_controls_shell::clock::Layout),
 }
 
 impl Sheet {
@@ -435,8 +437,8 @@ pub(crate) struct DrawerView {
     lit: Option<Rect>,
 }
 
-fn theme(theme: &sc_config::Theme) -> controls_skia::Theme {
-    controls_skia::Theme {
+fn theme(theme: &sc_config::Theme) -> sc_controls_skia::Theme {
+    sc_controls_skia::Theme {
         bg: theme.background,
         surface: theme.surface,
         border_strong: theme.dim,
@@ -475,10 +477,10 @@ pub(crate) fn draw(
     let (fonts, entering) = (&view.fonts, view.entering);
     match &view.sheet {
         Sheet::Tool(layout) => {
-            controls_skia::drawer(canvas, layout, fonts, &theme, scale, entering)
+            sc_controls_skia::drawer(canvas, layout, fonts, &theme, scale, entering)
         }
         Sheet::Clock(layout) => {
-            controls_skia::clock(canvas, layout, fonts, &theme, scale, entering)
+            sc_controls_skia::clock(canvas, layout, fonts, &theme, scale, entering)
         }
     }
     canvas.restore();
@@ -915,12 +917,12 @@ mod tests {
         let theirs = theme(&ours);
         assert_eq!(theirs.surface, ours.surface);
         assert_eq!(theirs.fg, ours.foreground);
-        assert_eq!(theirs.fg_faint, controls_skia::Theme::DARK.fg_faint);
+        assert_eq!(theirs.fg_faint, sc_controls_skia::Theme::DARK.fg_faint);
         assert_eq!(theirs.primary, ours.accent);
         // The design's own dark palette is springchick's default theme.
-        assert_eq!(theirs.primary, controls_skia::Theme::DARK.primary);
-        assert_eq!(theirs.red, controls_skia::Theme::DARK.red);
-        assert_eq!(theirs.blue, controls_skia::Theme::DARK.blue);
+        assert_eq!(theirs.primary, sc_controls_skia::Theme::DARK.primary);
+        assert_eq!(theirs.red, sc_controls_skia::Theme::DARK.red);
+        assert_eq!(theirs.blue, sc_controls_skia::Theme::DARK.blue);
     }
 
     #[test]
@@ -969,7 +971,7 @@ mod tests {
         let status = model.status.as_ref().unwrap();
         assert_eq!(
             status.text,
-            "Wi-Fi isn't installed: no fjordxy/controls tool called org.fjordxy.wifi was found"
+            "Wi-Fi isn't installed: no tool called org.springchick.wifi was found"
         );
         assert_eq!(status.tone, Some(Tone::Failed));
         // Escape is all it takes, and nothing is sent anywhere.

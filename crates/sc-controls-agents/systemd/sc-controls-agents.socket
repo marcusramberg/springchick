@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Agents (org.springchick.agents)
+
+[Socket]
+ListenStream=%t/springchick/controls/agents.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

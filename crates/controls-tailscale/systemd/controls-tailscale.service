@@ -1,6 +1,0 @@
-[Unit]
-Description=fjordxy/controls: Tailscale (org.fjordxy.tailscale)
-Requires=controls-tailscale.socket
-
-[Service]
-ExecStart=@bin@/controls-tailscale

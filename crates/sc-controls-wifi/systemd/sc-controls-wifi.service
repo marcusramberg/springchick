@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Wi-Fi (org.springchick.wifi)
+Requires=sc-controls-wifi.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-wifi

@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Tailscale (org.springchick.tailscale)
+
+[Socket]
+ListenStream=%t/springchick/controls/tailscale.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

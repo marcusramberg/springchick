@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Wi-Fi (org.springchick.wifi)
+
+[Socket]
+ListenStream=%t/springchick/controls/wifi.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

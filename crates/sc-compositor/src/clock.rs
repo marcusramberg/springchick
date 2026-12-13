@@ -1,6 +1,6 @@
 //! The drawer under the rail's clock: the time with its seconds, this
 //! month's calendar and the time elsewhere. No tool is behind it. Its
-//! layout and drawing are fjordxy/controls', as the other drawers' are,
+//! layout and drawing are the controls crates', as the other drawers' are,
 //! and here is what only the shell knows: the day the locale's week starts
 //! on, `[clock] zones`, and what systemd-timedated says of the time zone
 //! and of whether the clock is synced. Opened, closed and drawn by
@@ -10,12 +10,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use controls_shell::clock::{Clock, Face, Layout, Moment, Setup, Weekday, Zone};
-use controls_shell::Measure;
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
 use sc_config::style::rail;
+use sc_controls_shell::clock::{Clock, Face, Layout, Moment, Setup, Weekday, Zone};
+use sc_controls_shell::Measure;
 use sc_layout::Rect;
 use tracing::warn;
 
