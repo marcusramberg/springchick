@@ -1386,11 +1386,11 @@ impl App {
             // Panel off: no vblank to time this frame.
             crate::presentation::discard(presented);
         } else {
-            let queued = match self.drm.gbm_surface.as_mut() {
-                Some(primary) => primary.queue_buffer(sync, Some(flip_damage), ()),
-                None => Ok(()),
+            // `next_buffer` above came from this swapchain, so it is there.
+            let Some(primary) = self.drm.gbm_surface.as_mut() else {
+                unreachable!("a frame was drawn into the main swapchain");
             };
-            match queued {
+            match primary.queue_buffer(sync, Some(flip_damage), ()) {
                 Ok(()) => {
                     self.drm.pending_flip = true;
                     // Anything still held from an earlier frame never got a vblank (refused
@@ -1738,13 +1738,11 @@ impl App {
         let pending = |drm: &Drm| drm.pending_flip || drm.mirrors.iter().any(|m| m.pending_flip);
         while pending(&self.drm) && self.drm.active {
             let left = until.saturating_duration_since(Instant::now());
+            // The flags stay: a flip still in flight is still owed its
+            // `frame_submitted`, or its swapchain never queues again. A
+            // swapchain let go clears its own.
             if left.is_zero() {
                 warn!("flips still pending as the screens change; going on without them");
-                self.drm.pending_flip = false;
-                self.drm
-                    .mirrors
-                    .iter_mut()
-                    .for_each(|m| m.pending_flip = false);
                 return;
             }
             let timeout = rustix::event::Timespec {
@@ -1841,14 +1839,22 @@ impl App {
         let before = self.drm.mirrors.len();
         let was_mirroring = self.drm.mirroring();
         self.fell_back = false;
-        // No flip may be in flight on a CRTC about to change hands.
-        self.drain_flips();
+        let swapped = main != self.drm.connector || self.drm.gbm_surface.is_none();
+        let dropping = self
+            .drm
+            .mirrors
+            .iter()
+            .any(|m| m.connector == main || !lit.contains(&m.connector));
+        // No flip may be in flight on a CRTC about to change hands. None
+        // changes hands when the same swapchains go on.
+        if swapped || dropping {
+            self.drain_flips();
+        }
         // Those going dark, or about to be main, first: their CRTCs may be
         // the ones free for it.
         self.drm
             .mirrors
             .retain(|m| m.connector != main && lit.contains(&m.connector));
-        let swapped = main != self.drm.connector || self.drm.gbm_surface.is_none();
         if swapped {
             crate::touch::cancel(&mut self.state);
             if let Err(e) = self.swap_primary(main) {
@@ -1860,33 +1866,34 @@ impl App {
         self.reconcile_with(lit, before, was_mirroring, swapped)
     }
 
-    /// When the screen chosen as main won't light: the first other screen
-    /// that will is main and alone, and the screens are made to say so.
+    /// When the screen chosen as main won't light: the old main stays, if
+    /// it is still there and lit, or else the first other screen that will
+    /// light is main and alone. The screens show it as a fallback, and
+    /// record it as nobody's choice.
     fn light_any(&mut self, failed: connector::Handle) -> Result<Vec<connector::Handle>, String> {
-        let others: Vec<(connector::Handle, String)> = self
+        let old = self.drm.connector;
+        let mut others: Vec<(connector::Handle, String)> = self
             .drm
             .heads
             .iter()
             .filter(|(c, _)| *c != failed)
             .cloned()
             .collect();
+        others.sort_by_key(|(c, _)| *c != old);
         for (conn, name) in others {
-            self.drm.mirrors.retain(|m| m.connector != conn);
-            if self.swap_primary(conn).is_err() {
+            let lit = match conn == old && self.drm.gbm_surface.is_some() {
+                true => true,
+                false => {
+                    self.drm.mirrors.retain(|m| m.connector != conn);
+                    self.swap_primary(conn).is_ok()
+                }
+            };
+            if !lit {
                 continue;
             }
+            warn!(screen = name, "lit in place of the screen chosen");
             self.fell_back = true;
-            let wanted: Vec<(String, bool)> = self
-                .drm
-                .heads
-                .iter()
-                .map(|(_, n)| (n.clone(), *n == name))
-                .collect();
-            if self.state.screens.apply(&wanted).is_err() {
-                // The built-in under a closed lid, which lights all the
-                // same: the screens' fallback says so.
-                warn!(screen = name, "lit as the only screen left");
-            }
+            self.state.screens.fall_back(&name);
             return Ok(vec![conn]);
         }
         Err("no screen would light".into())

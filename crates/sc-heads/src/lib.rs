@@ -118,6 +118,9 @@ pub struct Screens {
     /// Switched off by choice. A screen is on unless it is here.
     off: BTreeSet<String>,
     lid_closed: bool,
+    /// The one screen on because what was chosen wouldn't light: shown,
+    /// and no one's choice. Anything chosen after puts it aside.
+    fallback: Option<String>,
 }
 
 impl Screens {
@@ -142,6 +145,9 @@ impl Screens {
     /// that be all of them, the first that can be seen stays on, and the
     /// built-in one with no other.
     pub fn lit(&self) -> Vec<&Head> {
+        if let Some(head) = self.fallback.as_deref().and_then(|name| self.head(name)) {
+            return vec![head];
+        }
         let chosen: Vec<&Head> = self
             .heads
             .iter()
@@ -165,7 +171,14 @@ impl Screens {
     /// The screens connected now, as the connectors say. A new one comes on.
     /// When the one screen on has gone, the built-in comes back, or the
     /// first there is.
+    /// What was chosen wouldn't light, and `name` alone is on instead,
+    /// until something else is chosen, plugged in or the lid moves.
+    pub fn fall_back(&mut self, name: &str) {
+        self.fallback = Some(name.to_string());
+    }
+
     pub fn connect(&mut self, mut heads: Vec<Head>) -> Option<Rescued> {
+        self.fallback = None;
         let was: Vec<String> = self.lit().iter().map(|h| h.name.clone()).collect();
         // Stable: connector order within each kind.
         heads.sort_by_key(|h| !h.builtin);
@@ -195,6 +208,7 @@ impl Screens {
     /// The lid closed or opened. What was chosen before is kept, so opening
     /// it brings back the same setup.
     pub fn set_lid(&mut self, closed: bool) -> bool {
+        self.fallback = None;
         let changed = self.lid_closed != closed;
         self.lid_closed = closed;
         changed
@@ -222,6 +236,7 @@ impl Screens {
     /// was when the lid opens.
     pub fn apply(&mut self, wanted: &[(String, bool)]) -> Result<(), Refused> {
         self.check(wanted)?;
+        self.fallback = None;
         for (name, on) in wanted {
             let lidded = self.head(name).is_some_and(|h| self.lidded(h));
             if *on {
@@ -419,6 +434,26 @@ mod tests {
         s.set_lid(true);
         s.apply(&want(&[("eDP-1", true), ("DP-3", true)])).unwrap();
         s.set_lid(false);
+        assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
+    }
+
+    #[test]
+    fn a_fallback_is_shown_and_never_taken_for_a_choice() {
+        let mut s = screens(&["eDP-1", "DP-3"]);
+        s.set_lid(true);
+        // The monitor won't light: the built-in under the lid stands in.
+        s.fall_back("eDP-1");
+        assert_eq!(lit(&s), ["eDP-1"]);
+        assert_eq!(main(&s), Some("eDP-1"));
+        // Choosing again puts it aside, with nothing recorded as off.
+        s.apply(&want(&[("DP-3", true)])).unwrap();
+        assert_eq!(lit(&s), ["DP-3"]);
+        s.set_lid(false);
+        assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
+        // And so does a hotplug.
+        s.fall_back("DP-3");
+        assert_eq!(lit(&s), ["DP-3"]);
+        s.connect(vec![head("eDP-1"), head("DP-3")]);
         assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
     }
 
