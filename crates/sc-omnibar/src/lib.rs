@@ -1060,14 +1060,16 @@ fn everything(f: &Facts) -> Vec<Row> {
         ));
     }
     if let Some(s) = f.session() {
-        rows.push(row(
-            Kind::Action,
-            "detach session",
-            &format!("{} keeps running on {}", s.name, s.machine()),
-            "run",
-            Target::Detach,
-            0.0,
-        ));
+        if s.host != "here" {
+            rows.push(row(
+                Kind::Action,
+                "detach session",
+                &format!("{} keeps running on {}", s.name, s.machine()),
+                "run",
+                Target::Detach,
+                0.0,
+            ));
+        }
         rows.push(row(
             Kind::Action,
             "end session",
@@ -2604,6 +2606,17 @@ mod tests {
         let row = rows.iter().find(|r| detach(r)).unwrap();
         assert_eq!(row.meta, "build keeps running on fox");
         assert!(!search(&with_sessions(), "detach").iter().any(detach));
+    }
+
+    #[test]
+    fn a_session_on_this_machine_is_never_detached() {
+        let mut f = in_the_stack();
+        for s in &mut f.sessions {
+            s.host = "here".into();
+        }
+        let rows = search(&f, "session");
+        assert!(!rows.iter().any(|r| r.target == Target::Detach));
+        assert!(rows.iter().any(|r| r.target == Target::End));
     }
 
     fn on_end() -> Omnibar {
