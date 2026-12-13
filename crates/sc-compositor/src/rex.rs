@@ -1367,7 +1367,7 @@ impl State {
     pub(crate) fn focus_rex_block(&mut self, block: &str) {
         let window = self.rex_windows.iter().find(|(_, (_, b))| b == block);
         match window.map(|(id, _)| *id) {
-            Some(id) => self.raise_toplevel_activated(id),
+            Some(id) => self.go_to_window(id),
             None => debug!(block, "no window here for the block"),
         }
     }
