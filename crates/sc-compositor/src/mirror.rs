@@ -221,13 +221,17 @@ fn edid(drm: &DrmDevice, conn: connector::Handle) -> Option<sc_heads::edid::Edid
 }
 
 /// Every connected connector with a mode, in the kernel's order, as a head.
+/// Each is probed, so the others here may read the kernel's cached state.
 pub fn connected(drm: &DrmDevice) -> Vec<(connector::Handle, sc_heads::Head)> {
     let Ok(res) = drm.resource_handles() else {
         return Vec::new();
     };
     let mut heads = Vec::new();
     for &handle in res.connectors() {
-        let Ok(info) = drm.get_connector(handle, false) else {
+        // Probed, as wlroots does on hotplug: a driver that updates a
+        // connector's state only when asked (vkms, a polled VGA port)
+        // would otherwise still say what it said last.
+        let Ok(info) = drm.get_connector(handle, true) else {
             continue;
         };
         if info.state() != connector::State::Connected || info.modes().is_empty() {

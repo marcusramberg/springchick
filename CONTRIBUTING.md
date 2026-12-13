@@ -354,7 +354,8 @@ writes `state.toml`.
 
 Environment: `SPRINGCHICK_BACKEND` (`drm`, else winit), `SPRINGCHICK_CONFIG`,
 `SPRINGCHICK_IPC_SOCK`, `SPRINGCHICK_DEBUG_SOCK` (legacy),
-`SPRINGCHICK_WINIT_SIZE` (`WxH`). `SPRINGCHICK_OUTPUT` is read only by
+`SPRINGCHICK_WINIT_SIZE` (`WxH`), `SPRINGCHICK_DRM_CARD` (the card to scan
+out on, in place of udev's primary GPU). `SPRINGCHICK_OUTPUT` is read only by
 `scripts/screenshot.sh` and `scripts/record.sh`.
 
 ## NixOS specifics

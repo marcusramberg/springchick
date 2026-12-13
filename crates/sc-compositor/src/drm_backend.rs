@@ -406,7 +406,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let seat_name = session.seat();
     info!(seat = %seat_name, "libseat session acquired");
 
-    let gpu_path = pick_scanout_gpu(&seat_name)?.ok_or("no primary GPU found")?;
+    // `SPRINGCHICK_DRM_CARD` names the card to scan out on, for a machine
+    // whose screens hang off another than the one udev calls primary (the
+    // VM check that drives vkms's screens while rendering on virtio-gpu).
+    let gpu_path = match std::env::var_os("SPRINGCHICK_DRM_CARD") {
+        Some(card) => std::path::PathBuf::from(card),
+        None => pick_scanout_gpu(&seat_name)?.ok_or("no primary GPU found")?,
+    };
     info!(path = ?gpu_path, "scanout GPU");
 
     let fd = open_drm_node(&mut session, &gpu_path)?;
