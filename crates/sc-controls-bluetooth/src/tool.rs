@@ -716,8 +716,6 @@ impl Tool {
                     calls.push(Call::Discover(false));
                 }
                 let name = device.name();
-                // Pressing Enter was the consent.
-                self.approved = Some((device.address.clone(), now));
                 self.busy = Some((device.address.clone(), Op::Pair));
                 self.status = status(format!("pairing with {name}"), Some(Tone::Progress));
                 calls.push(Call::Pair(device.address.clone()));
@@ -921,17 +919,24 @@ impl Tool {
                 });
             }
             Event::Withdrawn => {
+                self.approved = None;
                 if self.asked.take().is_some() || self.trusting.take().is_some() {
                     self.status = status("pairing cancelled", None);
                 }
             }
             Event::Service(device) => {
                 // A device the user has just agreed to pair with connects
-                // its services before it is trusted: that is allowed.
-                let allow = self
-                    .approved
-                    .as_ref()
-                    .is_some_and(|(a, at)| *a == device && now < at + PAIRING_MS);
+                // its services before it is trusted: that is allowed. One
+                // being paired from here may, once it has bonded.
+                let bonded = (self.snapshot.iter())
+                    .flat_map(|s| &s.devices)
+                    .any(|d| d.address == device && d.paired);
+                let pairing = self.busy.as_ref() == Some(&(device.clone(), Op::Pair));
+                let allow = (pairing && bonded)
+                    || self
+                        .approved
+                        .as_ref()
+                        .is_some_and(|(a, at)| *a == device && now < at + PAIRING_MS);
                 if !allow {
                     let name = self.name(&device);
                     self.status = status(
@@ -956,6 +961,10 @@ impl Tool {
                 };
                 if op == Op::Pair && outcome != Outcome::Nothing {
                     self.asked.take_if(|a| a.here && a.ask.device() == device);
+                }
+                // A pairing that didn't come to a bond lets nothing in.
+                if op == Op::Pair && matches!(outcome, Outcome::Say(_) | Outcome::Fail(_)) {
+                    self.approved.take_if(|(a, _)| *a == device);
                 }
                 match (outcome, op) {
                     (Outcome::Done, Op::Pair) => {
@@ -1041,7 +1050,9 @@ impl Tool {
     /// in time, or, with a snapshot just read, whose device has gone: BlueZ
     /// says nothing when the other side gives up after it was answered. A
     /// device that pairs later, some other way, is not trusted on the
-    /// strength of this one.
+    /// strength of this one. Any question unanswered for as long as BlueZ
+    /// waits goes too: BlueZ has stopped waiting, or the agent's connection
+    /// went with it.
     fn lapse(&mut self, now: u64, read: bool) {
         let gone = |address: &str| {
             let devices = self.snapshot.iter().flat_map(|s| &s.devices);
@@ -1053,9 +1064,10 @@ impl Tool {
             .map(|(device, _)| device.clone());
         let shown = |a: &Asked| !a.here && !a.ask.waits();
         let unread =
-            (self.asked.as_ref()).is_some_and(|a| shown(a) && (late(a.at) || gone(a.ask.device())));
+            (self.asked.as_ref()).is_some_and(|a| late(a.at) || (shown(a) && gone(a.ask.device())));
         if let Some(device) = unfinished {
             self.trusting = None;
+            self.approved.take_if(|(a, _)| *a == device);
             let name = self.name(&device);
             self.fail(format!("pairing with {name} didn't finish"), now);
         }
@@ -1070,9 +1082,7 @@ impl Tool {
     pub fn deadline(&self) -> Option<u64> {
         let lapse = self.failed.map(|at| at + FAILED_MS);
         let pairing = self.trusting.as_ref().map(|(_, at)| at + PAIRING_MS);
-        let shown = (self.asked.as_ref())
-            .filter(|a| !a.here && !a.ask.waits())
-            .map(|a| a.at + PAIRING_MS);
+        let shown = self.asked.as_ref().map(|a| a.at + PAIRING_MS);
         let second = self.scan.map(|end| {
             let left = end.saturating_sub(self.now);
             self.now
@@ -2163,6 +2173,103 @@ mod tests {
             said(&tool.event(Event::Service(JBL.into()), 2_010)),
             [format!("Authorize {JBL} = true")]
         );
+    }
+
+    #[test]
+    fn a_pairing_begun_here_lets_services_in_only_once_bonded() {
+        let mut tool = tool(scanned());
+        tool.act(Some(JBL), "pair", 0);
+        // Enter alone is no bond.
+        assert_eq!(
+            said(&tool.event(Event::Service(JBL.into()), 10)),
+            [format!("Authorize {JBL} = false")]
+        );
+        // Bonded, before Pair has come back.
+        tool.snapshot(Ok(with(scanned(), JBL, |d| d.paired = true)), 20);
+        assert_eq!(
+            said(&tool.event(Event::Service(JBL.into()), 30)),
+            [format!("Authorize {JBL} = true")]
+        );
+    }
+
+    #[test]
+    fn a_pairing_that_failed_or_was_withdrawn_lets_nothing_in() {
+        let service = |tool: &mut Tool, device: &str, now| {
+            said(&tool.event(Event::Service(device.into()), now))
+        };
+        // Accepted, then the codes didn't match.
+        let (mut tool, _) = incoming();
+        let ask = Ask::Confirm {
+            device: IPHONE.into(),
+            passkey: 1,
+        };
+        tool.event(Event::Asked(ask.clone()), 0);
+        tool.answer(IPHONE, secret(""), 0);
+        tool.event(
+            failed(Op::Pair, IPHONE, "org.bluez.Error.AuthenticationFailed", ""),
+            100,
+        );
+        assert_eq!(
+            service(&mut tool, IPHONE, 200),
+            [format!("Authorize {IPHONE} = false")]
+        );
+
+        // Accepted, then BlueZ gave up.
+        let (mut tool, _) = incoming();
+        tool.event(Event::Asked(ask.clone()), 0);
+        tool.answer(IPHONE, secret(""), 0);
+        tool.event(Event::Withdrawn, 100);
+        assert_eq!(
+            service(&mut tool, IPHONE, 200),
+            [format!("Authorize {IPHONE} = false")]
+        );
+
+        // Accepted, and the device went before it bonded.
+        let (mut tool, _) = incoming();
+        tool.event(Event::Asked(ask), 0);
+        tool.answer(IPHONE, secret(""), 0);
+        tool.snapshot(Ok(desk()), 100);
+        assert_eq!(
+            service(&mut tool, IPHONE, 200),
+            [format!("Authorize {IPHONE} = false")]
+        );
+
+        // Begun here, and it failed.
+        let mut tool = super::tests::tool(scanned());
+        tool.act(Some(JBL), "pair", 0);
+        tool.event(
+            failed(Op::Pair, JBL, "org.bluez.Error.AuthenticationTimeout", ""),
+            100,
+        );
+        assert_eq!(
+            service(&mut tool, JBL, 200),
+            [format!("Authorize {JBL} = false")]
+        );
+    }
+
+    #[test]
+    fn a_question_left_unanswered_as_long_as_bluez_waits_goes() {
+        for ask in [
+            Ask::Confirm {
+                device: IPHONE.into(),
+                passkey: 1,
+            },
+            Ask::Passkey {
+                device: IPHONE.into(),
+            },
+            Ask::Pin {
+                device: IPHONE.into(),
+            },
+        ] {
+            let (mut tool, _) = incoming();
+            tool.event(Event::Asked(ask), 1_000);
+            assert_eq!(tool.deadline(), Some(61_000));
+            assert!(tool.tick(60_999).is_empty());
+            assert!(tool.model().prompt.is_some());
+            tool.tick(61_000);
+            assert_eq!(tool.model().prompt, None);
+            assert_eq!(tool.model().icon.status, None);
+        }
     }
 
     #[test]

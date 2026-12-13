@@ -131,6 +131,11 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
                     Some(bluez) => bluez.read(),
                     None => Some(Err(crate::Absent::Daemon)),
                 };
+                // A connection that has gone is let go: the next read
+                // makes a new one.
+                if out.bluez.as_ref().is_some_and(Bluez::dead) {
+                    out.bluez = None;
+                }
                 // Read again soon after a slow answer; the last stands.
                 match read {
                     Some(read) => calls.extend(tool.snapshot(read, now())),

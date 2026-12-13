@@ -39,6 +39,8 @@ pub(crate) struct Bluez {
     bus: Connection,
     /// The default adapter the last read found.
     adapter: Option<Path<'static>>,
+    /// The connection has gone: a new one is needed.
+    dead: bool,
 }
 
 impl Bluez {
@@ -46,11 +48,18 @@ impl Bluez {
         Ok(Bluez {
             bus: Connection::new_system()?,
             adapter: None,
+            dead: false,
         })
     }
 
     fn proxy<'a>(&'a self, path: &'a str, timeout: Duration) -> Proxy<'a, &'a Connection> {
         self.bus.with_proxy(BLUEZ, path, timeout)
+    }
+
+    /// Whether the connection has gone, so that nothing more can be read
+    /// on it.
+    pub fn dead(&self) -> bool {
+        self.dead
     }
 
     /// The device at `address` on the default adapter, by its path.
@@ -70,6 +79,7 @@ impl Bluez {
             Ok((objects,)) => objects,
             Err(e) if gone(e.name().unwrap_or("")) => {
                 self.adapter = None;
+                self.dead = disconnected(e.name().unwrap_or(""));
                 return Some(Err(Absent::Daemon));
             }
             Err(_) => return None,
@@ -214,6 +224,11 @@ pub(crate) fn gone(error: &str) -> bool {
         .any(|gone| error.rsplit('.').next() == Some(gone))
 }
 
+/// Whether a failed call means this connection to the bus has gone.
+pub(crate) fn disconnected(error: &str) -> bool {
+    error.rsplit('.').next() == Some("Disconnected")
+}
+
 /// The address a device's path ends with: `…/dev_AC_80_0A_3F_12_9E`.
 pub(crate) fn address(path: &str) -> Option<String> {
     let end = path.rsplit('/').next()?.strip_prefix("dev_")?;
@@ -242,6 +257,10 @@ mod tests {
         assert!(!gone("org.freedesktop.DBus.Error.NoReply"));
         assert!(!gone("org.freedesktop.DBus.Error.Timeout"));
         assert!(!gone("org.bluez.Error.Failed"));
+        // Only the bus going calls for a new connection.
+        assert!(disconnected("org.freedesktop.DBus.Error.Disconnected"));
+        assert!(!disconnected("org.freedesktop.DBus.Error.ServiceUnknown"));
+        assert!(!disconnected("org.freedesktop.DBus.Error.NoReply"));
     }
 
     #[test]

@@ -36,6 +36,8 @@ const ASKED: Duration = Duration::from_millis(100);
 /// then after twice as long each time, up to the longest.
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// A connection that stayed up this long starts the waiting over.
+const STAYED: Duration = Duration::from_secs(5);
 
 /// What the tool answers.
 pub(crate) enum Answer {
@@ -112,10 +114,21 @@ pub(crate) fn run(tool: Sender<Input>, answers: Receiver<Answer>) {
     loop {
         match Connection::new_system() {
             Ok(bus) => {
-                if serve(&bus, &tool, &answers) == Served::ToolGone {
-                    return;
+                let up = std::time::Instant::now();
+                match serve(&bus, &tool, &answers) {
+                    Served::ToolGone => return,
+                    // What was waiting on the user went with the
+                    // connection: the tool's prompt for it goes too.
+                    Served::BusGone { held: true } => {
+                        if tool.send(Input::Withdrawn).is_err() {
+                            return;
+                        }
+                    }
+                    Served::BusGone { held: false } => {}
                 }
-                wait = RETRY;
+                if up.elapsed() >= STAYED {
+                    wait = RETRY;
+                }
                 eprintln!("bluetooth agent: lost the system bus; connecting again");
             }
             Err(e) => eprintln!("bluetooth agent: no system bus: {e}"),
@@ -133,7 +146,10 @@ pub(crate) fn run(tool: Sender<Input>, answers: Receiver<Answer>) {
 #[derive(PartialEq, Eq)]
 enum Served {
     ToolGone,
-    BusGone,
+    /// And whether a call was waiting on the user when it went.
+    BusGone {
+        held: bool,
+    },
 }
 
 /// Registers with BlueZ, and says so when it can't. No answer it gives is
@@ -209,9 +225,15 @@ fn serve(bus: &Connection, tool: &Sender<Input>, answers: &Receiver<Answer>) -> 
             false => ASKED,
         };
         if bus.process(wait).is_err() {
-            return Served::BusGone;
+            return Served::BusGone {
+                held: !asked.is_empty(),
+            };
         }
         for up in restarted.1.try_iter() {
+            // bluetoothd's calls went with it.
+            if !asked.is_empty() && tool.send(Input::Withdrawn).is_err() {
+                return Served::ToolGone;
+            }
             (asked, services) = (Vec::new(), Vec::new());
             if up {
                 register(bus);

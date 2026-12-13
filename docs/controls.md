@@ -349,9 +349,12 @@ A comparison and an incoming pairing are never accepted by themselves. A
 pairing begun from the drawer sets `Trusted` and connects; one the other
 device began is trusted only once you have accepted it and it has paired,
 within a minute; if it hasn't by then, or goes, the drawer says the pairing
-didn't finish. For a minute after you agree to pair with a device it may
-connect its services before it is trusted, as phones and headsets do at
-once. Any other device that isn't trusted and asks for a service is turned
+didn't finish. A question left unanswered for a minute, as long as BlueZ
+waits, goes from the drawer, as does one whose call was lost with the
+agent's connection. For a minute after you agree to pair with a device, or
+once one paired from here has bonded, it may connect its services before
+it is trusted, as phones and headsets do at once; a pairing that fails, is
+withdrawn or doesn't finish lets nothing in. Any other device that isn't trusted and asks for a service is turned
 away and said so. Each answer to the agent names the device it is about,
 and one that no longer matches the question waiting answers nothing. The
 computer is never made discoverable. A scan stops after 30 s, on
