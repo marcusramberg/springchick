@@ -1494,9 +1494,14 @@ fn draw_minimap(
         &stroke(washed(theme.foreground, PANEL_HAIRLINE * alpha), scale),
     );
     for mark in &layout.marks {
+        let ink = match mark.place {
+            Place::Here => theme.foreground,
+            Place::Remote => theme.charging,
+            Place::Cut => theme.danger,
+        };
         canvas.draw_rrect(
             rounded(mark.rect, MARK_RADIUS, 0.0),
-            &fill(washed(theme.foreground, mark.wash * alpha)),
+            &fill(washed(ink, mark.wash * alpha)),
         );
     }
     for name in &layout.names {
@@ -1504,18 +1509,13 @@ fn draw_minimap(
             continue;
         };
         let text = ellipsize(&font, &name.text, NAME_MAX * scale);
-        let ink = match name.place {
-            Place::Here => theme.foreground,
-            Place::Remote => theme.charging,
-            Place::Cut => theme.danger,
-        };
         let (_, metrics) = font.metrics();
         let w = font.measure_str(&text, None).0;
         canvas.draw_str(
             &text,
             (name.right - w, name.mid + metrics.cap_height / 2.0),
             &font,
-            &fill(washed(ink, name.wash * alpha)),
+            &fill(washed(theme.foreground, name.wash * alpha)),
         );
     }
     if let Some(bracket) = layout.bracket {
