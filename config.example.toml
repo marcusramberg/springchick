@@ -193,9 +193,11 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading, and the other rail icons hold still
 #   rail           the icons at the rail's foot, top to bottom: assistant,
-#                  tailscale, displays, sound, bluetooth, cellular, wifi,
-#                  battery. Leave one out to hide it. Unset shows every one
-#                  this machine has (no battery icon without a battery)
+#                  agents, tailscale, displays, sound, bluetooth, cellular,
+#                  wifi, battery. Leave one out to hide it. Unset shows every
+#                  one this machine has (no battery icon without a battery,
+#                  no agents' robot without an agent listed); agents listed
+#                  here shows the robot as a ghost when there are none
 [bar]
 lock = true
 reduce_motion = false

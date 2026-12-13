@@ -111,6 +111,10 @@ pub fn column(
                 .tailscale
                 .into_iter()
                 .for_each(|s| icons::tailscale(canvas, s, &ink, t)),
+            RailIcon::Agents => status
+                .agents
+                .into_iter()
+                .for_each(|s| icons::agents(canvas, s, &ink)),
             RailIcon::Assistant => {}
         }
         canvas.restore();
@@ -158,6 +162,7 @@ pub fn size(icon: RailIcon, status: &Status) -> Option<(f32, f32)> {
         RailIcon::Sound => status.sound.map(|_| icons::SOUND),
         RailIcon::Displays => status.displays.map(|_| icons::DISPLAYS),
         RailIcon::Tailscale => status.tailscale.map(|_| icons::TAILSCALE),
+        RailIcon::Agents => status.agents.map(|_| icons::AGENTS),
         RailIcon::Assistant => None,
     }
 }

@@ -537,9 +537,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "controls-agents"
+version = "0.1.0"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
+dependencies = [
+ "controls-model",
+ "serde",
+]
+
+[[package]]
 name = "controls-client"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
  "controls-model",
  "serde_json",
@@ -549,7 +558,7 @@ dependencies = [
 [[package]]
 name = "controls-model"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
  "secrecy",
  "serde",
@@ -561,7 +570,7 @@ dependencies = [
 [[package]]
 name = "controls-power"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
  "controls-model",
  "serde",
@@ -570,7 +579,7 @@ dependencies = [
 [[package]]
 name = "controls-shell"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -582,8 +591,9 @@ dependencies = [
 [[package]]
 name = "controls-skia"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
+ "controls-agents",
  "controls-model",
  "controls-power",
  "controls-shell",
@@ -595,7 +605,7 @@ dependencies = [
 [[package]]
 name = "controls-tailscale"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
  "controls-model",
  "serde",
@@ -604,7 +614,7 @@ dependencies = [
 [[package]]
 name = "controls-wifi"
 version = "0.1.0"
-source = "git+https://code.bas.es/fjordxy/controls?rev=e85983b146105bff60315005925b4a3d38b830bc#e85983b146105bff60315005925b4a3d38b830bc"
+source = "git+https://code.bas.es/fjordxy/controls?rev=ed4afb764a98b3c6498c4648d35baa421d9bcd9d#ed4afb764a98b3c6498c4648d35baa421d9bcd9d"
 dependencies = [
  "controls-model",
  "serde",

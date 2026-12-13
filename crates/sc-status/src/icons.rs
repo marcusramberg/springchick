@@ -8,7 +8,7 @@ use skia_safe::{paint, Canvas, Color, Paint, Path, Rect};
 use sc_config::style::wash;
 
 use crate::rail::rgba;
-use crate::{Bluetooth, Displays, Sound, Tailscale, Wifi};
+use crate::{Agents, Antenna, Bluetooth, Displays, Sound, Tailscale, Wifi};
 
 pub struct Ink {
     pub lit: Color,
@@ -19,6 +19,7 @@ pub struct Ink {
     pub slash: Color,
     pub blue: Color,
     pub amber: Color,
+    pub red: Color,
     pub accent: Color,
 }
 
@@ -33,6 +34,7 @@ impl Ink {
             slash: rgba(theme.muted, 1.0),
             blue: rgba(theme.charging, 1.0),
             amber: rgba(theme.warning, 1.0),
+            red: rgba(theme.badge, 1.0),
             accent: rgba(theme.accent, 1.0),
         }
     }
@@ -172,6 +174,26 @@ pub fn displays(canvas: &Canvas, displays: Displays, ink: &Ink) {
 }
 
 pub const TAILSCALE: (f32, f32) = (13.0, 13.0);
+
+pub const AGENTS: (f32, f32) = (16.0, 17.0);
+
+/// A robot's head; its antenna's tip carries the state. With no agent
+/// listed it is a ghost.
+pub fn agents(canvas: &Canvas, state: Agents, ink: &Ink) {
+    let body = if state.lit { ink.lit } else { ink.ghost };
+    let tip = match state.antenna {
+        Some(Antenna::Failed) => ink.red,
+        Some(Antenna::NeedsYou) => ink.amber,
+        Some(Antenna::Working) => ink.blue,
+        None => body,
+    };
+    let rounded = |x, y, w, h, r| skia_safe::RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), r, r);
+    line(canvas, (8.0, 3.5), (8.0, 6.0), body, 1.6);
+    canvas.draw_rrect(rounded(6.0, 0.0, 4.0, 4.0, 1.0), &fill(tip));
+    canvas.draw_rrect(rounded(2.4, 6.9, 11.2, 8.2, 1.6), &stroke(body, 1.8));
+    canvas.draw_rrect(rounded(4.6, 9.4, 2.2, 2.6, 0.6), &fill(body));
+    canvas.draw_rrect(rounded(9.2, 9.4, 2.2, 2.6, 0.6), &fill(body));
+}
 
 /// Tailscale's nine dots with the T lit; the top centre dot is the status.
 pub fn tailscale(canvas: &Canvas, state: Tailscale, ink: &Ink, t: Option<f32>) {

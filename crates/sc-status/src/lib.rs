@@ -25,6 +25,23 @@ pub struct Status {
     pub sound: Option<Sound>,
     pub displays: Option<Displays>,
     pub tailscale: Option<Tailscale>,
+    /// Agents are listed, or the rail lists the robot regardless.
+    pub agents: Option<Agents>,
+}
+
+/// The robot: lit while any agent is listed, its antenna the most serious
+/// state one is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Agents {
+    pub lit: bool,
+    pub antenna: Option<Antenna>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Antenna {
+    Working,
+    NeedsYou,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

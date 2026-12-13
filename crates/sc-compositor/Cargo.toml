@@ -31,10 +31,10 @@ sc-light = { path = "../sc-light" }
 # drawing it. The tools themselves are services of their own; nothing of
 # theirs is linked here. To build against a checkout beside this repo,
 # see AGENTS.md.
-controls-client = { git = "https://code.bas.es/fjordxy/controls", rev = "e85983b146105bff60315005925b4a3d38b830bc" }
-controls-model = { git = "https://code.bas.es/fjordxy/controls", rev = "e85983b146105bff60315005925b4a3d38b830bc" }
-controls-shell = { git = "https://code.bas.es/fjordxy/controls", rev = "e85983b146105bff60315005925b4a3d38b830bc" }
-controls-skia = { git = "https://code.bas.es/fjordxy/controls", rev = "e85983b146105bff60315005925b4a3d38b830bc" }
+controls-client = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
+controls-model = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
+controls-shell = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
+controls-skia = { git = "https://code.bas.es/fjordxy/controls", rev = "ed4afb764a98b3c6498c4648d35baa421d9bcd9d" }
 png = "0.17"
 serde_json = "1"
 

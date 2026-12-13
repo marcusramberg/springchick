@@ -1336,6 +1336,42 @@ impl State {
         watch.map_or("", |w| w.clock.as_str())
     }
 
+    /// The sessions attached here, as the Agents tool is told them: each
+    /// one's server, its machine, its workspace and how its link is.
+    pub(crate) fn rex_attached(&self) -> Vec<controls_model::Session> {
+        use controls_model::protocol::LinkState;
+        let now = Instant::now();
+        let rows = self.rex_rows();
+        let mut sessions: Vec<_> = self
+            .rex
+            .attached
+            .iter()
+            .filter(|(_, about)| !about.ended)
+            .map(|(id, about)| controls_model::Session {
+                id: id.clone(),
+                server: about.endpoint.clone(),
+                host: (about.host != HERE).then(|| about.host.clone()),
+                place: rows.get(id.as_str()).map(|row| format!("ws {}", row + 1)),
+                link: match self.rex_state(id, about, now) {
+                    link::State::Reconnecting { .. } => LinkState::Reconnecting,
+                    link::State::Offline => LinkState::Offline,
+                    _ => LinkState::Up,
+                },
+            })
+            .collect();
+        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        sessions
+    }
+
+    /// Goes to the window of Rex block `block`, on its session's workspace.
+    pub(crate) fn focus_rex_block(&mut self, block: &str) {
+        let window = self.rex_windows.iter().find(|(_, (_, b))| b == block);
+        match window.map(|(id, _)| *id) {
+            Some(id) => self.raise_toplevel_activated(id),
+            None => debug!(block, "no window here for the block"),
+        }
+    }
+
     /// The workspace each attached session is: the row its blocks are in.
     fn rex_rows(&self) -> HashMap<&str, usize> {
         let (rows, _) = self.workspaces.layout();

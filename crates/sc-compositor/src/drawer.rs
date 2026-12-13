@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use controls_client::{Client, Event, Model};
-use controls_model::{manifest, Manifest, Message, Scope, ShellVerb, Status, Tone, Verb};
+use controls_model::{manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb};
 use controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use controls_skia::Fonts;
 use sc_config::style::wash;
@@ -35,12 +35,15 @@ const REACH: f32 = 6.0;
 /// The tools whose icons the rail has had all along.
 pub(crate) const WIFI: &str = "org.fjordxy.wifi";
 pub(crate) const TAILSCALE: &str = "org.fjordxy.tailscale";
+/// The robot, which is on the rail only while an agent is listed.
+pub(crate) const AGENTS: &str = "org.fjordxy.agents";
 
 /// The rail's icon for a tool, for those that have one there.
 fn rail_icon(id: &str) -> Option<RailIcon> {
     match id {
         WIFI => Some(RailIcon::Wifi),
         TAILSCALE => Some(RailIcon::Tailscale),
+        AGENTS => Some(RailIcon::Agents),
         _ => None,
     }
 }
@@ -89,6 +92,9 @@ struct Tool {
     unlisted: bool,
     /// It has just said so: a drawer open on it closes.
     vanished: bool,
+    /// The Rex sessions it was last told are attached here, on this
+    /// connection.
+    told: Option<Vec<Session>>,
 }
 
 /// A drawer that says its tool is absent and why.
@@ -102,6 +108,7 @@ fn not_installed(name: &str) -> Model {
     let (title, id) = match name {
         WIFI => ("Wi-Fi", WIFI),
         TAILSCALE => ("Tailscale", TAILSCALE),
+        AGENTS => ("Agents", AGENTS),
         other => (other, other),
     };
     notice(
@@ -139,6 +146,7 @@ impl Tool {
             why: None,
             unlisted: false,
             vanished: false,
+            told: None,
         }
     }
 
@@ -186,6 +194,7 @@ impl Tool {
                 info!(tool = self.manifest.id, "drawer's tool connected");
                 self.link = Link::Up { client, events };
                 self.absent = None;
+                self.told = None;
             }
             Err(e) => {
                 use std::io::ErrorKind::{ConnectionRefused, NotFound};
@@ -243,6 +252,31 @@ impl Tool {
         if let Link::Up { client, .. } = &self.link {
             client.visible(open);
         }
+    }
+
+    /// Tells the tool which Rex sessions are attached here, when that has
+    /// changed since it was last told.
+    fn tell(&mut self, sessions: &[Session]) {
+        if let Link::Up { client, .. } = &self.link {
+            if self.told.as_deref() != Some(sessions) {
+                client.sessions(sessions.to_vec());
+                self.told = Some(sessions.to_vec());
+            }
+        }
+    }
+
+    /// The robot as the tool has it: lit with its antenna while an agent
+    /// is listed.
+    fn robot(&self) -> Option<sc_status::Agents> {
+        use sc_status::Antenna;
+        let icon = self.model.as_ref()?.icon.as_object()?;
+        let antenna = match icon.get("status").and_then(|s| s.as_str()) {
+            Some("failed") => Some(Antenna::Failed),
+            Some("attention") => Some(Antenna::NeedsYou),
+            Some("progress") => Some(Antenna::Working),
+            _ => None,
+        };
+        Some(sc_status::Agents { lit: true, antenna })
     }
 }
 
@@ -498,8 +532,35 @@ impl State {
             // What it showed has gone from under an open drawer.
             vanished |= std::mem::take(&mut tool.vanished) && opened;
         }
+        // The Agents tool hears which sessions are attached here, and the
+        // robot shows what it lists.
+        let sessions = self.rex_attached();
+        let listed = self
+            .rail_status
+            .order
+            .as_ref()
+            .is_some_and(|o| o.contains(&RailIcon::Agents));
+        let drawer = &mut self.drawer;
+        let robot = match drawer.tools.iter_mut().find(|t| t.manifest.id == AGENTS) {
+            Some(tool) => {
+                tool.tell(&sessions);
+                tool.robot()
+            }
+            None => None,
+        };
+        let ghost = sc_status::Agents {
+            lit: false,
+            antenna: None,
+        };
+        if self
+            .rail_status
+            .set_agents(robot.or(listed.then_some(ghost)))
+        {
+            self.needs_render = true;
+        }
         // Nothing to control any more, the rail gone or the screen locked:
         // an open drawer closes. A tool whose socket went stays, to say so.
+        let drawer = &mut self.drawer;
         let gone = open.as_ref().is_some_and(|id| drawer.shown(id).is_none()) || vanished;
         if open.is_some() && (gone || !rail_shown || self.session_lock.is_locked()) {
             self.close_drawer();
@@ -674,6 +735,8 @@ impl State {
                     Ok(child) => self.keys.children.push(child),
                     Err(e) => warn!(%e, "xdg-open failed"),
                 },
+                // A Rex block, by its id: its window, on its workspace.
+                ShellVerb::Focus => self.focus_rex_block(&value),
             }
         }
         outcome.close
@@ -739,7 +802,7 @@ impl State {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
         };
-        [WIFI, TAILSCALE].into_iter().find(under)
+        [WIFI, TAILSCALE, AGENTS].into_iter().find(under)
     }
 
     /// Whether a press here is on the rail's clock, which opens its drawer
@@ -984,7 +1047,29 @@ mod tests {
     fn the_tools_with_an_icon_on_the_rail_open_from_it() {
         assert_eq!(rail_icon(WIFI), Some(RailIcon::Wifi));
         assert_eq!(rail_icon(TAILSCALE), Some(RailIcon::Tailscale));
+        assert_eq!(rail_icon(AGENTS), Some(RailIcon::Agents));
         assert_eq!(rail_icon("org.example.mpd"), None);
         assert_eq!(not_installed(TAILSCALE).title, "Tailscale");
+        assert_eq!(not_installed(AGENTS).title, "Agents");
+    }
+
+    #[test]
+    fn the_robot_is_lit_while_agents_are_listed_and_its_antenna_says_the_worst() {
+        use sc_status::{Agents, Antenna};
+        let mut agents = tool(AGENTS, "Agents");
+        assert_eq!(agents.robot(), None);
+        agents.take(said(
+            r#"{"title":"Agents","icon":null,"status":{"text":"No agents in attached sessions."}}"#,
+        ));
+        assert_eq!(agents.robot(), None);
+        agents.take(said(
+            r#"{"title":"Agents","icon":{"status":"attention"},"sections":[]}"#,
+        ));
+        let lit = |antenna| Some(Agents { lit: true, antenna });
+        assert_eq!(agents.robot(), lit(Some(Antenna::NeedsYou)));
+        agents.take(said(r#"{"title":"Agents","icon":{},"sections":[]}"#));
+        assert_eq!(agents.robot(), lit(None));
+        agents.take(said(r#"{"title":"Agents","absent":"Rex isn't running"}"#));
+        assert_eq!(agents.robot(), None);
     }
 }

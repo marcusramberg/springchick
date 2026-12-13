@@ -521,6 +521,9 @@ pub struct Bar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RailIcon {
     Assistant,
+    /// The coding agents in attached Rex sessions: fjordxy/controls'
+    /// Agents tool.
+    Agents,
     Tailscale,
     Displays,
     Sound,
@@ -532,8 +535,9 @@ pub enum RailIcon {
 
 impl RailIcon {
     /// Top to bottom, as the rail shows them unconfigured.
-    pub const ALL: [RailIcon; 8] = [
+    pub const ALL: [RailIcon; 9] = [
         RailIcon::Assistant,
+        RailIcon::Agents,
         RailIcon::Tailscale,
         RailIcon::Displays,
         RailIcon::Sound,
@@ -546,6 +550,7 @@ impl RailIcon {
     pub fn name(self) -> &'static str {
         match self {
             RailIcon::Assistant => "assistant",
+            RailIcon::Agents => "agents",
             RailIcon::Tailscale => "tailscale",
             RailIcon::Displays => "displays",
             RailIcon::Sound => "sound",

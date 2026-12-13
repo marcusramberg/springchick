@@ -6,7 +6,7 @@
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use sc_status::{Displays, Sound, Status};
+use sc_status::{Agents, Displays, Sound, Status};
 
 /// The charging dot's fade and a connection's steps are slow; a few
 /// frames a second do.
@@ -25,6 +25,7 @@ pub struct RailStatus {
     /// `[bar] rail`.
     pub order: Option<Vec<sc_config::RailIcon>>,
     displays: Option<Displays>,
+    agents: Option<Agents>,
 }
 
 impl RailStatus {
@@ -41,6 +42,7 @@ impl RailStatus {
             reduce_motion,
             order,
             displays: None,
+            agents: None,
         }
     }
 
@@ -55,6 +57,14 @@ impl RailStatus {
         self.displays = displays;
         let changed = self.status.displays != displays;
         self.status.displays = displays;
+        changed
+    }
+
+    /// The robot as the Agents tool last had it.
+    pub fn set_agents(&mut self, agents: Option<Agents>) -> bool {
+        self.agents = agents;
+        let changed = self.status.agents != agents;
+        self.status.agents = agents;
         changed
     }
 
@@ -75,6 +85,7 @@ impl RailStatus {
         for status in updates.try_iter() {
             let status = Status {
                 displays: self.displays,
+                agents: self.agents,
                 ..status
             };
             changed |= status != self.status;
@@ -161,6 +172,7 @@ mod tests {
             reduce_motion: false,
             order: None,
             displays: None,
+            agents: None,
         };
         (rail, tx)
     }
@@ -206,6 +218,21 @@ mod tests {
         tx.send(Status::default()).unwrap();
         assert!(!rail.poll(now, true));
         assert_eq!(rail.status.displays, Some(Displays::External));
+    }
+
+    #[test]
+    fn the_robot_outlasts_the_threads_news() {
+        let (mut rail, tx) = rail(Status::default());
+        let robot = sc_status::Agents {
+            lit: true,
+            antenna: Some(sc_status::Antenna::NeedsYou),
+        };
+        assert!(rail.set_agents(Some(robot)));
+        assert!(!rail.set_agents(Some(robot)));
+        tx.send(Status::default()).unwrap();
+        assert!(!rail.poll(Instant::now(), true));
+        assert_eq!(rail.status.agents, Some(robot));
+        assert!(rail.set_agents(None));
     }
 
     #[test]
