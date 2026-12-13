@@ -146,13 +146,7 @@ pub(crate) fn draw(
         }
         let meta_w = measure(font, &row.meta);
         let meta_x = list_w - s(PAD) - meta_w;
-        let meta_ink = match row.tone {
-            Some(sc_omnibar::Tone::Progress) => theme.charging,
-            Some(sc_omnibar::Tone::Asks) => theme.warning,
-            Some(sc_omnibar::Tone::Failed) => theme.danger,
-            None if row.on => theme.muted,
-            None => theme.dim,
-        };
+        let meta_ink = if row.on { theme.muted } else { theme.dim };
         text(canvas, font, &row.meta, meta_x, y, s(LINE), meta_ink);
         canvas.save();
         canvas.clip_rect(

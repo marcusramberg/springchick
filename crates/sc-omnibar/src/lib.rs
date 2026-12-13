@@ -86,17 +86,6 @@ pub struct Session {
     pub attached: bool,
     /// Its workspace, once a block of it is a window here.
     pub workspace: Option<usize>,
-    /// How an attached one is doing: `14 ms`, `reconnecting 3s`.
-    pub says: String,
-    pub tone: Option<Tone>,
-}
-
-/// The rail's colours for a state: in progress, needs you, failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Progress,
-    Asks,
-    Failed,
 }
 
 impl Session {
@@ -245,8 +234,6 @@ pub struct Row {
     pub meta: String,
     /// Char indices of `name` the query matched.
     pub hits: Vec<usize>,
-    /// Colours `meta`, for a session that is not simply attached.
-    pub tone: Option<Tone>,
     /// What Enter does, as a verb: "open", "focus", "go to", "run".
     pub verb: &'static str,
     pub target: Target,
@@ -496,7 +483,7 @@ impl Omnibar {
     /// workspace. The notices stay [`Self::set_notices`]'s: the sheet knows
     /// of ones read that the store may not have heard of yet.
     pub fn set_facts(&mut self, facts: Facts, follow: bool) {
-        let on = self.current().and_then(|r| self.kept(r, &facts.sessions));
+        let on = self.current().map(|r| r.target.clone());
         let picked = self.picked();
         let mine = (follow && self.mode == Mode::Overview)
             .then(|| facts.focused.map(Target::Window))
@@ -512,33 +499,6 @@ impl Omnibar {
             // By the window: the order is by distance from the workspace.
             let windows = self.instances();
             self.instance = picked.and_then(|id| windows.iter().position(|w| w.id == id));
-        }
-    }
-
-    /// Where `r` is among `sessions`: a session's row goes with its
-    /// workspace.
-    fn kept(&self, r: &Row, sessions: &[Session]) -> Option<Target> {
-        let ws = match r.target {
-            Target::Workspace(ws) if r.kind == Kind::Session => ws,
-            ref t => return Some(t.clone()),
-        };
-        let here = |s: &&Session| s.workspace == Some(ws) && s.name == r.name;
-        let was = self.facts.sessions.iter().find(here)?;
-        let now = sessions.iter().find(|s| s.id == was.id)?;
-        now.workspace.map(Target::Workspace)
-    }
-
-    /// A window on the workspace the selected row stands for: the row's own,
-    /// or any of a session's.
-    fn window_to_move(&self) -> Option<u64> {
-        let r = self.current()?;
-        match r.target {
-            Target::Window(id) => Some(id),
-            Target::Workspace(ws) if r.kind == Kind::Session => {
-                let on = self.facts.windows.iter().find(|w| w.workspace == ws);
-                on.map(|w| w.id)
-            }
-            _ => None,
         }
     }
 
@@ -726,7 +686,7 @@ impl Omnibar {
             };
             plan.hints.push(("tab", tab));
         }
-        if self.mode == Mode::Overview && self.window_to_move().is_some() {
+        if self.mode == Mode::Overview && matches!(r.target, Target::Window(_)) {
             plan.hints.push(("ctrl+shift+j/k", "reorder".into()));
         }
         plan.hints.push(("esc", "close".into()));
@@ -819,7 +779,7 @@ impl Omnibar {
     /// search finishes. The rows follow; the cursor stays on what it was on,
     /// wherever that row went, with the window Tab picked.
     pub fn set_sessions(&mut self, sessions: Vec<Session>) {
-        let on = self.current().and_then(|r| self.kept(r, &sessions));
+        let on = self.current().map(|r| r.target.clone());
         let (instance, armed) = (self.instance, self.armed);
         self.facts.sessions = sessions;
         self.rows = self.find();
@@ -883,7 +843,9 @@ impl Omnibar {
             Key::Dismiss => return self.dismiss(),
             Key::MoveDown | Key::MoveUp if self.mode != Mode::Overview => return None,
             Key::MoveDown | Key::MoveUp => {
-                let window = self.window_to_move()?;
+                let Target::Window(window) = self.current()?.target else {
+                    return None;
+                };
                 let dy = if key == Key::MoveDown { 1 } else { -1 };
                 return Some(Outcome::Move { window, dy });
             }
@@ -1055,6 +1017,16 @@ fn everything(f: &Facts) -> Vec<Row> {
             0.0,
         ));
     }
+    for s in f.sessions.iter().filter(|s| !s.attached) {
+        rows.push(row(
+            Kind::Session,
+            &s.name,
+            &format!("on {} · {}", s.machine(), plural(s.blocks, "block")),
+            "attach",
+            Target::Attach(s.id.clone()),
+            0.0,
+        ));
+    }
     rows.push(row(
         Kind::Mode,
         "overview",
@@ -1071,7 +1043,7 @@ fn everything(f: &Facts) -> Vec<Row> {
         Target::Mode(Mode::Rename),
         0.0,
     ));
-    if !f.sessions.is_empty() {
+    if f.sessions.iter().any(|s| !s.attached) {
         rows.push(row(
             Kind::Mode,
             "attach session",
@@ -1159,42 +1131,6 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
     let q = query.trim().to_lowercase();
     let mut windows: Vec<&Window> = f.windows.iter().collect();
     windows.sort_by_key(|w| (w.workspace, w.column));
-    let waiting = f.sessions.iter().filter(|s| !s.attached).count();
-    let attach = (q.is_empty() && waiting > 0).then(|| {
-        let mut r = row(
-            Kind::Mode,
-            "attach…",
-            &format!("{} detached", plural(waiting, "session")),
-            "switch to",
-            Target::Mode(Mode::Attach),
-            0.0,
-        );
-        r.group = "rex".into();
-        r
-    });
-    // The sessions in the stack, each with how it is doing.
-    let attached = f.sessions.iter().filter_map(|s| {
-        let mut r = row(
-            Kind::Session,
-            &s.name,
-            &[s.host.as_str(), s.says.as_str()]
-                .iter()
-                .filter(|part| !part.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" · "),
-            "go to",
-            Target::Workspace(s.workspace?),
-            0.0,
-        );
-        r.group = "rex".into();
-        r.tone = s.tone;
-        if !q.is_empty() {
-            r.hits = sc_catalog::scored(&q, &s.name, 0.0)?.hits;
-        }
-        Some(r)
-    });
-    let attached: Vec<Row> = attached.collect();
     windows
         .into_iter()
         .filter_map(|w| {
@@ -1218,8 +1154,6 @@ pub fn overview(f: &Facts, query: &str) -> Vec<Row> {
             let app = f.apps.iter().find(|a| a.id == w.app_id)?;
             sc_catalog::scored(&q, &app.name, 0.0).map(|_| r)
         })
-        .chain(attached)
-        .chain(attach)
         .collect()
 }
 
@@ -1389,7 +1323,6 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
         name: name.to_string(),
         meta: meta.to_string(),
         hits: Vec::new(),
-        tone: None,
         verb,
         target,
         unread: false,
@@ -2102,8 +2035,6 @@ mod tests {
             blocks: 2,
             attached,
             workspace: None,
-            says: String::new(),
-            tone: None,
         };
         Facts {
             sessions: vec![session("s1", "build", true), session("s2", "bench", false)],
@@ -2216,12 +2147,6 @@ mod tests {
             Some(Outcome::Move { window: 3, dy: 1 })
         );
         assert_eq!(o.selected(), 2, "the cursor is not theirs");
-
-        // A row that is no window has no workspace to move.
-        o.open(with_sessions(), Mode::Overview, false);
-        o.select(usize::MAX);
-        assert_eq!(o.current().unwrap().name, "attach…");
-        assert_eq!(o.key(Key::MoveDown), None);
 
         // Anywhere else they are nothing, on a window too.
         o.open(facts(), Mode::Launch, false);
@@ -2519,15 +2444,38 @@ mod tests {
     }
 
     #[test]
-    fn attach_is_reached_from_the_launcher_and_the_overview() {
+    fn attach_is_the_launcher_s_and_never_the_overview_s() {
         let to_attach = |r: &Row| r.target == Target::Mode(Mode::Attach);
         assert!(search(&with_sessions(), "attach").iter().any(to_attach));
         assert!(!search(&facts(), "attach").iter().any(to_attach));
-        let rows = overview(&with_sessions(), "");
-        assert!(to_attach(rows.last().unwrap()));
-        assert_eq!(rows.last().unwrap().meta, "1 session detached");
-        assert!(!overview(&facts(), "").iter().any(to_attach));
-        assert!(!overview(&with_sessions(), "web").iter().any(to_attach));
+        let mut all = with_sessions();
+        all.sessions[1].attached = true;
+        assert!(!search(&all, "attach").iter().any(to_attach));
+
+        let bench = search(&with_sessions(), "ben");
+        let bench = bench.iter().find(|r| r.kind == Kind::Session).unwrap();
+        assert_eq!(bench.target, Target::Attach("s2".into()));
+        assert_eq!(bench.meta, "on this machine · 2 blocks");
+        assert!(!search(&with_sessions(), "build")
+            .iter()
+            .any(|r| r.kind == Kind::Session));
+        assert!(!search(&with_sessions(), "")
+            .iter()
+            .any(|r| r.kind == Kind::Session));
+
+        let mut o = Omnibar::default();
+        o.open(with_sessions(), Mode::Launch, false);
+        o.field.insert("bench");
+        o.edited();
+        assert!(!o.plan().unwrap().note.unwrap().warn);
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Attach("s2".into())))
+        );
+
+        let f = in_the_stack();
+        assert!(!overview(&f, "").iter().any(|r| r.kind == Kind::Session));
+        assert!(!overview(&f, "").iter().any(to_attach));
     }
 
     #[test]
@@ -2542,7 +2490,6 @@ mod tests {
         o.select(1);
         o.set_sessions(with_sessions().sessions);
         assert_eq!(o.selected(), 1);
-        assert_eq!(o.rows().last().unwrap().name, "attach…");
     }
 
     #[test]
@@ -2573,85 +2520,15 @@ mod tests {
         assert_eq!(o.current().unwrap().target, Target::Attach("s2".into()));
     }
 
-    /// `build` is the focused workspace, on fox, its link stalled.
+    /// `build` is the focused workspace, on fox.
     fn in_the_stack() -> Facts {
         let mut f = with_sessions();
         f.sessions[0] = Session {
             host: "fox".into(),
             workspace: Some(f.workspace),
-            says: "reconnecting 3s".into(),
-            tone: Some(Tone::Asks),
             ..f.sessions[0].clone()
         };
         f
-    }
-
-    /// `build` on workspace 2 under the cursor, `bench` on 1; then the
-    /// facts once the two have swapped.
-    fn on_build_above_bench() -> (Omnibar, Facts) {
-        let mut f = in_the_stack();
-        f.windows.push(Window {
-            id: 4,
-            workspace: 1,
-            ..f.windows[0].clone()
-        });
-        f.sessions[0].workspace = Some(2);
-        f.sessions[1].attached = true;
-        f.sessions[1].workspace = Some(1);
-        let mut o = Omnibar::default();
-        o.open(f.clone(), Mode::Overview, false);
-        let at = o.rows().iter().position(|r| r.name == "build");
-        o.select(at.unwrap());
-        f.windows[2].workspace = 1;
-        f.windows[3].workspace = 2;
-        f.sessions[0].workspace = Some(1);
-        f.sessions[1].workspace = Some(2);
-        (o, f)
-    }
-
-    #[test]
-    fn ctrl_shift_j_and_k_move_a_session_s_workspace_from_its_row() {
-        let (mut o, f) = on_build_above_bench();
-        let hints = o.plan().unwrap().hints;
-        assert!(hints.contains(&("ctrl+shift+j/k", "reorder".into())));
-        assert_eq!(
-            o.key(Key::MoveUp),
-            Some(Outcome::Move { window: 3, dy: -1 })
-        );
-        o.set_facts(f, false);
-        assert_eq!(o.current().unwrap().name, "build");
-        assert_eq!(o.current().unwrap().target, Target::Workspace(1));
-    }
-
-    #[test]
-    fn a_session_s_row_keeps_the_cursor_when_a_poll_renumbers_it() {
-        let (mut o, f) = on_build_above_bench();
-        o.set_sessions(f.sessions);
-        assert_eq!(o.current().unwrap().name, "build");
-        assert_eq!(o.current().unwrap().target, Target::Workspace(1));
-    }
-
-    #[test]
-    fn the_overview_says_how_each_session_in_the_stack_is_doing() {
-        let f = in_the_stack();
-        let rows = overview(&f, "");
-        let build = rows.iter().find(|r| r.kind == Kind::Session).unwrap();
-        assert_eq!(build.name, "build");
-        assert_eq!(build.meta, "fox · reconnecting 3s");
-        assert_eq!(build.tone, Some(Tone::Asks));
-        assert_eq!(build.target, Target::Workspace(f.workspace));
-        // Before the way to more of them.
-        assert_eq!(rows.last().unwrap().name, "attach…");
-        assert!(overview(&f, "bui").iter().any(|r| r.name == "build"));
-        assert!(!overview(&f, "zzz").iter().any(|r| r.kind == Kind::Session));
-        // One that is only attached has nothing more to say than its host.
-        let mut quiet = in_the_stack();
-        quiet.sessions[0].says.clear();
-        let rows = overview(&quiet, "");
-        assert_eq!(
-            rows.iter().find(|r| r.kind == Kind::Session).unwrap().meta,
-            "fox"
-        );
     }
 
     #[test]
@@ -2697,9 +2574,8 @@ mod tests {
     fn looking_away_from_an_end_takes_the_first_enter_back() {
         let mut o = on_end();
         o.key(Key::Enter);
-        // A session that only says something new leaves it asked.
         let mut later = in_the_stack().sessions;
-        later[0].says = "reconnecting 4s".into();
+        later[0].blocks += 1;
         o.set_sessions(later);
         assert!(o.plan().unwrap().hints[0].1.starts_with("end build"));
         o.key(Key::Up);

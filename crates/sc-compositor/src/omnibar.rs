@@ -116,8 +116,6 @@ pub(crate) struct ViewRow {
     pub name: String,
     pub hits: Vec<usize>,
     pub meta: String,
-    /// Colours `meta`: a session's state.
-    pub tone: Option<sc_omnibar::Tone>,
     pub on: bool,
     pub unread: bool,
 }
@@ -492,7 +490,6 @@ impl State {
                 name: r.name.clone(),
                 hits: r.hits.clone(),
                 meta: r.meta.clone(),
-                tone: r.tone,
                 on: i == sel,
                 unread: r.unread,
             })

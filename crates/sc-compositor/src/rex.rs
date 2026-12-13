@@ -322,8 +322,6 @@ fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
             blocks: blocks.len(),
             attached: false,
             workspace: None,
-            says: String::new(),
-            tone: None,
         },
         endpoint: endpoint.to_owned(),
         blocks,
@@ -1485,9 +1483,8 @@ impl State {
 
     /// The sessions the last search found, and the ones attached here
     /// whatever it found: a machine that went away since is still in the
-    /// stack. Each attached one with its workspace and how it is doing.
+    /// stack. Each attached one with its workspace.
     pub(crate) fn rex_sessions(&self) -> Vec<Session> {
-        let now = Instant::now();
         let places = self.rex_rows();
         let found = self.rex.found.iter().map(|f| f.session.clone());
         let unfound = self.rex.attached.iter().filter(|(id, _)| {
@@ -1501,23 +1498,13 @@ impl State {
             blocks: session.blocks.len(),
             attached: true,
             workspace: None,
-            says: String::new(),
-            tone: None,
         });
         let mut sessions: Vec<Session> = found.chain(unfound).collect();
         for s in &mut sessions {
             s.attached = self.rex_open().any(|(session, _)| *session == s.id);
-            let Some(about) = self.rex.attached.get(&s.id) else {
-                continue;
-            };
-            let state = self.rex_state(&s.id, about, now);
-            s.workspace = places.get(s.id.as_str()).copied();
-            s.says = state.says(about.host != HERE, self.rex_heard(about));
-            s.tone = state.tone().map(|tone| match tone {
-                Tone::Progress => sc_omnibar::Tone::Progress,
-                Tone::Asks => sc_omnibar::Tone::Asks,
-                Tone::Failed => sc_omnibar::Tone::Failed,
-            });
+            if self.rex.attached.contains_key(&s.id) {
+                s.workspace = places.get(s.id.as_str()).copied();
+            }
         }
         sessions
     }
