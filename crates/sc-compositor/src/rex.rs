@@ -152,12 +152,12 @@ enum Ask {
     },
     /// Name the session; empty gives back the server's own label.
     Label { session: String, label: String },
-    /// Move the block's window into session `to`; the next beat shows it
-    /// there.
+    /// Move the block's window into session `to`, whose next beat shows it
+    /// there, or into a new session, which is told.
     Move {
         session: String,
         block: String,
-        to: String,
+        to: Option<String>,
     },
     /// End the session for every client, held so that it can come back.
     End(String),
@@ -176,6 +176,12 @@ enum Told {
     Labelled(String),
     /// The block that could not move, and why.
     Unmoved(String, String),
+    /// The block moved into a new session: its id and label.
+    MovedToNew {
+        block: String,
+        session: String,
+        label: String,
+    },
 }
 
 /// A session ended from here that its server still holds.
@@ -678,15 +684,23 @@ fn end(control: &mut Control<sc_rex::Link>, id: &str, undoable: bool) -> Result<
     ended.map(|_| ())
 }
 
-/// Moves the window holding `block` from `session` into `to`, with the
-/// program running; a window that holds other blocks too stays. A session
-/// left with no window ends: true then.
+/// Where [`move_block`] moved a block.
+struct Moved {
+    /// A session made for it, and its label.
+    made: Option<(String, String)>,
+    /// The session it left had no window left, and ended.
+    ended: bool,
+}
+
+/// Moves the window holding `block` from `session` into `to`, or into a new
+/// session, with the program running; a window that holds other blocks too
+/// stays. A session left with no window ends.
 fn move_block(
     control: &mut Control<sc_rex::Link>,
     session: &str,
     block: &str,
-    to: &str,
-) -> Result<bool, sc_rex::Error> {
+    to: Option<&str>,
+) -> Result<Moved, sc_rex::Error> {
     let at = json!({"session_id": session});
     let (view, _) = control.call("session.view", at.clone())?;
     let refuse = |why: &str| sc_rex::Error::Protocol(why.into());
@@ -694,15 +708,31 @@ fn move_block(
     if held > 1 {
         return Err(refuse("its window holds other blocks"));
     }
+    let made = match to {
+        Some(_) => None,
+        None => {
+            let (made, _) = control.call("session.create", json!({}))?;
+            let id = made["session_id"].as_str().ok_or(refuse("no session id"))?;
+            let (list, _) = control.call("session.list", json!({}))?;
+            let label = labels(&list).remove(id).unwrap_or_default();
+            Some((id.to_owned(), label))
+        }
+    };
+    let to = to.or(made.as_ref().map(|(id, _)| id.as_str()));
     let ask =
         json!({"session_id": session, "window_id": window, "to_session_id": to, "focus": true});
-    control.call("session.transfer_window", ask)?;
+    if let Err(e) = control.call("session.transfer_window", ask) {
+        if let Some((id, _)) = &made {
+            let _ = end(control, id, false);
+        }
+        return Err(e);
+    }
     let (left, _) = control.call("session.view", at)?;
-    let empty = sc_rex::view::is_empty(&left);
-    if empty {
+    let ended = sc_rex::view::is_empty(&left);
+    if ended {
         end(control, session, false)?;
     }
-    Ok(empty)
+    Ok(Moved { made, ended })
 }
 
 /// Brings back the session this connection's client ended last.
@@ -782,15 +812,19 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
             }
             Some(Ask::Move { session, block, to }) => {
                 let moved = match &mut server {
-                    Some((control, _)) => move_block(control, &session, &block, &to),
+                    Some((control, _)) => move_block(control, &session, &block, to.as_deref()),
                     None => Err(away()),
                 };
                 match moved {
-                    Ok(ended) => {
+                    Ok(Moved { made, ended }) => {
                         if ended {
                             sessions.retain(|s| *s != session);
                         }
-                        None
+                        made.map(|(session, label)| Told::MovedToNew {
+                            block,
+                            session,
+                            label,
+                        })
                     }
                     Err(e) => {
                         if !matches!(e, sc_rex::Error::Rpc(_) | sc_rex::Error::Protocol(_)) {
@@ -1356,6 +1390,11 @@ impl State {
                 Told::Ended(id, how) => self.rex_ended(&id, how, now),
                 Told::Undone(back) => self.rex_undone(&endpoint, back),
                 Told::Unmoved(block, why) => self.rex_unmoved(&block, &why),
+                Told::MovedToNew {
+                    block,
+                    session,
+                    label,
+                } => self.rex_moved_to_new(&endpoint, block, session, label),
                 Told::Beat(_) | Told::Labelled(_) => {}
             }
         }
@@ -1419,6 +1458,49 @@ impl State {
             Err(why) => Said::News(format!("{} was not ended · {why}", session.name)),
         };
         self.say("rex", said);
+    }
+
+    /// A block moved into a session made for it: the session is attached
+    /// here, on a new workspace at the bottom, and the view follows.
+    fn rex_moved_to_new(&mut self, endpoint: &str, block: String, session: String, label: String) {
+        let asked = self.rex.moving.remove(&block);
+        let Some((id, (from, _))) = self
+            .rex_windows
+            .iter()
+            .find(|(_, (_, b))| *b == block)
+            .map(|(w, at)| (*w, at.clone()))
+        else {
+            return;
+        };
+        let Some(source) = self.rex.attached.get_mut(&from) else {
+            return;
+        };
+        let moving = source.blocks.iter().position(|b| b.id == block);
+        let moving = moving.map(|i| source.blocks.remove(i));
+        let about = Attached {
+            name: label.clone(),
+            host: source.host.clone(),
+            endpoint: endpoint.to_owned(),
+            blocks: moving.into_iter().collect(),
+            others: Vec::new(),
+            ended: false,
+            labelling: 0,
+        };
+        self.rex.attached.insert(session.clone(), about);
+        self.rex_windows.insert(id, (session, block));
+        let from_row = self.workspaces.marks().1 .0;
+        let (rows, _) = self.workspaces.layout();
+        let last = rows.len() - 1;
+        if !self.workspaces.move_to(id, last) {
+            return;
+        }
+        if let Some(row) = self.workspaces.row_of_any(&[id]) {
+            self.workspaces.rename_at(row, &label);
+        }
+        if asked && matches!(self.ui, ui_state::UiState::App { .. }) {
+            self.show_workspace(true, from_row);
+        }
+        self.needs_render = true;
     }
 
     /// A block the server would not move stays, and shakes.
@@ -1895,7 +1977,8 @@ impl State {
 
     /// Asks block `id`'s server to move it into the nearest session `dy`
     /// away on that server ([`block_target`]); the beat after brings it
-    /// there. False if there is none to ask.
+    /// there. Down past the last, a new session takes it, unless it is its
+    /// session's only block. False if there is none to ask.
     fn move_block(&mut self, id: ToplevelId, dy: i32) -> bool {
         let Some((session, block)) = self.rex_windows.get(&id) else {
             return false;
@@ -1906,8 +1989,11 @@ impl State {
             Some((s.as_str(), about.endpoint.as_str()))
         };
         let (rows, current) = self.workspaces.layout();
-        let Some((_, to)) = block_target(&rows, current, dy, session, session_of) else {
-            return false;
+        let siblings = self.rex_open().filter(|(s, _)| s == session).count();
+        let to = match block_target(&rows, current, dy, session, session_of) {
+            Some((_, to)) => Some(to.to_owned()),
+            None if dy > 0 && siblings > 1 => None,
+            None => return false,
         };
         let Some(watch) = self
             .rex
@@ -1920,7 +2006,7 @@ impl State {
         let ask = Ask::Move {
             session: session.clone(),
             block: block.clone(),
-            to: to.to_owned(),
+            to,
         };
         if watch.ask.send(ask).is_err() {
             return false;
