@@ -55,7 +55,10 @@ type DrawnFrame = (
 
 struct Drm {
     device: DrmDevice,
-    gbm_surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FlipData>,
+    /// The main screen's swapchain. `None` only when switching the main
+    /// screen failed after its CRTC was let go, and no other screen would
+    /// light: nothing is drawn until one does.
+    gbm_surface: Option<GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FlipData>>,
     renderer: GlesRenderer,
     /// Kept for hotplugged displays' swapchains.
     gbm: GbmDevice<DrmDeviceFd>,
@@ -508,14 +511,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // With render-on-demand the panel would keep scanning out a frozen frame at
     // the mode's rate; VRR lets it stretch the vblank.
-    match gbm_surface.vrr_supported(connector_handle) {
+    let gbm_surface = Some(gbm_surface);
+    let Some(primary) = gbm_surface.as_ref() else {
+        unreachable!("just made");
+    };
+    match primary.vrr_supported(connector_handle) {
         Ok(VrrSupport::NotSupported) => info!("connector does not support VRR"),
         Ok(support) => {
             info!(?support, want = state.vrr, "connector supports VRR");
             if state.vrr {
                 // `RequiresModeset` only stages it; the modeset rides the first
                 // `queue_buffer`.
-                match gbm_surface.use_vrr(true) {
+                match primary.use_vrr(true) {
                     Ok(()) => info!("VRR enabled"),
                     Err(e) => warn!("enabling VRR failed: {e}"),
                 }
@@ -635,6 +642,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         touch_devices: Vec::new(),
         keyboards: Vec::new(),
         waking_button: None,
+        fell_back: false,
     };
 
     // calloop sources
@@ -660,7 +668,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                if let Err(e) = app.drm.gbm_surface.frame_submitted() {
+                // A flip queued on a swapchain since let go is none of ours.
+                if !app.drm.pending_flip {
+                    return;
+                }
+                if let Some(Err(e)) = app.drm.gbm_surface.as_mut().map(|s| s.frame_submitted()) {
                     warn!("frame_submitted error: {e}");
                 }
                 app.drm.pending_flip = false;
@@ -717,7 +729,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             SessionEvent::ActivateSession => {
                 info!("session activated (VT switched back)");
                 app.drm.active = true;
-                app.drm.gbm_surface.reset_buffers();
+                if let Some(primary) = app.drm.gbm_surface.as_mut() {
+                    primary.reset_buffers();
+                }
                 app.drm.pending_flip = false;
                 for m in &mut app.drm.mirrors {
                     m.surface.reset_buffers();
@@ -924,6 +938,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Whether a touchscreen reaches the screen shown on; see `App::touch_shown`.
+fn touch_reaches(screens: &sc_heads::Screens) -> bool {
+    screens.main().is_none_or(|m| m.builtin) || !screens.heads().iter().any(|h| h.builtin)
+}
+
 /// One warning per run of failures; the frame loop would otherwise log each one.
 fn note_mirror_failure(
     connector: connector::Handle,
@@ -959,6 +978,9 @@ struct App {
     touch_devices: Vec<Device>,
     keyboards: Vec<Device>,
     waking_button: Option<u32>,
+    /// The last `reconcile_outputs` lit another screen than the one asked
+    /// for, which wouldn't light.
+    fell_back: bool,
 }
 
 /// Bluetooth, or USB on a port firmware doesn't call `fixed` (the Deck's
@@ -1008,6 +1030,14 @@ impl App {
             return;
         }
         match event {
+            // The built-in touchscreen is the built-in panel's: while that
+            // isn't the screen shown on, it drives nothing.
+            InputEvent::TouchDown { .. }
+            | InputEvent::TouchMotion { .. }
+            | InputEvent::TouchUp { .. }
+            | InputEvent::TouchFrame { .. }
+            | InputEvent::TouchCancel { .. }
+                if !self.touch_shown() => {}
             InputEvent::TouchDown { event } => {
                 use smithay::backend::input::{Event as _, TouchEvent as _};
                 let (x, y) = self
@@ -1220,7 +1250,9 @@ impl App {
             info!("unblanking panel");
             self.drm.set_primary_dpms(true);
             self.drm.set_mirror_dpms(true);
-            self.drm.gbm_surface.reset_buffers();
+            if let Some(primary) = self.drm.gbm_surface.as_mut() {
+                primary.reset_buffers();
+            }
             self.drm.pending_flip = false;
             for m in &mut self.drm.mirrors {
                 m.surface.reset_buffers();
@@ -1297,7 +1329,10 @@ impl App {
             && prep.scene.window_covers_screen()
             && prep.app_surface.is_some();
 
-        let (mut dmabuf, _age) = match self.drm.gbm_surface.next_buffer() {
+        let Some(primary) = self.drm.gbm_surface.as_mut() else {
+            return;
+        };
+        let (mut dmabuf, _age) = match primary.next_buffer() {
             Ok(b) => b,
             Err(e) => {
                 warn!("next_buffer failed: {e}");
@@ -1351,11 +1386,11 @@ impl App {
             // Panel off: no vblank to time this frame.
             crate::presentation::discard(presented);
         } else {
-            match self
-                .drm
-                .gbm_surface
-                .queue_buffer(sync, Some(flip_damage), ())
-            {
+            let queued = match self.drm.gbm_surface.as_mut() {
+                Some(primary) => primary.queue_buffer(sync, Some(flip_damage), ()),
+                None => Ok(()),
+            };
+            match queued {
                 Ok(()) => {
                     self.drm.pending_flip = true;
                     // Anything still held from an earlier frame never got a vblank (refused
@@ -1685,6 +1720,62 @@ impl App {
         }
     }
 
+    /// Whether a touchscreen reaches the screen shown on: the built-in
+    /// panel's is mapped onto it while it is main, and a computer with no
+    /// built-in panel has only touchscreens of its monitors.
+    fn touch_shown(&self) -> bool {
+        touch_reaches(&self.state.screens)
+    }
+
+    /// Waits, a short while at most, for the flips in flight on the main
+    /// swapchain and the mirrors, and takes them here. A CRTC handed to
+    /// another swapchain would otherwise credit it with the old one's flip.
+    fn drain_flips(&mut self) {
+        use rustix::event::{poll, PollFd, PollFlags};
+        use smithay::reexports::drm::control::Event;
+        const DRAIN: Duration = Duration::from_millis(200);
+        let until = Instant::now() + DRAIN;
+        let pending = |drm: &Drm| drm.pending_flip || drm.mirrors.iter().any(|m| m.pending_flip);
+        while pending(&self.drm) && self.drm.active {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                warn!("flips still pending as the screens change; going on without them");
+                self.drm.pending_flip = false;
+                self.drm
+                    .mirrors
+                    .iter_mut()
+                    .for_each(|m| m.pending_flip = false);
+                return;
+            }
+            let timeout = rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: left.as_nanos().min(999_999_999) as _,
+            };
+            let mut fds = [PollFd::new(&self.drm.device_fd, PollFlags::IN)];
+            if !matches!(poll(&mut fds, Some(&timeout)), Ok(1..)) {
+                continue;
+            }
+            let Ok(events) = self.drm.device_fd.receive_events() else {
+                continue;
+            };
+            for event in events {
+                let Event::PageFlip(flip) = event else {
+                    continue;
+                };
+                if flip.crtc == self.drm.crtc && self.drm.pending_flip {
+                    if let Some(primary) = self.drm.gbm_surface.as_mut() {
+                        let _ = primary.frame_submitted();
+                    }
+                    self.drm.pending_flip = false;
+                    self.present_feedback(None);
+                } else if let Some(m) = self.drm.mirrors.iter_mut().find(|m| m.crtc == flip.crtc) {
+                    let _ = m.surface.frame_submitted();
+                    m.pending_flip = false;
+                }
+            }
+        }
+    }
+
     /// Applies what clients asked of the screens over wlr-output-management,
     /// and answers them. One that can't be made so is undone.
     fn apply_output_configs(&mut self) {
@@ -1694,7 +1785,12 @@ impl App {
             let _ = self.state.screens.apply(&config.change.wanted);
             let scales_before = self.state.model.scales.clone();
             self.state.remember_scales(&config.change.scales);
-            match self.reconcile_outputs() {
+            let done = self.reconcile_outputs();
+            let done = match done {
+                Ok(()) if self.fell_back => Err("the screen asked for won't light".to_string()),
+                done => done,
+            };
+            match done {
                 Ok(()) => config.succeeded(),
                 Err(e) => {
                     warn!("output configuration failed: {e}; going back");
@@ -1744,15 +1840,67 @@ impl App {
             .ok_or("no screen to show on")?;
         let before = self.drm.mirrors.len();
         let was_mirroring = self.drm.mirroring();
+        self.fell_back = false;
+        // No flip may be in flight on a CRTC about to change hands.
+        self.drain_flips();
         // Those going dark, or about to be main, first: their CRTCs may be
         // the ones free for it.
         self.drm
             .mirrors
             .retain(|m| m.connector != main && lit.contains(&m.connector));
-        let swapped = main != self.drm.connector;
+        let swapped = main != self.drm.connector || self.drm.gbm_surface.is_none();
         if swapped {
-            self.swap_primary(main).map_err(|e| e.to_string())?;
+            crate::touch::cancel(&mut self.state);
+            if let Err(e) = self.swap_primary(main) {
+                warn!("the screen chosen won't light ({e}); trying the others");
+                let lit = self.light_any(main)?;
+                return self.reconcile_with(lit, before, was_mirroring, true);
+            }
         }
+        self.reconcile_with(lit, before, was_mirroring, swapped)
+    }
+
+    /// When the screen chosen as main won't light: the first other screen
+    /// that will is main and alone, and the screens are made to say so.
+    fn light_any(&mut self, failed: connector::Handle) -> Result<Vec<connector::Handle>, String> {
+        let others: Vec<(connector::Handle, String)> = self
+            .drm
+            .heads
+            .iter()
+            .filter(|(c, _)| *c != failed)
+            .cloned()
+            .collect();
+        for (conn, name) in others {
+            self.drm.mirrors.retain(|m| m.connector != conn);
+            if self.swap_primary(conn).is_err() {
+                continue;
+            }
+            self.fell_back = true;
+            let wanted: Vec<(String, bool)> = self
+                .drm
+                .heads
+                .iter()
+                .map(|(_, n)| (n.clone(), *n == name))
+                .collect();
+            if self.state.screens.apply(&wanted).is_err() {
+                // The built-in under a closed lid, which lights all the
+                // same: the screens' fallback says so.
+                warn!(screen = name, "lit as the only screen left");
+            }
+            return Ok(vec![conn]);
+        }
+        Err("no screen would light".into())
+    }
+
+    /// The rest of `reconcile_outputs`, with the main screen in place:
+    /// mirrors for the others in `lit`, the scale, and the news.
+    fn reconcile_with(
+        &mut self,
+        lit: Vec<connector::Handle>,
+        before: usize,
+        was_mirroring: bool,
+        swapped: bool,
+    ) -> Result<(), String> {
         let off: Vec<connector::Handle> = self
             .drm
             .heads
@@ -1827,15 +1975,33 @@ impl App {
             .copied()
             .ok_or("the screen has no mode")?;
         let res = self.drm.device.resource_handles()?;
-        let mut taken: Vec<crtc::Handle> = self.drm.mirrors.iter().map(|m| m.crtc).collect();
-        taken.push(self.drm.crtc);
-        let crtc = info
+        let taken: Vec<crtc::Handle> = self.drm.mirrors.iter().map(|m| m.crtc).collect();
+        let mut free: Vec<crtc::Handle> = info
             .encoders()
             .iter()
             .filter_map(|&enc| self.drm.device.get_encoder(enc).ok())
             .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
-            .find(|c| !taken.contains(c))
-            .ok_or("no CRTC is free for it")?;
+            .filter(|c| !taken.contains(c))
+            .collect();
+        // The old main's CRTC last: it is free only once its swapchain goes,
+        // and then the old main is dark whatever happens.
+        free.sort_by_key(|c| *c == self.drm.crtc);
+        free.dedup();
+        let crtc = *free.first().ok_or("no CRTC is free for it")?;
+        let old = self.drm.crtc;
+        let let_go = |drm: &mut Drm| {
+            crate::presentation::discard(std::mem::take(&mut drm.pending_presentation));
+            // The old CRTC's own ramp back before it goes dark.
+            if let Some([r, g, b]) = &drm.orig_gamma {
+                let _ = drm.device_fd.set_gamma(old, r, g, b);
+            }
+            // Dropping the old swapchain switches its CRTC off.
+            drm.gbm_surface = None;
+            drm.pending_flip = false;
+        };
+        if crtc == old {
+            let_go(&mut self.drm);
+        }
         let surface = primary_surface(
             &mut self.drm.device,
             &self.drm.render_gbm,
@@ -1845,14 +2011,10 @@ impl App {
         )?;
         let name = crate::mirror::connector_name(&info);
         info!(screen = name, "main screen");
-
-        crate::presentation::discard(std::mem::take(&mut self.drm.pending_presentation));
-        // The old CRTC's own ramp back before it goes dark.
-        if let Some([r, g, b]) = &self.drm.orig_gamma {
-            let _ = self.drm.device_fd.set_gamma(self.drm.crtc, r, g, b);
+        if crtc != old {
+            let_go(&mut self.drm);
         }
-        // Dropping the old swapchain switches its CRTC off.
-        drop(std::mem::replace(&mut self.drm.gbm_surface, surface));
+        self.drm.gbm_surface = Some(surface);
         self.drm.pending_flip = false;
         self.drm.connector = conn;
         self.drm.crtc = crtc;
@@ -1878,10 +2040,12 @@ impl App {
         if gamma_size > 0 {
             self.state.gamma.size = gamma_size;
         }
-        let vrr = self.drm.gbm_surface.vrr_supported(conn);
-        if self.state.vrr && !matches!(vrr, Ok(VrrSupport::NotSupported) | Err(_)) {
-            if let Err(e) = self.drm.gbm_surface.use_vrr(true) {
-                warn!("enabling VRR failed: {e}");
+        if let Some(primary) = self.drm.gbm_surface.as_ref() {
+            let vrr = primary.vrr_supported(conn);
+            if self.state.vrr && !matches!(vrr, Ok(VrrSupport::NotSupported) | Err(_)) {
+                if let Err(e) = primary.use_vrr(true) {
+                    warn!("enabling VRR failed: {e}");
+                }
             }
         }
         self.drm.panel = None;
@@ -2235,6 +2399,27 @@ fn find_output(
 #[cfg(test)]
 mod tick_tests {
     use super::active_tick;
+
+    #[test]
+    fn the_built_in_touchscreen_drives_only_the_built_in_panel() {
+        let head = |name: &str| sc_heads::Head {
+            name: name.into(),
+            builtin: sc_heads::is_builtin(name),
+            ..sc_heads::Head::default()
+        };
+        let mut s = sc_heads::Screens::default();
+        s.connect(vec![head("eDP-1"), head("DP-3")]);
+        assert!(super::touch_reaches(&s));
+        s.apply(&[("eDP-1".into(), false)]).unwrap();
+        assert!(!super::touch_reaches(&s));
+        s.apply(&[("eDP-1".into(), true)]).unwrap();
+        s.set_lid(true);
+        assert!(!super::touch_reaches(&s));
+        // A desktop's touchscreens are its monitors'.
+        let mut desk = sc_heads::Screens::default();
+        desk.connect(vec![head("DP-1")]);
+        assert!(super::touch_reaches(&desk));
+    }
 
     #[test]
     fn dark_panel_never_takes_the_tight_timeout() {
