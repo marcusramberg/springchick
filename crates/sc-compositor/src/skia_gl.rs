@@ -1079,12 +1079,34 @@ impl SkiaGl {
             return;
         }
         let (theme, scale, (width, height)) = (self.theme, self.scale, self.view_size);
-        let Some(layout) = map.layout(width as f32, height as f32, scale) else {
+        let Some(layout) = self.minimap_layout(map, width as f32, height as f32) else {
             return;
         };
+        let font = self.font.clone();
         self.with_overlay_canvas(|canvas| {
-            draw_minimap(canvas, &layout, alpha, theme, scale);
+            draw_minimap(canvas, &layout, font.as_ref(), alpha, theme, scale);
         });
+    }
+
+    /// The minimap on a `width` by `height` view, its names measured in the
+    /// shell's sans.
+    pub fn minimap_layout(
+        &mut self,
+        map: &crate::minimap::Minimap,
+        width: f32,
+        height: f32,
+    ) -> Option<crate::minimap::Layout> {
+        self.ensure_font();
+        let font = self.font.clone();
+        let measure = |text: &str, size: f32| {
+            font.as_ref().map_or(0.0, |f| {
+                f.with_size(size)
+                    .unwrap_or_else(|| f.clone())
+                    .measure_str(text, None)
+                    .0
+            })
+        };
+        map.layout(width, height, self.scale, measure)
     }
 
     /// What the overlays' logical px are scaled by.
@@ -1442,12 +1464,14 @@ fn draw_touch_marks(
 fn draw_minimap(
     canvas: &skia_safe::Canvas,
     layout: &crate::minimap::Layout,
+    font: Option<&Font>,
     alpha: f32,
     theme: Theme,
     scale: f32,
 ) {
     use crate::minimap::{
-        BRACKET_RADIUS, BRACKET_STROKE, MARK_RADIUS, PANEL_FILL, PANEL_HAIRLINE, PANEL_RADIUS,
+        Place, BRACKET_RADIUS, BRACKET_STROKE, MARK_RADIUS, NAME_MAX, PANEL_FILL, PANEL_HAIRLINE,
+        PANEL_RADIUS,
     };
     // `r` is the outer corner; a stroke `stroke` wide is drawn inside it.
     let rounded = |rect: sc_layout::Rect, r: f32, stroke: f32| {
@@ -1473,6 +1497,25 @@ fn draw_minimap(
         canvas.draw_rrect(
             rounded(mark.rect, MARK_RADIUS, 0.0),
             &fill(washed(theme.foreground, mark.wash * alpha)),
+        );
+    }
+    for name in &layout.names {
+        let Some(font) = font.and_then(|f| f.with_size(name.size)) else {
+            continue;
+        };
+        let text = ellipsize(&font, &name.text, NAME_MAX * scale);
+        let ink = match name.place {
+            Place::Here => theme.foreground,
+            Place::Remote => theme.charging,
+            Place::Cut => theme.danger,
+        };
+        let (_, metrics) = font.metrics();
+        let w = font.measure_str(&text, None).0;
+        canvas.draw_str(
+            &text,
+            (name.right - w, name.mid + metrics.cap_height / 2.0),
+            &font,
+            &fill(washed(ink, name.wash * alpha)),
         );
     }
     if let Some(bracket) = layout.bracket {

@@ -645,6 +645,7 @@ impl State {
 
     /// After a step sideways or to another workspace under an app.
     pub(crate) fn show_minimap(&mut self) {
+        let now = std::time::Instant::now();
         match self.workspaces.strips(self.center_focused_column) {
             Some((mut rows, current, mut scroll)) => {
                 if !self.columns_mode() {
@@ -652,13 +653,38 @@ impl State {
                     rows.iter_mut().flatten().for_each(|w| *w = 1.0);
                     scroll = current.1 as f32;
                 }
-                self.minimap
-                    .show(rows, current, scroll, std::time::Instant::now());
+                let labels = self.minimap_labels(now);
+                self.minimap.show(rows, current, scroll, labels, now);
             }
             // Home, which shows none.
             None => self.minimap.hide(),
         }
         self.needs_render = true;
+    }
+
+    /// One per workspace with windows: its name, unless `minimap_names` is
+    /// off, and where it runs.
+    fn minimap_labels(&self, now: std::time::Instant) -> Vec<crate::minimap::Label> {
+        use crate::minimap::{Label, Place};
+        let (rows, _) = self.workspaces.layout();
+        let names = self.workspaces.names();
+        let marks = self.rex_marks(now);
+        rows.iter()
+            .enumerate()
+            .filter(|(_, windows)| !windows.is_empty())
+            .map(|(i, _)| Label {
+                name: if self.minimap_names {
+                    names.get(i).cloned().unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                place: match marks.get(i).copied().flatten() {
+                    Some(m) if m.remote && m.cut => Place::Cut,
+                    Some(m) if m.remote => Place::Remote,
+                    _ => Place::Here,
+                },
+            })
+            .collect()
     }
 
     /// xdg-activation of a running app (e.g. a browser handed a URL).

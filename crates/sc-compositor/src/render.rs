@@ -1642,7 +1642,7 @@ fn pass_minimap_frost(
         return;
     };
     let (view, scale) = (ctx.view(size), ctx.skia.scale());
-    let Some(layout) = map.layout(view.w as f32, view.h as f32, scale) else {
+    let Some(layout) = ctx.skia.minimap_layout(map, view.w as f32, view.h as f32) else {
         return;
     };
     let r = layout.frost(scale);
