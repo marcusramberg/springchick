@@ -710,6 +710,10 @@ symlink in `sockets.target.wants` turns each socket unit on.
   main screen's picture, which moves from connector to connector, so it
   matches no head, and smithay can't rename an output once made. A tool
   that pairs heads with outputs by name (kanshi, wdisplays) pairs none.
+- Picking `only Built-in` when the built-in panel is unusable (broken, or
+  dark for another reason) isn't undone by itself, as a switch that lights
+  the built-in has no countdown. Unplugging the monitor and plugging it in
+  again recovers: a monitor plugged in mirrors at once.
 - A night-light (gamma) ramp set by a client isn't carried over when the
   main screen changes; the new screen starts with its own ramp.
 - A screen row's small print is cut to fit, so the main screen's `· scale
