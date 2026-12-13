@@ -1,11 +1,13 @@
 //! A shell's half of a drawer, with no drawing in it: the selection, the
 //! keys, the text being typed and where everything sits. A shell feeds it
 //! each [`Model`] and its input, sends on the [`Message`]s it hands back, and
-//! paints the [`Layout`].
+//! paints the [`Layout`]. The clock's drawer, which has no tool, is in
+//! [`clock`].
 
 #![forbid(unsafe_code)]
 
 mod chart;
+pub mod clock;
 mod ease;
 mod layout;
 mod qr;

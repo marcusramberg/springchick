@@ -3,7 +3,7 @@
 use controls_model::Tone;
 use controls_shell::metrics::*;
 use controls_shell::{
-    ChartBox, Grade, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
+    ChartBox, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
 };
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
@@ -23,25 +23,25 @@ const SHADOW_ALPHA: f32 = 0.3;
 const FOCUS: f32 = 2.0;
 const CARET: f32 = 1.0;
 
-fn fill(color: Color) -> Paint {
+pub(crate) fn fill(color: Color) -> Paint {
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_color(color);
     paint
 }
 
-fn stroke(color: Color, width: f32) -> Paint {
+pub(crate) fn stroke(color: Color, width: f32) -> Paint {
     let mut paint = fill(color);
     paint.set_style(paint::Style::Stroke);
     paint.set_stroke_width(width);
     paint
 }
 
-fn skia(r: controls_shell::Rect) -> Rect {
+pub(crate) fn skia(r: controls_shell::Rect) -> Rect {
     Rect::from_xywh(r.x, r.y, r.w, r.h)
 }
 
-fn rounded(r: Rect, radius: f32) -> RRect {
+pub(crate) fn rounded(r: Rect, radius: f32) -> RRect {
     RRect::new_rect_xy(r, radius, radius)
 }
 
@@ -55,17 +55,16 @@ fn tone(tone: Option<Tone>, theme: &Theme) -> Color {
     rgba(rgb, 1.0)
 }
 
-/// Paints `layout` with its top left at the canvas's origin. `entering` is
-/// the opening's offset and opacity, from [`controls_shell::Shell::entering`].
-pub fn drawer(
+/// Starts a drawer `width` by `height`, as far in as `entering` has it:
+/// its sheet is a shadow, a hairline round it and the surface. [`leave`]
+/// ends it.
+pub(crate) fn enter(
     canvas: &Canvas,
-    layout: &Layout,
-    fonts: &Fonts,
+    (width, height): (f32, f32),
     theme: &Theme,
     scale: f32,
-    entering: (f32, f32),
+    (dx, alpha): (f32, f32),
 ) {
-    let (dx, alpha) = entering;
     canvas.save();
     canvas.scale((scale, scale));
     canvas.translate((dx, 0.0));
@@ -73,13 +72,8 @@ pub fn drawer(
         canvas.save_layer_alpha_f(None, alpha);
     }
 
-    let fg = rgba(theme.fg, 1.0);
-    let muted = rgba(theme.fg_muted, 1.0);
     let hairline = rgba(theme.fg, wash::HAIRLINE);
-    let inner = layout.width - 2.0 * PAD;
-    let frame = Rect::from_wh(layout.width, layout.height);
-
-    // ---- the sheet: a shadow, a hairline round it, the surface
+    let frame = Rect::from_wh(width, height);
     let mut shadow = fill(Color::from_argb((SHADOW_ALPHA * 255.0) as u8, 0, 0, 0));
     shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, SHADOW_SIGMA, None));
     canvas.draw_rrect(
@@ -91,6 +85,75 @@ pub fn drawer(
         &stroke(hairline, 1.0),
     );
     canvas.draw_rrect(rounded(frame, RADIUS), &fill(rgba(theme.surface, 1.0)));
+}
+
+pub(crate) fn leave(canvas: &Canvas, (_, alpha): (f32, f32)) {
+    if alpha < 1.0 {
+        canvas.restore();
+    }
+    canvas.restore();
+}
+
+/// The keys and what they do, under a hairline at `rule`.
+pub(crate) fn keys(
+    canvas: &Canvas,
+    rule: f32,
+    keys: &[Hint],
+    width: f32,
+    fonts: &Fonts,
+    theme: &Theme,
+) {
+    canvas.draw_rect(
+        Rect::from_xywh(PAD, rule, width - 2.0 * PAD, 1.0),
+        &fill(rgba(theme.fg, wash::HAIRLINE)),
+    );
+    for hint in keys {
+        let at = (hint.x, hint.y);
+        let w = text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            &hint.key,
+            at,
+            SMALL_LINE,
+            rgba(theme.fg, 1.0),
+            Align::Start,
+        );
+        let label = format!(" {}", hint.label);
+        let at = (hint.x + w, hint.y);
+        text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            &label,
+            at,
+            SMALL_LINE,
+            rgba(theme.fg_muted, 1.0),
+            Align::Start,
+        );
+    }
+}
+
+/// Paints `layout` with its top left at the canvas's origin. `entering` is
+/// the opening's offset and opacity, from [`controls_shell::Shell::entering`].
+pub fn drawer(
+    canvas: &Canvas,
+    layout: &Layout,
+    fonts: &Fonts,
+    theme: &Theme,
+    scale: f32,
+    entering: (f32, f32),
+) {
+    enter(
+        canvas,
+        (layout.width, layout.height),
+        theme,
+        scale,
+        entering,
+    );
+    let fg = rgba(theme.fg, 1.0);
+    let muted = rgba(theme.fg_muted, 1.0);
+    let inner = layout.width - 2.0 * PAD;
 
     text(
         canvas,
@@ -205,40 +268,15 @@ pub fn drawer(
             Align::Start,
         );
     }
-    canvas.draw_rect(
-        Rect::from_xywh(PAD, layout.rule, inner, 1.0),
-        &fill(hairline),
+    keys(
+        canvas,
+        layout.rule,
+        &layout.keys,
+        layout.width,
+        fonts,
+        theme,
     );
-    for hint in &layout.keys {
-        let at = (hint.x, hint.y);
-        let w = text(
-            canvas,
-            &fonts.mono,
-            SMALL,
-            &hint.key,
-            at,
-            SMALL_LINE,
-            fg,
-            Align::Start,
-        );
-        let label = format!(" {}", hint.label);
-        let at = (hint.x + w, hint.y);
-        text(
-            canvas,
-            &fonts.mono,
-            SMALL,
-            &label,
-            at,
-            SMALL_LINE,
-            muted,
-            Align::Start,
-        );
-    }
-
-    if alpha < 1.0 {
-        canvas.restore();
-    }
-    canvas.restore();
+    leave(canvas, entering);
 }
 
 fn draw_switch(canvas: &Canvas, switch: &SwitchRow, fonts: &Fonts, theme: &Theme) {

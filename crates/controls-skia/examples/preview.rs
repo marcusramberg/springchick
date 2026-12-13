@@ -1,5 +1,5 @@
 //! The specs' benches as PNGs: the Wi-Fi, Tailscale and Power drawers in
-//! each of their states, beside a rail, in both themes.
+//! each of their states and the clock's, beside a rail, in both themes.
 //!
 //!     cargo run -p controls-skia --example preview [DIR]
 //!
@@ -9,11 +9,12 @@ use std::path::Path;
 
 use controls_model::{Point, SecretString};
 use controls_power as pw;
+use controls_shell::clock::{Clock, Face, Moment, Setup, Weekday, Zone};
 use controls_shell::{metrics, Key, Shell, DESK_DIM};
 use controls_skia::{drawer, icons, Fonts, Ink, Theme};
 use controls_tailscale as ts;
 use controls_wifi::{AccessPoint, Event, Icon, Snapshot, Tool};
-use skia_safe::{surfaces, Canvas, Color, EncodedImageFormat, Paint, RRect, Rect};
+use skia_safe::{surfaces, Canvas, Color, EncodedImageFormat, Font, Paint, RRect, Rect};
 
 const SCALE: f32 = 2.0;
 /// The bench's screen, logical px.
@@ -581,6 +582,52 @@ fn wifi_scenes() -> Vec<Wifi> {
     scenes
 }
 
+/// The clock's drawer at one moment, with what a shell knows besides.
+struct Dial {
+    name: &'static str,
+    now: Moment,
+    setup: Setup,
+    synced: Option<bool>,
+}
+
+/// The clock spec's bench with each of its boxes ticked, and the night the
+/// year turns in week 53.
+fn clock_scenes() -> Vec<Dial> {
+    // 14:32:07 on 12 December 2026, in Oslo.
+    let spec = Moment {
+        unix: 1_797_082_327,
+        offset: 3600,
+    };
+    let zones = || {
+        let zone = |id, name| Zone::new(id, name).expect("a zone the tz database has");
+        vec![
+            zone("America/New_York", None),
+            zone("Asia/Tokyo", None),
+            zone("Asia/Kolkata", Some("the Bengaluru office, upstairs")),
+        ]
+    };
+    let dial = |name, first, zones, synced| Dial {
+        name,
+        now: spec,
+        setup: Setup { first, zones },
+        synced,
+    };
+    vec![
+        dial("clock", Weekday::Mon, Vec::new(), Some(true)),
+        dial("clock-sunday", Weekday::Sun, Vec::new(), Some(true)),
+        dial("clock-not-synced", Weekday::Mon, Vec::new(), Some(false)),
+        dial("clock-zones", Weekday::Mon, zones(), None),
+        dial("clock-all", Weekday::Sun, zones(), Some(false)),
+        Dial {
+            now: Moment {
+                unix: 1_798_758_007,
+                offset: 3600,
+            },
+            ..dial("clock-new-year", Weekday::Mon, Vec::new(), None)
+        },
+    ]
+}
+
 /// The bench's own colours, around the drawer's.
 struct Bench {
     theme: Theme,
@@ -678,6 +725,54 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
         (h - metrics::MARGIN - layout.height) * SCALE,
     ));
     drawer(canvas, &layout, fonts, theme, SCALE, shell.entering());
+    canvas.restore();
+}
+
+/// The rail with the clock on its top magnet, lit, and its drawer hanging
+/// down from it.
+fn clock_screen(canvas: &Canvas, dial: &Dial, bench: &Bench, fonts: &Fonts) {
+    let (w, h) = SCREEN;
+    let theme = &bench.theme;
+    let face = Face::at(dial.now, &dial.setup, dial.synced);
+    canvas.save();
+    canvas.scale((SCALE, SCALE));
+    canvas.draw_rect(Rect::from_wh(w, h), &rgb(0, 1.0));
+    canvas.draw_rect(Rect::from_wh(w, h), &rgb(bench.desk, DESK_DIM));
+    canvas.draw_rect(Rect::from_wh(RAIL, h), &rgb(bench.sunken, 1.0));
+    canvas.draw_rect(Rect::from_xywh(RAIL, 0.0, 1.0, h), &rgb(bench.border, 1.0));
+
+    // Hours over minutes, each on a line of 20 px, the minutes fainter.
+    let lit = Rect::from_xywh((RAIL - 26.0) / 2.0, metrics::MARGIN, 26.0, 40.0);
+    canvas.draw_rrect(RRect::new_rect_xy(lit, 3.0, 3.0), &rgb(theme.fg, 0.16));
+    let mut font = Font::from_typeface(&fonts.mono, 13.0);
+    font.set_subpixel(true);
+    let (_, sizes) = font.metrics();
+    let baseline = (20.0 - (sizes.descent - sizes.ascent)) / 2.0 - sizes.ascent;
+    let lines = [
+        (&face.time[..2], rgb(theme.fg, 1.0)),
+        (&face.time[3..], rgb(theme.fg_muted, 0.5)),
+    ];
+    for (i, (digits, paint)) in lines.iter().enumerate() {
+        let x = lit.center_x() - font.measure_str(digits, None).0 / 2.0;
+        let y = lit.top() + 20.0 * i as f32 + baseline;
+        canvas.draw_str(digits, (x, y), &font, paint);
+    }
+    for i in 0..3 {
+        let paint = match i {
+            0 => rgb(theme.primary, 1.0),
+            _ => rgb(theme.fg, 0.18),
+        };
+        let y = lit.bottom() + 12.0 + 8.0 + 3.0 + 20.0 * i as f32;
+        canvas.draw_circle((RAIL / 2.0, y), 3.0, &paint);
+    }
+    canvas.restore();
+
+    let mut clock = Clock::default();
+    clock.tick(1.0);
+    let layout = clock.layout(&face, fonts);
+    canvas.save();
+    canvas.translate(((RAIL + metrics::MARGIN) * SCALE, metrics::MARGIN * SCALE));
+    controls_skia::clock(canvas, &layout, fonts, theme, SCALE, clock.entering());
     canvas.restore();
 }
 
@@ -800,6 +895,14 @@ fn main() {
             let path = dir.join(format!("{}-{look}.png", scene.name));
             save(
                 |canvas| screen(canvas, &scene, bench, &fonts),
+                SCREEN,
+                &path,
+            );
+        }
+        for dial in clock_scenes() {
+            let path = dir.join(format!("{}-{look}.png", dial.name));
+            save(
+                |canvas| clock_screen(canvas, &dial, bench, &fonts),
                 SCREEN,
                 &path,
             );

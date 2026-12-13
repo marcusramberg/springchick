@@ -11,6 +11,8 @@ pub struct Theme {
     pub border_strong: u32,
     pub fg: u32,
     pub fg_muted: u32,
+    /// Fainter still: the days of the months either side of this one.
+    pub fg_faint: u32,
     /// A switch that is on, and the field with the keys.
     pub primary: u32,
     /// The connected row's dot, and a meter with plenty in it.
@@ -30,6 +32,7 @@ impl Theme {
         border_strong: 0x3a3630,
         fg: 0xede8de,
         fg_muted: 0x948c82,
+        fg_faint: 0x4a4640,
         primary: 0x4a9f82,
         positive: 0x48a068,
         amber: 0xe07800,
@@ -43,6 +46,7 @@ impl Theme {
         border_strong: 0xc4bfb3,
         fg: 0x1a1814,
         fg_muted: 0x6f675c,
+        fg_faint: 0xbab5aa,
         primary: 0x2a5f4f,
         positive: 0x2f7d4c,
         amber: 0xb35800,
@@ -66,6 +70,8 @@ pub(crate) mod wash {
     pub const OFF: f32 = 0.18;
     /// A dot of a grid that is on, and not part of its letter.
     pub const FAINT: f32 = 0.14;
+    /// The rule over the clock's other zones.
+    pub const SEAM: f32 = 0.12;
     /// Off altogether, and what lies under a chart's line.
     pub const GHOST: f32 = 0.1;
 }
