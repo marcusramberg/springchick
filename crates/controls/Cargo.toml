@@ -17,3 +17,4 @@ controls-server = { path = "../controls-server" }
 # Models to draw in tests; the command itself knows no tool.
 controls-wifi = { path = "../controls-wifi", default-features = false }
 controls-tailscale = { path = "../controls-tailscale", default-features = false }
+controls-power = { path = "../controls-power", default-features = false }

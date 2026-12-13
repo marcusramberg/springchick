@@ -1,5 +1,5 @@
-//! The specs' benches as PNGs: the Wi-Fi and Tailscale drawers in each of
-//! their states, beside a rail, in both themes.
+//! The specs' benches as PNGs: the Wi-Fi, Tailscale and Power drawers in
+//! each of their states, beside a rail, in both themes.
 //!
 //!     cargo run -p controls-skia --example preview [DIR]
 //!
@@ -7,7 +7,8 @@
 
 use std::path::Path;
 
-use controls_model::SecretString;
+use controls_model::{Point, SecretString};
+use controls_power as pw;
 use controls_shell::{metrics, Key, Shell, DESK_DIM};
 use controls_skia::{drawer, icons, Fonts, Ink, Theme};
 use controls_tailscale as ts;
@@ -83,6 +84,7 @@ struct Wifi {
 enum Rail {
     Wifi(Icon),
     Tailscale(ts::Icon),
+    Power(pw::Icon),
 }
 
 /// A scene of any tool: its drawer, its icon, and the keys pressed.
@@ -313,9 +315,142 @@ fn tailscale_scenes() -> Vec<Scene> {
     scenes
 }
 
+/// The Power spec's day, a reading each quarter of an hour: down from
+/// full, a night asleep, down again, an hour and a half at the wall, and
+/// down to `end`.
+fn day(now: u64, end: f32, charging: bool) -> Vec<Point> {
+    let mut points = Vec::new();
+    // From and to so many quarters ago, and the charge at each.
+    let mut stretch = |from: u32, to: u32, start: f32, stop: f32, charging: bool| {
+        for back in (to + 1..=from).rev() {
+            let done = (from - back) as f32 / (from - to) as f32;
+            let percent = (start + done * (stop - start)).round();
+            points.push(Point(now - u64::from(back) * 900, percent, charging));
+        }
+    };
+    stretch(62, 52, 100.0, 78.0, false);
+    stretch(38, 30, 76.0, 38.0, false);
+    stretch(30, 24, 38.0, 86.0, true);
+    stretch(24, 0, 86.0, end, false);
+    points.push(Point(now, end, charging));
+    points
+}
+
+/// The Power spec's scenarios, and the states its tables describe.
+fn power_scenes() -> Vec<Scene> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = since.map_or(0, |since| since.as_millis() as u64);
+    let laptop = |percent: f64, state: u32| pw::Snapshot {
+        battery: Some(pw::Battery {
+            percent,
+            state,
+            on_battery: state == pw::DISCHARGING,
+            to_empty: (percent * 180.0) as u64,
+            to_full: ((100.0 - percent) * 78.0) as u64,
+            health: Some(pw::Health {
+                capacity: 91.0,
+                full: 51.9,
+                design: 57.0,
+            }),
+            critical: Some(pw::Critical {
+                percent: 2.0,
+                action: "HybridSleep".into(),
+            }),
+        }),
+        profiles: Some(pw::Profiles {
+            active: "balanced".into(),
+            offered: ["power-saver", "balanced", "performance"]
+                .map(String::from)
+                .into(),
+            ..pw::Profiles::default()
+        }),
+        inhibitors: Vec::new(),
+        history: day(now / 1000, percent as f32, state == pw::CHARGING),
+        // Oslo's, in winter.
+        offset: 3600,
+    };
+    let tool = |snapshot: pw::Snapshot| {
+        let mut tool = pw::Tool::default();
+        tool.snapshot(Some(snapshot), now);
+        tool
+    };
+    let scene = |name: &str, tool: &pw::Tool, keys: Vec<Key>| {
+        let model = tool.model();
+        Scene {
+            name: format!("pw-{name}"),
+            rail: model.icon.map(Rail::Power),
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+        }
+    };
+    let on_battery = || laptop(64.0, pw::DISCHARGING);
+    let profiles = |change: fn(&mut pw::Profiles)| {
+        let mut snapshot = on_battery();
+        if let Some(profiles) = &mut snapshot.profiles {
+            change(profiles);
+        }
+        snapshot
+    };
+    let mut scenes = vec![scene("laptop", &tool(on_battery()), Vec::new())];
+
+    let mut awake = tool(on_battery());
+    awake.act(Some("awake"), "toggle", now);
+    scenes.push(scene("awake", &awake, vec![Key::Down; 3]));
+    awake.act(Some("awake"), "toggle", now);
+    scenes.push(scene("awake-off", &awake, vec![Key::Down; 3]));
+
+    let low = tool(laptop(6.0, pw::DISCHARGING));
+    scenes.push(scene("low", &low, Vec::new()));
+    let charging = tool(laptop(64.0, pw::CHARGING));
+    scenes.push(scene("charging", &charging, Vec::new()));
+    scenes.push(scene("full", &tool(laptop(100.0, pw::FULL)), Vec::new()));
+    let pending = tool(laptop(80.0, pw::PENDING));
+    scenes.push(scene("not-charging", &pending, Vec::new()));
+
+    let mut hot = tool(profiles(|p| {
+        p.degraded = "high-operating-temperature".into()
+    }));
+    hot.act(Some("performance"), "use", now);
+    scenes.push(scene("too-hot", &hot, vec![Key::Char('3')]));
+    let held = profiles(|p| {
+        p.active = "performance".into();
+        p.holds = vec![pw::Hold {
+            profile: "performance".into(),
+            app: "com.valvesoftware.Steam".into(),
+            reason: "game running".into(),
+        }];
+    });
+    scenes.push(scene("held", &tool(held), Vec::new()));
+    let mut denied = tool(on_battery());
+    let call = denied.act(Some("power-saver"), "use", now).remove(0);
+    denied.event(pw::Event::Denied(call), now);
+    scenes.push(scene("not-allowed", &denied, Vec::new()));
+
+    let video = pw::Snapshot {
+        inhibitors: vec![pw::Inhibitor {
+            what: "idle".into(),
+            who: "Firefox".into(),
+            why: "playing video".into(),
+        }],
+        ..on_battery()
+    };
+    scenes.push(scene("video", &tool(video), vec![Key::Down; 3]));
+    let bare = pw::Snapshot {
+        profiles: None,
+        ..on_battery()
+    };
+    scenes.push(scene("no-profiles", &tool(bare), Vec::new()));
+    // A desktop: no drawer, and nothing on the rail.
+    let desktop = tool(pw::Snapshot::default());
+    scenes.push(scene("desktop", &desktop, Vec::new()));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
-    wifi.chain(tailscale_scenes()).collect()
+    wifi.chain(tailscale_scenes())
+        .chain(power_scenes())
+        .collect()
 }
 
 fn wifi_scenes() -> Vec<Wifi> {
@@ -506,19 +641,23 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
         canvas.draw_circle((RAIL / 2.0, 17.0 + 20.0 * i as f32), 3.0, &paint);
     }
     if let Some(rail) = &scene.rail {
-        let lit = Rect::from_xywh((RAIL - 22.0) / 2.0, h - 14.0 - 19.0, 22.0, 19.0);
+        let (icon_w, icon_h) = match rail {
+            Rail::Wifi(_) => icons::WIFI,
+            Rail::Tailscale(_) => icons::TAILSCALE,
+            Rail::Power(_) => icons::POWER,
+        };
+        // The battery's grid is taller than the others' 19 px of button.
+        let lit_h = (icon_h + 6.0).max(19.0);
+        let lit = Rect::from_xywh((RAIL - 22.0) / 2.0, h - 14.0 - lit_h, 22.0, lit_h);
         if model.is_some() {
             canvas.draw_rrect(RRect::new_rect_xy(lit, 3.0, 3.0), &rgb(theme.fg, 0.16));
         }
-        let (w, h) = match rail {
-            Rail::Wifi(_) => icons::WIFI,
-            Rail::Tailscale(_) => icons::TAILSCALE,
-        };
         canvas.save();
-        canvas.translate((lit.center_x() - w / 2.0, lit.center_y() - h / 2.0));
+        canvas.translate((lit.center_x() - icon_w / 2.0, lit.center_y() - icon_h / 2.0));
         match rail {
             Rail::Wifi(icon) => icons::wifi(canvas, icon, &Ink::new(theme), Some(0.6)),
             Rail::Tailscale(icon) => icons::tailscale(canvas, icon, &Ink::new(theme), Some(0.6)),
+            Rail::Power(icon) => icons::power(canvas, icon, &Ink::new(theme), None),
         }
         canvas.restore();
     }
@@ -618,6 +757,32 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         icons::tailscale(canvas, icon, &ink, *t);
         canvas.restore();
     }
+
+    // And Power's, as its spec's table has them, with the dot half faded.
+    let grid = |percent, state, awake| pw::Icon {
+        percent,
+        state,
+        awake,
+    };
+    let states = [
+        (grid(64, pw::State::Discharging, false), None),
+        (grid(22, pw::State::Discharging, false), None),
+        (grid(6, pw::State::Discharging, false), None),
+        (grid(64, pw::State::Charging, false), None),
+        (grid(64, pw::State::Charging, false), Some(0.5)),
+        (grid(100, pw::State::Plugged, false), None),
+        (grid(100, pw::State::Discharging, false), None),
+        (grid(64, pw::State::Discharging, true), None),
+        (grid(64, pw::State::Charging, true), None),
+        (grid(0, pw::State::Discharging, false), None),
+    ];
+    for (i, (icon, t)) in states.iter().enumerate() {
+        let tile = tile(i, 2);
+        canvas.save();
+        canvas.translate((tile.left() + 6.5, tile.top() + 2.0));
+        icons::power(canvas, icon, &ink, *t);
+        canvas.restore();
+    }
 }
 
 fn main() {
@@ -640,7 +805,7 @@ fn main() {
             );
         }
         let path = dir.join(format!("icons-{look}.png"));
-        save(|canvas| icon_sheet(canvas, bench), (844.0, 124.0), &path);
+        save(|canvas| icon_sheet(canvas, bench), (844.0, 180.0), &path);
     }
     println!("previews are in {}", dir.display());
 }

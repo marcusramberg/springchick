@@ -101,7 +101,7 @@ pub struct Switch {
     pub blocked: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Section {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -110,7 +110,7 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     /// What a shell keeps its selection by.
     pub id: String,
@@ -124,9 +124,21 @@ pub struct Row {
     /// The `sub` line's: amber for attention, red for failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+    /// How full, from 0 to 1, drawn as a meter under the name: a battery's
+    /// charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f32>,
+    /// How something went over time, drawn as a chart in place of the row.
+    /// A shell draws only the time there are points for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series: Vec<Point>,
     /// One of a few settings, stepped through in place of `trailing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<Choice>,
+    /// A key that picks this row from anywhere in the drawer, and does
+    /// what Enter does on it: `1`. Drawn at the row's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// What a shell verb copies or opens on this row, by the verb's id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, String>,
@@ -138,6 +150,11 @@ pub struct Row {
     #[serde(default)]
     pub verbs: Vec<String>,
 }
+
+/// One reading in a row's `series`, as `[time, percent, charging]`: when,
+/// in seconds since 1970, how much of 100, and whether it was on its way up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Point(pub u64, pub f32, pub bool);
 
 /// A row's setting: its options and the one showing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,5 +379,35 @@ mod tests {
         let again: Model<serde_json::Value> =
             serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
         assert_eq!(again, model);
+    }
+
+    #[test]
+    fn a_row_can_carry_a_level_a_series_and_a_key() {
+        let json = r#"{
+            "title": "Power", "icon": null, "sections": [{"rows": [
+                {"id": "charge", "name": "charge", "level": 0.64, "trailing": "64%", "verbs": []},
+                {"id": "history", "name": "history",
+                 "series": [[1797000000, 66, false], [1797000900, 64.5, true]], "verbs": []},
+                {"id": "balanced", "name": "balanced", "key": "2", "verbs": ["use"]}
+            ]}]
+        }"#;
+        let model: Model<serde_json::Value> = serde_json::from_str(json).unwrap();
+        assert_eq!(model.row("charge").unwrap().level, Some(0.64));
+        assert_eq!(
+            model.row("history").unwrap().series,
+            [
+                Point(1_797_000_000, 66.0, false),
+                Point(1_797_000_900, 64.5, true)
+            ]
+        );
+        assert_eq!(model.row("balanced").unwrap().key.as_deref(), Some("2"));
+        // A point goes out as it came in: three values, not a map.
+        let out = serde_json::to_value(&model).unwrap();
+        assert_eq!(
+            out["sections"][0]["rows"][1]["series"][1],
+            serde_json::json!([1_797_000_900_u64, 64.5, true])
+        );
+        let charge = &out["sections"][0]["rows"][0];
+        assert!(charge.get("series").is_none() && charge.get("key").is_none());
     }
 }

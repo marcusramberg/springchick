@@ -2,10 +2,13 @@
 
 use controls_model::Tone;
 use controls_shell::metrics::*;
-use controls_shell::{Item, Layout, PromptBox, QrBox, RowBox, SwitchRow};
+use controls_shell::{
+    ChartBox, Grade, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
+};
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
-    paint, BlendMode, BlurStyle, Canvas, Color, Color4f, MaskFilter, Paint, RRect, Rect, TileMode,
+    paint, BlendMode, BlurStyle, Canvas, Color, Color4f, MaskFilter, Paint, PathBuilder,
+    PathEffect, RRect, Rect, TileMode,
 };
 
 use crate::text::{draw as text, width, Align};
@@ -118,6 +121,8 @@ pub fn drawer(
         let (top, bottom) = match item {
             Item::Section { y, .. } => (*y, *y + SECTION_LINE),
             Item::Row(row) => (row.rect.y, row.rect.bottom()),
+            Item::Meter(meter) => (meter.rect.y, meter.rect.bottom()),
+            Item::Chart(chart) => (chart.rect.y, chart.rect.bottom()),
             Item::Prompt(prompt) => (prompt.rect.y, prompt.rect.bottom()),
             Item::Qr(code) => (code.rect.y, code.rect.bottom()),
         };
@@ -152,6 +157,8 @@ pub fn drawer(
                 }
             }
             Item::Row(row) => draw_row(canvas, row, fonts, theme),
+            Item::Meter(meter) => draw_meter(canvas, meter, fonts, theme),
+            Item::Chart(chart) => draw_chart(canvas, chart, fonts, theme),
             Item::Prompt(prompt) => draw_prompt(canvas, prompt, fonts, theme),
             Item::Qr(code) => draw_qr(canvas, code, fonts, theme),
         }
@@ -339,8 +346,31 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
         );
     }
     // What the row ends in: the word for what was just done to it, its
-    // choice between chevrons, or its trailing text.
+    // choice between chevrons, its key in a box, or its trailing text.
     let y = rect.center_y() - SMALL_LINE / 2.0;
+    if let (None, None, Some((key, boxed))) = (row.flash, &row.choice, &row.key) {
+        let boxed = skia(*boxed);
+        let line = stroke(rgba(theme.fg, wash::OFF), 1.0);
+        canvas.draw_rrect(
+            rounded(boxed.with_inset((0.5, 0.5)), KEY_RADIUS - 0.5),
+            &line,
+        );
+        let at = (
+            boxed.center_x() - width(&fonts.mono, KEY_TEXT, key) / 2.0,
+            boxed.top() + 1.0,
+        );
+        text(
+            canvas,
+            &fonts.mono,
+            KEY_TEXT,
+            key,
+            at,
+            KEY_LINE,
+            muted,
+            Align::Start,
+        );
+        return;
+    }
     let mut x = rect.right() - ROW_PAD_X;
     let mut end = |piece: &str, color, pad: f32| {
         x -= pad;
@@ -366,6 +396,137 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
         }
         (None, None, Some(trailing)) => end(trailing, muted, 0.0),
         (None, None, None) => {}
+    }
+}
+
+/// A level: its name and what it comes to, the meter, and its small print.
+fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
+    let rect = skia(meter.rect);
+    let bar = skia(meter.bar);
+    let muted = rgba(theme.fg_muted, 1.0);
+    let top = rect.top() + ROW_PAD_Y;
+    text(
+        canvas,
+        &fonts.mono,
+        TEXT,
+        &meter.name,
+        (bar.left(), top),
+        LINE,
+        rgba(theme.fg, 1.0),
+        Align::Start,
+    );
+    if let Some(trailing) = &meter.trailing {
+        let at = (rect.right() - ROW_PAD_X, top);
+        text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            trailing,
+            at,
+            SMALL_LINE,
+            muted,
+            Align::End,
+        );
+    }
+
+    canvas.draw_rrect(rounded(bar, METER_RADIUS), &fill(rgba(theme.fg, wash::OFF)));
+    let grade = match meter.grade {
+        Grade::Low => theme.red,
+        Grade::Fair => theme.amber,
+        Grade::Good => theme.positive,
+    };
+    let filled = Rect::from_xywh(
+        bar.left(),
+        bar.top(),
+        bar.width() * meter.level,
+        bar.height(),
+    );
+    canvas.draw_rrect(rounded(filled, METER_RADIUS), &fill(rgba(grade, 1.0)));
+
+    if let Some(sub) = &meter.sub {
+        // Small print on a line as tall as the name's, on the baseline
+        // the name's text would have there.
+        let at = (
+            bar.left(),
+            bar.bottom() + METER_BOTTOM + (TEXT - SMALL) * 0.375,
+        );
+        text(
+            canvas,
+            &fonts.mono,
+            SMALL,
+            sub,
+            at,
+            LINE,
+            tone(meter.tone.filter(|t| *t != Tone::Progress), theme),
+            Align::Start,
+        );
+    }
+}
+
+/// A series: a line over a faint area with a guide half way up, a tick
+/// where time was skipped, blue where it was charging, and a dot at now.
+fn draw_chart(canvas: &Canvas, chart: &ChartBox, fonts: &Fonts, theme: &Theme) {
+    let plot = skia(chart.plot);
+    let (w, h) = CHART;
+    let points = &chart.chart.points;
+    let at = |(along, up, _): &(f32, f32, bool)| (along * w, h - up * h);
+    let ghost = rgba(theme.fg, wash::GHOST);
+    let blue = rgba(theme.blue, 1.0);
+
+    canvas.save();
+    canvas.translate((plot.left(), plot.top()));
+    canvas.scale((plot.width() / w, plot.width() / w));
+
+    let mut guide = stroke(ghost, 1.0);
+    guide.set_path_effect(PathEffect::dash(&[CHART_DASH.0, CHART_DASH.1], 0.0));
+    canvas.draw_line((0.0, h / 2.0), (w, h / 2.0), &guide);
+    for skip in &chart.chart.skips {
+        let tick = stroke(rgba(theme.fg, wash::OFF), 1.0);
+        canvas.draw_line((skip * w, 0.0), (skip * w, h), &tick);
+    }
+
+    if let Some((first, rest)) = points.split_first() {
+        let mut line = PathBuilder::new();
+        line.move_to(at(first));
+        for point in rest {
+            line.line_to(at(point));
+        }
+        let mut area = line.clone();
+        area.line_to((w, h)).line_to((0.0, h)).close();
+        canvas.draw_path(&area.detach(), &fill(ghost));
+        let mut ink = stroke(rgba(theme.fg, wash::LIT), CHART_LINE);
+        ink.set_stroke_join(paint::Join::Round);
+        canvas.draw_path(&line.detach(), &ink);
+    }
+    // A stretch is charging when both its ends are.
+    let mut charging = stroke(blue, CHART_LINE);
+    charging.set_stroke_cap(paint::Cap::Round);
+    for pair in points.windows(2) {
+        if pair[0].2 && pair[1].2 {
+            canvas.draw_line(at(&pair[0]), at(&pair[1]), &charging);
+        }
+    }
+    if let Some(now) = points.last() {
+        let color = if now.2 { blue } else { rgba(theme.fg, 1.0) };
+        canvas.draw_circle(at(now), CHART_DOT, &fill(color));
+    }
+    canvas.restore();
+
+    let muted = rgba(theme.fg_muted, 1.0);
+    for (words, x, align) in [
+        (chart.chart.since.as_str(), plot.left(), Align::Start),
+        (AXIS_NOW, plot.right(), Align::End),
+    ] {
+        text(
+            canvas,
+            &fonts.mono,
+            AXIS,
+            words,
+            (x, chart.axis),
+            AXIS_LINE,
+            muted,
+            align,
+        );
     }
 }
 

@@ -88,6 +88,33 @@ pub mod metrics {
     pub const QR_RADIUS: f32 = 3.0;
     pub const QR_GAP: f32 = 10.0;
     pub const QR_NOTE: f32 = 99.0;
+
+    /// A row's own key, in a box at its end.
+    pub const KEY_TEXT: f32 = 10.5;
+    pub const KEY_LINE: f32 = 14.7;
+    pub const KEY_MIN: f32 = 16.0;
+    pub const KEY_PAD_X: f32 = 3.0;
+    pub const KEY_RADIUS: f32 = 3.0;
+
+    /// A level: its name, a meter under it, and its small print under
+    /// that, on a line as tall as the name's.
+    pub const METER_TOP: f32 = 6.0;
+    pub const METER_H: f32 = 6.0;
+    pub const METER_BOTTOM: f32 = 2.0;
+    pub const METER_RADIUS: f32 = 2.0;
+
+    /// A series: a chart as wide as a row's text, drawn on `CHART` and
+    /// scaled to fit, over the times at its two ends.
+    pub const CHART: (f32, f32) = (280.0, 40.0);
+    pub const CHART_PAD_TOP: f32 = 2.0;
+    pub const CHART_PAD_BOTTOM: f32 = 4.0;
+    pub const CHART_LINE: f32 = 1.5;
+    pub const CHART_DOT: f32 = 2.5;
+    pub const CHART_DASH: (f32, f32) = (2.0, 3.0);
+    pub const AXIS: f32 = 10.0;
+    pub const AXIS_LINE: f32 = 14.0;
+    pub const AXIS_TOP: f32 = 2.0;
+    pub const AXIS_NOW: &str = "now";
 }
 
 use metrics::*;
@@ -171,6 +198,8 @@ pub enum Item {
         count: Option<String>,
     },
     Row(RowBox),
+    Meter(MeterBox),
+    Chart(ChartBox),
     Prompt(PromptBox),
     Qr(QrBox),
 }
@@ -187,12 +216,41 @@ pub struct RowBox {
     pub trailing: Option<String>,
     /// The option showing, between chevrons, in place of `trailing`.
     pub choice: Option<String>,
-    /// What was just done to it, in place of either.
+    /// Its own key and the box it is in, in place of `trailing`.
+    pub key: Option<(String, Rect)>,
+    /// What was just done to it, in place of any of them.
     pub flash: Option<&'static str>,
     /// There to be read: no highlight, and a press does nothing.
     pub info: bool,
     pub selected: bool,
     pub hover: bool,
+}
+
+/// A row that shows a level: there to be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeterBox {
+    pub rect: Rect,
+    pub id: String,
+    pub name: String,
+    pub trailing: Option<String>,
+    /// The whole meter, of which `level` is filled.
+    pub bar: Rect,
+    pub level: f32,
+    pub grade: crate::Grade,
+    pub sub: Option<String>,
+    pub tone: Option<Tone>,
+}
+
+/// A row that shows a series: there to be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartBox {
+    pub rect: Rect,
+    pub id: String,
+    /// Where the chart itself is drawn.
+    pub plot: Rect,
+    pub chart: crate::Chart,
+    /// The top of the line under it, with a time at each end.
+    pub axis: f32,
 }
 
 /// A code under its row.
@@ -332,13 +390,27 @@ pub(crate) fn layout<I>(
             content += SECTION_LINE + SECTION_BOTTOM;
         }
         for row in &section.rows {
-            let boxed = row_box(row, content, view, measure);
-            let selected = boxed.selected && !asked;
-            let top = boxed.rect.y;
-            trailing &= boxed.info;
-            let pickable = !boxed.info;
-            content = boxed.rect.bottom();
-            items.push(Item::Row(boxed));
+            let top = content;
+            let info = row.verbs.is_empty();
+            let selected = !info && view.selected == Some(row.id.as_str()) && !asked;
+            // A series is a chart and a level a meter, whatever else the
+            // row has.
+            let item = if !row.series.is_empty() {
+                Item::Chart(chart_box(row, content))
+            } else if let Some(level) = row.level {
+                Item::Meter(meter_box(row, level, content, measure))
+            } else {
+                Item::Row(row_box(row, content, view, measure))
+            };
+            content = match &item {
+                Item::Chart(boxed) => boxed.rect.bottom(),
+                Item::Meter(boxed) => boxed.rect.bottom(),
+                Item::Row(boxed) => boxed.rect.bottom(),
+                _ => content,
+            };
+            items.push(item);
+            trailing &= info;
+            let pickable = !info;
             if let Some(code) = row.qr.as_deref().and_then(crate::Qr::new) {
                 let boxed = qr_box(code, content, measure);
                 content = boxed.rect.bottom() + QR_BOTTOM;
@@ -455,27 +527,42 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         .filter(|(id, _)| *id == row.id)
         .map(|(_, says)| says);
     let choice = row.choice.as_ref().map(|c| c.shown().to_string());
-    // What sits at the row's end: the word just done, its choice, or its
-    // trailing text.
+    let rect = Rect {
+        x: PAD,
+        y,
+        w: inner,
+        h: (lines + 2.0 * ROW_PAD_Y).max(ROW_MIN),
+    };
+    // The key's box is no narrower than it is tall, near enough, with a
+    // hairline round it.
+    let key = row.key.as_ref().filter(|_| choice.is_none()).map(|key| {
+        let w = (measure.mono(key, KEY_TEXT) + 2.0 * (KEY_PAD_X + 1.0)).max(KEY_MIN);
+        let h = KEY_LINE + 2.0;
+        let boxed = Rect {
+            x: rect.right() - ROW_PAD_X - w,
+            y: y + (rect.h - h) / 2.0,
+            w,
+            h,
+        };
+        (key.clone(), boxed)
+    });
+    // What sits at the row's end: the word just done, its choice, its key,
+    // or its trailing text.
     let small = |text: &str| measure.mono(text, SMALL);
-    let end = match (flash, &choice, &row.trailing) {
+    let end = match (flash, &choice, &key, &row.trailing) {
         (Some(says), ..) => small(says),
-        (None, Some(shown), _) => {
+        (None, Some(shown), ..) => {
             small(CHEVRONS.0) + small(shown) + small(CHEVRONS.1) + 4.0 * CHEVRON_PAD
         }
-        (None, None, Some(trailing)) => small(trailing),
-        (None, None, None) => 0.0,
+        (None, None, Some((_, boxed)), _) => boxed.w,
+        (None, None, None, Some(trailing)) => small(trailing),
+        (None, None, None, None) => 0.0,
     };
     let trailing = if end > 0.0 { ROW_GAP + end } else { 0.0 };
     let room = inner - 2.0 * ROW_PAD_X - MARK - ROW_GAP - trailing;
     let info = row.verbs.is_empty();
     RowBox {
-        rect: Rect {
-            x: PAD,
-            y,
-            w: inner,
-            h: (lines + 2.0 * ROW_PAD_Y).max(ROW_MIN),
-        },
+        rect,
         id: row.id.clone(),
         name: elide(measure, &row.name, TEXT, room),
         sub: row.sub.as_ref().map(|s| elide(measure, s, SMALL, room)),
@@ -483,10 +570,73 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         mark: row.mark,
         trailing: row.trailing.clone(),
         choice,
+        key,
         flash,
         info,
         selected: !info && view.selected == Some(row.id.as_str()),
         hover: !info && matches!(view.hover, Some(Hit::Row(id)) if *id == row.id),
+    }
+}
+
+/// Where a row's text starts, and how wide it may run with nothing at the
+/// row's end.
+fn text_span() -> (f32, f32) {
+    let x = PAD + ROW_PAD_X + MARK + ROW_GAP;
+    (x, WIDTH - PAD - ROW_PAD_X - x)
+}
+
+fn meter_box(row: &Row, level: f32, y: f32, measure: &dyn Measure) -> MeterBox {
+    let (x, w) = text_span();
+    let level = level.clamp(0.0, 1.0);
+    let trailing = row
+        .trailing
+        .as_deref()
+        .map_or(0.0, |trailing| ROW_GAP + measure.mono(trailing, SMALL));
+    let bar = Rect {
+        x,
+        y: y + ROW_PAD_Y + LINE + METER_TOP,
+        w,
+        h: METER_H,
+    };
+    let sub = if row.sub.is_some() { LINE } else { 0.0 };
+    MeterBox {
+        rect: Rect {
+            x: PAD,
+            y,
+            w: WIDTH - 2.0 * PAD,
+            h: bar.bottom() + METER_BOTTOM + sub + ROW_PAD_Y - y,
+        },
+        id: row.id.clone(),
+        name: elide(measure, &row.name, TEXT, w - trailing),
+        trailing: row.trailing.clone(),
+        bar,
+        level,
+        grade: crate::Grade::of(level),
+        sub: row.sub.as_ref().map(|s| elide(measure, s, SMALL, w)),
+        tone: row.tone,
+    }
+}
+
+fn chart_box(row: &Row, y: f32) -> ChartBox {
+    let (x, w) = text_span();
+    let plot = Rect {
+        x,
+        y: y + CHART_PAD_TOP,
+        w,
+        h: w * CHART.1 / CHART.0,
+    };
+    let axis = plot.bottom() + AXIS_TOP;
+    ChartBox {
+        rect: Rect {
+            x: PAD,
+            y,
+            w: WIDTH - 2.0 * PAD,
+            h: axis + AXIS_LINE + CHART_PAD_BOTTOM - y,
+        },
+        id: row.id.clone(),
+        plot,
+        chart: crate::Chart::new(&row.series),
+        axis,
     }
 }
 
@@ -894,6 +1044,84 @@ mod tests {
         assert_eq!(all[1].flash, Some("copied"));
         // "copied" is shorter than the address, so more of the name shows.
         assert!(all[1].name.len() > before.len());
+    }
+
+    #[test]
+    fn a_level_is_a_meter_and_a_series_a_chart_both_only_to_be_read() {
+        let mut m = battery();
+        let charge = &mut m.sections[0].rows[0];
+        charge.trailing = Some("64%".into());
+        charge.sub = Some("3 h 10 min left".into());
+        let mut shell = Shell::default();
+        let layout = shell.layout(&m, &Mono, TALL);
+        let Item::Meter(meter) = &layout.items[0] else {
+            panic!("a level is a meter");
+        };
+        // Its name, the meter and its small print, under the rows' names.
+        assert_eq!(meter.rect.h, 5.0 + 17.5 + 6.0 + 6.0 + 2.0 + 17.5 + 5.0);
+        assert_eq!((meter.bar.x, meter.bar.w), (38.0, 258.0));
+        assert_eq!(meter.bar.y, 5.0 + 17.5 + 6.0);
+        assert_eq!((meter.level, meter.grade), (0.64, crate::Grade::Good));
+        assert_eq!(meter.sub.as_deref(), Some("3 h 10 min left"));
+
+        let Item::Chart(chart) = &layout.items[1] else {
+            panic!("a series is a chart");
+        };
+        assert_eq!(chart.rect.y, meter.rect.bottom());
+        assert_eq!((chart.plot.x, chart.plot.w), (38.0, 258.0));
+        assert!((chart.plot.h - 258.0 * 40.0 / 280.0).abs() < 0.001);
+        assert_eq!(chart.plot.y, chart.rect.y + 2.0);
+        assert_eq!(chart.axis, chart.plot.bottom() + 2.0);
+        assert_eq!(chart.rect.bottom(), chart.axis + 14.0 + 4.0);
+        assert_eq!(chart.chart.points.len(), 2);
+
+        // Neither is the selection, and a press on one does nothing.
+        assert_eq!(shell.selected(), Some("power-saver"));
+        let at = |y: f32| layout.hit(60.0, layout.list.y + y);
+        assert_eq!(at(meter.rect.y + 8.0), Hit::Inside);
+        assert_eq!(at(chart.rect.y + 8.0), Hit::Inside);
+        let first = rows(&layout)[0];
+        assert_eq!(first.rect.y, chart.rect.bottom());
+        assert_eq!(at(first.rect.y + 8.0), Hit::Row("power-saver".into()));
+
+        // A meter without small print is that much shorter, and one past
+        // full is full.
+        m.sections[0].rows[0].sub = None;
+        m.sections[0].rows[0].level = Some(1.4);
+        let layout = shell.layout(&m, &Mono, TALL);
+        let Item::Meter(meter) = &layout.items[0] else {
+            unreachable!()
+        };
+        assert_eq!(meter.rect.h, 5.0 + 17.5 + 6.0 + 6.0 + 2.0 + 5.0);
+        assert_eq!(meter.level, 1.0);
+    }
+
+    #[test]
+    fn a_row_s_key_is_in_a_box_at_its_end_unless_it_has_a_choice() {
+        let mut m = battery();
+        m.sections[0].rows[3].name = "a profile with a name that goes on and on".into();
+        let layout = Shell::default().layout(&m, &Mono, TALL);
+        let all = rows(&layout);
+        let (key, boxed) = all[0].key.as_ref().unwrap();
+        assert_eq!(key, "1");
+        // A hairline round one character of small print, and its padding.
+        assert_eq!((boxed.w, boxed.h), (16.0, 14.7 + 2.0));
+        assert_eq!(boxed.right(), 312.0 - 10.0 - 6.0);
+        assert_eq!(boxed.y + boxed.h / 2.0, all[0].rect.y + all[0].rect.h / 2.0);
+        // The name makes room for it.
+        assert!(all[1].name.ends_with('…'));
+        assert!(Mono.mono(&all[1].name, TEXT) <= 292.0 - 12.0 - 12.0 - 10.0 - 10.0 - 16.0);
+        // The choice has no key, and what is only read has neither.
+        assert_eq!(all[3].choice.as_deref(), Some("off"));
+        assert!(all[3].key.is_none() && all[4].key.is_none());
+
+        // A longer key has a wider box, and a choice comes before a key.
+        m.sections[0].rows[2].key = Some("F12".into());
+        m.sections[0].rows[5].key = Some("9".into());
+        let layout = Shell::default().layout(&m, &Mono, TALL);
+        let all = rows(&layout);
+        assert!(all[0].key.as_ref().unwrap().1.w > 16.0);
+        assert!(all[3].key.is_none());
     }
 
     #[test]

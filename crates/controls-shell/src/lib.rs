@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod chart;
 mod ease;
 mod layout;
 mod qr;
@@ -12,10 +13,11 @@ mod qr;
 use controls_model::{Message, Model, Row, Scope, SecretString, ShellVerb};
 use zeroize::Zeroize;
 
+pub use chart::{ninths, Chart, Grade};
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    metrics, Hint, Hit, Item, Layout, Measure, PromptBox, QrBox, Rect, RowBox, StatusBlock,
-    SwitchRow,
+    metrics, ChartBox, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox, QrBox, Rect, RowBox,
+    StatusBlock, SwitchRow,
 };
 pub use qr::Qr;
 
@@ -220,9 +222,20 @@ impl Shell {
                     Scope::Row => row.is_some_and(|r| r.verbs.contains(&v.id)),
                 };
                 let typed = |v: &&controls_model::Verb| v.key != ENTER && is(&v.key, c);
+                // A row's own key picks it from anywhere, and is Enter on it.
+                let keyed = |r: &Row| r.key.as_deref().is_some_and(|key| is(key, c));
                 match model.verbs.iter().filter(typed).find(answers) {
                     Some(verb) => self.run(model, row, &verb.id, &mut out),
-                    None => out.handled = false,
+                    None => match pickable(model).position(keyed) {
+                        Some(index) => {
+                            self.select(model, index);
+                            let row = pickable(model).nth(index);
+                            if let Some(verb) = primary(model, row) {
+                                self.run(model, row, verb, &mut out);
+                            }
+                        }
+                        None => out.handled = false,
+                    },
                 }
             }
             _ => out.handled = false,
@@ -530,6 +543,61 @@ pub(crate) mod fixtures {
             status: None,
             prompt: None,
             confirm: None,
+        }
+    }
+
+    /// A drawer with what Power's has: a level and a series to read, rows
+    /// with a key of their own, and a choice.
+    pub fn battery() -> Model<()> {
+        use controls_model::{Choice, Point};
+        let read = |id: &str| Row {
+            id: id.into(),
+            name: id.into(),
+            ..Row::default()
+        };
+        let profile = |id: &str, key: &str| Row {
+            key: Some(key.into()),
+            verbs: vec!["use".into()],
+            ..read(id)
+        };
+        Model {
+            title: "Power".into(),
+            sections: vec![Section {
+                title: None,
+                count: None,
+                rows: vec![
+                    Row {
+                        level: Some(0.64),
+                        ..read("charge")
+                    },
+                    Row {
+                        series: vec![Point(0, 70.0, false), Point(900, 64.0, false)],
+                        ..read("history")
+                    },
+                    profile("power-saver", "1"),
+                    profile("balanced", "2"),
+                    profile("performance", "3"),
+                    Row {
+                        choice: Some(Choice {
+                            options: vec!["off".into(), "1 h".into()],
+                            index: 0,
+                        }),
+                        verbs: vec!["toggle".into(), "shorter".into(), "longer".into()],
+                        ..read("awake")
+                    },
+                    read("health"),
+                ],
+            }],
+            verbs: vec![
+                verb("move", "j/k", Scope::Drawer),
+                verb("use", "↵", Scope::Row),
+                verb("toggle", "↵", Scope::Row),
+                verb("shorter", "h", Scope::Row),
+                verb("longer", "l", Scope::Row),
+                verb("pick", "1–3", Scope::Drawer),
+                verb("close", "esc", Scope::Drawer),
+            ],
+            ..Model::default()
         }
     }
 
@@ -988,5 +1056,46 @@ mod tests {
         // On another row h and l are nobody's.
         at(&mut shell, &m, "fox");
         assert!(!shell.key(&m, Key::Char('l')).handled);
+    }
+
+    #[test]
+    fn a_row_s_own_key_picks_it_from_anywhere_and_is_enter_on_it() {
+        let m = battery();
+        let mut shell = Shell::default();
+        shell.sync(&m);
+        // What is only to be read is passed by: the first row is a profile.
+        assert_eq!(shell.selected(), Some("power-saver"));
+        let out = shell.key(&m, Key::Char('3'));
+        assert_eq!(sent(&out), ["act(performance, use)"]);
+        assert!(out.handled);
+        assert_eq!(shell.selected(), Some("performance"));
+        shell.key(&m, Key::Char('j'));
+        assert_eq!(shell.selected(), Some("awake"));
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["act(awake, toggle)"]);
+        assert_eq!(sent(&shell.key(&m, Key::Char('l'))), ["act(awake, longer)"]);
+        // From the choice, a key goes back up to its row.
+        assert_eq!(
+            sent(&shell.key(&m, Key::Char('1'))),
+            ["act(power-saver, use)"]
+        );
+        assert_eq!(shell.selected(), Some("power-saver"));
+        // A key no row has is nobody's, and the keys' name in the footer
+        // is not a key.
+        assert!(!shell.key(&m, Key::Char('4')).handled);
+        assert!(!shell.key(&m, Key::Char('–')).handled);
+        // Below the choice there is only something to read.
+        for _ in 0..5 {
+            shell.key(&m, Key::Char('j'));
+        }
+        assert_eq!(shell.selected(), Some("awake"));
+    }
+
+    #[test]
+    fn a_verb_s_key_comes_before_a_row_s() {
+        let mut m = battery();
+        m.verbs.push(verb("scan", "2", Scope::Drawer));
+        let mut shell = Shell::default();
+        assert_eq!(sent(&shell.key(&m, Key::Char('2'))), ["act(null, scan)"]);
+        assert_eq!(shell.selected(), Some("power-saver"));
     }
 }

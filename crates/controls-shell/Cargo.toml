@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 controls-model = { path = "../controls-model" }
+# The clock on the wall, for the time under a chart's first reading.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The codes a row asks to be drawn: the matrix only, no drawing.
 qrcode = { version = "0.14", default-features = false }
 zeroize = "1"

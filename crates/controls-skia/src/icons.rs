@@ -1,5 +1,7 @@
 //! The rail icons, on a whole-px grid from their top left.
 
+use controls_power as power;
+use controls_shell::{ninths, Grade};
 use controls_tailscale as ts;
 use controls_wifi::{Alert, Icon, State};
 use skia_safe::{paint, Canvas, Color, Paint, Rect};
@@ -122,5 +124,58 @@ pub fn tailscale(canvas: &Canvas, icon: &ts::Icon, ink: &Ink, t: Option<f32>) {
             RADIUS + (dot / 3) as f32 * PITCH,
         );
         canvas.draw_circle(centre, RADIUS, &fill(color));
+    }
+}
+
+pub const POWER: (f32, f32) = (13.0, 18.0);
+
+/// The battery's grid of nine, a ninth of the charge to each and all in the
+/// colour of how much is left, under the dot that carries the state. Either
+/// side of that dot, one more while the computer is kept awake. `t` is the
+/// phase of its charging.
+pub fn power(canvas: &Canvas, icon: &power::Icon, ink: &Ink, t: Option<f32>) {
+    /// The grid, in the order it fills: from the bottom, each row from its
+    /// middle.
+    const FILL: [usize; 9] = [7, 6, 8, 4, 3, 5, 1, 0, 2];
+    const DOT: f32 = 3.0;
+    const PITCH: f32 = 5.0;
+    /// Charging, the dot fades to this and back.
+    const FADED: f32 = 0.6;
+    let dot = |column: usize, row: usize, color: Color| {
+        let at = Rect::from_xywh(column as f32 * PITCH, row as f32 * PITCH, DOT, DOT);
+        canvas.draw_rect(at, &fill(color));
+    };
+    let level = f32::from(icon.percent) / 100.0;
+    let grid = match Grade::of(level) {
+        Grade::Low => ink.red,
+        Grade::Fair => ink.amber,
+        Grade::Good => ink.positive,
+    };
+    let status = match (icon.state, icon.percent) {
+        (power::State::Charging, _) => {
+            let faded = t.map_or(1.0, |t| {
+                let down = (1.0 - (t * std::f32::consts::TAU).cos()) / 2.0;
+                1.0 - (1.0 - FADED) * down
+            });
+            Some(ink.blue.with_a((faded * 255.0).round() as u8))
+        }
+        (power::State::Plugged, _) => Some(ink.blue),
+        (power::State::Discharging, ..10) => Some(ink.red),
+        (power::State::Discharging, ..30) => Some(ink.amber),
+        // Full and unplugged: the grid's own.
+        (power::State::Discharging, 100..) => Some(grid),
+        (power::State::Discharging, _) => None,
+    };
+    if let Some(status) = status {
+        dot(1, 0, status);
+    }
+    if icon.awake {
+        dot(0, 0, ink.primary);
+        dot(2, 0, ink.primary);
+    }
+    let lit = &FILL[..ninths(level)];
+    for cell in 0..9 {
+        let color = if lit.contains(&cell) { grid } else { ink.off };
+        dot(cell % 3, cell / 3 + 1, color);
     }
 }

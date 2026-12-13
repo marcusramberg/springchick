@@ -397,9 +397,16 @@ fn json(model: &Option<Model>) -> String {
 /// The rows as the drawer has them: a dot by the marked one, each section
 /// under its heading.
 fn list(model: &Model) -> String {
-    let wide = |pick: fn(&controls_model::Row) -> usize| model.rows().map(pick).max().unwrap_or(0);
-    let name = wide(|r| r.name.chars().count());
-    let sub = wide(|r| r.sub.as_deref().unwrap_or("").chars().count());
+    // A series has no small print of its own: when it starts stands in.
+    let small = |row: &controls_model::Row| match (&row.sub, row.series.is_empty()) {
+        (Some(sub), _) => sub.clone(),
+        (None, false) => controls_shell::Chart::new(&row.series).since,
+        (None, true) => String::new(),
+    };
+    let wide =
+        |pick: &dyn Fn(&controls_model::Row) -> usize| model.rows().map(pick).max().unwrap_or(0);
+    let name = wide(&|r| r.name.chars().count());
+    let sub = wide(&|r| small(r).chars().count());
     let mut out = String::new();
     for section in &model.sections {
         if let Some(title) = &section.title {
@@ -413,7 +420,7 @@ fn list(model: &Model) -> String {
             let line = format!(
                 "{mark} {:name$}  {:sub$}  {}",
                 row.name,
-                row.sub.as_deref().unwrap_or(""),
+                small(row),
                 choice.or(row.trailing.as_deref()).unwrap_or(""),
             );
             out += line.trim_end();

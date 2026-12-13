@@ -13,7 +13,7 @@ pub struct Theme {
     pub fg_muted: u32,
     /// A switch that is on, and the field with the keys.
     pub primary: u32,
-    /// The connected row's dot.
+    /// The connected row's dot, and a meter with plenty in it.
     pub positive: u32,
     /// Needs you.
     pub amber: u32,
@@ -61,11 +61,12 @@ pub(crate) mod wash {
     pub const LIT: f32 = 0.62;
     /// On, but idle.
     pub const IDLE: f32 = 0.35;
-    /// An unlit arc, a switch that is off, the selected row.
+    /// An unlit arc, a switch that is off, the selected row, an empty
+    /// meter, the box round a row's key.
     pub const OFF: f32 = 0.18;
     /// A dot of a grid that is on, and not part of its letter.
     pub const FAINT: f32 = 0.14;
-    /// Off altogether.
+    /// Off altogether, and what lies under a chart's line.
     pub const GHOST: f32 = 0.1;
 }
 
@@ -84,6 +85,8 @@ pub struct Ink {
     pub slash: Color,
     /// The one spot, when what it says is good news.
     pub primary: Color,
+    /// A battery's grid, with charge to spare.
+    pub positive: Color,
     pub blue: Color,
     pub amber: Color,
     pub red: Color,
@@ -100,6 +103,7 @@ impl Ink {
             ghost: fg(wash::GHOST),
             slash: rgba(theme.fg_muted, 1.0),
             primary: rgba(theme.primary, 1.0),
+            positive: rgba(theme.positive, 1.0),
             blue: rgba(theme.blue, 1.0),
             amber: rgba(theme.amber, 1.0),
             red: rgba(theme.red, 1.0),
