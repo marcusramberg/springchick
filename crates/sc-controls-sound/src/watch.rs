@@ -5,7 +5,7 @@
 //! same paths pavucontrol's volumes and `wpctl set-default` take.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::dump::{Dump, Lines};
+use crate::dump::{batches, Dump};
 use crate::net::snapshot;
 use crate::tool::{queue, Call, Event, Tool};
 use crate::Model;
@@ -26,6 +26,8 @@ const RETRY: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(15);
 /// And all it says at the start, this long.
 const FIRST: Duration = Duration::from_millis(150);
+/// A `wpctl` that hasn't finished by then never will.
+const WPCTL: Duration = Duration::from_secs(2);
 
 /// Why there is no pw-dump to read.
 enum Gone {
@@ -130,20 +132,12 @@ fn listen(tool: &Sender<Input>) {
 
 /// Passes on pw-dump's arrays until it ends. False when the tool has gone.
 fn read(out: std::process::ChildStdout, tool: &Sender<Input>) -> bool {
-    let mut lines = Lines::default();
     let mut fresh = true;
-    for line in BufReader::new(out).lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        if let Some(batch) = lines.push(&line) {
-            if tool.send(Input::Batch { fresh, batch }).is_err() {
-                return false;
-            }
-            fresh = false;
-        }
-    }
-    true
+    batches(BufReader::new(out), |batch| {
+        let told = tool.send(Input::Batch { fresh, batch }).is_ok();
+        fresh = false;
+        told
+    })
 }
 
 /// Makes the calls to `wpctl` one after another, on a thread of its own.
@@ -206,15 +200,30 @@ fn args(call: &Call) -> Vec<String> {
     }
 }
 
-/// Makes one call. True when wpctl did it.
+/// Makes one call. True when wpctl did it within [`WPCTL`]; one that hangs
+/// is killed, and has failed.
 fn wpctl(call: &Call) -> bool {
-    let done = Command::new("wpctl")
+    let spawned = Command::new("wpctl")
         .args(args(call))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    done.is_ok_and(|status| status.success())
+        .spawn();
+    let Ok(mut child) = spawned else {
+        return false;
+    };
+    let by = Instant::now() + WPCTL;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < by => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// Calls `send` with the model now and whenever it changes, from a thread

@@ -438,7 +438,7 @@ sc-controls sound list                    # the volume, outputs, inputs and apps
 sc-controls sound more volume             # 5% up, to 100% at most
 sc-controls sound set volume 58%          # as a drag would
 sc-controls sound mute mic
-sc-controls sound use bluez_output.AC_80_0A_3F_12_9E.1
+sc-controls sound use WH-1000XM5          # by name, or out:<node name>
 ```
 
 The tool runs as you against your own PipeWire, needs no polkit and never
@@ -594,10 +594,13 @@ symlink in `sockets.target.wants` turns each socket unit on.
   it. A phone with no rail never does, and its keys still call
   `wpctl set-volume -l 1.0` themselves: the same cap, but a step doesn't
   unmute.
-- The rail's speaker in springchick comes from `sc-status`, drawn from the
-  tool's volume and mute. Its square is amber past 100%, but it has no red
-  for a change that failed; the drawer's status line says that. The speaker
-  `sc-controls-skia` draws has both.
+- springchick's rail has a speaker only while the Sound tool runs:
+  `sc-status` no longer asks `wpctl`, so without the tool installed, or with
+  PipeWire stopped, there is no speaker on the rail. It is drawn by
+  `sc-status` from the tool's volume, mute and status: amber past 100%, red
+  when a change failed.
+- An output's row id is `out:` and its node name, an input's `in:`, so no
+  name a client gives a device can be the id of `volume`, `mic` or an app.
 - An app is listed while its stream runs, so a paused player drops out, and
   an app with several streams is one row, moving all of them. Streams that
   are a filter's own insides (`node.link-group`) are not apps, and a

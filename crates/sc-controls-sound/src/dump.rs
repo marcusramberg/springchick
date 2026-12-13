@@ -33,6 +33,29 @@ impl Lines {
     }
 }
 
+/// Reads pw-dump's arrays from `input` until it ends, handing each to
+/// `each`, which says whether to go on. A name any client set can be
+/// anything, so bytes that aren't UTF-8 are read as the replacement
+/// character rather than ending the read. False when `each` stopped it.
+pub fn batches(mut input: impl std::io::BufRead, mut each: impl FnMut(Value) -> bool) -> bool {
+    let mut lines = Lines::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return true,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim_end_matches(['\n', '\r']);
+        if let Some(batch) = lines.push(text) {
+            if !each(batch) {
+                return false;
+            }
+        }
+    }
+}
+
 /// PipeWire's objects by id, as pw-dump last had each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dump {
@@ -141,6 +164,29 @@ mod tests {
         assert_eq!(lines.push("["), None);
         assert_eq!(lines.push("  {\"id\": 1}"), None);
         assert_eq!(lines.push("]"), Some(json!([{"id": 1}])));
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_doesn_t_stop_the_reading() {
+        let mut text = b"[\n  {\"id\": 1, \"name\": \"bad \xff\xfe name\"}\n]\n".to_vec();
+        text.extend_from_slice(b"[\n  {\"id\": 2}\n]\n");
+        let mut got = Vec::new();
+        let went_on = batches(std::io::Cursor::new(text), |batch| {
+            got.push(batch);
+            true
+        });
+        assert!(went_on);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0][0]["name"], "bad \u{fffd}\u{fffd} name");
+        assert_eq!(got[1], json!([{"id": 2}]));
+        // Told to stop, it stops.
+        let two = b"[\n]\n[\n]\n".to_vec();
+        let mut seen = 0;
+        assert!(!batches(std::io::Cursor::new(two), |_| {
+            seen += 1;
+            false
+        }));
+        assert_eq!(seen, 1);
     }
 
     #[test]

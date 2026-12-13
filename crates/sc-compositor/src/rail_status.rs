@@ -275,6 +275,7 @@ mod tests {
         let speaker = Sound {
             volume: 0.58,
             muted: false,
+            failed: false,
         };
         assert!(rail.set_sound(Some(speaker)));
         assert!(!rail.set_sound(Some(speaker)));

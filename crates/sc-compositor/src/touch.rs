@@ -405,7 +405,7 @@ fn pointer_motion_view(state: &mut State, x: f32, y: f32, time: InputTime) {
         state.pip_drag_motion(x, y);
         return;
     }
-    if state.drawer_slide(x, y) {
+    if state.drawer_slide(x, DragInput::Pointer) {
         return;
     }
     if state.pointer_grab {
@@ -454,7 +454,9 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
             }
             return;
         }
-        if state.drawer_press(x, y) || state.omnibar_press(x, y) {
+        // Only the left button drags a slider.
+        let grip = (button == BTN_LEFT).then_some(DragInput::Pointer);
+        if state.drawer_press(x, y, grip) || state.omnibar_press(x, y) {
             return;
         }
         if button == BTN_LEFT && pip_press(state, x, y, DragInput::Pointer) {
@@ -490,7 +492,7 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         }
         input_common::on_press(state);
     } else {
-        if button == BTN_LEFT && state.drawer_release() {
+        if button == BTN_LEFT && state.drawer_release(DragInput::Pointer) {
             return;
         }
         if let Some(drag) = state.pip_drag.as_ref() {
@@ -688,7 +690,7 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
         }
         return;
     }
-    if state.drawer_press(x, y) || state.omnibar_press(x, y) {
+    if state.drawer_press(x, y, Some(DragInput::Touch(slot))) || state.omnibar_press(x, y) {
         return;
     }
     if pip_press(state, x, y, DragInput::Touch(slot)) {
@@ -752,7 +754,7 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
         state.pip_drag_motion(x, y);
         return;
     }
-    if state.drawer_slide(x, y) {
+    if state.drawer_slide(x, DragInput::Touch(slot)) {
         return;
     }
     if let Some((_, _, at)) = state.pip_touch.as_mut().filter(|(s, ..)| *s == slot) {
@@ -856,7 +858,7 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
     if state.bar_candidate.is_some_and(|(s, ..)| s == slot) {
         state.bar_candidate = None;
     }
-    if state.drawer_release() {
+    if state.drawer_release(DragInput::Touch(slot)) {
         return;
     }
     if state.pip_touch.is_some_and(|(s, ..)| s == slot) {

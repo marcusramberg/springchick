@@ -24,6 +24,7 @@ use smithay::wayland::selection::data_device::set_data_device_selection;
 use tracing::{info, warn};
 
 use crate::clock::{self, ClockState, CLOCK};
+use crate::pip::DragInput;
 use crate::skia_gl::{fill, washed};
 use crate::state::State;
 
@@ -77,6 +78,7 @@ fn stepped(sound: sc_status::Sound, verb: &str) -> sc_status::Sound {
             "mute" => !sound.muted,
             _ => false,
         },
+        failed: false,
     }
 }
 
@@ -339,16 +341,18 @@ impl Tool {
         Some(sc_status::Sound {
             volume: icon.get("volume")?.as_f64()? as f32,
             muted: icon.get("muted").and_then(|m| m.as_bool()).unwrap_or(false),
+            failed: icon.get("status").and_then(|s| s.as_str()) == Some("failed"),
         })
     }
 
     /// Sends a volume key's verb to the Sound tool, when it has a default
-    /// output to step. Hands back what the speaker comes to.
-    fn volume_key(&self, verb: &str) -> Option<sc_status::Sound> {
+    /// output to step. Hands back what the speaker comes to from `from`, or
+    /// from what the tool last said.
+    fn volume_key(&self, verb: &str, from: Option<sc_status::Sound>) -> Option<sc_status::Sound> {
         let model = self.model.as_ref()?;
         model.verb(verb)?;
         model.row(VOLUME)?;
-        let speaker = self.speaker()?;
+        let speaker = from.or(self.speaker())?;
         let Link::Up { client, .. } = &self.link else {
             return None;
         };
@@ -380,9 +384,44 @@ pub(crate) struct DrawerState {
     moving: bool,
     /// A finger or the pointer is on a slider of the open drawer: it has
     /// every move until it lifts.
-    sliding: bool,
+    sliding: Option<DragInput>,
     /// The speaker as the Sound tool last said it.
     speaker: Option<sc_status::Sound>,
+    /// When a volume key last put its guess on the rail, ahead of the tool.
+    guessed: Option<Instant>,
+}
+
+/// A volume key's guess stands this long without word from the tool, then
+/// the rail shows what the tool last said, even if that hasn't changed: a
+/// mute pressed twice, or a change that failed, says nothing new.
+const GUESS: Duration = Duration::from_millis(700);
+
+/// Whether the rail should take `said`, the tool's speaker now: when it is
+/// news since `last`, or when a key's guess has stood too long.
+fn heed(
+    said: Option<sc_status::Sound>,
+    last: Option<sc_status::Sound>,
+    guessed: Option<Instant>,
+    now: Instant,
+) -> bool {
+    said != last || guessed.is_some_and(|at| now.saturating_duration_since(at) >= GUESS)
+}
+
+impl DrawerState {
+    /// Whether `grip` is what holds a slider.
+    fn held_by(&self, grip: DragInput) -> bool {
+        self.sliding == Some(grip)
+    }
+
+    /// `grip` lifted: true when it was holding a slider, which it no longer
+    /// is. Another finger's lift changes nothing.
+    fn let_go(&mut self, grip: DragInput) -> bool {
+        let held = self.held_by(grip);
+        if held {
+            self.sliding = None;
+        }
+        held
+    }
 }
 
 impl DrawerState {
@@ -653,8 +692,10 @@ impl State {
         // meter a key has just put up.
         // Only news counts: a key's step shows until the tool says.
         let speaker = self.drawer.tool(SOUND).map(Tool::speaker);
-        if let Some(speaker) = speaker.filter(|s| *s != self.drawer.speaker) {
+        let (last, guessed) = (self.drawer.speaker, self.drawer.guessed);
+        if let Some(speaker) = speaker.filter(|s| heed(*s, last, guessed, now)) {
             self.drawer.speaker = speaker;
+            self.drawer.guessed = None;
             if self.rail_status.set_sound(speaker) {
                 if let Some(s) = speaker {
                     let level = crate::osd::Level::Volume;
@@ -693,7 +734,10 @@ impl State {
     /// the tool isn't there to take it. With the Sound drawer open its
     /// slider moves, and the rail's meter stays hidden.
     pub(crate) fn sound_key(&mut self, verb: &str) -> Option<sc_status::Sound> {
-        let speaker = self.drawer.tool(SOUND)?.volume_key(verb)?;
+        // Keys pressed faster than the tool answers step from the last guess.
+        let from = self.drawer.guessed.and(self.rail_status.status.sound);
+        let speaker = self.drawer.tool(SOUND)?.volume_key(verb, from)?;
+        self.drawer.guessed = Some(Instant::now());
         let open = self.drawer.open.as_ref().is_some_and(|(id, _)| id == SOUND);
         if !open {
             let level = crate::osd::Level::Volume;
@@ -795,7 +839,7 @@ impl State {
     /// Closes the drawer; what was open in it is cancelled, and nothing
     /// typed is kept.
     pub(crate) fn close_drawer(&mut self) {
-        self.drawer.sliding = false;
+        self.drawer.sliding = None;
         if let Some((shell, model)) = self.drawer.parts() {
             // A slider let go by closing still ends where it was.
             let mut messages = shell.release().messages;
@@ -872,7 +916,9 @@ impl State {
     /// While open every press is the drawer's: a row acts, the switch
     /// flips, and anywhere else closes it without reaching beneath, but
     /// for a workspace's dot.
-    pub(crate) fn drawer_press(&mut self, x: f32, y: f32) -> bool {
+    /// `grip` is what may drag a slider from here: the left button or a
+    /// finger, and `None` for any other button.
+    pub(crate) fn drawer_press(&mut self, x: f32, y: f32, grip: Option<DragInput>) -> bool {
         let Some(view) = self.drawer_view(Instant::now()) else {
             return false;
         };
@@ -890,18 +936,25 @@ impl State {
         }
         // On a slider's bar the press sets the level, and the moves after
         // it drag it.
-        let level = match (&hit, &view.sheet) {
-            (Hit::Slider(id), Sheet::Tool(layout)) => layout
+        let level = match (&hit, &view.sheet, grip) {
+            (Hit::Slider(id), Sheet::Tool(layout), Some(_)) => layout
                 .level_at(id, (x - view.at.0) / scale)
                 .map(|level| (id.clone(), level)),
             _ => None,
         };
+        let held = self.drawer.sliding.is_some();
         let Some((shell, model)) = self.drawer.parts() else {
             return false;
         };
-        if let Some((id, level)) = level {
+        if let Some(((id, level), grip)) = level.zip(grip) {
+            // A second finger on a slider already held does nothing.
+            if held {
+                return true;
+            }
             let outcome = shell.slide(model, &id, level);
-            self.drawer.sliding = outcome.handled;
+            if outcome.handled {
+                self.drawer.sliding = Some(grip);
+            }
             self.drawer.send(outcome.messages);
             self.needs_render = true;
             return true;
@@ -918,12 +971,13 @@ impl State {
     /// A finger or the pointer moved while on a slider: the bar follows
     /// it along, wherever it has gone. True while there is a slider to
     /// move, so the move goes nowhere else.
-    pub(crate) fn drawer_slide(&mut self, x: f32, _y: f32) -> bool {
-        if !self.drawer.sliding {
+    /// Only the button or finger that took hold of it moves it.
+    pub(crate) fn drawer_slide(&mut self, x: f32, grip: DragInput) -> bool {
+        if !self.drawer.held_by(grip) {
             return false;
         }
         let Some(view) = self.drawer_view(Instant::now()) else {
-            self.drawer.sliding = false;
+            self.drawer.sliding = None;
             return false;
         };
         let scale = self.dpi as f32;
@@ -946,9 +1000,10 @@ impl State {
     }
 
     /// The finger or button lifted from a slider: the tool hears where it
-    /// was let go. True when one was being dragged.
-    pub(crate) fn drawer_release(&mut self) -> bool {
-        if !std::mem::take(&mut self.drawer.sliding) {
+    /// was let go. True when `grip` was dragging one; any other lift is
+    /// someone else's.
+    pub(crate) fn drawer_release(&mut self, grip: DragInput) -> bool {
+        if !self.drawer.let_go(grip) {
             return false;
         }
         if let Some((shell, _)) = self.drawer.parts() {
@@ -1254,16 +1309,26 @@ mod tests {
         sound.take(said(
             r#"{"title":"Sound","icon":{"volume":0.58,"muted":false},"sections":[]}"#,
         ));
-        let at = |volume, muted| Some(Sound { volume, muted });
+        let at = |volume, muted| {
+            Some(Sound {
+                volume,
+                muted,
+                failed: false,
+            })
+        };
         assert_eq!(sound.speaker(), at(0.58, false));
         sound.take(said(
             r#"{"title":"Sound","absent":"PipeWire isn't running"}"#,
         ));
         assert_eq!(sound.speaker(), None);
         // A key with no socket to send it on is not taken.
-        assert_eq!(sound.volume_key("more"), None);
+        assert_eq!(sound.volume_key("more", None), None);
 
-        let speaker = |volume, muted| Sound { volume, muted };
+        let speaker = |volume, muted| Sound {
+            volume,
+            muted,
+            failed: false,
+        };
         assert_eq!(stepped(speaker(0.58, false), "more"), speaker(0.63, false));
         assert_eq!(stepped(speaker(0.58, true), "less"), speaker(0.53, false));
         assert_eq!(stepped(speaker(0.98, false), "more"), speaker(1.0, false));
@@ -1273,6 +1338,60 @@ mod tests {
         assert_eq!(stepped(speaker(0.02, false), "less"), speaker(0.0, false));
         assert_eq!(stepped(speaker(0.58, false), "mute"), speaker(0.58, true));
         assert_eq!(stepped(speaker(0.58, true), "mute"), speaker(0.58, false));
+
+        // A change that came to nothing is red on the rail too.
+        sound.take(said(
+            r#"{"title":"Sound","icon":{"volume":0.58,"muted":false,"status":"failed"},"sections":[]}"#,
+        ));
+        assert!(sound.speaker().unwrap().failed);
+        // And a key's guess clears it.
+        let failed = Sound {
+            failed: true,
+            ..speaker(0.58, false)
+        };
+        assert!(!stepped(failed, "more").failed);
+    }
+
+    #[test]
+    fn a_key_s_guess_gives_way_to_the_tool_s_news_or_in_time_to_its_silence() {
+        use sc_status::Sound;
+        let at = |volume, muted| {
+            Some(Sound {
+                volume,
+                muted,
+                failed: false,
+            })
+        };
+        let now = Instant::now();
+        // News is taken at once.
+        assert!(heed(at(0.63, false), at(0.58, false), None, now));
+        assert!(heed(None, at(0.58, false), None, now));
+        // The same as before is no news, guess or not, until the guess is old.
+        assert!(!heed(at(0.58, false), at(0.58, false), None, now));
+        assert!(!heed(at(0.58, false), at(0.58, false), Some(now), now));
+        let guessed = Some(now);
+        let later = now + GUESS;
+        // A mute pressed twice, or a change that failed: the tool said
+        // nothing new, and the rail goes back to what it last said.
+        assert!(heed(at(0.58, false), at(0.58, false), guessed, later));
+    }
+
+    #[test]
+    fn only_what_took_hold_of_a_slider_moves_it_or_lets_it_go() {
+        use smithay::backend::input::TouchSlot;
+        let finger = |id| DragInput::Touch(TouchSlot::from(Some(id)));
+        let mut drawer = DrawerState::default();
+        assert!(!drawer.held_by(DragInput::Pointer));
+        assert!(!drawer.let_go(DragInput::Pointer));
+        drawer.sliding = Some(finger(0));
+        // Another finger, or the pointer, neither moves it nor ends it.
+        assert!(!drawer.held_by(finger(1)) && !drawer.held_by(DragInput::Pointer));
+        assert!(!drawer.let_go(finger(1)));
+        assert!(drawer.held_by(finger(0)));
+        // Its own finger lifting does, once.
+        assert!(drawer.let_go(finger(0)));
+        assert!(!drawer.let_go(finger(0)));
+        assert_eq!(drawer.sliding, None);
     }
 
     #[test]

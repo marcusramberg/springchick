@@ -16,6 +16,7 @@ pub fn parse(output: &str) -> Option<Sound> {
     Some(Sound {
         volume,
         muted: rest.contains("[MUTED]"),
+        failed: false,
     })
 }
 
@@ -24,7 +25,11 @@ mod tests {
     use super::*;
 
     fn sound(volume: f32, muted: bool) -> Option<Sound> {
-        Some(Sound { volume, muted })
+        Some(Sound {
+            volume,
+            muted,
+            failed: false,
+        })
     }
 
     #[test]

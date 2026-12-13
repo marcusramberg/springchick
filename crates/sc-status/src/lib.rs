@@ -91,6 +91,8 @@ pub struct Sound {
     /// 1.0 = 100%; over 1 when boosted.
     pub volume: f32,
     pub muted: bool,
+    /// The last change came to nothing: the square goes red.
+    pub failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

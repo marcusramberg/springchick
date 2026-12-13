@@ -19,7 +19,7 @@ mod watch;
 use sc_controls_model::Tone;
 use serde::{Deserialize, Serialize};
 
-pub use dump::{Dump, Lines};
+pub use dump::{batches, Dump, Lines};
 pub use net::{snapshot, Device, Mode, Place, Snapshot, Stream};
 pub use tool::{queue, step, Call, Event, Tool};
 #[cfg(feature = "pw")]

@@ -30,6 +30,10 @@ const FINE: f32 = 0.01;
 const VOLUME: &str = "volume";
 const MIC: &str = "mic";
 const APP: &str = "app:";
+/// Outputs and inputs go by their node names under these, so that no
+/// name a client gives a device can be another row's id.
+const OUT: &str = "out:";
+const IN: &str = "in:";
 const USE: &str = "use";
 const SLIDER: [&str; 5] = [LESS, MORE, LESS_FINE, MORE_FINE, MUTE];
 
@@ -314,13 +318,15 @@ impl Tool {
                 calls.collect()
             }
             USE => {
-                if let Some(sink) = snapshot.sinks.iter().find(|d| d.name == row) {
+                let output = row.strip_prefix(OUT);
+                if let Some(sink) = snapshot.sinks.iter().find(|d| Some(&*d.name) == output) {
                     let call = Call::Default { node: sink.id };
                     let text = format!("sound is on {}", clean(&sink.label));
                     self.say(text, None, now);
                     return vec![call];
                 }
-                let source = snapshot.sources.iter().find(|d| d.name == row);
+                let input = row.strip_prefix(IN);
+                let source = snapshot.sources.iter().find(|d| Some(&*d.name) == input);
                 source
                     .map(|d| Call::Default { node: d.id })
                     .into_iter()
@@ -499,7 +505,7 @@ impl Tool {
 
         if !snapshot.sinks.is_empty() {
             let rows = snapshot.sinks.iter().map(|d| Row {
-                id: d.name.clone(),
+                id: format!("{OUT}{}", d.name),
                 name: clean(&d.label),
                 sub: place(&d.place),
                 mark: default.is_some_and(|s| s.id == d.id),
@@ -535,7 +541,7 @@ impl Tool {
         if snapshot.sources.len() > 1 {
             let mark = snapshot.source().map(|d| d.id);
             inputs.extend(snapshot.sources.iter().map(|d| Row {
-                id: d.name.clone(),
+                id: format!("{IN}{}", d.name),
                 name: clean(&d.label),
                 sub: place(&d.place),
                 mark: mark == Some(d.id),
@@ -785,7 +791,7 @@ mod tests {
         let batch = with(batch, 70, |l| *l = link(70, 60, 51));
         let m = model(&tool(batch));
         assert_eq!(row(&m, "volume").sub.as_deref(), Some("WH-1000XM5"));
-        assert!(row(&m, "bluez_output.AC_80_0A.1").mark);
+        assert!(row(&m, "out:bluez_output.AC_80_0A.1").mark);
         assert_eq!(row(&m, "app:Firefox").sub.as_deref(), Some("to WH-1000XM5"));
         // Joining a call: WirePlumber switches it to calls, and the row follows.
         let batch = with(desk(), 51, |n| {
@@ -794,7 +800,7 @@ mod tests {
         });
         let m = model(&tool(batch));
         assert_eq!(
-            row(&m, "bluez_output.AC_80_0A.1").sub.as_deref(),
+            row(&m, "out:bluez_output.AC_80_0A.1").sub.as_deref(),
             Some("Bluetooth · calls (mSBC)")
         );
     }
@@ -812,7 +818,7 @@ mod tests {
         tool.snapshot(Some(of(batch)), T + 10);
         let m = model(&tool);
         assert_eq!(
-            row(&m, "alsa_output.speaker").sub.as_deref(),
+            row(&m, "out:alsa_output.speaker").sub.as_deref(),
             Some("built-in · headphones")
         );
     }
@@ -940,14 +946,17 @@ mod tests {
         let mut tool = tool(Value::Array(batch));
         let m = model(&tool);
         let ids: Vec<&str> = m.sections[2].rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["mic", "alsa_input.mic", "bluez_input.AC_80_0A.0"]);
-        assert!(row(&m, "alsa_input.mic").mark);
         assert_eq!(
-            row(&m, "bluez_input.AC_80_0A.0").sub.as_deref(),
+            ids,
+            ["mic", "in:alsa_input.mic", "in:bluez_input.AC_80_0A.0"]
+        );
+        assert!(row(&m, "in:alsa_input.mic").mark);
+        assert_eq!(
+            row(&m, "in:bluez_input.AC_80_0A.0").sub.as_deref(),
             Some("Bluetooth · calls (mSBC)")
         );
         assert_eq!(
-            tool.act(Some("bluez_input.AC_80_0A.0"), USE, T),
+            tool.act(Some("in:bluez_input.AC_80_0A.0"), USE, T),
             [Call::Default { node: 54 }]
         );
         // An input made the default says nothing of where the sound is.
@@ -1022,6 +1031,37 @@ mod tests {
         let m = model(&tool);
         assert_eq!(m.absent.as_deref(), Some("PipeWire isn't installed"));
         assert!(m.unlisted);
+    }
+
+    #[test]
+    fn a_device_named_like_another_row_is_still_only_itself() {
+        // A client can call its sink anything, even `volume`.
+        let mut batch = desk().as_array().unwrap().clone();
+        for (id, name) in [(55, "volume"), (56, "mic"), (57, "app:Firefox")] {
+            batch.push(loud(node(id, "Audio/Sink", name, json!({})), 0.2, false));
+        }
+        let mut tool = tool(Value::Array(batch));
+        let m = model(&tool);
+        let ids: Vec<&str> = m.rows().map(|r| r.id.as_str()).collect();
+        let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+        // The volume row is still the default output, and the sink is a
+        // row of its own to use.
+        assert_eq!(row(&m, "volume").sub.as_deref(), Some("Speakers"));
+        assert_eq!(row(&m, "out:volume").verbs, ["use"]);
+        assert_eq!(
+            tool.act(Some("volume"), MORE, T),
+            [Call::Volume {
+                node: 50,
+                level: 0.63
+            }]
+        );
+        assert_eq!(
+            tool.act(Some("out:volume"), USE, T),
+            [Call::Default { node: 55 }]
+        );
+        // And a bare node name is no row.
+        assert!(tool.act(Some("alsa_output.speaker"), USE, T).is_empty());
     }
 
     #[test]
@@ -1152,7 +1192,9 @@ mod tests {
             [Call::Mute { node: 61, on: true }]
         );
         // What isn't a slider has nothing to mute, and nothing is a row it isn't.
-        assert!(tool.act(Some("alsa_output.speaker"), MUTE, T).is_empty());
+        assert!(tool
+            .act(Some("out:alsa_output.speaker"), MUTE, T)
+            .is_empty());
         assert!(tool.act(Some("app:Nobody"), MORE, T).is_empty());
         assert!(tool.act(None, MORE, T).is_empty());
     }
@@ -1161,7 +1203,7 @@ mod tests {
     fn enter_on_an_output_makes_it_the_default() {
         let mut tool = tool(desk());
         assert_eq!(
-            tool.act(Some("bluez_output.AC_80_0A.1"), USE, T),
+            tool.act(Some("out:bluez_output.AC_80_0A.1"), USE, T),
             [Call::Default { node: 51 }]
         );
         assert_eq!(model(&tool).status.unwrap().text, "sound is on WH-1000XM5");
@@ -1199,7 +1241,7 @@ mod tests {
                 level: 0.0
             }]
         );
-        assert!(tool.set("alsa_output.speaker", 0.5, T).is_empty());
+        assert!(tool.set("out:alsa_output.speaker", 0.5, T).is_empty());
     }
 
     #[test]

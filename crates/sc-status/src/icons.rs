@@ -139,7 +139,8 @@ pub fn bluetooth(canvas: &Canvas, state: Bluetooth, ink: &Ink) {
 pub const SOUND: (f32, f32) = (15.0, 13.0);
 
 /// A speaker with a status square at its back, and two arcs for the level:
-/// none when silent, one below half. Past 100% the square is amber.
+/// none when silent, one below half. Past 100% the square is amber, and
+/// red when a change came to nothing.
 pub fn sound(canvas: &Canvas, sound: Sound, ink: &Ink) {
     let color = if sound.muted { ink.ghost } else { ink.lit };
     let percent = (sound.volume * 100.0).round();
@@ -148,13 +149,12 @@ pub fn sound(canvas: &Canvas, sound: Sound, ink: &Ink) {
         _ if percent < 50.0 => 1,
         _ => 2,
     };
-    let over = percent > 100.0;
-    square(
-        canvas,
-        (0.0, 5.0),
-        3.0,
-        if over { ink.amber } else { color },
-    );
+    let spot = match () {
+        _ if sound.failed => ink.red,
+        _ if percent > 100.0 => ink.amber,
+        _ => color,
+    };
+    square(canvas, (0.0, 5.0), 3.0, spot);
     if let Some(cone) = Path::from_svg("M3 5 L6.5 2 V11 L3 8 Z") {
         canvas.draw_path(&cone, &fill(color));
     }
