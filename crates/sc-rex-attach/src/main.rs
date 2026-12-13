@@ -6,7 +6,8 @@
 //!
 //! A server that stops answering doesn't end this: the terminal keeps its
 //! last screen, and the connection is tried again until it is back. Keys
-//! typed meanwhile are dropped, never sent late.
+//! typed meanwhile are dropped, never sent late. A block whose window
+//! moves to another session is followed there.
 
 #![forbid(unsafe_code)]
 
@@ -195,8 +196,13 @@ impl State {
                     self.exit.get_or_insert(Err(e.to_string()));
                 }
             }
-            Piece::End(reader) if reader == self.reader => {
-                self.exit.get_or_insert(Ok(0));
+            // The block closed, or its window went to another session.
+            Piece::End(reader) if reader == self.reader && self.exit.is_none() => {
+                self.down();
+                self.parked = None;
+                if let Err(Fail::Gone(_)) = self.rejoin() {
+                    self.exit = Some(Ok(0));
+                }
             }
             Piece::Broke(reader) if reader == self.reader => self.down(),
             // From a stream or a reader since replaced.
@@ -316,10 +322,28 @@ impl State {
         Ok(())
     }
 
+    /// [`Self::up`], and when the block is not in its session, up again in
+    /// the session that holds it now: Rex moves windows between sessions.
+    fn rejoin(&mut self) -> Result<(), Fail> {
+        let Err(Fail::Gone(why)) = self.up() else {
+            return Ok(());
+        };
+        match holder(&self.server, &self.block) {
+            Some(session) if session != self.session => {
+                self.session = session;
+                // A client resumed would not attach to the new session.
+                self.token = None;
+                self.parked = None;
+                self.up()
+            }
+            _ => Err(Fail::Gone(why)),
+        }
+    }
+
     /// Every [`TICK`]: is the server still there, or is it back.
     fn tick(&mut self) {
         let Some(live) = &mut self.live else {
-            if let Err(Fail::Gone(why)) = self.up() {
+            if let Err(Fail::Gone(why)) = self.rejoin() {
                 self.exit.get_or_insert(Err(why));
             }
             return;
@@ -376,6 +400,26 @@ fn exit_status(code: &Value) -> u8 {
 fn size() -> std::io::Result<Value> {
     let size = tcgetwinsize(std::io::stdin())?;
     Ok(json!({"columns": size.ws_col, "rows": size.ws_row}))
+}
+
+/// The session on the server at `endpoint` whose view has `block`.
+fn holder(endpoint: &str, block: &str) -> Option<String> {
+    let link = sc_rex::connect(endpoint).ok()?;
+    link.set_timeout(Some(HANDSHAKE)).ok()?;
+    let mut control = Control::open(link, NAME, None).ok()?;
+    let (all, _) = control
+        .call("session.attach_all", json!({"event_scope": "session"}))
+        .ok()?;
+    let ids = all["sessions"].as_array().into_iter().flatten();
+    let found = ids
+        .filter_map(|s| s["session_id"].as_str())
+        .find(|id| {
+            let view = control.call("session.view", json!({"session_id": id}));
+            view.is_ok_and(|(view, _)| sc_rex::view::terminals(&view).iter().any(|b| b.id == block))
+        })
+        .map(str::to_owned);
+    control.close();
+    found
 }
 
 /// The block's screen and scrollback as escape sequences the host can draw.

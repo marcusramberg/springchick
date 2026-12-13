@@ -653,7 +653,7 @@ impl State {
 
     /// Puts the current workspace's focused window in front after a change
     /// of workspace from row `from`. An empty workspace shows Home.
-    fn show_workspace(&mut self, moved: bool, from: usize) {
+    pub(crate) fn show_workspace(&mut self, moved: bool, from: usize) {
         if moved && self.columns_mode() {
             self.slide_rows(from);
         }

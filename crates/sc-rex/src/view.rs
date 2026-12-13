@@ -41,6 +41,22 @@ pub fn terminals(view: &Value) -> Vec<Block> {
     found
 }
 
+/// The window that holds `block`, and how many blocks that window holds.
+pub fn window_of(view: &Value, block: &str) -> Option<(String, usize)> {
+    view["windows"].as_array()?.iter().find_map(|window| {
+        let layers = window["layers"].as_array().into_iter().flatten();
+        let blocks = layers.flat_map(|layer| layer["blocks"].as_array().into_iter().flatten());
+        let ids: Vec<&str> = blocks.filter_map(|b| b["block_id"].as_str()).collect();
+        let id = window["window_id"].as_str()?;
+        ids.contains(&block).then(|| (id.to_owned(), ids.len()))
+    })
+}
+
+/// Whether the session has no window left.
+pub fn is_empty(view: &Value) -> bool {
+    view["windows"].as_array().is_none_or(Vec::is_empty)
+}
+
 fn leaves<'a>(node: &'a Value, ids: &mut Vec<&'a str>) {
     if let Some(id) = node["block_id"].as_str() {
         ids.push(id);
@@ -75,5 +91,19 @@ mod tests {
         let ids: Vec<String> = terminals(&view).into_iter().map(|b| b.id).collect();
         assert_eq!(ids, ["b", "a", "c", "loose"]);
         assert_eq!(terminals(&json!({})), []);
+    }
+
+    #[test]
+    fn a_block_s_window_is_found_with_how_many_it_holds() {
+        let view = json!({"windows": [
+            {"window_id": "w1", "layers": [{"blocks": [{"block_id": "a"}, {"block_id": "b"}]}]},
+            {"window_id": "w2", "layers": [{"blocks": [{"block_id": "c"}]}, {"blocks": [{"block_id": "d"}]}]},
+        ]});
+        assert_eq!(window_of(&view, "b"), Some(("w1".into(), 2)));
+        assert_eq!(window_of(&view, "d"), Some(("w2".into(), 2)));
+        assert_eq!(window_of(&view, "e"), None);
+        assert!(!is_empty(&view));
+        assert!(is_empty(&json!({"windows": null})));
+        assert!(is_empty(&json!({"windows": []})));
     }
 }
