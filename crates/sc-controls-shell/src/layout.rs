@@ -234,6 +234,8 @@ pub struct RowBox {
     pub age: Option<String>,
     /// The option showing, between chevrons, in place of `trailing`.
     pub choice: Option<String>,
+    /// Its choice is picked and not yet applied: drawn as waiting.
+    pub pending: bool,
     /// Its own key and the box it is in, in place of `trailing`.
     pub key: Option<(String, Rect)>,
     /// What was just done to it, in place of any of them.
@@ -667,6 +669,7 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         icon: row.icon.clone(),
         trailing: row.trailing.clone(),
         age,
+        pending: row.choice.as_ref().is_some_and(|c| c.pending()),
         choice,
         key,
         flash,
@@ -1177,6 +1180,7 @@ mod tests {
                         choice: Some(Choice {
                             options: vec!["best".into(), "Stavanger".into()],
                             index: 1,
+                            current: None,
                         }),
                         verbs: vec!["use".into()],
                         ..Row::default()
@@ -1227,6 +1231,65 @@ mod tests {
         assert_eq!(all[1].flash, Some("copied"));
         // "copied" is shorter than the address, so more of the name shows.
         assert!(all[1].name.len() > before.len());
+    }
+
+    #[test]
+    fn a_level_a_verb_sets_is_a_slider_and_a_choice_can_wait() {
+        use sc_controls_model::{Choice, Row, Section};
+        let slider = Row {
+            id: "brightness".into(),
+            name: "brightness".into(),
+            level: Some(0.5),
+            verbs: vec!["more".into()],
+            ..Row::default()
+        };
+        let show = Row {
+            id: "show".into(),
+            name: "show on".into(),
+            choice: Some(Choice {
+                options: vec!["both".into(), "only LG".into()],
+                index: 1,
+                current: Some(0),
+            }),
+            verbs: vec!["apply".into()],
+            ..Row::default()
+        };
+        let m: Model<()> = Model {
+            title: "Displays".into(),
+            sections: vec![Section {
+                title: None,
+                count: None,
+                rows: vec![slider, show],
+            }],
+            ..Model::default()
+        };
+        let mut shell = Shell::default();
+        let layout = shell.layout(&m, &Mono, TALL);
+        let Item::Meter(meter) = &layout.items[0] else {
+            panic!("a level is a meter");
+        };
+        assert!(meter.slider && meter.selected);
+        let y = layout.list.y + meter.bar.y + meter.bar.h / 2.0;
+        assert_eq!(
+            layout.hit(meter.bar.x + 1.0, y),
+            Hit::Slider("brightness".into())
+        );
+        let half = meter.bar.x + meter.bar.w / 2.0;
+        assert_eq!(layout.level_at("brightness", half), Some(0.5));
+        assert_eq!(layout.level_at("brightness", 0.0), Some(0.0));
+        assert_eq!(layout.level_at("brightness", 1e4), Some(1.0));
+        assert_eq!(layout.level_at("show", half), None);
+        let all = rows(&layout);
+        assert!(all[0].pending);
+        assert_eq!(all[0].choice.as_deref(), Some("only LG"));
+        // One to read is only a meter.
+        let mut read = m.clone();
+        read.sections[0].rows[0].verbs.clear();
+        let layout = shell.layout(&read, &Mono, TALL);
+        let Item::Meter(meter) = &layout.items[0] else {
+            panic!("a level is a meter");
+        };
+        assert!(!meter.slider && !meter.selected);
     }
 
     #[test]

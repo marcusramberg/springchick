@@ -729,6 +729,7 @@ impl Tool {
                     self.confirm = Some(Confirm {
                         row: device.address.clone(),
                         verb: verb.into(),
+                        seconds: None,
                     });
                     self.status = status(
                         format!("press d again to forget {name}"),
@@ -1848,7 +1849,8 @@ mod tests {
             tool.model().confirm,
             Some(Confirm {
                 row: K3.into(),
-                verb: "forget".into()
+                verb: "forget".into(),
+                seconds: None,
             })
         );
         assert_eq!(

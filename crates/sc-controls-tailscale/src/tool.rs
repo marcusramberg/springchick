@@ -306,6 +306,7 @@ impl Tool {
                 self.confirm = Some(Confirm {
                     row: row.into(),
                     verb: verb.into(),
+                    seconds: None,
                 });
                 self.note = Some(Note {
                     status: Status {
@@ -575,6 +576,7 @@ impl Tool {
                     choice: Some(Choice {
                         options,
                         index: index.map_or(0, |i| i + 1),
+                        current: None,
                     }),
                     verbs: ids(&["use", "shorter", "longer"]),
                     ..Row::default()
@@ -604,6 +606,7 @@ impl Tool {
                     choice: Some(Choice {
                         options: vec!["blocked".into(), "allowed".into()],
                         index: snapshot.lan as usize,
+                        current: None,
                     }),
                     verbs: ids(&["toggle", "shorter", "longer"]),
                     ..Row::default()
@@ -1453,7 +1456,8 @@ mod tests {
             model.confirm,
             Some(Confirm {
                 row: "acct:a1".into(),
-                verb: "logout".into()
+                verb: "logout".into(),
+                seconds: None,
             })
         );
         assert_eq!(

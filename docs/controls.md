@@ -103,7 +103,11 @@ drawer.
 Some fields change how a row looks or behaves:
 
 - A row with `choice` shows the option at `index` between chevrons, and its
-  `h` and `l` verbs step through the options.
+  `h` and `l` verbs step through the options. With `current` as well, the
+  choice is one too disruptive to make on every key: `h` and `l` only move
+  `index`, and the row's Enter verb applies it. While `index` and `current`
+  differ the choice and its small print are amber, and the footer says
+  `h/l pick` where it otherwise says `h/l change`.
 - A row with `qr` has that text drawn below it as a QR code, black on white.
 - A row with no verbs is only there to be read, and the selection skips it.
 - A row with `key` can be picked with that key from anywhere in the drawer,
@@ -142,6 +146,13 @@ in the meantime. A tool takes the latest `set` and drops any it hasn't got
 to. A level above 1, on a slider or a meter, is drawn full in amber, with the
 trailing text in amber too. A row with `muted` keeps its level, draws the
 fill faint and says `muted` at its end.
+
+A model's `confirm` names a row and a verb that waits for its key a second
+time. With `seconds` it is a change already made instead, which goes back by
+itself when they run out: Enter or a press on a row sends the verb and keeps
+it, while Escape or closing the drawer sends `cancel`. No other key does
+anything meanwhile, and the footer is `↵ keep` and `esc go back`. The tool
+counts the seconds down and says so in its status line.
 
 A row with `marker` has a dot where the connected mark would be. The dot is
 round for this machine and square for another, in the colour of the row's

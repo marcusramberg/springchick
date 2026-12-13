@@ -215,12 +215,22 @@ pub struct Point(pub u64, pub f32, pub bool);
 pub struct Choice {
     pub options: Vec<String>,
     pub index: usize,
+    /// The option in effect, for a choice too disruptive to make on every
+    /// key: `h` and `l` only move `index`, and its Enter verb applies it.
+    /// While the two differ a shell draws the choice as waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<usize>,
 }
 
 impl Choice {
     /// The option showing.
     pub fn shown(&self) -> &str {
         self.options.get(self.index).map_or("", String::as_str)
+    }
+
+    /// Picked, and not yet applied.
+    pub fn pending(&self) -> bool {
+        self.current.is_some_and(|current| current != self.index)
     }
 }
 
@@ -338,11 +348,16 @@ impl PromptKind {
     }
 }
 
-/// `verb` on `row` waits for its key a second time.
+/// `verb` on `row` waits for its key a second time. With `seconds` it is
+/// a change already made, kept with Enter (`verb`); Escape, the time
+/// running out or the drawer closing sends `cancel`, and the tool goes back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Confirm {
     pub row: String,
     pub verb: String,
+    /// How long is left before the tool goes back by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
 }
 
 /// What a shell sends back.
@@ -546,6 +561,37 @@ mod tests {
         assert_eq!(model.verb("focus").unwrap().shell, Some(ShellVerb::Focus));
         let again: Model<serde_json::Value> =
             serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
+        assert_eq!(again, model);
+    }
+
+    #[test]
+    fn a_choice_can_wait_to_be_applied_and_a_change_to_be_kept() {
+        let json = r#"{
+            "title": "Displays", "icon": null, "sections": [{"rows": [
+                {"id": "show", "name": "show on", "choice": {"options": ["both", "only LG"], "index": 1, "current": 0},
+                 "verbs": ["shorter", "longer", "apply"]},
+                {"id": "scale", "name": "scale", "choice": {"options": ["1", "2"], "index": 1}, "verbs": []}
+            ]}],
+            "confirm": {"row": "show", "verb": "keep", "seconds": 12}
+        }"#;
+        let model: Model<serde_json::Value> = serde_json::from_str(json).unwrap();
+        let show = model.row("show").unwrap().choice.as_ref().unwrap();
+        assert!(show.pending());
+        assert_eq!(show.current, Some(0));
+        // A choice without `current` acts on every key, as before.
+        assert!(!model
+            .row("scale")
+            .unwrap()
+            .choice
+            .as_ref()
+            .unwrap()
+            .pending());
+        assert_eq!(model.confirm.as_ref().unwrap().seconds, Some(12));
+        let out = serde_json::to_value(&model).unwrap();
+        assert!(out["sections"][0]["rows"][1]["choice"]
+            .get("current")
+            .is_none());
+        let again: Model<serde_json::Value> = serde_json::from_value(out).unwrap();
         assert_eq!(again, model);
     }
 

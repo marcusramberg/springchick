@@ -466,6 +466,7 @@ impl Tool {
             choice: Some(Choice {
                 options: AWAKE.iter().map(|(shown, _)| shown.to_string()).collect(),
                 index: self.awake,
+                current: None,
             }),
             verbs: ids(&["toggle", "shorter", "longer"]),
             ..Row::default()

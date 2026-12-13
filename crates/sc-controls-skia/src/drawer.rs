@@ -396,8 +396,11 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
         fg,
         Align::Start,
     );
+    // A choice picked and not yet applied is drawn as waiting.
+    let amber = rgba(theme.amber, 1.0);
     if let Some(sub) = &row.sub {
         let color = match row.tone {
+            _ if row.pending => amber,
             None => muted,
             tone => self::tone(tone, theme),
         };
@@ -486,9 +489,14 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     match (row.flash, &row.choice, &row.trailing) {
         (Some(says), ..) => end(says, rgba(theme.primary, 1.0), 0.0),
         (None, Some(shown), _) => {
-            end(CHEVRONS.1, muted, CHEVRON_PAD);
-            end(shown, fg, 0.0);
-            end(CHEVRONS.0, muted, CHEVRON_PAD);
+            let (ink, chevrons) = if row.pending {
+                (amber, amber)
+            } else {
+                (fg, muted)
+            };
+            end(CHEVRONS.1, chevrons, CHEVRON_PAD);
+            end(shown, ink, 0.0);
+            end(CHEVRONS.0, chevrons, CHEVRON_PAD);
         }
         (None, None, Some(trailing)) => end(trailing, muted, 0.0),
         (None, None, None) => {}

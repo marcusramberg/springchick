@@ -424,6 +424,7 @@ impl Tool {
                     self.confirm = Some(Confirm {
                         row: net.id.clone(),
                         verb: verb.into(),
+                        seconds: None,
                     });
                     self.status = status(
                         format!("press d again to forget {}", net.name),

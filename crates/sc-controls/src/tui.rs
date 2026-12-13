@@ -269,6 +269,7 @@ fn meter_line(row: &Row, level: f32, inner: usize) -> Line {
     // Never empty with something in it.
     let filled = (level * columns as f32).round() as usize;
     let filled = filled.max((level > 0.0) as usize).min(columns);
+    // A slider is a setting, not a charge running down.
     let style = match Grade::of(level) {
         _ if over => Style::Yellow,
         _ if row.is_slider() && row.muted => Style::Dim,
@@ -301,6 +302,12 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
     // between chevrons, its own key, or its trailing text.
     let end: Line = match (flash, &row.choice, &row.key, &row.trailing) {
         (Some(says), ..) => vec![span(says, Style::Green)],
+        // Picked and not yet applied: waiting, in amber.
+        (None, Some(choice), ..) if choice.pending() => vec![
+            span("‹ ", Style::Yellow),
+            span(choice.shown(), Style::Yellow),
+            span(" ›", Style::Yellow),
+        ],
         (None, Some(choice), ..) => vec![
             span("‹ ", Style::Dim),
             span(choice.shown(), Style::Plain),

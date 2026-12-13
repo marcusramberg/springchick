@@ -212,6 +212,22 @@ impl Shell {
             return out;
         }
 
+        // A change already made is kept with Enter or undone with Escape,
+        // and no other key does anything until it is one or the other.
+        if let Some(confirm) = model.confirm.as_ref().filter(|c| c.seconds.is_some()) {
+            match key {
+                Key::Enter => out.messages.push(Message::Act {
+                    row: Some(confirm.row.clone()),
+                    verb: confirm.verb.clone(),
+                }),
+                Key::Escape => out.messages.push(Message::Cancel {
+                    row: confirm.row.clone(),
+                }),
+                _ => {}
+            }
+            return out;
+        }
+
         // Only its own key, again, confirms.
         if let Some(confirm) = &model.confirm {
             let again = model.verb(&confirm.verb).map(|v| v.key.as_str());
@@ -320,7 +336,17 @@ impl Shell {
             handled: true,
             ..Outcome::default()
         };
+        let keeping = model.confirm.as_ref().filter(|c| c.seconds.is_some());
         match hit {
+            // While a change waits to be kept, a press on a row keeps it.
+            Hit::Row(_) | Hit::Slider(_) if keeping.is_some() => {
+                if let Some(confirm) = keeping {
+                    out.messages.push(Message::Act {
+                        row: Some(confirm.row.clone()),
+                        verb: confirm.verb.clone(),
+                    });
+                }
+            }
             Hit::Row(id) => {
                 if let Some(index) = pickable(model).position(|r| &r.id == id) {
                     self.select(model, index);
@@ -376,6 +402,10 @@ impl Shell {
     pub fn slide<I>(&mut self, model: &Model<I>, row: &str, level: f32) -> Outcome {
         self.sync(model);
         let mut out = Outcome::default();
+        // A change waiting to be kept or gone back on holds the drawer.
+        if model.confirm.is_some() {
+            return out;
+        }
         let Some(index) = pickable(model).position(|r| r.id == row && r.is_slider()) else {
             return out;
         };
@@ -594,6 +624,17 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
             PromptKind::Show => pair("", "cancel"),
         };
     }
+    if let Some(confirm) = model.confirm.as_ref().filter(|c| c.seconds.is_some()) {
+        let keep = model
+            .verb(&confirm.verb)
+            .map(|v| v.label.as_str())
+            .filter(|label| !label.is_empty())
+            .unwrap_or("keep");
+        return vec![
+            (ENTER.into(), keep.into()),
+            ("esc".into(), "go back".into()),
+        ];
+    }
     let row = selected.and_then(|id| model.row(id));
     let any = pickable(model).next().is_some();
     let stepping = [LESS, MORE, LESS_FINE, MORE_FINE];
@@ -609,9 +650,15 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
         })
         .map(|v| (v.key.clone(), v.label.clone()))
         .collect();
-    // A row's choice is stepped through with the same two keys everywhere.
-    if row.is_some_and(|r| r.choice.is_some()) {
-        keys.insert(1.min(keys.len()), ("h/l".into(), "change".into()));
+    // A row's choice is stepped through with the same two keys everywhere;
+    // one that waits for Enter is only picked from with them.
+    if let Some(choice) = row.and_then(|r| r.choice.as_ref()) {
+        let does = if choice.current.is_some() {
+            "pick"
+        } else {
+            "change"
+        };
+        keys.insert(1.min(keys.len()), ("h/l".into(), does.into()));
     }
     // And a slider's: by what its tool calls a step up, or else `change`.
     if let Some(row) = row.filter(|r| r.is_slider()) {
@@ -722,7 +769,7 @@ pub(crate) mod fixtures {
         };
         Model {
             title: "Power".into(),
-            sections: vec![Section {
+            sections: vec![sc_controls_model::Section {
                 title: None,
                 count: None,
                 rows: vec![
@@ -741,6 +788,7 @@ pub(crate) mod fixtures {
                         choice: Some(Choice {
                             options: vec!["off".into(), "1 h".into()],
                             index: 0,
+                            current: None,
                         }),
                         verbs: vec!["toggle".into(), "shorter".into(), "longer".into()],
                         ..read("awake")
@@ -834,6 +882,7 @@ pub(crate) mod fixtures {
         Confirm {
             row: row.into(),
             verb: "forget".into(),
+            seconds: None,
         }
     }
 }
@@ -1149,7 +1198,7 @@ mod tests {
     /// A drawer with what Tailscale's has: rows only to be read, verbs the
     /// shell does itself, a choice, and a link with a code.
     fn tailnet() -> Model<()> {
-        use sc_controls_model::{Choice, Section, ShellVerb, Verb};
+        use sc_controls_model::{Choice, ShellVerb, Verb};
         let verb = |id: &str, key: &str, label: &str, scope, shell| Verb {
             id: id.into(),
             key: key.into(),
@@ -1171,7 +1220,7 @@ mod tests {
         };
         Model {
             title: "Tailscale".into(),
-            sections: vec![Section {
+            sections: vec![sc_controls_model::Section {
                 title: None,
                 count: None,
                 rows: vec![
@@ -1181,6 +1230,7 @@ mod tests {
                         choice: Some(Choice {
                             options: vec!["best".into(), "Oslo".into()],
                             index: 0,
+                            current: None,
                         }),
                         ..row("norway", &["use", "shorter", "longer"])
                     },
@@ -1396,6 +1446,110 @@ mod tests {
             shell.key(&m, Key::Char('j'));
         }
         assert_eq!(shell.selected(), Some("awake"));
+    }
+
+    /// A drawer with what Displays' has: a slider, a choice applied with
+    /// Enter, and a change waiting to be kept.
+    fn screens() -> Model<()> {
+        use sc_controls_model::{Choice, Confirm};
+        let slider = Row {
+            id: "brightness".into(),
+            name: "brightness".into(),
+            level: Some(0.6),
+            verbs: ["less", "more", "less-fine", "more-fine"]
+                .map(String::from)
+                .to_vec(),
+            ..Row::default()
+        };
+        let show = Row {
+            id: "show".into(),
+            name: "show on".into(),
+            choice: Some(Choice {
+                options: vec!["both".into(), "only Built-in".into(), "only LG".into()],
+                index: 2,
+                current: Some(0),
+            }),
+            verbs: ["shorter", "longer", "apply"].map(String::from).to_vec(),
+            ..Row::default()
+        };
+        let label = |id: &str, key: &str, label: &str| sc_controls_model::Verb {
+            label: label.into(),
+            ..verb(id, key, Scope::Row)
+        };
+        Model {
+            title: "Displays".into(),
+            sections: vec![sc_controls_model::Section {
+                title: None,
+                count: None,
+                rows: vec![slider, show],
+            }],
+            verbs: vec![
+                verb("move", "j/k", Scope::Drawer),
+                label("less", "h", ""),
+                label("more", "l", ""),
+                label("less-fine", "H", ""),
+                label("more-fine", "L", ""),
+                label("shorter", "h", ""),
+                label("longer", "l", ""),
+                label("apply", "↵", "switch"),
+                label("keep", "↵", ""),
+                verb("close", "esc", Scope::Drawer),
+            ],
+            confirm: None::<Confirm>,
+            ..Model::default()
+        }
+    }
+
+    fn keys(m: &Model<()>, id: Option<&str>) -> Vec<String> {
+        footer(m, id)
+            .into_iter()
+            .map(|(key, label)| format!("{key} {label}"))
+            .collect()
+    }
+
+    fn sent_all(messages: Vec<Message>) -> Vec<String> {
+        sent(&Outcome {
+            messages,
+            ..Outcome::default()
+        })
+    }
+
+    #[test]
+    fn a_choice_that_waits_for_enter_is_picked_from_with_h_and_l() {
+        let m = screens();
+        let mut shell = Shell::default();
+        at(&mut shell, &m, "show");
+        assert_eq!(sent(&shell.key(&m, Key::Char('l'))), ["act(show, longer)"]);
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["act(show, apply)"]);
+        assert_eq!(
+            keys(&m, Some("show")),
+            ["j/k move", "h/l pick", "↵ switch", "esc close"]
+        );
+    }
+
+    #[test]
+    fn a_change_waiting_to_be_kept_is_kept_with_enter_and_undone_otherwise() {
+        let mut m = screens();
+        m.confirm = Some(sc_controls_model::Confirm {
+            row: "show".into(),
+            verb: "keep".into(),
+            seconds: Some(12),
+        });
+        let mut shell = Shell::default();
+        assert_eq!(sent(&shell.key(&m, Key::Enter)), ["act(show, keep)"]);
+        let esc = shell.key(&m, Key::Escape);
+        assert_eq!(sent(&esc), ["cancel(show)"]);
+        assert!(!esc.close);
+        // Nothing else does anything meanwhile, not even moving.
+        let j = shell.key(&m, Key::Char('j'));
+        assert!(j.messages.is_empty() && j.handled);
+        assert_eq!(shell.selected(), Some("brightness"));
+        assert!(shell.slide(&m, "brightness", 0.2).messages.is_empty());
+        // A press on a row keeps it; closing the drawer undoes it.
+        let press = shell.click(&m, &Hit::Row("show".into()));
+        assert_eq!(sent(&press), ["act(show, keep)"]);
+        assert_eq!(sent_all(shell.close(&m)), ["cancel(show)"]);
+        assert_eq!(keys(&m, Some("show")), ["↵ keep", "esc go back"]);
     }
 
     #[test]
