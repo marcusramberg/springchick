@@ -64,9 +64,28 @@ mkTest {
               */faux/*) ln -sf "/dev/dri/$(basename "$card")" /run/vkms-card ;;
             esac
           done
-          for _ in $(seq 50); do test -e /run/vkms-card && exit 0; sleep 0.1; done
-          ls -l /sys/class/drm/ /dev/dri/
-          exit 1
+          for _ in $(seq 50); do test -e /run/vkms-card && break; sleep 0.1; done
+          test -e /run/vkms-card
+          card=$(basename "$(readlink /run/vkms-card)")
+
+          # configfs doesn't say which DRM connector is which: unplug each in
+          # turn, reprobe (a sysfs `detect` sends no uevent), and note the
+          # one that reads disconnected as /run/vkms/<its name>. springchick
+          # hasn't started yet.
+          mkdir -p /run/vkms
+          for i in 0 1; do
+            echo 2 > ${vkms}/connectors/connector$i/status
+            for c in /sys/class/drm/$card-*; do
+              echo detect > "$c/status"
+              if [ "$(cat "$c/status")" = disconnected ]; then
+                echo ${vkms}/connectors/connector$i > "/run/vkms/''${c##*/$card-}"
+              fi
+            done
+            echo 1 > ${vkms}/connectors/connector$i/status
+            for c in /sys/class/drm/$card-*; do echo detect > "$c/status"; done
+          done
+          ls -l /run/vkms
+          test "$(ls /run/vkms | wc -l)" = 2
         '';
       };
       systemd.user.services.springchick.environment.SPRINGCHICK_DRM_CARD = "/run/vkms-card";
@@ -138,13 +157,14 @@ mkTest {
     # 3. The only screen on unplugged: the other comes back on its own.
     randr(f"--output {first} --off")
     main_is(second)
-    machine.succeed("echo 2 > ${vkms}/connectors/connector1/status")
+    unplug = f"$(cat /run/vkms/{second})/status"
+    machine.succeed(f"echo 2 > {unplug}")
     machine.wait_until_succeeds(f"{journal} | grep -F 'the only screen on was unplugged'", timeout=20)
     main_is(first)
     assert heads() == [(first, True)], heads()
 
     # 4. Plugged in again, it mirrors at once.
-    machine.succeed("echo 1 > ${vkms}/connectors/connector1/status")
+    machine.succeed(f"echo 1 > {unplug}")
     wait_heads(f"{second}.*Enabled: yes")
     assert heads() == [(first, True), (second, True)], heads()
 
