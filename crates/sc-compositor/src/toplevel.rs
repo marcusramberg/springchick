@@ -984,6 +984,10 @@ impl State {
         }
         let front = ui_state::keyboard_focus(&self.ui);
         self.activate(front);
+        // Super+Tab reorders only once Super is up.
+        if let (None, Some(tid)) = (&self.tab_walk, ui_state::desired_focus(&self.ui)) {
+            self.workspaces.used(tid);
+        }
         let app = front
             .and_then(|tid| self.toplevels.get(tid)?.as_ref())
             .map(|tl| tl.surface.wl_surface().clone());
