@@ -2739,6 +2739,18 @@ mod tests {
             .unwrap();
         assert_eq!(carry.action, Action::MoveWindowDown);
         assert!(carry.mods.logo && carry.mods.shift);
+        let arrow = |key: &str, shift: bool| {
+            cfg.bindings
+                .iter()
+                .find(|b| b.key == key && b.mods.logo && b.mods.shift == shift)
+                .map(|b| b.action.clone())
+        };
+        assert_eq!(arrow("Left", false), Some(Action::WindowLeft));
+        assert_eq!(arrow("Right", false), Some(Action::WindowRight));
+        assert_eq!(arrow("Up", false), Some(Action::WorkspaceUp));
+        assert_eq!(arrow("Down", false), Some(Action::WorkspaceDown));
+        assert_eq!(arrow("Left", true), Some(Action::MoveWindowLeft));
+        assert_eq!(arrow("Down", true), Some(Action::MoveWindowDown));
         let super_key = |key: &str| {
             cfg.bindings
                 .iter()

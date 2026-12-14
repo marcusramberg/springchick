@@ -463,6 +463,47 @@ key = "j"
 mods = ["Super", "Shift"]
 action = "move-window-down"
 
+# The arrows do what h j k l do.
+[[keybinds.binding]]
+key = "Left"
+mods = ["Super"]
+action = "window-left"
+
+[[keybinds.binding]]
+key = "Right"
+mods = ["Super"]
+action = "window-right"
+
+[[keybinds.binding]]
+key = "Up"
+mods = ["Super"]
+action = "workspace-up"
+
+[[keybinds.binding]]
+key = "Down"
+mods = ["Super"]
+action = "workspace-down"
+
+[[keybinds.binding]]
+key = "Left"
+mods = ["Super", "Shift"]
+action = "move-window-left"
+
+[[keybinds.binding]]
+key = "Right"
+mods = ["Super", "Shift"]
+action = "move-window-right"
+
+[[keybinds.binding]]
+key = "Up"
+mods = ["Super", "Shift"]
+action = "move-window-up"
+
+[[keybinds.binding]]
+key = "Down"
+mods = ["Super", "Shift"]
+action = "move-window-down"
+
 [[keybinds.binding]]
 key = "r"
 mods = ["Super"]
