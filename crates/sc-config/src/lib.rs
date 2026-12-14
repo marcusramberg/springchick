@@ -362,6 +362,8 @@ pub struct Config {
     /// Also write each screenshot to `$XDG_PICTURES_DIR/Screenshots/`.
     pub save_screenshots: bool,
     pub pointers: Pointers,
+    /// The touchpad swipe that scrolls through columns.
+    pub swipe: Swipe,
     /// The hand the switcher is laid out for.
     pub side: Side,
     pub layout: Layout,
@@ -863,6 +865,62 @@ pub const DEFAULT_POINTERS: Pointers = Pointers {
     },
 };
 
+/// A touchpad swipe through columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swipe {
+    pub fingers: u32,
+    /// View movement per unit of finger movement, unaccelerated.
+    pub speed: f64,
+    /// Logical px the view moves before letting go changes columns.
+    pub threshold: f64,
+}
+
+impl Default for Swipe {
+    fn default() -> Self {
+        Self {
+            fingers: 3,
+            speed: 1.0,
+            threshold: 40.0,
+        }
+    }
+}
+
+fn parse_swipe(main: &RawMain) -> Swipe {
+    let d = Swipe::default();
+    let fingers = match main.swipe_fingers {
+        None => d.fingers,
+        Some(n @ 3..=5) => n,
+        Some(n) => {
+            warn!(swipe_fingers = n, "swipe_fingers must be 3..=5, using 3");
+            d.fingers
+        }
+    };
+    let speed = match main.swipe_speed {
+        None => d.speed,
+        Some(v) if v.is_finite() && v > 0.0 => v,
+        Some(v) => {
+            warn!(swipe_speed = v, "swipe_speed must be above 0, using 1");
+            d.speed
+        }
+    };
+    let threshold = match main.swipe_threshold {
+        None => d.threshold,
+        Some(v) if v.is_finite() && v >= 0.0 => v,
+        Some(v) => {
+            warn!(
+                swipe_threshold = v,
+                "swipe_threshold must be 0 or more, using 40"
+            );
+            d.threshold
+        }
+    };
+    Swipe {
+        fingers,
+        speed,
+        threshold,
+    }
+}
+
 pub const DEFAULT_PREFER_NO_CSD: bool = true;
 
 pub const DEFAULT_UCLAMP_MIN: UclampMin = UclampMin::Auto;
@@ -1200,6 +1258,9 @@ struct RawMain {
     mouse_natural_scroll: Option<bool>,
     touchpad_left_handed: Option<bool>,
     mouse_left_handed: Option<bool>,
+    swipe_fingers: Option<u32>,
+    swipe_speed: Option<f64>,
+    swipe_threshold: Option<f64>,
     side: Option<String>,
     layout: Option<String>,
     center_focused_column: Option<bool>,
@@ -1324,6 +1385,7 @@ impl Config {
                 DEFAULT_POINTERS.mouse,
             ),
         };
+        let swipe = parse_swipe(&main);
         let side = match main.side.as_deref() {
             None | Some("right") => Side::Right,
             Some("left") => Side::Left,
@@ -1443,6 +1505,7 @@ impl Config {
             show_touches,
             save_screenshots,
             pointers,
+            swipe,
             side,
             layout,
             center_focused_column: main.center_focused_column.unwrap_or(false),
@@ -1902,6 +1965,23 @@ mod tests {
         assert!(p.touchpad.left_handed);
         assert!(!p.mouse.left_handed);
         assert_eq!(p.of(true), p.touchpad);
+    }
+
+    #[test]
+    fn swipe_settings_default_and_reject_nonsense() {
+        assert_eq!(Config::parse("").swipe, Swipe::default());
+        let cfg =
+            Config::parse("[main]\nswipe_fingers = 4\nswipe_speed = 1.5\nswipe_threshold = 0");
+        assert_eq!(
+            cfg.swipe,
+            Swipe {
+                fingers: 4,
+                speed: 1.5,
+                threshold: 0.0
+            }
+        );
+        let bad = Config::parse("[main]\nswipe_fingers = 2\nswipe_speed = 0\nswipe_threshold = -1");
+        assert_eq!(bad.swipe, Swipe::default());
     }
 
     #[test]

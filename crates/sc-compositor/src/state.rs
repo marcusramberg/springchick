@@ -411,6 +411,7 @@ pub(crate) struct State {
     pub prefer_no_csd: bool,
     /// `[main]`'s pointing options; the DRM backend tells libinput.
     pub pointers: sc_config::Pointers,
+    pub swipe: sc_config::Swipe,
     pub lock_on_blank: bool,
     /// `[main] locker`; empty leaves locking to sc-bar via logind.
     pub locker: String,
@@ -544,6 +545,8 @@ pub(crate) struct State {
     /// The Rex session and block behind a window; see [`crate::rex`].
     pub rex_windows: HashMap<usize, (String, String)>,
     pub rex: crate::rex::Rex,
+    /// While three fingers swipe the columns.
+    pub column_swipe: Option<crate::columns::ColumnSwipe>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -619,6 +622,7 @@ impl State {
         let rail_order = config.bar.rail.clone();
         let prefer_no_csd = config.prefer_no_csd;
         let pointers = config.pointers;
+        let swipe = config.swipe;
         let deck_mirror = config.side == sc_config::Side::Left;
         let (layout, center_focused_column) = (config.layout, config.center_focused_column);
         let minimap_names = config.minimap_names;
@@ -868,6 +872,7 @@ impl State {
             panel,
             prefer_no_csd,
             pointers,
+            swipe,
             lock_on_blank,
             locker,
             uclamp_min,
@@ -949,6 +954,7 @@ impl State {
             before_map: None,
             rex_windows: HashMap::new(),
             rex,
+            column_swipe: None,
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,
@@ -1034,6 +1040,7 @@ impl State {
             resolve_card_radius(config.card_radius, self.panel.as_ref(), self.render_scale);
         self.prefer_no_csd = config.prefer_no_csd;
         self.pointers = config.pointers;
+        self.swipe = config.swipe;
         self.deck_mirror = config.side == sc_config::Side::Left;
         self.layout = config.layout;
         self.center_focused_column = config.center_focused_column;
