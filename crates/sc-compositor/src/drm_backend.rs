@@ -670,6 +670,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             warn!("mirror frame_submitted error: {e}");
                         }
                         m.pending_flip = false;
+                    } else {
+                        warn!(?crtc, main = ?app.drm.crtc, "flip event for a CRTC that is neither main nor a mirror");
                     }
                     // Except while the phone is blanked: its CRTC issues no vblank, so the
                     // mirror's is the only clock.
@@ -678,12 +680,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                // A flip queued on a swapchain since let go is none of ours.
-                if !app.drm.pending_flip {
+                // The swapchain knows its flip in flight, even one `pending_flip` was cleared
+                // for, or one `frame_submitted` queued itself; a swapchain since let go has none.
+                let ours = match app.drm.gbm_surface.as_mut().map(|s| s.frame_submitted()) {
+                    Some(Ok(done)) => done.is_some(),
+                    Some(Err(e)) => {
+                        warn!("frame_submitted error: {e}");
+                        true
+                    }
+                    None => false,
+                };
+                if !ours && !app.drm.pending_flip {
                     return;
-                }
-                if let Some(Err(e)) = app.drm.gbm_surface.as_mut().map(|s| s.frame_submitted()) {
-                    warn!("frame_submitted error: {e}");
                 }
                 app.drm.pending_flip = false;
                 app.present_feedback(meta.take());
@@ -1748,7 +1756,18 @@ impl App {
         {
             return;
         }
+        let unread = {
+            use rustix::event::{poll, PollFd, PollFlags, Timespec};
+            let mut fds = [PollFd::new(&self.drm.device_fd, PollFlags::IN)];
+            let now = Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            matches!(poll(&mut fds, Some(&now)), Ok(1..))
+        };
         warn!(
+            crtc = ?self.drm.crtc,
+            unread,
             "no event for the flip queued {:?} ago; going on without it",
             self.drm.flip_queued_at.elapsed()
         );
@@ -1794,12 +1813,15 @@ impl App {
                 let Event::PageFlip(flip) = event else {
                     continue;
                 };
-                if flip.crtc == self.drm.crtc && self.drm.pending_flip {
-                    if let Some(primary) = self.drm.gbm_surface.as_mut() {
-                        let _ = primary.frame_submitted();
+                if flip.crtc == self.drm.crtc {
+                    let ours = matches!(
+                        self.drm.gbm_surface.as_mut().map(|s| s.frame_submitted()),
+                        Some(Ok(Some(_)))
+                    );
+                    if ours || self.drm.pending_flip {
+                        self.drm.pending_flip = false;
+                        self.present_feedback(None);
                     }
-                    self.drm.pending_flip = false;
-                    self.present_feedback(None);
                 } else if let Some(m) = self.drm.mirrors.iter_mut().find(|m| m.crtc == flip.crtc) {
                     let _ = m.surface.frame_submitted();
                     m.pending_flip = false;
