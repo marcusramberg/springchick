@@ -3408,6 +3408,7 @@ dependencies = [
  "sc-catalog",
  "sc-config",
  "sc-layout",
+ "serde_json",
 ]
 
 [[package]]

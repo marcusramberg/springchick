@@ -6,6 +6,8 @@
 
 mod diagram;
 mod field;
+#[cfg(test)]
+mod golden;
 mod notices;
 
 pub use diagram::{fraction, Cell, Diagram, Look, StackRow};

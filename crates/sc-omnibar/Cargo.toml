@@ -7,3 +7,6 @@ edition.workspace = true
 sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
 sc-layout = { path = "../sc-layout" }
+
+[dev-dependencies]
+serde_json = "1"
