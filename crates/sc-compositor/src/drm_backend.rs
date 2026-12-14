@@ -1157,6 +1157,25 @@ impl App {
                 use smithay::backend::input::GestureEndEvent as _;
                 crate::touch::pointer_hold_end(&mut self.state, event.cancelled(), event.time());
             }
+            InputEvent::GestureSwipeBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent as _;
+                use smithay::reexports::input::event::gesture::GestureEventTrait;
+                self.state
+                    .swipe_begin(event.fingers(), GestureEventTrait::time(&event));
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                use smithay::reexports::input::event::gesture::{
+                    GestureEventCoordinates as _, GestureEventTrait,
+                };
+                let time = GestureEventTrait::time(&event);
+                self.state.swipe_update(event.dx_unaccelerated(), time);
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                use smithay::backend::input::GestureEndEvent as _;
+                use smithay::reexports::input::event::gesture::GestureEventTrait;
+                self.state
+                    .swipe_end(event.cancelled(), GestureEventTrait::time(&event));
+            }
             InputEvent::DeviceAdded { device }
                 if device.has_capability(DeviceCapability::Touch) =>
             {

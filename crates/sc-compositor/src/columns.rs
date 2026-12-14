@@ -12,6 +12,21 @@ use sc_layout::Rect;
 
 /// Scrim over the columns that don't have the focus.
 const UNFOCUSED_DIM: f32 = 0.25;
+/// Logical px the view moves per unaccelerated touchpad unit (1/1000 inch)
+/// at `swipe_speed = 1`. Unaccelerated so a distance always moves the same.
+const SWIPE_GAIN: f64 = 2.0;
+/// Fingers resting this long before lifting carry no velocity.
+const STILL_MS: u32 = 50;
+
+/// Three fingers on the touchpad over the columns. Positions are the view's
+/// left edge in area widths; `velocity` is in area widths a second.
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnSwipe {
+    pub start: f32,
+    pub at: f32,
+    pub velocity: f32,
+    pub time: u32,
+}
 
 /// The rail as drawn: its width in physical px, whether each workspace has
 /// windows, the current one, what the ones that are Rex sessions show, the
@@ -475,7 +490,10 @@ impl State {
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
                 self.column_scroll.retarget(scroll);
-                if !self.column_scroll.step(dt) {
+                if let Some(s) = self.column_swipe {
+                    // Under the fingers; the spring takes over on release.
+                    self.column_scroll = sc_anim::Spring::new(s.at);
+                } else if !self.column_scroll.step(dt) {
                     // Settled is within a pixel or so; land on it.
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
@@ -494,7 +512,7 @@ impl State {
                 rects
             }
             None => {
-                // Nothing tiled: no scroll left to wait for.
+                // Nothing tiled: no scroll left to wait for, or to swipe.
                 self.column_scroll = sc_anim::Spring::new(self.column_scroll.target);
                 self.column_motion.clear();
                 if wide && matches!(self.ui, UiState::Home { .. }) {
@@ -503,6 +521,7 @@ impl State {
                 } else {
                     self.row_slide = RowSlide::default();
                 }
+                self.column_swipe = None;
                 Vec::new()
             }
         };
@@ -663,6 +682,74 @@ impl State {
         }
         self.workspaces.move_focused_in_row(dx);
         self.show_minimap();
+    }
+
+    /// `swipe_fingers` down on a touchpad while columns are tiled: the view
+    /// follows them from where it is.
+    pub(crate) fn swipe_begin(&mut self, fingers: u32, time: u32) {
+        let tiled = matches!(self.ui, UiState::App { .. }) && !self.columns.is_empty();
+        if fingers == self.swipe.fingers && tiled {
+            let at = self.column_scroll.value;
+            self.column_swipe = Some(ColumnSwipe {
+                start: at,
+                at,
+                velocity: 0.0,
+                time,
+            });
+        }
+    }
+
+    /// The fingers moved `dx` touchpad units, unaccelerated, at `time` ms.
+    /// With natural scrolling the columns move with them; without, the view does.
+    pub(crate) fn swipe_update(&mut self, dx: f64, time: u32) {
+        let Some(mut s) = self.column_swipe else {
+            return;
+        };
+        let area = self.columns_area(self.layers.usable(self.dpi));
+        if area.w <= 0.0 {
+            return;
+        }
+        let dir = if self.pointers.touchpad.natural_scroll { -1.0 } else { 1.0 };
+        let px = dx * SWIPE_GAIN * self.swipe.speed * self.dpi;
+        let moved = dir * px as f32 / area.w;
+        let dt = time.wrapping_sub(s.time) as f32 / 1000.0;
+        if dt > 0.0 {
+            s.velocity = 0.5 * s.velocity + 0.5 * moved / dt;
+        }
+        s.at = self.workspaces.swipe_by(s.at, moved);
+        s.time = time;
+        self.column_swipe = Some(s);
+        self.needs_render = true;
+    }
+
+    /// The fingers lifted at `time` ms: the focus moves the swipe's way and
+    /// the view settles on it. A short, slow or cancelled swipe springs back.
+    pub(crate) fn swipe_end(&mut self, cancelled: bool, time: u32) {
+        let Some(s) = self.column_swipe.take() else {
+            return;
+        };
+        self.needs_render = true;
+        if cancelled {
+            return;
+        }
+        let area = self.columns_area(self.layers.usable(self.dpi));
+        let commit = (self.swipe.threshold * self.dpi) as f32 / area.w.max(1.0);
+        // Fingers that stopped before lifting threw nothing.
+        let velocity = if time.wrapping_sub(s.time) > STILL_MS {
+            0.0
+        } else {
+            s.velocity
+        };
+        let center = self.center_focused_column;
+        let settled = self
+            .workspaces
+            .settle_swipe(s.at, s.at - s.start, velocity, commit, center);
+        let Some(tid) = settled else {
+            return;
+        };
+        if ui_state::desired_focus(&self.ui) != Some(tid) {
+            self.raise_toplevel_centered(tid, false);
+        }
     }
 
     /// The front column's next preset width.
