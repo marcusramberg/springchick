@@ -194,8 +194,8 @@ impl State {
         let shown = m.visible();
         let firsts = m.firsts().skip(shown.start).take(shown.len());
         let width = self.output_size_f().0 - left;
-        if let Some(i) = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale) {
-            self.omnibar.model.select(shown.start + i);
+        let row = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale);
+        if row.is_some_and(|i| self.omnibar.model.select(shown.start + i)) {
             self.flush_seen();
             self.omnibar_nav(Key::Enter);
         }
