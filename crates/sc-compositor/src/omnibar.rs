@@ -701,6 +701,7 @@ impl State {
 /// The key a press is to the list, if it is one; the rest are the field's.
 fn nav_key(sym: Keysym, ctrl: bool, shift: bool) -> Option<Key> {
     Some(match (ctrl, sym.raw()) {
+        (true, ks::KEY_d | ks::KEY_D) if shift => Key::DismissGroup,
         (true, ks::KEY_d) => Key::Dismiss,
         // A capital under Shift, and not when Caps Lock is on as well.
         (true, ks::KEY_j | ks::KEY_J) if shift => Key::MoveDown,
@@ -763,6 +764,7 @@ mod tests {
         assert_eq!(key(ks::KEY_j, false, false), None);
         assert_eq!(key(ks::KEY_K, false, true), None);
         assert_eq!(key(ks::KEY_d, true, false), Some(Key::Dismiss));
+        assert_eq!(key(ks::KEY_D, true, true), Some(Key::DismissGroup));
         assert_eq!(key(ks::KEY_n, true, false), None, "rename's, or down");
     }
 

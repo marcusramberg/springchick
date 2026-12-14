@@ -286,8 +286,10 @@ pub enum Key {
     Enter,
     /// Shift+Enter: a notice's other action; plain Enter off a notice.
     AltEnter,
-    /// Ctrl+D: a notice, or its group, goes.
+    /// Ctrl+D: the notice under the cursor goes.
     Dismiss,
+    /// Ctrl+Shift+D: every notice in its group goes.
+    DismissGroup,
     /// Ctrl+Shift+J: in the overview, the workspace under the cursor goes
     /// one place down the stack; elsewhere, nothing.
     MoveDown,
@@ -604,7 +606,18 @@ impl Omnibar {
         let f = &self.facts;
         let side = self.side();
         if r.kind == Kind::Notice {
-            return notices::plan(f, &r.target);
+            let mut plan = notices::plan(f, &r.target)?;
+            let n = self.group_ids().len();
+            if n > 1 {
+                let at = plan
+                    .hints
+                    .iter()
+                    .position(|h| h.0 == "ctrl+d")
+                    .map_or(0, |i| i + 1);
+                let hint = ("ctrl+shift+d", format!("dismiss {}", plural(n, "notice")));
+                plan.hints.insert(at, hint);
+            }
+            return Some(plan);
         }
         let mut plan = Plan {
             target: r.target.clone(),
@@ -904,7 +917,8 @@ impl Omnibar {
             Key::Tab => self.step(true),
             Key::BackTab => self.step(false),
             Key::Escape => return Some(Outcome::Close),
-            Key::Dismiss => return self.dismiss(),
+            Key::Dismiss => return self.dismiss(false),
+            Key::DismissGroup => return self.dismiss(true),
             Key::MoveDown | Key::MoveUp if self.mode != Mode::Overview => return None,
             Key::MoveDown | Key::MoveUp => {
                 let Target::Window(window) = self.current()?.target else {
@@ -959,16 +973,38 @@ impl Omnibar {
         None
     }
 
-    /// Drops the cursor's notice; the cursor takes the next, else the prior.
-    fn dismiss(&mut self) -> Option<Outcome> {
+    /// The notices of the selected one's group, as the list shows them.
+    fn group_ids(&self) -> Vec<u32> {
+        let Some(on) = self.current().filter(|r| r.kind == Kind::Notice) else {
+            return Vec::new();
+        };
+        self.rows
+            .iter()
+            .filter(|r| r.group == on.group)
+            .filter_map(|r| match r.target {
+                Target::Notice { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The notice under the cursor goes, or with `group` all its group;
+    /// the cursor takes the next one, or the one before when there is none.
+    fn dismiss(&mut self, group: bool) -> Option<Outcome> {
         let Target::Notice { id, .. } = self.current()?.target else {
             return None;
         };
-        self.facts.notices.retain(|n| n.id != id);
-        let at = self.cursor;
+        let (ids, at) = if group {
+            let on = &self.rows[self.cursor].group;
+            let head = self.rows.iter().position(|r| &r.group == on);
+            (self.group_ids(), head.unwrap_or(self.cursor))
+        } else {
+            (vec![id], self.cursor)
+        };
+        self.facts.notices.retain(|n| !ids.contains(&n.id));
         self.rows = notices::rows(&self.facts, self.field.text());
         self.settle(at);
-        Some(Outcome::Dismiss(vec![id]))
+        Some(Outcome::Dismiss(ids))
     }
 
     /// Through the app's windows and back round to a new one.
@@ -2288,6 +2324,40 @@ mod tests {
         assert_eq!(o.current().unwrap().name, "nix build finished");
         let hints = o.plan().unwrap().hints;
         assert!(hints.contains(&("ctrl+d", "dismiss".to_string())));
+    }
+
+    #[test]
+    fn ctrl_shift_d_dismisses_the_whole_group() {
+        let mut o = with_notices();
+        o.key(Key::Down);
+        assert_eq!(o.key(Key::DismissGroup), Some(Outcome::Dismiss(vec![1, 2])));
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+        assert_eq!(o.rows()[0].group, "ghostty");
+        assert_eq!(o.facts().notices.len(), 2);
+
+        let mut o = with_notices();
+        o.select(6);
+        assert_eq!(o.key(Key::DismissGroup), Some(Outcome::Dismiss(vec![4])));
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+
+        let mut o = with_notices();
+        o.key(Key::Down);
+        assert_eq!(o.key(Key::Dismiss), Some(Outcome::Dismiss(vec![2])));
+        assert_eq!(o.rows()[0].name, "1 notice");
+    }
+
+    #[test]
+    fn the_group_hint_shows_only_for_a_group_of_more_than_one() {
+        let mut o = with_notices();
+        let hints = o.plan().unwrap().hints;
+        let d = hints.iter().position(|h| h.0 == "ctrl+d").unwrap();
+        assert_eq!(
+            hints[d + 1],
+            ("ctrl+shift+d", "dismiss 2 notices".to_string())
+        );
+        o.select(4);
+        let hints = o.plan().unwrap().hints;
+        assert!(!hints.iter().any(|h| h.0 == "ctrl+shift+d"));
     }
 
     #[test]
