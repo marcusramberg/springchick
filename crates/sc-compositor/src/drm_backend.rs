@@ -43,6 +43,7 @@ use smithay::wayland::presentation::PresentationFeedbackCallback;
 
 use tracing::{debug, error, info, trace, warn};
 
+use crate::flip::{Flip, Landed, Said};
 use crate::{accept_client, create_display, State};
 
 type FlipData = ();
@@ -90,7 +91,8 @@ struct Drm {
     panel: Option<PanelTurn>,
     /// False while VT-switched away.
     active: bool,
-    pending_flip: bool,
+    /// The main swapchain's flip in flight; see `App::give_up_lost_flips`.
+    flip: Flip,
     /// Answered from the vblank that scans it out. Empty when no flip is pending.
     pending_presentation: Vec<PresentationFeedbackCallback>,
     /// wlr-screencopy readbacks queued last frame.
@@ -613,7 +615,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         transform: Transform::Normal,
         panel,
         active: true,
-        pending_flip: false,
+        flip: Flip::default(),
         pending_presentation: Vec::new(),
         wlr_readbacks: Vec::new(),
         refresh_mhz: mode_refresh_mhz(&mode),
@@ -658,14 +660,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .handle()
         .insert_source(drm_notifier, |event, meta, app| match event {
             DrmEvent::VBlank(crtc) => {
+                let stamp = meta.as_ref().and_then(|m| match m.time {
+                    DrmEventTime::Monotonic(time) => Some(time),
+                    DrmEventTime::Realtime(_) => None,
+                });
                 // A mirror's vblank only releases its own buffer; mirrors follow the
                 // primary.
                 if crtc != app.drm.crtc {
                     if let Some(m) = app.drm.mirrors.iter_mut().find(|m| m.crtc == crtc) {
-                        if let Err(e) = m.surface.frame_submitted() {
-                            warn!("mirror frame_submitted error: {e}");
+                        if !m.flip.is_stale(stamp) {
+                            m.flip_landed();
                         }
-                        m.pending_flip = false;
+                    } else {
+                        warn!(?crtc, main = ?app.drm.crtc, "flip event for a CRTC that is neither main nor a mirror");
                     }
                     // Except while the phone is blanked: its CRTC issues no vblank, so the
                     // mirror's is the only clock.
@@ -674,15 +681,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                // A flip queued on a swapchain since let go is none of ours.
-                if !app.drm.pending_flip {
+                // The event of a flip already given up on.
+                if app.drm.flip.is_stale(stamp) {
                     return;
                 }
-                if let Some(Err(e)) = app.drm.gbm_surface.as_mut().map(|s| s.frame_submitted()) {
-                    warn!("frame_submitted error: {e}");
+                // The swapchain knows its flip in flight; one since let go has none.
+                match app.main_flip_landed() {
+                    Landed::Ignored => return,
+                    Landed::Shown => app.present_feedback(meta.take()),
+                    Landed::Dropped => app.drop_frame(),
                 }
-                app.drm.pending_flip = false;
-                app.present_feedback(meta.take());
                 // Only re-prime while something changes, so a static screen lets the loop
                 // stop (idle cost was ~60% of a core). `needs_render` re-arms it.
                 if app.state.is_animating(Instant::now()) {
@@ -735,13 +743,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             SessionEvent::ActivateSession => {
                 info!("session activated (VT switched back)");
                 app.drm.active = true;
+                // Whatever was in flight when the VT went has landed or never will.
+                app.forget_flip();
+                app.forget_mirror_flips();
                 if let Some(primary) = app.drm.gbm_surface.as_mut() {
                     primary.reset_buffers();
                 }
-                app.drm.pending_flip = false;
                 for m in &mut app.drm.mirrors {
                     m.surface.reset_buffers();
-                    m.pending_flip = false;
                 }
                 app.render();
             }
@@ -788,9 +797,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         app.apply_blanking();
                         // Everything goes dark for suspend, external displays included.
                         app.drm.set_mirror_dpms(false);
-                        for m in &mut app.drm.mirrors {
-                            m.pending_flip = false;
-                        }
+                        app.forget_mirror_flips();
                         app.state.external_display = app.drm.mirroring();
                         let _ = acks.send(());
                     }
@@ -912,6 +919,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.state.session_lock.confirm_dark();
         }
         app.apply_gamma();
+        app.give_up_lost_flips();
         // Frames no vblank is priming. Raise the uclamp and GPU floors before
         // rendering so the first frame of a touch benefits.
         let now = Instant::now();
@@ -1234,18 +1242,19 @@ impl App {
             // External displays keep power and frames while the phone panel sleeps.
             let mirroring = self.drm.mirroring();
             info!(mirroring, "blanking panel");
-            self.drm.pending_flip = false;
+            // A flip in flight as its CRTC goes off may never report: take it
+            // first, and retire what is left once the CRTC is dark.
+            self.drain_flips();
             self.drm.set_primary_dpms(false);
+            self.forget_flip();
             if mirroring {
                 // Mirrors' vblanks become the clock; prime the first.
                 self.render();
             } else {
-                for m in &mut self.drm.mirrors {
-                    m.pending_flip = false;
-                }
                 // No frames while dark, so a slide-out would hold the client's buffer.
                 self.state.layers.end_slides();
                 self.drm.set_mirror_dpms(false);
+                self.forget_mirror_flips();
                 // Drop GPU texture and dmabuf import caches while dark; they're rebuilt on
                 // the first frame after unblanking.
                 if let Err(err) = self.drm.renderer.invalidate_caches() {
@@ -1259,10 +1268,8 @@ impl App {
             if let Some(primary) = self.drm.gbm_surface.as_mut() {
                 primary.reset_buffers();
             }
-            self.drm.pending_flip = false;
             for m in &mut self.drm.mirrors {
                 m.surface.reset_buffers();
-                m.pending_flip = false;
             }
             self.render();
         }
@@ -1306,14 +1313,19 @@ impl App {
     }
 
     fn render(&mut self) {
-        if !self.drm.active || self.drm.pending_flip {
+        if !self.drm.active || self.drm.flip.in_flight() {
             return;
         }
         // Blanked with no mirror: no target, no frame.
         if self.state.blank.is_blanked() {
             // No primary flip to rate-limit while dark; if every mirror is still
             // waiting, the frame would be dropped anyway.
-            if !self.drm.mirrors.iter().any(|m| m.lit && !m.pending_flip) {
+            if !self
+                .drm
+                .mirrors
+                .iter()
+                .any(|m| m.lit && !m.flip.in_flight())
+            {
                 // Clear the request, or `is_animating` pins the loop at 2ms while dark.
                 self.state.needs_render = false;
                 return;
@@ -1398,7 +1410,7 @@ impl App {
             };
             match primary.queue_buffer(sync, Some(flip_damage), ()) {
                 Ok(()) => {
-                    self.drm.pending_flip = true;
+                    self.drm.flip.queued(Instant::now());
                     // Anything still held from an earlier frame never got a vblank (refused
                     // flip, VT switch); discard it so clients stop waiting.
                     let stale = std::mem::replace(&mut self.drm.pending_presentation, presented);
@@ -1573,7 +1585,7 @@ impl App {
         let mut drawn = false;
         let mut ready = vec![false; self.drm.mirrors.len()];
         for (i, m) in self.drm.mirrors.iter_mut().enumerate() {
-            if m.pending_flip || !m.lit {
+            if m.flip.in_flight() || !m.lit {
                 continue;
             }
             match m.render_into(&mut self.drm.renderer, src, size, rotation) {
@@ -1658,7 +1670,6 @@ impl App {
         info!("resumed; rescanning external displays");
         for m in &mut self.drm.mirrors {
             m.surface.reset_buffers();
-            m.pending_flip = false;
         }
         self.refresh_outputs();
         self.drm.set_mirror_dpms(true);
@@ -1733,6 +1744,83 @@ impl App {
         touch_reaches(&self.state.screens)
     }
 
+    /// The main swapchain's answer to a flip event on its CRTC.
+    fn main_flip_landed(&mut self) -> Landed {
+        let answer = self.drm.gbm_surface.as_mut().map(|s| s.frame_submitted());
+        let said = match &answer {
+            Some(answer) => Said::of(answer),
+            None => Said::Nothing,
+        };
+        if let Some(Err(e)) = &answer {
+            warn!("frame_submitted error: {e}");
+        }
+        self.drm.flip.landed(said)
+    }
+
+    /// The last frame queued never reached the screen.
+    fn drop_frame(&mut self) {
+        crate::presentation::discard(std::mem::take(&mut self.drm.pending_presentation));
+        self.state.needs_render = true;
+    }
+
+    /// Retires the main flip in flight without its event: it is lost, or its
+    /// CRTC has been off or away since.
+    fn forget_flip(&mut self) {
+        if !self.drm.flip.in_flight() {
+            return;
+        }
+        let at = self.clock.now().into();
+        match self.main_flip_landed() {
+            Landed::Dropped => self.drop_frame(),
+            Landed::Shown | Landed::Ignored => self.present_feedback(None),
+        }
+        self.drm.flip.forget(at);
+    }
+
+    fn forget_mirror_flips(&mut self) {
+        let at = self.clock.now().into();
+        for m in &mut self.drm.mirrors {
+            m.forget_flip(at);
+        }
+    }
+
+    /// A flip whose event never comes (seen after resume) would freeze its
+    /// screen for good; past `flip::LOST` it counts as landed.
+    fn give_up_lost_flips(&mut self) {
+        if !self.drm.active {
+            return;
+        }
+        let now = Instant::now();
+        let at = self.clock.now().into();
+        for m in &mut self.drm.mirrors {
+            if let Some(out) = m.flip.overdue(now) {
+                warn!(crtc = ?m.crtc, "no event for the mirror flip queued {out:?} ago; going on without it");
+                m.forget_flip(at);
+                self.state.needs_render = true;
+            }
+        }
+        let Some(out) = self.drm.flip.overdue(now) else {
+            return;
+        };
+        let unread = {
+            use rustix::event::{poll, PollFd, PollFlags, Timespec};
+            let mut fds = [PollFd::new(&self.drm.device_fd, PollFlags::IN)];
+            let now = Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            matches!(poll(&mut fds, Some(&now)), Ok(1..))
+        };
+        warn!(
+            crtc = ?self.drm.crtc,
+            unread,
+            "no event for the flip queued {out:?} ago; going on without it"
+        );
+        self.forget_flip();
+        self.state.needs_render = true;
+        self.render();
+    }
+
     /// Waits, a short while at most, for the flips in flight on the main
     /// swapchain and the mirrors, and takes them here. A CRTC handed to
     /// another swapchain would otherwise credit it with the old one's flip.
@@ -1741,7 +1829,8 @@ impl App {
         use smithay::reexports::drm::control::Event;
         const DRAIN: Duration = Duration::from_millis(200);
         let until = Instant::now() + DRAIN;
-        let pending = |drm: &Drm| drm.pending_flip || drm.mirrors.iter().any(|m| m.pending_flip);
+        let pending =
+            |drm: &Drm| drm.flip.in_flight() || drm.mirrors.iter().any(|m| m.flip.in_flight());
         while pending(&self.drm) && self.drm.active {
             let left = until.saturating_duration_since(Instant::now());
             // The flags stay: a flip still in flight is still owed its
@@ -1766,15 +1855,14 @@ impl App {
                 let Event::PageFlip(flip) = event else {
                     continue;
                 };
-                if flip.crtc == self.drm.crtc && self.drm.pending_flip {
-                    if let Some(primary) = self.drm.gbm_surface.as_mut() {
-                        let _ = primary.frame_submitted();
+                if flip.crtc == self.drm.crtc {
+                    match self.main_flip_landed() {
+                        Landed::Ignored => {}
+                        Landed::Shown => self.present_feedback(None),
+                        Landed::Dropped => self.drop_frame(),
                     }
-                    self.drm.pending_flip = false;
-                    self.present_feedback(None);
                 } else if let Some(m) = self.drm.mirrors.iter_mut().find(|m| m.crtc == flip.crtc) {
-                    let _ = m.surface.frame_submitted();
-                    m.pending_flip = false;
+                    m.flip_landed();
                 }
             }
         }
@@ -2010,7 +2098,7 @@ impl App {
             }
             // Dropping the old swapchain switches its CRTC off.
             drm.gbm_surface = None;
-            drm.pending_flip = false;
+            drm.flip.let_go();
         };
         if crtc == old {
             let_go(&mut self.drm);
@@ -2028,7 +2116,7 @@ impl App {
             let_go(&mut self.drm);
         }
         self.drm.gbm_surface = Some(surface);
-        self.drm.pending_flip = false;
+        self.drm.flip.let_go();
         self.drm.connector = conn;
         self.drm.crtc = crtc;
         let (mw, mh) = mode.size();

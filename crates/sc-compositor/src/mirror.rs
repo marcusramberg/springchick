@@ -33,7 +33,7 @@ pub struct MirrorOutput {
     pub dpms: Option<smithay::reexports::drm::control::property::Handle>,
     /// A mirror still waiting is skipped, so a 60Hz external panel can't drag
     /// the phone to 60.
-    pub pending_flip: bool,
+    pub flip: crate::flip::Flip,
     /// False while its DPMS is off (suspend). A dark CRTC refuses flips, so it
     /// gets no frames and isn't a reason to keep rendering.
     pub lit: bool,
@@ -109,7 +109,7 @@ impl MirrorOutput {
             size: (mw as i32, mh as i32).into(),
             surface,
             dpms,
-            pending_flip: false,
+            flip: Default::default(),
             lit: true,
             health: FlipHealth::default(),
         })
@@ -134,8 +134,26 @@ impl MirrorOutput {
     pub fn queue(&mut self, sync: Option<SyncPoint>) -> Result<(), Box<dyn Error>> {
         let full = Rectangle::from_size(self.size);
         self.surface.queue_buffer(sync, Some(vec![full]), ())?;
-        self.pending_flip = true;
+        self.flip.queued(std::time::Instant::now());
         Ok(())
+    }
+
+    /// Its flip event came.
+    pub fn flip_landed(&mut self) {
+        let answer = self.surface.frame_submitted();
+        if let Err(e) = &answer {
+            tracing::warn!("mirror frame_submitted error: {e}");
+        }
+        self.flip.landed(crate::flip::Said::of(&answer));
+    }
+
+    /// Retires a flip in flight without its event; see `App::forget_flip`.
+    pub fn forget_flip(&mut self, at: std::time::Duration) {
+        if !self.flip.in_flight() {
+            return;
+        }
+        self.flip_landed();
+        self.flip.forget(at);
     }
 }
 

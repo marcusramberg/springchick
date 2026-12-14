@@ -14,6 +14,7 @@ mod cpu_boost;
 mod debug_input;
 mod drawer;
 mod drm_backend;
+mod flip;
 mod foreign_toplevel;
 mod frame;
 mod frame_stats;
