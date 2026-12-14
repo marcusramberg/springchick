@@ -16,13 +16,15 @@ pub const DEFAULT_WIDTH: f32 = 0.5;
 const WIDTH_EPS: f32 = 1e-3;
 /// How far past a row's end a swipe can pull the view, in area widths.
 pub const OVERSHOOT: f32 = 0.08;
-/// Letting go this fast, in area widths a second, moves a column regardless
-/// of distance.
+/// Letting go this fast, in views a second, is a flick: it goes its way
+/// regardless of distance.
 pub const FLICK: f32 = 1.0;
+/// Seconds of its release speed a let-go view is thrown on by.
+const THROW: f32 = 0.1;
 
 /// Overshoot for `x` of finger travel past an end: 1:1 at first, then less
 /// and less, approaching [`OVERSHOOT`].
-fn stretch(x: f32) -> f32 {
+pub fn stretch(x: f32) -> f32 {
     OVERSHOOT * x / (OVERSHOOT + x)
 }
 
@@ -63,6 +65,21 @@ pub fn scroll_to_show(scroll: f32, left: f32, width: f32, total: f32, center: bo
         scroll.min(left).max(left + width - 1.0)
     };
     want.clamp(0.0, (total - 1.0).max(0.0))
+}
+
+/// Whether a swipe between workspaces settles on the one it uncovered. The
+/// view was let go `at` view heights off the current workspace, having
+/// `moved` under the fingers, at `velocity` heights a second. A flick goes
+/// its way, as does a swipe past `commit`; otherwise the nearer one wins.
+pub fn row_swipe_leaves(at: f32, moved: f32, velocity: f32, commit: f32) -> bool {
+    let way = if velocity.abs() >= FLICK {
+        velocity
+    } else if moved.abs() > commit {
+        moved
+    } else {
+        return at.abs() > 0.5;
+    };
+    way * at > 0.0
 }
 
 impl Workspaces {
@@ -153,20 +170,31 @@ impl Workspaces {
     /// from the row's start, and the view's left edge after moving it to
     /// show the focused one.
     pub fn columns(&mut self, center: bool) -> (Vec<(ToplevelId, f32, f32)>, f32) {
+        let (cols, scroll) = self.columns_of(self.current, center);
+        self.rows[self.current].scroll = scroll;
+        (cols, scroll)
+    }
+
+    /// [`Self::columns`] for any row, as it would show once current.
+    pub fn columns_of(&self, row: usize, center: bool) -> (Vec<(ToplevelId, f32, f32)>, f32) {
+        let row = &self.rows[row];
         let mut left = 0.0;
         let mut cols = Vec::new();
-        for &id in &self.rows[self.current].windows {
+        for &id in &row.windows {
             let w = self.width(id);
             cols.push((id, left, w));
             left += w;
         }
-        let row = &mut self.rows[self.current];
-        if let Some(&(_, l, w)) = cols.get(row.focus) {
-            row.scroll = scroll_to_show(row.scroll, l, w, left, center);
-        } else {
-            row.scroll = 0.0;
-        }
-        (cols, row.scroll)
+        let scroll = match cols.get(row.focus) {
+            Some(&(_, l, w)) => scroll_to_show(row.scroll, l, w, left, center),
+            None => 0.0,
+        };
+        (cols, scroll)
+    }
+
+    /// The row `dy` workspaces down from the current one, if there is one.
+    pub fn neighbour(&self, dy: i32) -> Option<usize> {
+        self.step_from_current(dy)
     }
 
     /// The view's left edge that puts each of the current row's columns in
@@ -214,9 +242,11 @@ impl Workspaces {
     }
 
     /// A swipe that `moved` the view to `scroll` was let go at `velocity`
-    /// area widths a second. A flick goes its way however short; otherwise
-    /// past `commit` the focus moves that way. Either way it lands on the
-    /// nearest anchor at least one column along, or nothing changes.
+    /// area widths a second. A flick goes its way however short, but one
+    /// back toward where the swipe began only returns there; otherwise past
+    /// `commit` the focus moves the way of the swipe. It lands at least one
+    /// column along, on the anchor nearest to where the view was thrown, or
+    /// nothing changes.
     pub fn settle_swipe(
         &mut self,
         scroll: f32,
@@ -225,20 +255,21 @@ impl Workspaces {
         commit: f32,
         center: bool,
     ) -> Option<ToplevelId> {
-        let way = if velocity.abs() >= FLICK {
-            velocity
-        } else if moved.abs() > commit {
-            moved
-        } else {
-            return None;
+        let flick = velocity.abs() >= FLICK;
+        let way = match (flick, moved.abs() > commit) {
+            (true, true) if moved * velocity < 0.0 => return None,
+            (true, _) => velocity,
+            (false, true) => moved,
+            (false, false) => return None,
         };
         let anchors = self.anchors(center);
         let focus = self.row().focus;
+        let thrown = scroll + velocity * THROW;
         let ahead = |i: &usize| if way > 0.0 { *i > focus } else { *i < focus };
         let i = (0..anchors.len()).filter(ahead).min_by(|&a, &b| {
-            (anchors[a] - scroll)
+            (anchors[a] - thrown)
                 .abs()
-                .total_cmp(&(anchors[b] - scroll).abs())
+                .total_cmp(&(anchors[b] - thrown).abs())
         })?;
         let settled = self.clamp_scroll(anchors[i]);
         let row = &mut self.rows[self.current];
@@ -1225,15 +1256,58 @@ mod tests {
             "short but fast"
         );
         assert_eq!(
-            w.settle_swipe(0.9, 0.4, -2.0, C, false),
+            w.settle_swipe(0.9, -0.1, -2.0, C, false),
             Some(2),
-            "flicked back"
+            "its own way"
         );
+        assert_eq!(
+            w.settle_swipe(0.9, 0.4, -2.0, C, false),
+            None,
+            "thrown back to where it began"
+        );
+        assert_eq!(w.focused(), Some(2));
         assert_eq!(
             w.settle_swipe(0.5, 0.01, 0.5, C, false),
             None,
             "short and slow"
         );
+    }
+
+    #[test]
+    fn a_harder_flick_throws_the_view_further() {
+        let mut w = with(&[1, 2, 3, 4, 5, 6]);
+        w.focus(1);
+        w.columns(false);
+        assert_eq!(w.settle_swipe(0.3, 0.3, 2.0, C, false), Some(2));
+        w.focus(1);
+        assert_eq!(w.settle_swipe(0.3, 0.3, 5.0, C, false), Some(3));
+        w.focus(1);
+        assert_eq!(w.settle_swipe(0.3, 0.3, 12.0, C, false), Some(4));
+    }
+
+    #[test]
+    fn a_swipe_between_workspaces_goes_by_flick_then_distance_then_nearness() {
+        assert!(row_swipe_leaves(-0.1, -0.1, -2.0, C), "flicked on");
+        assert!(!row_swipe_leaves(-0.6, -0.6, 2.0, C), "flicked back");
+        assert!(row_swipe_leaves(-0.1, -0.1, 0.0, C), "past the threshold");
+        assert!(!row_swipe_leaves(-0.02, -0.02, 0.0, C), "too short");
+        assert!(!row_swipe_leaves(0.3, -0.1, 0.0, C), "dragged back");
+        assert!(row_swipe_leaves(0.7, 0.0, 0.0, C), "caught nearly there");
+        assert!(!row_swipe_leaves(0.3, 0.0, 0.0, C), "caught nearly home");
+    }
+
+    #[test]
+    fn another_rows_columns_are_as_it_would_show_them() {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.step_row(1);
+        w.open(9, None);
+        assert_eq!(w.neighbour(-1), Some(0));
+        assert_eq!(w.neighbour(-2), None);
+        let (cols, scroll) = w.columns_of(0, false);
+        assert_eq!(cols.len(), 4);
+        assert_eq!(scroll, 1.0, "scrolled to its focused column");
+        w.step_row(-1);
+        assert_eq!(w.columns(false), (cols, scroll));
     }
 
     #[test]

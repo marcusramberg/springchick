@@ -1168,7 +1168,8 @@ impl App {
                     GestureEventCoordinates as _, GestureEventTrait,
                 };
                 let time = GestureEventTrait::time(&event);
-                self.state.swipe_update(event.dx_unaccelerated(), time);
+                self.state
+                    .swipe_update(event.dx_unaccelerated(), event.dy_unaccelerated(), time);
             }
             InputEvent::GestureSwipeEnd { event } => {
                 use smithay::backend::input::GestureEndEvent as _;

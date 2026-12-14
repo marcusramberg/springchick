@@ -17,15 +17,37 @@ const UNFOCUSED_DIM: f32 = 0.25;
 const SWIPE_GAIN: f64 = 2.0;
 /// Fingers resting this long before lifting carry no velocity.
 const STILL_MS: u32 = 50;
+/// Logical px a swipe travels before it is taken as sideways or up and down.
+const AXIS_LOCK: f64 = 8.0;
 
-/// Three fingers on the touchpad over the columns. Positions are the view's
-/// left edge in area widths; `velocity` is in area widths a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Axis {
+    Columns,
+    Rows,
+}
+
+/// Fingers swiping on the touchpad. It goes one way for as long as they are
+/// down: sideways through the columns, or up and down between workspaces.
 #[derive(Clone, Copy, Debug)]
-pub struct ColumnSwipe {
-    pub start: f32,
-    pub at: f32,
-    pub velocity: f32,
-    pub time: u32,
+pub struct Swiping {
+    axis: Option<Axis>,
+    /// How far the fingers have taken the content, in px right and down.
+    travel: (f32, f32),
+    /// Px a second.
+    velocity: (f32, f32),
+    time: u32,
+    /// Where the view was caught and is now: its left edge in area widths
+    /// through the columns, its offset in view heights between workspaces,
+    /// there before any resistance.
+    start: f32,
+    at: f32,
+}
+
+impl Swiping {
+    /// The view's left edge while it is under the fingers.
+    fn scroll(&self) -> Option<f32> {
+        (self.axis == Some(Axis::Columns)).then_some(self.at)
+    }
 }
 
 /// The rail as drawn: its width in physical px, whether each workspace has
@@ -205,6 +227,8 @@ pub struct RowSlide {
     dir: f32,
     /// View heights the incoming row is from its place.
     offset: Spring,
+    /// Under the fingers: nothing moves by itself.
+    held: bool,
 }
 
 impl Default for RowSlide {
@@ -213,6 +237,7 @@ impl Default for RowSlide {
             leaving: Vec::new(),
             dir: 0.0,
             offset: Spring::new(0.0),
+            held: false,
         }
     }
 }
@@ -227,23 +252,71 @@ impl RowSlide {
     pub fn start(&mut self, leaving: Vec<(ToplevelId, Rect)>, dir: f32) {
         self.leaving = leaving;
         self.dir = dir;
-        self.offset = Spring {
+        self.held = false;
+        self.offset = Self::spring(dir);
+    }
+
+    fn spring(from: f32) -> Spring {
+        let mut s = Spring {
             stiffness: 1600.0,
             damping: 80.0,
-            ..Spring::new(dir)
+            ..Spring::new(from)
         };
-        self.offset.retarget(0.0);
+        s.retarget(0.0);
+        s
+    }
+
+    /// Whether the fingers hold the row with the one on `side` uncovered:
+    /// +1 the one above, the row being pulled down, -1 the one below.
+    pub fn holds(&self, side: f32) -> bool {
+        self.held && self.dir == side
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// The fingers hold the row `at` view heights from its place, over
+    /// `uncovered`, the row on that side where it rests; `None` keeps the
+    /// one already there.
+    pub fn hold(&mut self, at: f32, side: f32, uncovered: Option<Vec<(ToplevelId, Rect)>>) {
+        if let Some(rects) = uncovered {
+            self.leaving = rects;
+        }
+        self.dir = side;
+        self.held = true;
+        self.offset = Self::spring(at);
+    }
+
+    /// The fingers let go at `velocity` view heights a second: the row
+    /// carries on from there to its place.
+    pub fn release(&mut self, velocity: f32) {
+        self.held = false;
+        self.offset.velocity = velocity;
+    }
+
+    /// The row just started coming in was already `by` view heights along
+    /// under the fingers, moving at `velocity`.
+    pub fn carry(&mut self, by: f32, velocity: f32) {
+        self.offset.value += by;
+        self.offset.velocity = velocity;
+    }
+
+    /// View heights the row is from its place.
+    pub fn offset(&self) -> f32 {
+        self.offset.value
     }
 
     pub fn step(&mut self, dt: f32) {
-        if !self.offset.step(dt) {
+        if !self.held && !self.offset.step(dt) {
             self.offset = Spring::new(0.0);
             self.leaving.clear();
         }
     }
 
+    /// Nothing left to animate; a held row waits for the fingers.
     pub fn is_settled(&self) -> bool {
-        self.offset.is_settled()
+        self.held || self.offset.is_settled()
     }
 
     /// Px the incoming row is drawn below its place, for a view `h` high.
@@ -463,6 +536,10 @@ impl State {
     /// awake.
     pub(crate) fn tick_columns(&mut self, dt: f32) {
         let wide = self.columns_mode();
+        if self.swiping.is_none() && self.row_slide.is_held() {
+            // The swipe went without letting go.
+            self.row_slide.release(0.0);
+        }
         // A wide output has no deck: its switcher is the overview.
         if let (true, UiState::Switcher { zoom, .. }) = (wide, &mut self.ui) {
             if zoom.target < 0.5 {
@@ -490,9 +567,9 @@ impl State {
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
                 self.column_scroll.retarget(scroll);
-                if let Some(s) = self.column_swipe {
+                if let Some(at) = self.swiping.and_then(|s| s.scroll()) {
                     // Under the fingers; the spring takes over on release.
-                    self.column_scroll = sc_anim::Spring::new(s.at);
+                    self.column_scroll = sc_anim::Spring::new(at);
                 } else if !self.column_scroll.step(dt) {
                     // Settled is within a pixel or so; land on it.
                     self.column_scroll = sc_anim::Spring::new(scroll);
@@ -512,7 +589,7 @@ impl State {
                 rects
             }
             None => {
-                // Nothing tiled: no scroll left to wait for, or to swipe.
+                // Nothing tiled: no scroll left to wait for.
                 self.column_scroll = sc_anim::Spring::new(self.column_scroll.target);
                 self.column_motion.clear();
                 if wide && matches!(self.ui, UiState::Home { .. }) {
@@ -520,8 +597,8 @@ impl State {
                     self.row_slide.step(dt);
                 } else {
                     self.row_slide = RowSlide::default();
+                    self.swiping = None;
                 }
-                self.column_swipe = None;
                 Vec::new()
             }
         };
@@ -684,71 +761,189 @@ impl State {
         self.show_minimap();
     }
 
-    /// `swipe_fingers` down on a touchpad while columns are tiled: the view
-    /// follows them from where it is.
+    /// `swipe_fingers` came down on a touchpad over the columns or an empty
+    /// workspace. Which way the swipe goes is settled once they have moved.
     pub(crate) fn swipe_begin(&mut self, fingers: u32, time: u32) {
-        let tiled = matches!(self.ui, UiState::App { .. }) && !self.columns.is_empty();
-        if fingers == self.swipe.fingers && tiled {
-            let at = self.column_scroll.value;
-            self.column_swipe = Some(ColumnSwipe {
-                start: at,
-                at,
-                velocity: 0.0,
+        let over = match self.ui {
+            UiState::App { .. } => !self.columns.is_empty(),
+            UiState::Home { .. } => self.columns_mode(),
+            _ => false,
+        };
+        if fingers == self.swipe.fingers && over {
+            self.swiping = Some(Swiping {
+                axis: None,
+                travel: (0.0, 0.0),
+                velocity: (0.0, 0.0),
                 time,
+                start: 0.0,
+                at: 0.0,
             });
         }
     }
 
-    /// The fingers moved `dx` touchpad units, unaccelerated, at `time` ms.
-    /// With natural scrolling the columns move with them; without, the view does.
-    pub(crate) fn swipe_update(&mut self, dx: f64, time: u32) {
-        let Some(mut s) = self.column_swipe else {
+    /// Px of a column's width and of a workspace's height: what a swipe of
+    /// one of either covers.
+    fn swipe_spans(&self) -> (f32, f32) {
+        let area = self.columns_area(self.layers.usable(self.dpi));
+        let gap = (GAP_LOGICAL * self.dpi as f32).round();
+        ((area.w - gap).max(1.0), self.output_size_f().1.max(1.0))
+    }
+
+    /// The fingers moved `dx`, `dy` touchpad units, unaccelerated, at `time`
+    /// ms. With natural scrolling what is on screen moves with them;
+    /// without, the view does.
+    pub(crate) fn swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
+        let Some(mut s) = self.swiping else {
             return;
         };
-        let area = self.columns_area(self.layers.usable(self.dpi));
-        if area.w <= 0.0 {
-            return;
-        }
-        let dir = if self.pointers.touchpad.natural_scroll { -1.0 } else { 1.0 };
-        let px = dx * SWIPE_GAIN * self.swipe.speed * self.dpi;
-        let moved = dir * px as f32 / area.w;
+        let (pitch, h) = self.swipe_spans();
+        let natural = self.pointers.touchpad.natural_scroll;
+        let gain = SWIPE_GAIN * self.swipe.speed * self.dpi * if natural { 1.0 } else { -1.0 };
+        let mut by = ((dx * gain) as f32, (dy * gain) as f32);
         let dt = time.wrapping_sub(s.time) as f32 / 1000.0;
         if dt > 0.0 {
-            s.velocity = 0.5 * s.velocity + 0.5 * moved / dt;
+            s.velocity.0 = 0.5 * s.velocity.0 + 0.5 * by.0 / dt;
+            s.velocity.1 = 0.5 * s.velocity.1 + 0.5 * by.1 / dt;
         }
-        s.at = self.workspaces.swipe_by(s.at, moved);
         s.time = time;
-        self.column_swipe = Some(s);
+        s.travel = (s.travel.0 + by.0, s.travel.1 + by.1);
+        let axis = match s.axis {
+            Some(Axis::Rows) if !self.row_slide.is_held() => {
+                // Something else changed the workspace under the fingers.
+                self.swiping = None;
+                return;
+            }
+            Some(axis) => axis,
+            None => {
+                let (x, y) = s.travel;
+                if f64::from(x.hypot(y)) < AXIS_LOCK * self.dpi {
+                    self.swiping = Some(s);
+                    return;
+                }
+                // The view is caught where it is, mid-flight too, and
+                // follows from where the fingers came down.
+                by = s.travel;
+                let axis = if x.abs() >= y.abs() {
+                    s.start = self.column_scroll.value;
+                    Axis::Columns
+                } else {
+                    s.start = self.row_slide.offset();
+                    Axis::Rows
+                };
+                s.at = s.start;
+                s.axis = Some(axis);
+                axis
+            }
+        };
+        match axis {
+            Axis::Columns => s.at = self.workspaces.swipe_by(s.at, -by.0 / pitch),
+            Axis::Rows => {
+                s.at = (s.at + by.1 / h).clamp(-1.0, 1.0);
+                self.hold_rows(s.at);
+            }
+        }
+        self.swiping = Some(s);
         self.needs_render = true;
     }
 
-    /// The fingers lifted at `time` ms: the focus moves the swipe's way and
-    /// the view settles on it. A short, slow or cancelled swipe springs back.
+    /// The current workspace `at` view heights below its place under the
+    /// fingers, the one above or below showing behind it. With none there
+    /// it only gives a little.
+    fn hold_rows(&mut self, at: f32) {
+        use crate::workspaces::stretch;
+        let side = if at == 0.0 {
+            self.row_slide.dir.signum()
+        } else {
+            at.signum()
+        };
+        let other = self.workspaces.neighbour(-(side as i32));
+        let shown = match other {
+            Some(_) => at,
+            None => side * stretch(at.abs()),
+        };
+        let uncovered = (!self.row_slide.holds(side)).then(|| match other {
+            Some(row) => {
+                let center = self.center_focused_column;
+                let (cols, scroll) = self.workspaces.columns_of(row, center);
+                let area = self.columns_area(self.layers.usable(self.dpi));
+                column_rects(&cols, scroll, area, GAP_LOGICAL * self.dpi as f32)
+            }
+            None => Vec::new(),
+        });
+        self.row_slide.hold(shown, side, uncovered);
+    }
+
+    /// The fingers lifted at `time` ms. Through the columns the focus moves
+    /// the swipe's way and the view settles on it; between workspaces the
+    /// one uncovered comes in. Either carries on at the fingers' speed. A
+    /// short, slow or cancelled swipe springs back.
     pub(crate) fn swipe_end(&mut self, cancelled: bool, time: u32) {
-        let Some(s) = self.column_swipe.take() else {
+        let Some(s) = self.swiping.take() else {
+            return;
+        };
+        let Some(axis) = s.axis else {
             return;
         };
         self.needs_render = true;
-        if cancelled {
-            return;
-        }
-        let area = self.columns_area(self.layers.usable(self.dpi));
-        let commit = (self.swipe.threshold * self.dpi) as f32 / area.w.max(1.0);
+        let (pitch, h) = self.swipe_spans();
         // Fingers that stopped before lifting threw nothing.
-        let velocity = if time.wrapping_sub(s.time) > STILL_MS {
-            0.0
-        } else {
-            s.velocity
-        };
-        let center = self.center_focused_column;
-        let settled = self
-            .workspaces
-            .settle_swipe(s.at, s.at - s.start, velocity, commit, center);
-        let Some(tid) = settled else {
-            return;
-        };
-        if ui_state::desired_focus(&self.ui) != Some(tid) {
-            self.raise_toplevel_centered(tid, false);
+        let thrown = !cancelled && time.wrapping_sub(s.time) <= STILL_MS;
+        let threshold = (self.swipe.threshold * self.dpi) as f32;
+        match axis {
+            Axis::Columns => {
+                let velocity = if thrown { -s.velocity.0 / pitch } else { 0.0 };
+                self.column_scroll = sc_anim::Spring::new(s.at);
+                self.column_scroll.velocity = velocity;
+                if cancelled {
+                    return;
+                }
+                let center = self.center_focused_column;
+                let moved = s.at - s.start;
+                let commit = threshold / pitch;
+                let settled = self
+                    .workspaces
+                    .settle_swipe(s.at, moved, velocity, commit, center);
+                let Some(tid) = settled else {
+                    return;
+                };
+                if ui_state::desired_focus(&self.ui) != Some(tid) {
+                    self.raise_toplevel_centered(tid, false);
+                }
+            }
+            Axis::Rows => {
+                if !self.row_slide.is_held() {
+                    return;
+                }
+                let velocity = if thrown { s.velocity.1 / h } else { 0.0 };
+                let dy = -(self.row_slide.dir as i32);
+                let leaves = !cancelled
+                    && self.workspaces.neighbour(dy).is_some()
+                    && crate::workspaces::row_swipe_leaves(
+                        s.at,
+                        s.at - s.start,
+                        velocity,
+                        threshold / h,
+                    );
+                if !leaves {
+                    self.row_slide.release(velocity);
+                    return;
+                }
+                // The slide takes the columns from where they rest and
+                // carries on from where the fingers left them.
+                let at = self.row_slide.offset();
+                let area = self.columns_area(self.layers.usable(self.dpi));
+                let gap = (GAP_LOGICAL * self.dpi as f32).round();
+                for (_, r) in &mut self.columns {
+                    r.y = (area.y + gap).round();
+                }
+                let from = self.workspaces.marks().1 .0;
+                self.workspace_step(dy, false);
+                if self.workspaces.marks().1 .0 != from {
+                    self.row_slide.carry(at, velocity);
+                } else {
+                    self.row_slide.release(velocity);
+                }
+            }
         }
     }
 
@@ -932,6 +1127,51 @@ mod tests {
         }
         assert!(slide.is_settled() && slide.leaving(800.0, &[]).is_empty());
         assert_eq!(slide.incoming(800.0), 0.0);
+    }
+
+    #[test]
+    fn a_held_row_waits_for_the_fingers_and_carries_on_when_let_go() {
+        let r = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 800.0,
+        };
+        let mut slide = RowSlide::default();
+        slide.hold(-0.25, -1.0, Some(vec![(7, r)]));
+        assert!(slide.holds(-1.0) && !slide.holds(1.0));
+        slide.step(1.0);
+        assert_eq!(slide.incoming(800.0), -200.0, "where the fingers put it");
+        assert_eq!(slide.leaving(800.0, &[])[0].1.y, 600.0, "the row below");
+        slide.hold(-0.5, -1.0, None);
+        assert_eq!(slide.leaving(800.0, &[])[0].1.y, 400.0);
+        assert!(slide.is_settled(), "no frames while the fingers rest");
+        slide.release(-8.0);
+        assert!(!slide.is_held() && !slide.is_settled());
+        slide.step(1.0 / 120.0);
+        assert!(slide.offset() < -0.5, "still going the fingers' way");
+        for _ in 0..120 {
+            slide.step(1.0 / 60.0);
+        }
+        assert!(slide.is_settled() && slide.leaving(800.0, &[]).is_empty());
+        assert_eq!(slide.incoming(800.0), 0.0);
+    }
+
+    #[test]
+    fn a_row_let_go_past_the_threshold_comes_in_from_where_it_was() {
+        let mut slide = RowSlide::default();
+        slide.hold(-0.25, -1.0, Some(Vec::new()));
+        let at = slide.offset();
+        slide.start(Vec::new(), 1.0);
+        slide.carry(at, -2.0);
+        assert!(!slide.is_held());
+        assert_eq!(
+            slide.incoming(800.0),
+            600.0,
+            "the row below, where it showed"
+        );
+        slide.step(1.0 / 120.0);
+        assert!(slide.incoming(800.0) < 600.0);
     }
 
     #[test]
