@@ -1,5 +1,6 @@
 //! The notices mode: what sc-notices keeps, a group per source, the newest
-//! group first. Each group opens with a header row.
+//! group first. Each group opens with a header row, a label the cursor
+//! passes over.
 
 use crate::{diagram, plural, row, Facts, Kind, Note, Plan, Row, Side, Target, Text};
 
@@ -158,7 +159,7 @@ pub fn alt_label(n: &Notice) -> Option<String> {
     }
 }
 
-/// What the ledger says about a notice or a group.
+/// What the ledger says about a notice.
 pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
     match target {
         Target::Notice { id, .. } => {
@@ -205,28 +206,6 @@ pub fn plan(f: &Facts, target: &Target) -> Option<Plan> {
                     body: n.body.clone(),
                 }),
                 thumb: n.thumb.then_some(n.id),
-            })
-        }
-        Target::Notices(ids) => {
-            let source = f
-                .notices
-                .iter()
-                .find(|n| ids.contains(&n.id))
-                .map_or(String::new(), |n| n.source.clone());
-            Some(Plan {
-                target: target.clone(),
-                diagram: None,
-                note: None,
-                hints: vec![
-                    ("ctrl+d", format!("dismiss {}", plural(ids.len(), "notice"))),
-                    ("esc", "close".into()),
-                ],
-                text: Some(Text {
-                    kind: "group".into(),
-                    title: source,
-                    body: String::new(),
-                }),
-                thumb: None,
             })
         }
         _ => None,

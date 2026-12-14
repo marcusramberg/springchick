@@ -182,7 +182,7 @@ pub enum Target {
         id: u32,
         alt: bool,
     },
-    /// A group of notices.
+    /// A group of notices, under its header: a label the cursor passes over.
     Notices(Vec<u32>),
     /// Opens the Rex session with this id as a workspace; empty when there
     /// is none to open.
@@ -205,7 +205,7 @@ pub enum Kind {
     Action,
     Name,
     Notice,
-    /// A group's first row.
+    /// A group's first row: a label, never selected.
     Header,
     Session,
 }
@@ -472,7 +472,7 @@ impl Omnibar {
             .and_then(|t| self.rows.iter().position(|r| r.target == t))
             .unwrap_or(self.cursor);
         self.top = top.min(self.rows.len().saturating_sub(1));
-        self.select(i);
+        self.settle(i);
     }
 
     /// The workspaces changed under the open sheet: a binding went to
@@ -494,7 +494,7 @@ impl Omnibar {
         self.rows = self.find();
         let at = |t: &Option<Target>| self.rows.iter().position(|r| Some(&r.target) == t.as_ref());
         let (followed, kept) = (at(&mine), at(&on));
-        self.select(followed.or(kept).unwrap_or(self.cursor));
+        self.settle(followed.or(kept).unwrap_or(self.cursor));
         if followed.is_none() && kept.is_some() {
             // By the window: the order is by distance from the workspace.
             let windows = self.instances();
@@ -593,7 +593,7 @@ impl Omnibar {
         let r = self.current()?;
         let f = &self.facts;
         let side = self.side();
-        if matches!(r.kind, Kind::Notice | Kind::Header) {
+        if r.kind == Kind::Notice {
             return notices::plan(f, &r.target);
         }
         let mut plan = Plan {
@@ -740,14 +740,9 @@ impl Omnibar {
                 .iter()
                 .position(|r| Some(&r.target) == mine.as_ref())
                 .unwrap_or(0),
-            Mode::Notices => self
-                .rows
-                .iter()
-                .position(|r| r.kind == Kind::Notice)
-                .unwrap_or(0),
             _ => 0,
         };
-        self.select(start);
+        self.settle(start);
     }
 
     fn find(&self) -> Vec<Row> {
@@ -787,21 +782,57 @@ impl Omnibar {
             .rows
             .iter()
             .position(|r| Some(&r.target) == on.as_ref());
-        self.select(kept.unwrap_or(self.cursor));
+        self.settle(kept.unwrap_or(self.cursor));
         if kept.is_some() {
             (self.instance, self.armed) = (instance, armed);
         }
     }
 
-    pub fn select(&mut self, i: usize) {
+    /// A tap picks its row before it enters it. A header is no row to
+    /// pick: false, and the cursor stays where it was.
+    pub fn select(&mut self, i: usize) -> bool {
         let at = i.min(self.rows.len().saturating_sub(1));
-        // A tap picks its row before it enters it: the second tap on an
-        // armed one confirms.
+        if self.rows.get(at).is_some_and(|r| r.kind == Kind::Header) {
+            return false;
+        }
+        self.put(at);
+        true
+    }
+
+    fn rests(&self, i: usize) -> bool {
+        self.rows.get(i).is_some_and(|r| r.kind != Kind::Header)
+    }
+
+    /// Row `i`, or past a header to the nearest row below it, else above.
+    fn settle(&mut self, i: usize) {
+        let n = self.rows.len();
+        let at = i.min(n.saturating_sub(1));
+        let to = (at..n).chain((0..at).rev()).find(|&j| self.rests(j));
+        self.put(to.unwrap_or(at));
+    }
+
+    /// One row up or down, over the headers; it stays when there is none.
+    fn step(&mut self, down: bool) {
+        let from = self.selected();
+        let to = if down {
+            (from + 1..self.rows.len()).find(|&j| self.rests(j))
+        } else {
+            (0..from).rev().find(|&j| self.rests(j))
+        };
+        self.put(to.unwrap_or(from));
+    }
+
+    fn put(&mut self, at: usize) {
+        // The second tap on an armed row confirms.
         self.armed &= at == self.cursor;
         self.cursor = at;
         self.instance = None;
         self.landed();
-        self.top = self.top.min(self.cursor);
+        let head = match at.checked_sub(1) {
+            Some(above) if !self.rests(above) => above,
+            _ => at,
+        };
+        self.top = self.top.min(head);
         while !self.fits(self.top..self.cursor + 1) {
             self.top += 1;
         }
@@ -833,12 +864,12 @@ impl Omnibar {
             key => key,
         };
         match key {
-            Key::Up => self.select(self.selected().saturating_sub(1)),
-            Key::Down => self.select(self.selected() + 1),
+            Key::Up => self.step(false),
+            Key::Down => self.step(true),
             Key::Tab if is_app => self.step_instance(1),
             Key::BackTab if is_app => self.step_instance(-1),
-            Key::Tab => self.select(self.selected() + 1),
-            Key::BackTab => self.select(self.selected().saturating_sub(1)),
+            Key::Tab => self.step(true),
+            Key::BackTab => self.step(false),
             Key::Escape => return Some(Outcome::Close),
             Key::Dismiss => return self.dismiss(),
             Key::MoveDown | Key::MoveUp if self.mode != Mode::Overview => return None,
@@ -859,7 +890,6 @@ impl Omnibar {
                     return Some(Outcome::Run(Target::Notice { id, alt: true }));
                 }
             }
-            Key::Enter if kind == Some(Kind::Header) => {}
             Key::Enter if kind == Some(Kind::Notice) => {
                 let Target::Notice { id, .. } = self.current()?.target else {
                     return None;
@@ -896,18 +926,17 @@ impl Omnibar {
         None
     }
 
-    /// The notice under the cursor goes, or its whole group from the header.
+    /// The notice under the cursor goes; the cursor takes the next one,
+    /// or the one before when it was the last.
     fn dismiss(&mut self) -> Option<Outcome> {
-        let ids = match &self.current()?.target {
-            Target::Notice { id, .. } => vec![*id],
-            Target::Notices(ids) => ids.clone(),
-            _ => return None,
+        let Target::Notice { id, .. } = self.current()?.target else {
+            return None;
         };
-        self.facts.notices.retain(|n| !ids.contains(&n.id));
+        self.facts.notices.retain(|n| n.id != id);
         let at = self.cursor;
         self.rows = notices::rows(&self.facts, self.field.text());
-        self.select(at);
-        Some(Outcome::Dismiss(ids))
+        self.settle(at);
+        Some(Outcome::Dismiss(vec![id]))
     }
 
     /// Through the app's windows and back round to a new one.
@@ -1999,7 +2028,6 @@ mod tests {
         assert!(!o.rows()[1].unread);
         o.key(Key::Down);
         o.key(Key::Down);
-        o.key(Key::Down);
         assert_eq!(o.take_seen(), [3]);
         assert_eq!(o.unread(), 1);
     }
@@ -2142,12 +2170,82 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_header_does_nothing_and_ctrl_d_clears_its_group() {
+    fn keys_pass_over_the_headers_both_ways() {
         let mut o = with_notices();
-        o.select(0);
-        assert_eq!(o.key(Key::Enter), None);
-        assert_eq!(o.key(Key::Dismiss), Some(Outcome::Dismiss(vec![1, 2])));
-        assert_eq!(o.rows()[0].group, "ghostty");
+        let mut down = vec![o.selected()];
+        for _ in 0..4 {
+            o.key(Key::Down);
+            down.push(o.selected());
+        }
+        assert_eq!(down, [1, 2, 4, 6, 6]);
+        o.key(Key::BackTab);
+        assert_eq!(o.selected(), 4);
+        o.key(Key::Tab);
+        assert_eq!(o.selected(), 6);
+        let mut up = Vec::new();
+        for _ in 0..4 {
+            o.key(Key::Up);
+            up.push(o.selected());
+        }
+        assert_eq!(up, [4, 2, 1, 1]);
+    }
+
+    #[test]
+    fn the_cursor_opens_and_filters_onto_a_notice() {
+        let o = with_notices();
+        assert_eq!(o.rows()[0].kind, Kind::Header);
+        assert_eq!(o.current().unwrap().kind, Kind::Notice);
+        let mut o = with_notices();
+        o.field.insert("nix");
+        o.edited();
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+    }
+
+    #[test]
+    fn a_tap_on_a_header_is_ignored() {
+        let mut o = with_notices();
+        o.select(2);
+        assert!(!o.select(3));
+        assert_eq!(o.selected(), 2);
+        assert!(o.select(4));
+        assert_eq!(o.selected(), 4);
+    }
+
+    #[test]
+    fn ctrl_d_dismisses_the_notice_alone_and_takes_the_next() {
+        let mut o = with_notices();
+        o.key(Key::Down);
+        assert_eq!(o.key(Key::Dismiss), Some(Outcome::Dismiss(vec![2])));
+        assert_eq!(o.rows()[0].name, "1 notice");
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+        o.key(Key::Down);
+        assert_eq!(o.key(Key::Dismiss), Some(Outcome::Dismiss(vec![4])));
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+        o.key(Key::Up);
+        assert_eq!(o.key(Key::Dismiss), Some(Outcome::Dismiss(vec![1])));
+        assert_eq!(o.rows().len(), 2);
+        assert_eq!(o.current().unwrap().name, "nix build finished");
+        let hints = o.plan().unwrap().hints;
+        assert!(hints.contains(&("ctrl+d", "dismiss".to_string())));
+    }
+
+    #[test]
+    fn scrolling_up_to_a_group_s_first_notice_shows_its_header() {
+        let mut f = facts();
+        f.notices = (0..12)
+            .map(|i| notice(i, if i < 6 { "a" } else { "b" }, "n", 100 - i as u64))
+            .collect();
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Notices, false);
+        for _ in 0..12 {
+            o.key(Key::Down);
+        }
+        assert!(o.visible().start > 0);
+        for _ in 0..11 {
+            o.key(Key::Up);
+        }
+        assert_eq!(o.selected(), 1);
+        assert_eq!(o.visible().start, 0);
     }
 
     #[test]
