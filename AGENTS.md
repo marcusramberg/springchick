@@ -61,7 +61,7 @@ Every crate is `#![forbid(unsafe_code)]` unless it already has a reason not to b
 
 ## Configuration
 
-`config.example.toml` documents every option at its default; keep it in step when adding one. Parsing is `sc-config` and is lenient: a bad entry is dropped and the rest applies. Draw with `sc_config::Theme` colours and `sc_config::style` names, not new literals. Persisted shell state (`state.toml`) is separate, in `sc_shell_model::persist`.
+`config.example.toml` sets every option that has a default, with no comments; `docs/config.md` explains each one. Keep both in step when adding an option. Parsing is `sc-config` and is lenient: a bad entry is dropped and the rest applies. Draw with `sc_config::Theme` colours and `sc_config::style` names, not new literals. Persisted shell state (`state.toml`) is separate, in `sc_shell_model::persist`.
 
 ## Testing expectations
 

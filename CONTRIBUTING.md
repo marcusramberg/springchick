@@ -344,10 +344,11 @@ All pointer/touch events are normalized to `Pt` (0..1) and routed on UiState:
 
 ## Configuration
 
-`config.example.toml` documents every option at its compiled-in default. Lookup
-order: `SPRINGCHICK_CONFIG`, then `$XDG_CONFIG_HOME/springchick/config.toml`,
-then `/etc/springchick/config.toml`. Validation is deliberately lenient: a bad
-entry is dropped with a warning and the rest still applies. On a phone, refusing
+`config.example.toml` holds every option at its compiled-in default, and
+[docs/config.md](docs/config.md) explains each one. Lookup order:
+`SPRINGCHICK_CONFIG`, then `$XDG_CONFIG_HOME/springchick/config.toml`, then
+`/etc/springchick/config.toml`. Validation is deliberately lenient: a bad entry
+is dropped with a warning and the rest still applies. On a phone, refusing
 to start over a config typo means a recovery session, while a skipped binding is
 just a dead button.
 

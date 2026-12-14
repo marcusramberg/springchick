@@ -113,8 +113,8 @@ sudo pacman -Sy springchick
 
 All packages ship a Wayland session
 (`/usr/share/wayland-sessions/springchick.desktop`), so greetd or GDM will list
-**springchick**. `/usr/share/springchick/config.example.toml` documents every
-option at its default — copy it to `/etc/springchick/config.toml` or
+**springchick**. `/usr/share/springchick/config.example.toml` holds every
+option at its default, explained in [docs/config.md](docs/config.md) — copy it to `/etc/springchick/config.toml` or
 `~/.config/springchick/config.toml`.
 
 Building the packages yourself: [packaging/README.md](packaging/README.md).
