@@ -83,13 +83,16 @@ mouse_natural_scroll = false
 touchpad_left_handed = false
 mouse_left_handed = false
 
-# With columns, a sideways touchpad swipe with this many fingers (3 to 5)
-# drags the view through them, past the row's ends only a little and against
-# resistance. swipe_speed scales how far the view moves for the fingers'
-# travel; the same travel moves it the same distance however fast. Letting go
-# once the view has moved swipe_threshold logical px, or while the fingers
-# are still moving quickly, moves the focus at least one column that way;
-# otherwise the view springs back.
+# With columns, a touchpad swipe with this many fingers (3 to 5) drags the
+# view: sideways through the columns, or up and down between workspaces,
+# whichever way the fingers set out. Past the last column or workspace it
+# gives only a little, against resistance. swipe_speed scales how far the
+# view moves for the fingers' travel; the same travel moves it the same
+# distance however fast. Letting go once the view has moved swipe_threshold
+# logical px, or while the fingers are still moving quickly, goes on that
+# way, to the next column at least or the next workspace; otherwise the view
+# springs back. natural_scroll decides whether the content or the view
+# follows the fingers.
 swipe_fingers = 3
 swipe_speed = 1.0
 swipe_threshold = 40

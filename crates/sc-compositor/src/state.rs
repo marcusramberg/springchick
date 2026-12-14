@@ -545,8 +545,8 @@ pub(crate) struct State {
     /// The Rex session and block behind a window; see [`crate::rex`].
     pub rex_windows: HashMap<usize, (String, String)>,
     pub rex: crate::rex::Rex,
-    /// While three fingers swipe the columns.
-    pub column_swipe: Option<crate::columns::ColumnSwipe>,
+    /// While fingers swipe the columns or between workspaces.
+    pub swiping: Option<crate::columns::Swiping>,
     /// For hit-testing during a drag.
     pub switcher_cards: Vec<switcher::CardRect>,
     pub card_chrome: switcher::CardChrome,
@@ -954,7 +954,7 @@ impl State {
             before_map: None,
             rex_windows: HashMap::new(),
             rex,
-            column_swipe: None,
+            swiping: None,
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
             kbd_switch: None,
@@ -1022,6 +1022,7 @@ impl State {
         self.pip_touch = None;
         self.pip_drag = None;
         self.pinch = None;
+        self.swiping = None;
         self.region_select = None;
         if let Some(arrange) = self.arrange.as_mut() {
             arrange.drag = None;
