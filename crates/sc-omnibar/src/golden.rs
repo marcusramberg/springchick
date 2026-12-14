@@ -235,7 +235,12 @@ fn case(mode: Mode, query: &str, untouched: bool) -> Value {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            bar.select(i);
+            let plan = if r.kind == Kind::Header {
+                Value::Null
+            } else {
+                bar.select(i);
+                plan(bar.plan())
+            };
             json!({
                 "kind": format!("{:?}", r.kind).to_lowercase(),
                 "group": r.group,
@@ -245,7 +250,7 @@ fn case(mode: Mode, query: &str, untouched: bool) -> Value {
                 "hits": r.hits,
                 "target": target(&r.target),
                 "unread": r.unread,
-                "plan": plan(bar.plan()),
+                "plan": plan,
             })
         })
         .collect();
