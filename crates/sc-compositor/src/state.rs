@@ -409,7 +409,8 @@ pub(crate) struct State {
     pub panel: Option<sc_panel::Panel>,
     /// Dialogs always keep CSD so their action buttons survive.
     pub prefer_no_csd: bool,
-    pub natural_scroll: bool,
+    /// `[main]`'s pointing options; the DRM backend tells libinput.
+    pub pointers: sc_config::Pointers,
     pub lock_on_blank: bool,
     /// `[main] locker`; empty leaves locking to sc-bar via logind.
     pub locker: String,
@@ -617,7 +618,7 @@ impl State {
         let reduce_motion = config.bar.reduce_motion;
         let rail_order = config.bar.rail.clone();
         let prefer_no_csd = config.prefer_no_csd;
-        let natural_scroll = config.natural_scroll;
+        let pointers = config.pointers;
         let deck_mirror = config.side == sc_config::Side::Left;
         let (layout, center_focused_column) = (config.layout, config.center_focused_column);
         let minimap_names = config.minimap_names;
@@ -866,7 +867,7 @@ impl State {
             card_radius,
             panel,
             prefer_no_csd,
-            natural_scroll,
+            pointers,
             lock_on_blank,
             locker,
             uclamp_min,
@@ -1032,7 +1033,7 @@ impl State {
         self.card_radius =
             resolve_card_radius(config.card_radius, self.panel.as_ref(), self.render_scale);
         self.prefer_no_csd = config.prefer_no_csd;
-        self.natural_scroll = config.natural_scroll;
+        self.pointers = config.pointers;
         self.deck_mirror = config.side == sc_config::Side::Left;
         self.layout = config.layout;
         self.center_focused_column = config.center_focused_column;

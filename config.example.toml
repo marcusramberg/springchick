@@ -71,8 +71,17 @@ show_touches = false
 # in addition to the clipboard.
 save_screenshots = true
 
-# Touchpad content follows the fingers. Mouse wheels are unaffected.
+# Touchpad content follows the fingers.
 natural_scroll = true
+
+# The same for mouse wheels: rolling the wheel down moves the content down.
+mouse_natural_scroll = false
+
+# Swap the primary and secondary buttons, for the left hand. A touchpad's
+# taps stay as they are; its physical buttons, or a clickpad's button areas,
+# swap. "mouse" is anything else that points: trackballs, pointing sticks.
+touchpad_left_handed = false
+mouse_left_handed = false
 
 # Edge holding the switcher's front card, close button and workspace dots:
 # "right" or "left". "left" mirrors the whole deck for left-handed use.

@@ -640,6 +640,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .try_clone_to_owned()
         .map_err(|e| format!("dup wayland listener fd: {e}"))?;
 
+    let pointing = state.pointers;
     let mut app = App {
         state,
         drm,
@@ -649,6 +650,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         clock: Clock::new(),
         touch_devices: Vec::new(),
         keyboards: Vec::new(),
+        pointers: Vec::new(),
+        pointing,
         waking_button: None,
         fell_back: false,
     };
@@ -884,6 +887,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(chan) = &debug_chan {
             crate::debug_input::drain(&mut app.state, chan);
         }
+        app.sync_pointing();
         let requests = app.state.record_requests.as_mut().map(std::mem::take);
         for (cmd, reply) in requests.into_iter().flatten() {
             let _ = reply.send(app.record_cmd(cmd));
@@ -991,6 +995,9 @@ struct App {
     clock: Clock<Monotonic>,
     touch_devices: Vec<Device>,
     keyboards: Vec<Device>,
+    pointers: Vec<Device>,
+    /// What `pointers` were last told, to notice a reload.
+    pointing: sc_config::Pointers,
     waking_button: Option<u32>,
     /// The last `reconcile_outputs` lit another screen than the one asked
     /// for, which wouldn't light.
@@ -1014,6 +1021,21 @@ fn is_external(device: &Device) -> bool {
             .find_map(|p| std::fs::read_to_string(p.join("removable")).ok())
             .is_some_and(|r| r.trim() != "fixed"),
         _ => false,
+    }
+}
+
+/// Only touchpads report tap fingers; anything else that points is a mouse.
+fn apply_pointing(device: &mut Device, pointers: sc_config::Pointers) {
+    let want = pointers.of(device.config_tap_finger_count() > 0);
+    if device.config_scroll_has_natural_scroll() {
+        if let Err(e) = device.config_scroll_set_natural_scroll_enabled(want.natural_scroll) {
+            warn!("natural scroll on {}: {e:?}", device.name());
+        }
+    }
+    if device.config_left_handed_is_available() {
+        if let Err(e) = device.config_left_handed_set(want.left_handed) {
+            warn!("left-handed on {}: {e:?}", device.name());
+        }
     }
 }
 
@@ -1146,15 +1168,29 @@ impl App {
                     self.set_lid(Toggle::state(&event) == SwitchState::On);
                 }
             }
-            InputEvent::DeviceRemoved { device } => self.touch_devices.retain(|d| *d != device),
-            // Only touchpads report tap fingers; mouse wheels keep their direction.
-            InputEvent::DeviceAdded { mut device } if device.config_tap_finger_count() > 0 => {
-                let natural = self.state.natural_scroll;
-                if let Err(e) = device.config_scroll_set_natural_scroll_enabled(natural) {
-                    warn!("natural scroll on {}: {e:?}", device.name());
-                }
+            InputEvent::DeviceRemoved { device } => {
+                self.touch_devices.retain(|d| *d != device);
+                self.pointers.retain(|d| *d != device);
+            }
+            // A tablet's left-handed setting turns it around; leave those be.
+            InputEvent::DeviceAdded { mut device }
+                if device.has_capability(DeviceCapability::Pointer) =>
+            {
+                apply_pointing(&mut device, self.state.pointers);
+                self.pointers.push(device);
             }
             _ => {}
+        }
+    }
+
+    /// `[main]`'s pointing options after a reload, on the devices already here.
+    fn sync_pointing(&mut self) {
+        if self.pointing == self.state.pointers {
+            return;
+        }
+        self.pointing = self.state.pointers;
+        for d in &mut self.pointers {
+            apply_pointing(d, self.pointing);
         }
     }
 

@@ -361,8 +361,7 @@ pub struct Config {
     pub show_touches: bool,
     /// Also write each screenshot to `$XDG_PICTURES_DIR/Screenshots/`.
     pub save_screenshots: bool,
-    /// Touchpads only, applied as they are added.
-    pub natural_scroll: bool,
+    pub pointers: Pointers,
     /// The hand the switcher is laid out for.
     pub side: Side,
     pub layout: Layout,
@@ -410,6 +409,34 @@ pub struct Config {
     pub freed: Vec<Trigger>,
     /// Why each dropped `[[keybinds.binding]]` was dropped, for the reload reply.
     pub skipped: Vec<String>,
+}
+
+/// What libinput is asked of one kind of pointing device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pointing {
+    /// Content follows the fingers, or the wheel.
+    pub natural_scroll: bool,
+    /// The primary and secondary buttons swap. Taps keep theirs.
+    pub left_handed: bool,
+}
+
+/// `[main]`'s pointing options, applied to a device as it is added and to
+/// all of them on reload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pointers {
+    pub touchpad: Pointing,
+    /// Anything else that points: mice, trackballs, pointing sticks.
+    pub mouse: Pointing,
+}
+
+impl Pointers {
+    pub fn of(&self, touchpad: bool) -> Pointing {
+        if touchpad {
+            self.touchpad
+        } else {
+            self.mouse
+        }
+    }
 }
 
 /// Which edge the switcher keeps its front card, title row and workspace
@@ -825,7 +852,16 @@ pub const DEFAULT_SHOW_TOUCHES: bool = false;
 
 pub const DEFAULT_SAVE_SCREENSHOTS: bool = true;
 
-pub const DEFAULT_NATURAL_SCROLL: bool = true;
+pub const DEFAULT_POINTERS: Pointers = Pointers {
+    touchpad: Pointing {
+        natural_scroll: true,
+        left_handed: false,
+    },
+    mouse: Pointing {
+        natural_scroll: false,
+        left_handed: false,
+    },
+};
 
 pub const DEFAULT_PREFER_NO_CSD: bool = true;
 
@@ -1161,6 +1197,9 @@ struct RawMain {
     show_touches: Option<bool>,
     save_screenshots: Option<bool>,
     natural_scroll: Option<bool>,
+    mouse_natural_scroll: Option<bool>,
+    touchpad_left_handed: Option<bool>,
+    mouse_left_handed: Option<bool>,
     side: Option<String>,
     layout: Option<String>,
     center_focused_column: Option<bool>,
@@ -1268,7 +1307,23 @@ impl Config {
         let card_radius = parse_card_radius(main.card_radius.as_ref());
         let show_touches = main.show_touches.unwrap_or(DEFAULT_SHOW_TOUCHES);
         let save_screenshots = main.save_screenshots.unwrap_or(DEFAULT_SAVE_SCREENSHOTS);
-        let natural_scroll = main.natural_scroll.unwrap_or(DEFAULT_NATURAL_SCROLL);
+        let pointing =
+            |natural_scroll: Option<bool>, left_handed: Option<bool>, d: Pointing| Pointing {
+                natural_scroll: natural_scroll.unwrap_or(d.natural_scroll),
+                left_handed: left_handed.unwrap_or(d.left_handed),
+            };
+        let pointers = Pointers {
+            touchpad: pointing(
+                main.natural_scroll,
+                main.touchpad_left_handed,
+                DEFAULT_POINTERS.touchpad,
+            ),
+            mouse: pointing(
+                main.mouse_natural_scroll,
+                main.mouse_left_handed,
+                DEFAULT_POINTERS.mouse,
+            ),
+        };
         let side = match main.side.as_deref() {
             None | Some("right") => Side::Right,
             Some("left") => Side::Left,
@@ -1387,7 +1442,7 @@ impl Config {
             wallpaper_behind_windows: main.wallpaper_behind_windows.unwrap_or(false),
             show_touches,
             save_screenshots,
-            natural_scroll,
+            pointers,
             side,
             layout,
             center_focused_column: main.center_focused_column.unwrap_or(false),
@@ -1827,9 +1882,26 @@ mod tests {
     }
 
     #[test]
-    fn natural_scroll_defaults_on_and_can_be_disabled() {
-        assert!(Config::parse("").natural_scroll);
-        assert!(!Config::parse("[main]\nnatural_scroll = false").natural_scroll);
+    fn natural_scroll_defaults_on_for_touchpads_and_off_for_mice() {
+        let p = Config::parse("").pointers;
+        assert!(p.touchpad.natural_scroll);
+        assert!(!p.mouse.natural_scroll);
+        let p =
+            Config::parse("[main]\nnatural_scroll = false\nmouse_natural_scroll = true").pointers;
+        assert!(!p.touchpad.natural_scroll);
+        assert!(p.mouse.natural_scroll);
+    }
+
+    #[test]
+    fn left_handed_is_set_per_kind_of_pointer() {
+        let p = Config::parse("[main]\nmouse_left_handed = true").pointers;
+        assert!(p.mouse.left_handed);
+        assert!(!p.touchpad.left_handed);
+        assert_eq!(p.of(false), p.mouse);
+        let p = Config::parse("[main]\ntouchpad_left_handed = true").pointers;
+        assert!(p.touchpad.left_handed);
+        assert!(!p.mouse.left_handed);
+        assert_eq!(p.of(true), p.touchpad);
     }
 
     #[test]
