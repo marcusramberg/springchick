@@ -64,9 +64,8 @@ pub mod rail {
     /// The volume and brightness meter: the drawers' slider stood up.
     pub const LEVEL_W: f32 = 6.0;
     pub const LEVEL_H: f32 = 150.0;
-    /// From the rail's foot to the meter's: 16 above where the full icon
-    /// stack (battery up to the assistant) ends.
-    pub const LEVEL_FOOT: f32 = 206.0;
+    /// From the topmost rail icon up to the meter's foot.
+    pub const LEVEL_FOOT: f32 = 16.0;
     /// The label's line, and its gap to the track.
     pub const LEVEL_LABEL: f32 = 14.0;
     pub const LEVEL_LABEL_GAP: f32 = 4.0;

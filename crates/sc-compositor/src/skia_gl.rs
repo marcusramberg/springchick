@@ -909,8 +909,8 @@ impl SkiaGl {
         });
     }
 
-    /// The level meter in the rail's free middle, its foot above the rail's
-    /// icons, its top kept under the workspace dots.
+    /// The level meter in the rail's free middle, its foot on the topmost
+    /// icon showing, its top kept under the workspace dots.
     pub fn draw_rail_level(&mut self, rail: &crate::columns::Rail, osd: &crate::osd::View) {
         use sc_config::style::rail::{
             dot_y, DOT, LEVEL_FOOT, LEVEL_H, LEVEL_LABEL, LEVEL_LABEL_GAP, LEVEL_W, LINE,
@@ -926,8 +926,13 @@ impl SkiaGl {
         let osd = *osd;
         let label = osd.label();
         let dots_end = dot_y(rail.occupied.len().max(1) - 1) + DOT / 2.0;
+        let size = (rail.width / s, height as f32 / s);
+        let icons_top = sc_status::rail::slots(size, &rail.status, rail.order.as_deref())
+            .iter()
+            .map(|slot| slot.y)
+            .fold(size.1, f32::min);
         self.with_overlay_canvas(|canvas| {
-            let foot = height as f32 - LEVEL_FOOT * s;
+            let foot = (icons_top - LEVEL_FOOT) * s;
             let ceiling = (dots_end + LINE / 2.0 + LEVEL_LABEL + LEVEL_LABEL_GAP) * s;
             let track_h = (LEVEL_H * s).min(foot - ceiling);
             if track_h < LINE * s {
