@@ -762,6 +762,180 @@ mod tests {
         assert!(!mark(false, Some(Tone::Asks)).unwrap().breathes());
     }
 
+    #[test]
+    fn golden() {
+        use sc_config::style::rail;
+        use sc_config::RailIcon;
+        use sc_rex::link::Tone;
+        use serde_json::{json, Value};
+        let theme = sc_config::Theme::default();
+        let colour = |c: u32| {
+            let named = [
+                ("charging", theme.charging),
+                ("warning", theme.warning),
+                ("danger", theme.danger),
+                ("accent", theme.accent),
+                ("muted", theme.muted),
+                ("dim", theme.dim),
+            ];
+            named.iter().find(|n| n.1 == c).map_or("?", |n| n.0)
+        };
+        let tone = |t: Option<Tone>| t.map(|t| format!("{t:?}").to_lowercase());
+        let mark = |remote, cut, tone| Some(Mark { remote, cut, tone });
+        let states: Vec<(Vec<bool>, usize, Vec<Option<Mark>>)> = vec![
+            (vec![true, true, false], 1, vec![]),
+            (vec![false], 0, vec![]),
+            (vec![true, false, true, false], 3, vec![]),
+            (
+                vec![true; 5],
+                2,
+                vec![
+                    mark(true, false, None),
+                    mark(true, false, Some(Tone::Progress)),
+                    mark(true, true, Some(Tone::Asks)),
+                    mark(true, true, Some(Tone::Failed)),
+                    None,
+                ],
+            ),
+            (
+                vec![true, true, true, false],
+                0,
+                vec![
+                    mark(false, false, None),
+                    mark(false, false, Some(Tone::Progress)),
+                    mark(false, false, Some(Tone::Asks)),
+                    mark(false, false, Some(Tone::Failed)),
+                ],
+            ),
+            (
+                vec![true, true, false],
+                1,
+                vec![
+                    None,
+                    mark(false, false, Some(Tone::Progress)),
+                    mark(true, true, None),
+                ],
+            ),
+            (
+                vec![true, true],
+                0,
+                vec![
+                    mark(true, false, Some(Tone::Failed)),
+                    mark(true, true, Some(Tone::Asks)),
+                ],
+            ),
+        ];
+        let dots: Vec<Value> = states
+            .into_iter()
+            .map(|(occupied, current, marks)| {
+                let r = Rail {
+                    width: sc_config::style::RAIL,
+                    occupied,
+                    current,
+                    marks,
+                    breath: 1.0,
+                    clock: "08:48".into(),
+                    status: sc_status::Status::default(),
+                    secs: None,
+                    order: None,
+                };
+                let each: Vec<Value> = (0..r.occupied.len())
+                    .map(|i| {
+                        let m = r.mark(i);
+                        json!({
+                            "fill": colour(r.dot_colour(i, &theme)),
+                            "square": m.is_some_and(|m| m.remote),
+                            "hollow": m.is_some_and(|m| m.cut),
+                            "ringed": r.ringed(i),
+                            "breathes": m.is_some_and(|m| m.breathes()),
+                            "y": rail::dot_y(i),
+                        })
+                    })
+                    .collect();
+                let marks: Vec<Value> = r
+                    .marks
+                    .iter()
+                    .map(|m| {
+                        m.map_or(Value::Null, |m| {
+                            json!({ "remote": m.remote, "cut": m.cut, "tone": tone(m.tone) })
+                        })
+                    })
+                    .collect();
+                json!({ "occupied": r.occupied, "current": r.current, "marks": marks, "dots": each })
+            })
+            .collect();
+        let full = sc_status::Status {
+            battery: Some((80.0, false)),
+            wifi: Some(sc_status::Wifi::Connected {
+                strength: 80,
+                online: true,
+            }),
+            bluetooth: Some(sc_status::Bluetooth {
+                radio: sc_status::Radio::Idle,
+                status: None,
+            }),
+            sound: Some(sc_status::Sound {
+                volume: 0.5,
+                muted: false,
+                failed: false,
+            }),
+            displays: Some(sc_status::Displays::BUILT_IN),
+            tailscale: Some(sc_status::Tailscale::Off),
+            ..Default::default()
+        };
+        let web = [
+            RailIcon::Tailscale,
+            RailIcon::Displays,
+            RailIcon::Sound,
+            RailIcon::Bluetooth,
+            RailIcon::Wifi,
+            RailIcon::Battery,
+        ];
+        let few = [RailIcon::Wifi, RailIcon::Battery];
+        let h = 800.0;
+        let slots = |order: Option<&[RailIcon]>| -> Vec<Value> {
+            sc_status::rail::slots((sc_config::style::RAIL, h), &full, order)
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "icon": format!("{:?}", s.icon).to_lowercase(),
+                        "x": s.x, "y": s.y, "w": s.w, "h": s.h,
+                        "bottom": h - s.y - s.h,
+                    })
+                })
+                .collect()
+        };
+        let geometry = json!({
+            "width": sc_config::style::RAIL,
+            "pad": rail::PAD,
+            "line": rail::LINE,
+            "gap": rail::GAP,
+            "dot": rail::DOT,
+            "dotsTop": rail::DOTS_TOP,
+            "clockY": [rail::clock_y(0), rail::clock_y(1)],
+            "dotY": (0..6).map(rail::dot_y).collect::<Vec<_>>(),
+            "level": {
+                "w": rail::LEVEL_W,
+                "h": rail::LEVEL_H,
+                "foot": rail::LEVEL_FOOT,
+                "label": rail::LEVEL_LABEL,
+                "labelGap": rail::LEVEL_LABEL_GAP,
+            },
+        });
+        let icons = json!({
+            "height": h,
+            "all": slots(None),
+            "web": slots(Some(&web)),
+            "few": slots(Some(&few)),
+        });
+        let Ok(dir) = std::env::var("SC_WRITE_GOLDEN") else {
+            return;
+        };
+        let out = json!({ "geometry": geometry, "dots": dots, "icons": icons });
+        let text = serde_json::to_string_pretty(&out).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("rail.json"), text + "\n").unwrap();
+    }
+
     fn settle(m: &mut ColumnMotion, row: usize, cols: &[(ToplevelId, f32, f32)]) {
         for _ in 0..200 {
             m.step(row, cols, 1.0 / 60.0);
