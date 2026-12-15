@@ -12,6 +12,7 @@ separate shell process.
 
 ```
 crates/
+  sc-env/          XDG and runtime directories, the clock, PATH, a process's parents (std only)
   sc-anim/         Pure spring physics engine
   sc-input/        Pure gesture recognizer + nav state machine
   sc-shell-model/  Pure grid/dock data model (4x6 pages, dock, frecency) + persist
