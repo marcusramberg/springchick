@@ -21,6 +21,7 @@ use sc_status::bus::{
     self, BLUEZ_PATH, MM_PATH, NM, NM_802_11_MODE_AP, NM_DEVICE_TYPE_WIFI, NM_PATH, NM_WIRELESS,
     UPOWER_PATH,
 };
+use sc_status::sound::{self, SINK};
 
 use crate::panel::{Change, Controls, Media, MediaAction, Slider, Toggle};
 
@@ -39,7 +40,6 @@ const MPRIS: &str = "org.mpris.MediaPlayer2.";
 const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
 const MPRIS_PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const COLOR_SCHEME: [&str; 2] = ["org.gnome.desktop.interface", "color-scheme"];
-const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct System {
@@ -310,12 +310,7 @@ impl Tools {
 
 fn read(buses: &Buses, tools: &Tools) -> System {
     let sys = &buses.system;
-    let (wifi_on, cellular_on) = bus::radios(sys).unwrap_or_default();
-    let bluetooth = bus::bluetooth(sys)
-        .ok()
-        .flatten()
-        .map(|(_, powered)| powered);
-    let airplane = bus::airplane(wifi_on, cellular_on, bluetooth);
+    let radios = bus::Radios::read(sys);
     let mut controls = Controls {
         brightness: Light::backlight().and_then(|l| l.value()),
         volume: tools.volume,
@@ -324,10 +319,10 @@ fn read(buses: &Buses, tools: &Tools) -> System {
         ..Controls::default()
     };
     for (toggle, on) in [
-        (Toggle::Airplane, airplane),
-        (Toggle::Wifi, wifi_on),
-        (Toggle::Cellular, cellular_on),
-        (Toggle::Bluetooth, bluetooth),
+        (Toggle::Airplane, radios.airplane()),
+        (Toggle::Wifi, radios.wifi),
+        (Toggle::Cellular, radios.cellular),
+        (Toggle::Bluetooth, radios.bluetooth),
         (Toggle::RotationLock, tools.rotation_lock),
         (
             Toggle::Silent,
@@ -419,15 +414,10 @@ fn tool(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The default sink's volume, from `wpctl get-volume`'s `Volume: 0.40`.
+/// The default sink's volume, as far as the slider goes.
 fn volume() -> Option<f32> {
-    let text = tool("wpctl", &["get-volume", SINK])?;
-    let value = text
-        .trim()
-        .strip_prefix("Volume:")?
-        .split_whitespace()
-        .next()?;
-    value.parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0))
+    let sound = sound::parse(&tool("wpctl", &["get-volume", SINK])?)?;
+    Some(sound.volume.clamp(0.0, 1.0))
 }
 
 fn change_one(buses: &Buses, change: Change) -> Result<(), dbus::Error> {

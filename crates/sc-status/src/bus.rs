@@ -44,26 +44,41 @@ fn proxy<'a>(bus: &'a Connection, service: &'a str, path: &'a str) -> Proxy<'a, 
 
 /// What the rail shows from the system bus `bus`.
 pub fn read(bus: &Connection) -> Status {
-    let (wifi_on, cellular_on) = radios(bus).unwrap_or_default();
-    let bluetooth_on = bluetooth(bus).ok().flatten().map(|(_, on)| on);
+    let radios = Radios::read(bus);
     Status {
         battery: battery(bus).ok().flatten(),
-        wifi: wifi_on.and_then(|on| wifi_state(bus, on).ok()),
+        wifi: radios.wifi.and_then(|on| wifi_state(bus, on).ok()),
         cellular: cellular(bus).ok().flatten(),
-        airplane: airplane(wifi_on, cellular_on, bluetooth_on) == Some(true),
+        airplane: radios.airplane() == Some(true),
         ..Status::default()
     }
 }
 
-/// Airplane mode has no service of its own: it is on while every radio
-/// there is is off. `None` without a Wi-Fi or mobile radio.
-pub fn airplane(
-    wifi: Option<bool>,
-    cellular: Option<bool>,
-    bluetooth: Option<bool>,
-) -> Option<bool> {
-    let any_radio = wifi.is_some() || cellular.is_some();
-    any_radio.then(|| wifi != Some(true) && cellular != Some(true) && bluetooth != Some(true))
+/// Whether each radio is on. `None` for one the machine doesn't have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Radios {
+    pub wifi: Option<bool>,
+    pub cellular: Option<bool>,
+    pub bluetooth: Option<bool>,
+}
+
+impl Radios {
+    pub fn read(bus: &Connection) -> Self {
+        let (wifi, cellular) = radios(bus).unwrap_or_default();
+        Self {
+            wifi,
+            cellular,
+            bluetooth: bluetooth(bus).ok().flatten().map(|(_, on)| on),
+        }
+    }
+
+    /// Airplane mode has no service of its own: it is on while every radio
+    /// there is is off. `None` without a Wi-Fi or mobile radio.
+    pub fn airplane(&self) -> Option<bool> {
+        let any_radio = self.wifi.is_some() || self.cellular.is_some();
+        let on = [self.wifi, self.cellular, self.bluetooth].contains(&Some(true));
+        any_radio.then_some(!on)
+    }
 }
 
 /// Calls `send` with the status now and whenever it changes, from a thread
@@ -152,7 +167,7 @@ pub fn nm_devices(bus: &Connection) -> Result<Vec<(Path<'static>, u32)>, dbus::E
 }
 
 /// Whether the Wi-Fi and mobile radios are on, for the kinds of device there are.
-pub fn radios(bus: &Connection) -> Result<(Option<bool>, Option<bool>), dbus::Error> {
+fn radios(bus: &Connection) -> Result<(Option<bool>, Option<bool>), dbus::Error> {
     let devices = nm_devices(bus)?;
     let radio = |kind: u32, property: &str| -> Result<Option<bool>, dbus::Error> {
         if devices.iter().any(|(_, k)| *k == kind) {
@@ -259,6 +274,14 @@ mod tests {
 
     #[test]
     fn airplane_is_every_radio_off_and_needs_one_to_turn_off() {
+        let airplane = |wifi, cellular, bluetooth| {
+            let radios = Radios {
+                wifi,
+                cellular,
+                bluetooth,
+            };
+            radios.airplane()
+        };
         assert_eq!(airplane(None, None, Some(false)), None);
         assert_eq!(airplane(Some(false), None, None), Some(true));
         assert_eq!(airplane(Some(false), Some(false), Some(true)), Some(false));
