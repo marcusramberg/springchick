@@ -136,9 +136,9 @@ mkTest {
     machine.sleep(2)
     machine.screenshot("ledger-kept")
 
-    # Down past the clipboard's header and the newer copy: Enter puts the
-    # older one back.
-    for _ in range(3):
+    # Down past the newer copy, as the cursor skips the clipboard's header:
+    # Enter puts the older one back.
+    for _ in range(2):
         dbg("key Down")
     dbg("key Return")
     machine.wait_until_succeeds(
