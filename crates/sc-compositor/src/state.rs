@@ -243,7 +243,6 @@ fn reconcile_catalog(model: &mut ShellModel, catalog: &HashMap<String, AppEntry>
 pub(crate) struct State {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
-    /// Populated in `new_popup`.
     pub popups: PopupManager,
     #[allow(dead_code)] // Keeps the global registered.
     pub xdg_decoration_state: XdgDecorationState,
@@ -264,10 +263,10 @@ pub(crate) struct State {
     pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
     /// For wlr-era clients (wl-clipboard < 2.2, clipman, cliphist).
-    #[allow(dead_code)] // Keeps the global registered.
+    #[allow(dead_code)]
     pub wlr_data_control_state: WlrDataControlState,
     pub seat_state: SeatState<Self>,
-    #[allow(dead_code)] // Keeps the global registered.
+    #[allow(dead_code)]
     pub seat: Seat<Self>,
     pub keyboard: smithay::input::keyboard::KeyboardHandle<Self>,
     /// The virtual keyboard keymap the seat is switched to; `None` is the default.
@@ -312,10 +311,8 @@ pub(crate) struct State {
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     #[allow(dead_code)]
     pub viewporter_state: ViewporterState,
-    /// Held to keep the global advertised.
     #[allow(dead_code)]
     pub output_manager_state: OutputManagerState,
-    /// Held to keep the globals advertised.
     #[allow(dead_code)]
     pub image_capture_source: ImageCaptureSourceState,
     #[allow(dead_code)]
@@ -1279,9 +1276,7 @@ impl State {
     }
 
     /// Logical size a non-fullscreen window is configured to, from a usable
-    /// area in physical px (already in view space: the layer map arranges
-    /// against the turned output). Every caller passes `settled_usable()`
-    /// except the per-frame slide, which eases towards it.
+    /// area in physical px (view space).
     pub(crate) fn maximized_logical(&self, usable: sc_layout::Rect) -> (i32, i32) {
         (
             (usable.w as f64 / self.dpi).round() as i32,

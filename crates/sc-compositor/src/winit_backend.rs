@@ -197,9 +197,7 @@ fn capture_region_shm(
     ))
 }
 
-/// The scene drawn in the space the output advertises: a turned view is
-/// blitted upright, so clients get the landscape image their landscape buffer
-/// was sized for.
+/// The scene as the output advertises it: a turned view is blitted upright.
 fn capture_scene(
     backend: &mut WinitGraphicsBackend<GlesRenderer>,
     state: &mut State,

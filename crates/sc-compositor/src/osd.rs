@@ -90,8 +90,7 @@ impl Osd {
     }
 }
 
-/// Full for [`HOLD`] after `shown_at`, then fading out over [`FADE`]. Shared
-/// with the workspace minimap.
+/// Full for [`HOLD`] after `shown_at`, then fading out over [`FADE`].
 pub fn fade_alpha(shown_at: Option<Instant>, now: Instant) -> f32 {
     let Some(shown_at) = shown_at else {
         return 0.0;

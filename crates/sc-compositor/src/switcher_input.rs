@@ -364,8 +364,7 @@ fn tap(state: &mut State, target: Target, x: f32, y: f32) {
     }
 }
 
-/// Lets a carried card go `dy` px below where it was picked up: onto another
-/// workspace if that is nearer, else back to its slot.
+/// Lets a carried card go `dy` px down: onto the nearer workspace, or back.
 fn drop_card(state: &mut State, dy: f32) {
     let size = state.output_size_f();
     let Some(held) = (match &state.ui {

@@ -1,19 +1,13 @@
 //! wlr-output-management-unstable-v1, wired by hand (smithay has none).
-//! Every connected connector is a head. springchick mirrors, so a head
-//! that is enabled shows the main head's picture, and a head has no
-//! position of its own: what a client may change is which heads are on and
-//! a head's scale, which takes effect while it is main (`sc_heads`).
-//! Modes and transforms other than the ones in use are refused, and so is
-//! a setup that leaves no head on.
+//! Every connected connector is a head. springchick mirrors, so a client
+//! may only change which heads are on and a head's scale (`sc_heads`).
 //!
-//! The one `wl_output`, `springchick-0`, is the main screen's picture,
-//! which moves between connectors; it matches no head, so its name is no
-//! head's. smithay names an output once, for good.
+//! The one `wl_output`, `springchick-0`, moves between connectors and
+//! matches no head: smithay names an output once, for good.
 //!
-//! The global is offered only to trusted clients ([`crate::trust`]): a
-//! sandboxed app can't switch your screens off. A configuration is checked
-//! here, and the backend applies it at the top of its next loop
-//! ([`State::take_output_configs`]) and answers it.
+//! Offered only to trusted clients ([`crate::trust`]). A configuration is
+//! checked here; the backend applies and answers it at the top of its next
+//! loop ([`State::take_output_configs`]).
 
 use std::sync::{Arc, Mutex};
 
@@ -57,8 +51,7 @@ pub struct HeadInfo {
 struct Bound {
     manager: ZwlrOutputManagerV1,
     heads: Vec<(String, ZwlrOutputHeadV1, Option<ZwlrOutputModeV1>)>,
-    /// Heads the client has released: not introduced again while they
-    /// are the same screen.
+    /// Heads the client released: not introduced again while the same screen.
     released: Vec<String>,
 }
 
@@ -110,9 +103,7 @@ const SET_TRANSFORM: u8 = 4;
 const SET_SCALE: u8 = 8;
 const SET_SYNC: u8 = 16;
 
-/// Whether `a` and `b` are the same screen as a client was told of it:
-/// everything sent once per head object. A head that isn't is finished and
-/// introduced again.
+/// Whether `a` and `b` agree in everything sent once per head object.
 fn same_screen(a: &HeadInfo, b: &HeadInfo) -> bool {
     (
         &a.name,
@@ -205,7 +196,6 @@ impl OutputManagement {
         OutputManagement::default()
     }
 
-    /// Shows every client the heads as they are now, if that has changed.
     fn publish(&mut self, dh: &DisplayHandle, heads: Vec<HeadInfo>) {
         if heads == self.heads {
             return;
@@ -825,7 +815,6 @@ mod tests {
             ..lg.clone()
         };
         assert!(same_screen(&lg, &off));
-        // Another monitor on the connector, or a new mode, is a new head.
         let dell = HeadInfo {
             make: "Dell".into(),
             ..lg.clone()

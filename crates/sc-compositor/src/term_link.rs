@@ -67,7 +67,6 @@ pub(crate) struct TermLink {
     pid: Option<i32>,
     sent: Option<Value>,
     pub coming: Vec<Coming>,
-    /// Its windows here.
     windows: HashSet<ToplevelId>,
     /// Blocks it said it closed, whose windows are still here.
     closed: HashSet<String>,
@@ -104,7 +103,6 @@ impl TermLink {
         self.unread.clear();
     }
 
-    /// Takes what it has said so far.
     fn read(&mut self) {
         let Some(stream) = &mut self.stream else {
             return;
@@ -165,7 +163,6 @@ impl TermLink {
         }
     }
 
-    /// Whether it crashed too often lately to be asked again.
     fn keeps_crashing(&mut self, now: Instant) -> bool {
         self.crashes
             .retain(|at| now.saturating_duration_since(*at) < CRASHES_IN);

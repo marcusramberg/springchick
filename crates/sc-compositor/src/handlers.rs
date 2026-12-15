@@ -210,11 +210,9 @@ impl XdgShellHandler for State {
 
     fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, _serial: Serial) {
         self.popup_grabs.insert(surface.wl_surface().clone());
-        // Only grabbing popups capture touch and dismiss on an outside press.
-        //
         // Don't cancel the press that opened the grab: its `up` belongs to the
-        // surface that got its `down`. Cancelling made Firefox menus flicker shut.
-        // Dismissal happens on the next outside press (`popup_press`).
+        // surface that got its `down`, and cancelling made Firefox menus flicker
+        // shut. Dismissal waits for the next outside press (`popup_press`).
     }
 
     fn reposition_request(
@@ -478,7 +476,6 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn new_session(&mut self, session: CaptureSession) {
-        // Dropping a `Session` sends `stopped`; keep it for the capture's lifetime.
         self.capture_sessions.retain(|s| s.alive());
         self.capture_sessions.push(session);
     }

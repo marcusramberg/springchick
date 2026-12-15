@@ -2,18 +2,11 @@
 //! the whole shell with `rotate_ui`. Wayland has no orientation request, so
 //! this is compositor policy.
 //!
-//! The whole view turns and stays turned between apps (grab, switcher, quick
-//! switch) until the shell lands on something that doesn't turn. Input is
-//! mapped through the inverse once, where it enters.
-//!
-//! The smithay output carries the view rotation
-//! ([`crate::State::sync_output_transform`]), so smithay's layer map arranges
-//! layer surfaces in the turned space and they are drawn and hit-tested
-//! there like everything else. Only the panel cutouts stay upright-only.
-//!
-//! [`Settle`] debounces the sensor; [`Fade`] dips to black around the swap
-//! because the client keeps drawing its wrongly-shaped buffer until it
-//! resizes.
+//! The view stays turned between apps until the shell lands on something
+//! that doesn't turn. Input is mapped through the inverse once, where it
+//! enters; the smithay output carries the view rotation
+//! ([`crate::State::sync_output_transform`]), so layer surfaces live in the
+//! turned space. Only the panel cutouts stay upright-only.
 
 use smithay::utils::Transform;
 use std::time::{Duration, Instant};
@@ -434,7 +427,6 @@ mod tests {
 
     #[test]
     fn an_upright_phone_never_rotates_even_fullscreen() {
-        // A fullscreen portrait app on an upright phone stays portrait.
         assert_eq!(
             desired_rotation(DeviceOrientation::Normal, true),
             Rotation::None

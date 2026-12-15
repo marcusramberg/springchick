@@ -142,7 +142,7 @@ pub fn on_press(
         UiState::AppOpening { .. } => DownAction::Event(UiEvent::Interrupt { point: pt }),
         UiState::Grabbing { .. } => DownAction::None,
         UiState::Switcher { .. } => {
-            // The switcher handles its own input in input_common.
+            // The switcher handles its own input (`switcher_input`).
             DownAction::None
         }
         UiState::QuickSwitch { .. } => DownAction::None,

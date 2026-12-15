@@ -18,9 +18,7 @@ use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Point, SERIAL_COUNTER};
 
-/// The client surface at output pixel `(x, y)`, with its origin and the
-/// scale (`dpi`) that maps physical input into its logical space. `None`
-/// falls through to the gesture funnel.
+/// The client surface at output px `(x, y)`; `None` goes to the gesture funnel.
 fn surface_under(state: &State, x: f32, y: f32) -> Option<Target> {
     root_under(state, x, y).map(|t| descend(t, x, y))
 }
@@ -175,8 +173,7 @@ fn popup_under(state: &State, x: f32, y: f32) -> Option<Target> {
     })
 }
 
-/// What of a picture-in-picture panel is at the point, unless something
-/// drawn over the panels is.
+/// What of a pip panel is at the point, unless something drawn over it is.
 fn pip_hit(state: &State, x: f32, y: f32, touch: bool) -> Option<PipHit> {
     if state.pips.is_empty() || state.session_lock.is_locked() {
         return None;
@@ -187,10 +184,8 @@ fn pip_hit(state: &State, x: f32, y: f32, touch: bool) -> Option<PipHit> {
     state.pip_at(x, y, touch)
 }
 
-/// True for a press the shell keeps: a panel's border resizes it, its tab
-/// brings it back, and with Super held the panel itself moves. Any other
-/// press on a panel is its client's, which asks for the move itself
-/// (`xdg_toplevel.move`) when the press lands on the video.
+/// True for a press the shell keeps: a panel's border, its tab, or the panel
+/// with Super held. Any other is its client's, which asks for moves itself.
 fn pip_press(state: &mut State, x: f32, y: f32, input: DragInput) -> bool {
     if state.pip_drag.is_some() {
         return false;
@@ -277,7 +272,6 @@ fn popup_press(state: &mut State, x: f32, y: f32) -> PopupPress {
     let hit = popups
         .iter()
         .rposition(|(_, origin, size)| rect_contains(*origin, *size, x, y));
-    // Never force-close non-grab popups.
     let dismiss: Vec<usize> = crate::popups::popups_to_dismiss(popups.len(), hit)
         .into_iter()
         .filter(|&i| grabs[i])
@@ -365,8 +359,7 @@ fn refocus(state: &mut State, target: Target, x: f32, y: f32, time: InputTime) {
     send_motion(state, Some(target), x, y, time);
 }
 
-/// Aims the pointer at the client under the cursor for a scroll or hold;
-/// false when none should get it.
+/// Aims the pointer at the client under the cursor; false if none gets it.
 fn focus_under_cursor(state: &mut State, time: InputTime) -> bool {
     if state.region_select.is_some() || state.pointer_down {
         return false;

@@ -1,10 +1,7 @@
-//! The drawers by the rail. A drawer's tool is a service of its own, found
-//! by its manifest and reached over its socket; this is one more client of
-//! it, drawing the model it is sent and sending back what was picked.
-//! springchick's own tools and anyone else's come in by the same door:
-//! nothing of a tool is linked here. The clock's drawer is the one with no
-//! tool (`clock.rs`), and opens, closes and takes the keys as the others
-//! do. Drawn by `skia_gl::draw_drawer_overlay`.
+//! The drawers by the rail: one more client of each tool's socket, drawing
+//! the model it is sent and sending back what was picked
+//! (`docs/controls.md`). The clock's drawer is the one with no tool
+//! (`clock.rs`). Drawn by `skia_gl::draw_drawer_overlay`.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -31,8 +28,7 @@ use crate::state::State;
 /// The lit patch behind the icon of an open drawer, logical px.
 const LIT: (f32, f32) = (22.0, 19.0);
 const LIT_RADIUS: f32 = 3.0;
-/// A press this far above or below an icon is still on it: half the gap to
-/// the next.
+/// A press this far above or below an icon is still on it: half the gap.
 const REACH: f32 = 6.0;
 
 /// The tools whose icons the rail has had all along.
@@ -50,8 +46,7 @@ pub(crate) const SOUND: &str = "org.springchick.sound";
 pub(crate) const DISPLAYS: &str = "org.springchick.displays";
 /// The Displays drawer's slider, which the brightness keys move.
 const BRIGHTNESS: &str = "brightness";
-/// The brightness keys' level shows on the OSD once the tool has set it,
-/// if it says so this soon.
+/// How soon the tool must answer a brightness key for the OSD to show it.
 const BRIGHTNESS_OSD: Duration = Duration::from_secs(1);
 
 /// The rail's icon for a tool, for those that have one there.
@@ -68,13 +63,10 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
     }
 }
 
-/// The default output's row in the Sound tool's model, which the volume
-/// keys step.
+/// The Sound tool's row for the default output, which the volume keys step.
 const VOLUME: &str = "volume";
 
-/// What a volume key comes to on `sound`, as the Sound tool does it: 5% a
-/// step, up no further than 100% and never down from past it by more than
-/// a step, and a step unmutes. The rail shows this until the tool says.
+/// The rail's guess at a volume key's step, as the Sound tool does it.
 fn stepped(sound: sc_status::Sound, verb: &str) -> sc_status::Sound {
     let level = (sound.volume * 100.0).round() / 100.0;
     let volume = match verb {
@@ -102,11 +94,9 @@ const TEXT: [&str; 5] = [
     "TEXT",
 ];
 
-/// A drawer asked for as its tool was being connected to opens if the
-/// model comes this soon.
+/// How long a drawer asked for while its tool connects waits for the model.
 const WANTED: Duration = Duration::from_secs(3);
-/// A socket that has gone is tried again after this long, and then after
-/// twice as long each time, up to the longest.
+/// A gone socket is retried after this long, then doubling up to `RETRY_MAX`.
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
@@ -118,8 +108,7 @@ enum Link {
         client: Client,
         events: Receiver<Event>,
     },
-    /// Gone, or never there: when to try again, and how long to leave it
-    /// after that.
+    /// Gone, or never there: when to try again, and the wait after that.
     Down { retry: Instant, wait: Duration },
 }
 
@@ -128,8 +117,7 @@ struct Tool {
     link: Link,
     /// `None` with nothing to control, or no tool.
     model: Option<Model>,
-    /// What its drawer shows while the socket is gone, or while the tool
-    /// says it has nothing to show: that, and why.
+    /// Its drawer while the socket is gone or the tool has nothing to show.
     absent: Option<Model>,
     /// Why the tool has nothing to show, in its own words.
     why: Option<String>,
@@ -137,8 +125,7 @@ struct Tool {
     unlisted: bool,
     /// It has just said so: a drawer open on it closes.
     vanished: bool,
-    /// The Rex sessions it was last told are attached here, on this
-    /// connection.
+    /// The Rex sessions it was last told of, on this connection.
     told: Option<Vec<Session>>,
 }
 
@@ -199,8 +186,7 @@ impl Tool {
         }
     }
 
-    /// Takes in what the tool says it shows. One with nothing to show says
-    /// why, and its drawer is that reason and the way out.
+    /// Takes in what the tool says it shows, or why it has nothing to show.
     fn take(&mut self, model: Option<Model>) {
         let why = model.as_ref().and_then(|model| model.absent.clone());
         self.unlisted = model.as_ref().is_some_and(|model| model.unlisted);
@@ -256,8 +242,7 @@ impl Tool {
         }
     }
 
-    /// Takes the tool's news, and tries a socket that went again when it
-    /// is due and `wanted`. True when what its drawer shows has changed.
+    /// Takes the tool's news, retrying its socket if `wanted`. True on change.
     fn poll(&mut self, now: Instant, wanted: bool) -> bool {
         let mut changed = false;
         let mut gone = None;
@@ -303,8 +288,7 @@ impl Tool {
         }
     }
 
-    /// Tells the tool which Rex sessions are attached here, when that has
-    /// changed since it was last told.
+    /// Tells the tool which Rex sessions are attached here, if that changed.
     fn tell(&mut self, sessions: &[Session]) {
         if let Link::Up { client, .. } = &self.link {
             if self.told.as_deref() != Some(sessions) {
@@ -314,8 +298,7 @@ impl Tool {
         }
     }
 
-    /// The robot as the tool has it: lit with its antenna while an agent
-    /// is listed.
+    /// The robot as the tool has it: lit while an agent is listed.
     fn robot(&self) -> Option<sc_status::Agents> {
         use sc_status::Antenna;
         let icon = self.model.as_ref()?.icon.as_object()?;
@@ -328,8 +311,7 @@ impl Tool {
         Some(sc_status::Agents { lit: true, antenna })
     }
 
-    /// The rune as the tool has it: none while it says there is no
-    /// adapter, or while its socket is gone.
+    /// The rune as the tool has it: none without an adapter or its socket.
     fn rune(&self) -> Option<sc_status::Bluetooth> {
         use sc_status::{Alert, Radio};
         let icon = self.model.as_ref()?.icon.as_object()?;
@@ -347,8 +329,7 @@ impl Tool {
         Some(sc_status::Bluetooth { radio, status })
     }
 
-    /// The speaker as the Sound tool has it: none while PipeWire isn't
-    /// running.
+    /// The speaker as the Sound tool has it: none while PipeWire isn't running.
     fn speaker(&self) -> Option<sc_status::Sound> {
         let icon = self.model.as_ref()?.icon.as_object()?;
         Some(sc_status::Sound {
@@ -358,9 +339,7 @@ impl Tool {
         })
     }
 
-    /// Sends a volume key's verb to the Sound tool, when it has a default
-    /// output to step. Hands back what the speaker comes to from `from`, or
-    /// from what the tool last said.
+    /// Sends the Sound tool a volume key; returns what the speaker comes to.
     fn volume_key(&self, verb: &str, from: Option<sc_status::Sound>) -> Option<sc_status::Sound> {
         let model = self.model.as_ref()?;
         model.verb(verb)?;
@@ -404,28 +383,24 @@ pub(crate) struct DrawerState {
     /// The tools installed, from when the rail first shows.
     tools: Vec<Tool>,
     started: bool,
-    /// The open drawer: whose it is by id, and its selection, keys and
-    /// typing.
+    /// The open drawer: whose it is by id, and its selection, keys and typing.
     open: Option<(String, Shell)>,
     /// The clock's drawer, open in place of any tool's.
     pub(crate) clock: ClockState,
     /// Asked for before its tool had said anything.
     wanted: Option<(String, Instant)>,
-    /// Asked for with no such tool installed: the name it was asked for
-    /// by, and a drawer that says so.
+    /// Asked for by a name no installed tool has, and a drawer that says so.
     missing: Option<(String, Model)>,
     fonts: Option<Fonts>,
     ticked: Option<Instant>,
     moving: bool,
-    /// A finger or the pointer is on a slider of the open drawer: it has
-    /// every move until it lifts.
+    /// What holds one of the open drawer's sliders, and so has every move.
     sliding: Option<DragInput>,
     /// The speaker as the Sound tool last said it.
     speaker: Option<sc_status::Sound>,
     /// When a volume key last put its guess on the rail, ahead of the tool.
     guessed: Option<Instant>,
-    /// A brightness key was pressed with no drawer open on it: the OSD
-    /// shows the level the tool comes back with.
+    /// A brightness key pressed with no drawer open: the OSD shows the answer.
     brightness_osd: Option<(Instant, Option<f32>)>,
 }
 
@@ -434,8 +409,7 @@ pub(crate) struct DrawerState {
 /// mute pressed twice, or a change that failed, says nothing new.
 const GUESS: Duration = Duration::from_millis(700);
 
-/// Whether the rail should take `said`, the tool's speaker now: when it is
-/// news since `last`, or when a key's guess has stood too long.
+/// Whether the rail takes `said`: it is news since `last`, or a guess is stale.
 fn heed(
     said: Option<sc_status::Sound>,
     last: Option<sc_status::Sound>,
@@ -446,13 +420,11 @@ fn heed(
 }
 
 impl DrawerState {
-    /// Whether `grip` is what holds a slider.
     fn held_by(&self, grip: DragInput) -> bool {
         self.sliding == Some(grip)
     }
 
-    /// `grip` lifted: true when it was holding a slider, which it no longer
-    /// is. Another finger's lift changes nothing.
+    /// `grip` lifted: true when it was holding a slider, which it no longer is.
     fn let_go(&mut self, grip: DragInput) -> bool {
         let held = self.held_by(grip);
         if held {
@@ -483,10 +455,9 @@ impl DrawerState {
         self.tools.extend(found.into_iter().map(Tool::new));
     }
 
-    /// The tools whose drawers the omnibar lists by name: every one but
-    /// those with a row of their own, and those that say there is nothing
-    /// installed for them to control. One with nothing to show just now
-    /// is listed with why.
+    /// The tools whose drawers the omnibar lists by name: all but those with a
+    /// row of their own or nothing installed to control. One with nothing to
+    /// show just now is listed with why.
     pub fn rows(&self) -> Vec<(String, String)> {
         let listed = |tool: &&Tool| tool.manifest.id != WIFI && !tool.unlisted;
         let row = |tool: &Tool| {
@@ -518,8 +489,7 @@ impl DrawerState {
         self.tools.iter().find(|tool| tool.manifest.id == id)
     }
 
-    /// What the drawer that goes by `id` shows: its tool's model, that the
-    /// tool is absent, or that there is no such tool.
+    /// What the drawer `id` shows, if only that its tool is absent or unknown.
     fn shown(&self, id: &str) -> Option<&Model> {
         match self.tool(id) {
             Some(tool) => tool.shown(),
@@ -786,11 +756,9 @@ impl State {
         }
     }
 
-    /// A volume key, through the Sound tool: `more`, `less` or `mute` on
-    /// the default output, with the tool's cap at 100% and its unmuting.
-    /// Hands back what the speaker comes to, for the meter, or `None` when
-    /// the tool isn't there to take it. With the Sound drawer open its
-    /// slider moves, and the rail's meter stays hidden.
+    /// A volume key (`more`, `less` or `mute`), through the Sound tool. Hands
+    /// back what the speaker comes to, for the meter, or `None` with no tool to
+    /// take it. With the Sound drawer open its slider moves and no meter shows.
     pub(crate) fn sound_key(&mut self, verb: &str) -> Option<sc_status::Sound> {
         // Keys pressed faster than the tool answers step from the last guess.
         let from = self.drawer.guessed.and(self.rail_status.status.sound);
@@ -808,9 +776,7 @@ impl State {
         Some(speaker)
     }
 
-    /// The clock's drawer has no tool to hear from. A time zone that
-    /// changes moves the rail's clock at once, and while the drawer is open
-    /// each second is a frame, and the rail turns the minute with it.
+    /// The clock's news: a zone change, and each second its drawer is open.
     fn poll_clock(&mut self, rail_shown: bool, now: Instant) {
         let zone = self.drawer.clock.poll(rail_shown);
         let open = self.drawer.clock.open.is_some();
@@ -894,10 +860,9 @@ impl State {
         self.needs_render = true;
     }
 
-    /// A brightness key: the Displays tool steps the backlight. With its
-    /// drawer open the slider moves; otherwise the OSD shows the level the
-    /// tool comes back with. False with no tool to ask, for the shell to
-    /// set the backlight itself.
+    /// A brightness key: the Displays tool steps the backlight, and the OSD
+    /// shows the level it comes back with unless its drawer is open. False
+    /// with no tool to ask, for the shell to set the backlight itself.
     pub(crate) fn brightness_key(&mut self, up: bool) -> bool {
         let Some(tool) = self.drawer.tool(DISPLAYS) else {
             return false;
@@ -978,9 +943,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Carries out what a key or press came to: the tool is sent what was
-    /// picked, and what a verb leaves to the shell is done here. True when
-    /// the drawer is to close.
+    /// Carries out what a key or press came to. True when the drawer closes.
     fn drawer_did(&mut self, outcome: Outcome) -> bool {
         self.drawer.send(outcome.messages);
         for ShellAction { verb, value } in outcome.shell {
@@ -1011,11 +974,9 @@ impl State {
         outcome.close
     }
 
-    /// While open every press is the drawer's: a row acts, the switch
-    /// flips, and anywhere else closes it without reaching beneath, but
-    /// for a workspace's dot.
-    /// `grip` is what may drag a slider from here: the left button or a
-    /// finger, and `None` for any other button.
+    /// While open every press is the drawer's: anywhere outside it closes it
+    /// without reaching beneath, but for a workspace's dot. `grip` is what may
+    /// drag a slider from here: the left button or a finger.
     pub(crate) fn drawer_press(&mut self, x: f32, y: f32, grip: Option<DragInput>) -> bool {
         let Some(view) = self.drawer_view(Instant::now()) else {
             return false;
@@ -1066,10 +1027,9 @@ impl State {
         true
     }
 
-    /// A finger or the pointer moved while on a slider: the bar follows
-    /// it along, wherever it has gone. True while there is a slider to
-    /// move, so the move goes nowhere else.
-    /// Only the button or finger that took hold of it moves it.
+    /// The grip that took hold of a slider moved: the bar follows it, wherever
+    /// it has gone. True while there is a slider to move, so the move goes
+    /// nowhere else.
     pub(crate) fn drawer_slide(&mut self, x: f32, grip: DragInput) -> bool {
         if !self.drawer.held_by(grip) {
             return false;
@@ -1121,8 +1081,7 @@ impl State {
         }
     }
 
-    /// The icon the drawer of the tool `id` opens from, physical px, while
-    /// the rail shows one.
+    /// The rail icon the tool `id`'s drawer opens from, physical px.
     fn drawer_icon(&self, id: &str) -> Option<Rect> {
         let icon = rail_icon(id)?;
         let rail = self.rail_rect()?;
@@ -1162,9 +1121,7 @@ impl State {
             .is_some_and(|r| r.contains(x, y) && y < reach)
     }
 
-    /// The clock's drawer this frame: hanging down from the clock, its top
-    /// level with the clock's. A drawer grows away from its item's end of
-    /// the rail.
+    /// The clock's drawer this frame, hanging from the clock, tops level.
     fn clock_view(&mut self, now: Instant) -> Option<DrawerView> {
         let rail = self.rail_rect()?;
         let fonts = self.drawer.fonts()?;

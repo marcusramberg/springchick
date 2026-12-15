@@ -1,9 +1,6 @@
 //! The workspace minimap: one strip of marks per workspace that has windows,
 //! shown briefly when a step changes the window or workspace under an app.
-//! Each mark is as wide as its window's column, and the strips get thinner
-//! and fainter the further they are from the current workspace, and a named
-//! workspace's name sits left of its strip. A remote workspace's host sits
-//! right after its own strip. Timed like the volume OSD.
+//! Timed like the volume OSD.
 
 use sc_layout::Rect;
 use std::time::Instant;

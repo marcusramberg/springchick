@@ -6,7 +6,7 @@
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
-/// Whether the process `pid` runs in a sandbox, from its cgroup and whether
+/// Whether a process runs in a sandbox, from its cgroup and whether
 /// Flatpak's marker file is in its root.
 pub fn sandboxed(cgroup: &str, flatpak_info: bool) -> bool {
     flatpak_info
@@ -43,8 +43,7 @@ pub fn trusted(stream: &impl AsFd) -> bool {
     }
 }
 
-/// Whether `getsockopt(SO_PEERPIDFD)` failed with `errno` because the
-/// kernel doesn't have it.
+/// Whether `errno` from `getsockopt(SO_PEERPIDFD)` means the kernel lacks it.
 fn no_pidfds(errno: i32) -> bool {
     errno == libc::ENOPROTOOPT
 }

@@ -1,10 +1,7 @@
 //! The drawer under the rail's clock: the time with its seconds, this
-//! month's calendar and the time elsewhere. No tool is behind it. Its
-//! layout and drawing are the controls crates', as the other drawers' are,
-//! and here is what only the shell knows: the day the locale's week starts
-//! on, `[clock] zones`, and what systemd-timedated says of the time zone
-//! and of whether the clock is synced. Opened, closed and drawn by
-//! `drawer.rs`.
+//! month's calendar and the time elsewhere. Layout and drawing are the
+//! controls crates'; here is what only the shell knows: the locale's first
+//! weekday, `[clock] zones` and what systemd-timedated says.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -22,8 +19,7 @@ use tracing::warn;
 /// The name the clock's drawer is asked for by, as a tool's is.
 pub(crate) const CLOCK: &str = "clock";
 
-/// The lit patch behind the clock while its drawer is open: its two lines,
-/// logical px.
+/// The lit patch behind the clock while its drawer is open, logical px.
 const LIT: (f32, f32) = (26.0, 2.0 * rail::LINE);
 
 const TIMEDATE: &str = "org.freedesktop.timedate1";
@@ -80,7 +76,6 @@ impl Timedate {
 }
 
 pub(crate) struct ClockState {
-    /// The open drawer.
     pub open: Option<Clock>,
     setup: Setup,
     /// As timedated last had it. `None` until it answers.
@@ -152,10 +147,8 @@ impl ClockState {
         self.open.is_some() && unix != self.shown
     }
 
-    /// The open drawer at the moment `wall` reads, after `dt` more seconds:
-    /// where its parts sit, how far in it is, and whether it is still on
-    /// its way. As each minute turns it asks again whether the clock is
-    /// synced.
+    /// The open drawer at the moment `wall` reads, after `dt` more seconds. As
+    /// each minute turns it asks again whether the clock is synced.
     pub fn view(
         &mut self,
         (unix, offset): (i64, i32),
@@ -190,8 +183,7 @@ pub(crate) fn lit(width: f32, scale: f32) -> Rect {
 /// two lines and half the gap to the first dot.
 pub(crate) const REACH: f32 = rail::DOTS_TOP - rail::GAP / 2.0;
 
-/// What the drawer needs that the clock on the wall doesn't say. A zone the
-/// tz database doesn't have is left out, and said once.
+/// What the drawer needs beyond the wall clock; an unknown zone is left out.
 fn setup(config: &sc_config::Clock) -> Setup {
     let zone = |(id, name): &(String, Option<String>)| {
         let zone = Zone::new(id, name.as_deref());

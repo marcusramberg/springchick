@@ -130,8 +130,7 @@ struct ClosingLayer {
 
 pub struct LayerShell {
     output: Output,
-    /// Created but not yet mapped; drives the initial configure and map/unmap
-    /// transitions (mirrors niri).
+    /// Created but not yet mapped; drives the initial configure (mirrors niri).
     unmapped: HashSet<WlSurface>,
     last_usable: Rect,
     /// Slide-in progress `[0, 1)`; only bottom-docked surfaces move.
@@ -199,8 +198,7 @@ impl RegrowGuard {
     }
 }
 
-/// Records a map and reports [`FLAP_LIMIT`] maps within [`FLAP_WINDOW`].
-/// Clears the history when it trips.
+/// Records a map; true, and cleared, at [`FLAP_LIMIT`] within [`FLAP_WINDOW`].
 fn flapped(events: &mut Vec<f32>, now: f32) -> bool {
     events.retain(|t| now - *t <= FLAP_WINDOW);
     events.push(now);
@@ -537,8 +535,7 @@ impl LayerShell {
             .collect()
     }
 
-    /// Scaled to physical, offset by the remaining slide-in. Only
-    /// bottom-docked surfaces slide.
+    /// Scaled to physical, offset by a bottom-docked surface's remaining slide-in.
     fn place(&self, surface: &WlSurface, geo: Rectangle<i32, Logical>, dpi: f64) -> Rect {
         let phys = to_physical(geo, dpi);
         let mut r = phys;

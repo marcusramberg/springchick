@@ -548,7 +548,6 @@ impl Freezer {
                 e.frozen = false;
                 e.wake_at = None;
             }
-            // Give it the full delay again.
             e.due = Instant::now() + Duration::from_secs(res.freeze_delay_secs);
         }
     }
@@ -695,7 +694,6 @@ mod tests {
         cgs.into_iter().map(|c| c.unit).collect()
     }
 
-    /// `browser.scope` runs pid 10, `term.scope` pid 20.
     fn pids(path: &str) -> HashSet<i32> {
         match path {
             "/app.slice/browser.scope" => HashSet::from([10, 11]),

@@ -49,8 +49,7 @@ fn sync_positions(
     }
 }
 
-/// App ids with an open window, for the running dots. In place, as
-/// [`sync_positions`].
+/// App ids with open windows, for the running dots. In place, as [`sync_positions`].
 fn sync_running_apps(out: &mut HashSet<String>, toplevels: &[Option<AppToplevel>]) {
     let shown = |id: &str| !id.starts_with("unknown_") && id != SEARCH_APP_ID;
     out.retain(|id| toplevels.iter().flatten().any(|tl| tl.app_id == *id));
@@ -250,7 +249,7 @@ impl State {
             } => (*page, *page_count),
             _ => (0, self.home_page_count()),
         };
-        // `!` = not in the catalog. `~` = no reflow spring, so it can't be placed.
+        // `~` = no reflow spring, so it can't be placed.
         let slot = |id: &String, anim: &HashMap<String, (sc_anim::Spring, sc_anim::Spring)>| {
             if id.is_empty() {
                 return "_".to_string();
@@ -847,8 +846,7 @@ impl State {
         }
     }
 
-    /// The render context for [`crate::render::draw_scene`]. One builder for
-    /// both backends; inlined copies drifted.
+    /// The render context for [`crate::render::draw_scene`], for both backends.
     pub(crate) fn draw_ctx<'a>(
         &'a mut self,
         prep: &'a FramePrep,

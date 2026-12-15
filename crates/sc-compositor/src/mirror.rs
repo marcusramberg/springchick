@@ -4,10 +4,9 @@
 //! letterboxed. Which connectors are on and which is main is
 //! `sc_heads::Screens`'s to say; [`connected`] tells it what is plugged in.
 //!
-//! The blit undoes the fullscreen-app rotation: the external panel isn't
-//! being held sideways. It is [`crate::capture::blit_upright`], shared with
-//! screen capture. Mirrors render when the primary does, except while the
-//! phone panel is blanked, when the mirror's vblank drives the frame.
+//! The blit is [`crate::capture::blit_upright`]. Mirrors render when the
+//! primary does, except while the phone panel is blanked, when the mirror's
+//! vblank drives the frame.
 
 use std::error::Error;
 
@@ -45,7 +44,7 @@ pub struct MirrorOutput {
 /// rejects every flip; half a second of that is not a glitch.
 pub const GIVE_UP_AFTER: u32 = 30;
 
-/// Counts a mirror's consecutive failed frames. Pure, so the policy is testable.
+/// A mirror's consecutive failed frames.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FlipHealth {
     failures: u32,
@@ -285,9 +284,8 @@ pub fn connected(drm: &DrmDevice) -> Vec<(connector::Handle, sc_heads::Head)> {
     heads
 }
 
-/// Called from the udev hotplug handler and on resume. Drops mirrors that are
-/// unplugged or have given up, then picks up anything newly connected but
-/// for the connectors in `off`.
+/// Drops mirrors that are unplugged or have given up, then picks up anything
+/// newly connected but for the connectors in `off`.
 ///
 /// A mirror that gave up goes into `refused` and isn't re-created until the
 /// caller clears it on a real hotplug: an MST connector whose dock vanished

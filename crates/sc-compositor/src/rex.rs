@@ -1,22 +1,12 @@
-//! Rex sessions as workspaces. A session's terminal blocks open as windows,
-//! each a terminal running `sc-rex-attach`, on a workspace of the session's
-//! own. The server keeps the session: closing the windows detaches from it
-//! and ends nothing.
+//! Rex sessions as workspaces. A session's terminal blocks open as windows
+//! on a workspace of the session's own. The server keeps the session:
+//! closing the windows detaches from it and ends nothing.
 //!
-//! Servers are found, and may be named: the one on this machine, every
-//! computer on the tailnet ([`sc_rex::tailnet`]), and the `[rex] hosts` of
-//! the config. They are asked side by side on a thread, since a machine
-//! that is away answers slowly or never, and what each answered is kept so
-//! that a machine with no server is not asked on every search
-//! ([`sc_rex::probe`]). The compositor only ever reads the last answer.
-//!
-//! A session attached here is asked about on a beat, by a thread per server
-//! ([`watch_server`]). How long a server has been silent is the session's
-//! state ([`sc_rex::link`]): its rail dot, the notice
-//! over a workspace whose machine went away.
-//!
-//! The same thread ends a session and brings it back ([`Ask`]): the server
-//! holds an ended session only for the client that ended it.
+//! Servers (this machine's, the tailnet's, `[rex] hosts`) are asked side by
+//! side on a thread ([`search`]); the compositor only reads the last answer.
+//! A thread per attached server ([`watch_server`]) asks about its sessions
+//! on a beat, and ends a session and brings it back: the server holds an
+//! ended session only for the client that ended it.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -43,8 +33,7 @@ use crate::ui_state::{self, ToplevelId};
 /// What every Rex block's window is a window of.
 pub(crate) const REX_APP_ID: &str = "rex";
 
-/// The program in each block's terminal, and what a server's client list
-/// calls it.
+/// The program in each block's terminal, as a server's client list names it.
 const ATTACH: &str = "sc-rex-attach";
 
 /// The host of a session on this machine.
@@ -123,13 +112,11 @@ enum Created {
     Session(Found),
     /// Nothing answered on this machine's socket.
     NoServer(String),
-    /// The server answered but gave no session to open; one it made was
-    /// ended again.
+    /// The server gave no session to open; one it made was ended again.
     Failed(String),
 }
 
-/// What a server answered on one beat: how fast, and for each session asked
-/// about the other clients on it, or `None` once it is gone.
+/// One beat's answer: each asked session's other clients, or `None` once gone.
 struct Beat {
     rtt: Duration,
     sessions: Vec<(String, Option<Vec<String>>)>,
@@ -177,12 +164,10 @@ enum Told {
     Labelled(String),
     /// Where the block asked to move went, or why it stayed.
     Moved(String, Result<Went, String>),
-    /// The session that holds the block, with its label; `None` when none
-    /// does.
+    /// The session that holds the block, with its label; `None` when none does.
     Found(String, Result<Option<(String, String)>, String>),
 }
 
-/// Where a block went.
 struct Went {
     to: String,
     /// The label of the session made for it.
@@ -208,8 +193,7 @@ struct Ended {
 
 /// The thread asking one server about the sessions attached from here.
 struct Watch {
-    /// The sessions to ask about, and anything else. Dropped, the thread
-    /// ends.
+    /// The sessions to ask about, and anything else. Dropped, the thread ends.
     ask: Sender<Ask>,
     asked: Vec<String>,
     told: Receiver<Told>,
@@ -219,8 +203,7 @@ struct Watch {
     rtt: Duration,
 }
 
-/// What making a block in a session came to: the session, and the new
-/// blocks' ids.
+/// What making a block came to: the session and the new blocks' ids.
 type Made = Result<(String, Vec<String>), String>;
 
 #[derive(Default)]
@@ -230,8 +213,7 @@ pub(crate) struct Rex {
     search: Option<(Receiver<Vec<Found>>, Instant)>,
     /// `[rex] hosts`, asked on every search.
     hosts: Vec<Server>,
-    /// What each server answered, for the next search. Only search threads
-    /// lock it.
+    /// What each server answered; only search threads lock it.
     memory: Arc<Mutex<Memory>>,
     /// The blocks being made on a server, one receiver per ask.
     making: Vec<Receiver<Made>>,
@@ -240,22 +222,17 @@ pub(crate) struct Rex {
     /// `[rex] terminal`: termxy shows the blocks.
     pub(crate) use_term: bool,
     pub(crate) term: crate::term_link::TermLink,
-    /// Sessions being made here for the terminal key.
     creating: Vec<Creating>,
-    /// Sessions made on a workspace that had windows, by id: those windows,
-    /// to find it by when the first block lands.
+    /// By session id: the windows of the workspace it was made on.
     homes: HashMap<String, Vec<ToplevelId>>,
     /// That no server answers here was said, and none has since.
     said_no_server: bool,
     /// This machine's sessions, asked for once on start.
     restoring: Option<Receiver<Vec<Found>>>,
     restore_asked: bool,
-    /// Blocks that come back on start: their windows map without moving
-    /// the screen.
+    /// Blocks back on start, whose windows map without moving the screen.
     quiet: HashSet<(String, String)>,
-    /// Windows of new blocks of a session in view, mapped and not yet
-    /// placed: they open beside the focused window, as any new window does,
-    /// not where the session's order has them.
+    /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
     /// By session id.
     attached: HashMap<String, Attached>,
@@ -265,8 +242,7 @@ pub(crate) struct Rex {
     ended: Vec<Ended>,
     /// The block that refused a key, and when.
     shake: Option<(ToplevelId, Instant)>,
-    /// Blocks asked to move to another session, by endpoint and id: the
-    /// view follows them there.
+    /// Blocks asked to move to another session, by endpoint and id.
     moving: HashMap<(String, String), Moving>,
     /// Blocks gone from their session whose watch is asked where to.
     finding: HashSet<(String, String)>,
@@ -320,9 +296,7 @@ pub(crate) enum Notice {
 
 type Failure = Box<dyn Error + Send + Sync>;
 
-/// A connection to the server at `endpoint` that reads every session
-/// without joining any as a client other clients would see, and what it
-/// listed.
+/// A connection to `endpoint` that joins no session, and what it listed.
 fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Error> {
     let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
     link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
@@ -331,8 +305,7 @@ fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Erro
     Ok((control, all))
 }
 
-/// The session `id` as its `view` shows it; `None` when nothing of it could
-/// be shown.
+/// Session `id` as its `view` shows it; `None` when nothing could be shown.
 fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
     let blocks = sc_rex::view::terminals(view);
     if blocks.is_empty() {
@@ -352,7 +325,6 @@ fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
     })
 }
 
-/// Every session on the server at `endpoint`.
 fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
     let (mut control, all) = reader(endpoint)?;
     let mut found_here = Vec::new();
@@ -379,8 +351,7 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
     Ok(found_here)
 }
 
-/// A new session on the server at `endpoint`, with one shell block, and
-/// labelled `label` or by the server.
+/// A new one-shell session at `endpoint`, labelled `label` or by the server.
 fn create_session(endpoint: &str, label: Option<&str>) -> Created {
     let mut control = match reader(endpoint) {
         Ok((control, _)) => control,
@@ -437,8 +408,7 @@ fn unknown_blocks(
         .collect()
 }
 
-/// Whether a beat from `endpoint` telling `label` renames the session: one
-/// on that server, with no label of ours still on its way.
+/// Whether a beat's `label` renames the session: none of ours is on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
     session.endpoint == endpoint
         && session.labelling == 0
@@ -481,8 +451,7 @@ fn desktop_env(display: Option<&str>) -> Value {
     env
 }
 
-/// Asks for a new shell block in the session, in a window of its own; the
-/// session's layout there is the server's business. The connection is the
+/// Asks for a new shell block in the session. The connection is the
 /// watch's, attached at [`join`]: acting on a session needs the stream
 /// attached to it ("conflict, stream is not attached" otherwise).
 fn new_block(
@@ -528,8 +497,7 @@ fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
     memory.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The sessions on `server`, from the first of `endpoints` that answers as a
-/// Rex server. What each answered goes into `memory`.
+/// The sessions on the first of `endpoints` that answers as a Rex server.
 fn ask(label: &str, endpoints: &[String], memory: &Mutex<Memory>) -> Vec<Found> {
     for endpoint in endpoints {
         let sessions = sessions_on(label, endpoint);
@@ -552,8 +520,7 @@ fn ask(label: &str, endpoints: &[String], memory: &Mutex<Memory>) -> Vec<Found> 
     Vec::new()
 }
 
-/// The sessions the servers answered with, in the order they were asked,
-/// each listed once.
+/// The sessions the servers answered with, in the order asked, each once.
 fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
     let mut answers: Vec<&(usize, Vec<Found>)> = answers.iter().collect();
     answers.sort_by_key(|(i, _)| *i);
@@ -566,10 +533,9 @@ fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
     found
 }
 
-/// Asks every server side by side, for up to [`ANSWER`], and sends what
-/// they answered: as soon as this machine's has, again as each server known
-/// to be there does, and once more at the end. This machine's comes first,
-/// so a session it also serves over the tailnet is listed once, as `here`.
+/// Asks every server side by side, for up to [`ANSWER`], sending what they
+/// answered as it comes. This machine's comes first, so a session it also
+/// serves over the tailnet is listed once, as `here`.
 fn search(hosts: Vec<Server>, memory: &Arc<Mutex<Memory>>, out: &Sender<Vec<Found>>) {
     let start = Instant::now();
     let mut always = Vec::new();
@@ -657,9 +623,8 @@ fn attach_program() -> String {
 }
 
 /// A connection that can ask about every session, and how the server knows
-/// us: what tells our clients from another machine's. `token` continues the
-/// client of a connection that dropped, which is who can bring back what it
-/// ended.
+/// us. `token` continues the client of a connection that dropped, which is
+/// who can bring back what it ended.
 fn join(endpoint: &str, token: Option<&str>) -> Result<(Control<sc_rex::Link>, Value), Failure> {
     let link = sc_rex::connect(endpoint)?;
     link.set_timeout(Some(WATCH_TIMEOUT))?;
@@ -738,9 +703,8 @@ fn end(control: &mut Control<sc_rex::Link>, id: &str, undoable: bool) -> Result<
 }
 
 /// Moves the window holding `block` from `session` into `to`, or into a new
-/// session, with the program running; a window that holds other blocks too
-/// stays. A session left with no window ends. Fails only when the block
-/// stayed.
+/// session; a window that holds other blocks too stays. A session left with
+/// no window ends. Fails only when the block stayed.
 fn move_block(
     control: &mut Control<sc_rex::Link>,
     session: &str,
@@ -824,10 +788,9 @@ fn why(e: sc_rex::Error) -> String {
     }
 }
 
-/// Asks the server at `endpoint` about `asked`'s latest sessions every
-/// [`link::BEAT`], and runs what else is asked of it, until `asked` is
-/// dropped. A server that doesn't answer sends no beat, and is joined again
-/// on the next.
+/// Asks `endpoint` about `asked`'s latest sessions every [`link::BEAT`] and
+/// runs what else is asked, until `asked` is dropped. A silent server is
+/// rejoined on the next beat.
 fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
     let mut sessions = Vec::new();
     let mut server: Option<(Control<sc_rex::Link>, Value)> = None;
@@ -978,10 +941,9 @@ fn clock() -> String {
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
-/// Where the block `mine` goes among its session's blocks already in the
-/// row, `(column, block)` left to right, so the row reads in the session's
-/// `order`: before the first one that comes after it, else past the last.
-/// `None` with no sibling to go by.
+/// Where `mine` goes among its session's blocks already in the row
+/// (`(column, block)`, left to right) so the row reads in `order`. `None`
+/// with no sibling to go by.
 fn block_slot(order: &[String], mine: &str, siblings: &[(usize, &str)]) -> Option<usize> {
     let at = |block: &str| order.iter().position(|b| b == block);
     let me = at(mine)?;
@@ -992,14 +954,12 @@ fn block_slot(order: &[String], mine: &str, siblings: &[(usize, &str)]) -> Optio
     }
 }
 
-/// Whether a workspace of `windows` is a remote session's: one of them is
-/// in `remote`, the blocks of sessions on other machines.
+/// Whether one of `windows` is in `remote`, other machines' blocks.
 fn is_remote_workspace(windows: &[ToplevelId], remote: &HashSet<ToplevelId>) -> bool {
     windows.iter().any(|w| remote.contains(w))
 }
 
-/// The workspace a new window that is no block opens on: the one in view,
-/// or the empty last one when that is a remote session's.
+/// Where a window that is no block opens: in view, unless that is remote.
 fn local_opening(rows: &[&[ToplevelId]], current: usize, remote: &HashSet<ToplevelId>) -> usize {
     if is_remote_workspace(rows[current], remote) {
         rows.len() - 1
@@ -1008,8 +968,7 @@ fn local_opening(rows: &[&[ToplevelId]], current: usize, remote: &HashSet<Toplev
     }
 }
 
-/// The windows in `blocks` whose session's host, by `host_of`, is another
-/// machine. A session not known yet counts as this machine's.
+/// The `blocks` on another machine; an unknown session counts as this one's.
 fn remote_blocks<'a>(
     blocks: &HashMap<ToplevelId, (String, String)>,
     host_of: impl Fn(&str) -> Option<&'a str>,
@@ -1032,10 +991,8 @@ fn may_move_to(
     !blocks.contains_key(&id) && !is_remote_workspace(windows, remote)
 }
 
-/// The nearest workspace `dy` away from `current` that holds another
-/// session on the same server as `mine`, none of `mine`'s blocks, and that
-/// session: where a block of `mine` moves. `session_of` gives a window's
-/// session and its server.
+/// The nearest workspace `dy` away from `current` that holds another session
+/// on `mine`'s server and none of `mine`'s blocks, and that session.
 fn block_target<'a>(
     rows: &[&[ToplevelId]],
     current: usize,
@@ -1062,8 +1019,7 @@ fn block_target<'a>(
     }
 }
 
-/// How far a block that refused a key is from its place, in units of the
-/// shake's reach; `None` once it is still.
+/// A refusing block's offset, in shake reaches; `None` once it is still.
 fn shake_offset(since: Duration) -> Option<f32> {
     let t = since.as_secs_f32() / SHAKE.as_secs_f32();
     (t < 1.0).then(|| -(t * std::f32::consts::TAU).sin())
@@ -1122,7 +1078,6 @@ impl State {
         }
     }
 
-    /// Takes what the search in flight has answered so far.
     fn poll_rex_search(&mut self) {
         let Some((search, _)) = &self.rex.search else {
             return;
@@ -1137,8 +1092,7 @@ impl State {
         self.rex.search = None;
     }
 
-    /// Takes the blocks a keypress made ([`Self::rex_terminal`]) and
-    /// opens their windows on the session's workspace.
+    /// Opens the windows of blocks a keypress made ([`Self::rex_terminal`]).
     fn poll_rex_making(&mut self) {
         let making = std::mem::take(&mut self.rex.making);
         for rx in making {
@@ -1154,8 +1108,7 @@ impl State {
         }
     }
 
-    /// Opens the sessions the terminal key made here, or the plain terminal
-    /// when none came.
+    /// Opens the sessions the terminal key made, or the plain terminal.
     fn poll_rex_creating(&mut self) {
         let creating = std::mem::take(&mut self.rex.creating);
         for c in creating {
@@ -1202,9 +1155,7 @@ impl State {
         }
     }
 
-    /// On start, with the terminal key making sessions here: every session
-    /// this machine's server holds comes back, each on a workspace of its
-    /// own, without moving the screen.
+    /// On start, this machine's sessions come back on their own workspaces.
     fn poll_rex_restore(&mut self) {
         if !std::mem::replace(&mut self.rex.restore_asked, true) && self.rex.local_terminals {
             if let Some(socket) = sc_rex::local_socket() {
@@ -1262,8 +1213,7 @@ impl State {
         }
     }
 
-    /// The screen goes to session `id`'s workspace, and its blocks still on
-    /// their way map as any other.
+    /// Goes to session `id`'s workspace; its blocks still coming map as usual.
     fn show_session(&mut self, id: &str) {
         self.rex.quiet.retain(|(s, _)| s != id);
         let windows: Vec<ToplevelId> = self
@@ -1293,8 +1243,7 @@ impl State {
         }
     }
 
-    /// Opens windows for blocks the server just made in an attached session;
-    /// one detached meanwhile keeps them, unattached.
+    /// Opens windows for blocks the server just made in an attached session.
     fn open_new_blocks(&mut self, session: &str, blocks: &[String]) {
         let Some(about) = self.rex.attached.get_mut(session) else {
             return;
@@ -1315,9 +1264,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Opens windows for blocks a beat found that nothing here made, such
-    /// as `rex run`'s. Ones in a session out of view open without moving
-    /// the screen there.
+    /// Opens windows for blocks made elsewhere (`rex run`) that a beat found.
     fn open_blocks_made_elsewhere(&mut self, blocks: Vec<(String, sc_rex::view::Block)>) {
         let in_view = self.session_in_view();
         for (session, block) in blocks {
@@ -1338,8 +1285,7 @@ impl State {
         }
     }
 
-    /// Takes what the watches tell, forgets the sessions whose last block
-    /// closed, and says what changed.
+    /// Takes what the watches tell; forgets sessions whose last block closed.
     fn poll_rex_watches(&mut self, now: Instant) {
         if self.rex.attached.is_empty() && self.rex.watches.is_empty() {
             return;
@@ -1536,8 +1482,7 @@ impl State {
         }
     }
 
-    /// A watch answered an [`Ask::End`]. An ended session's windows close,
-    /// and it is kept for as long as its server holds it.
+    /// A watch answered an [`Ask::End`]: the windows close; kept while held.
     fn rex_ended(&mut self, id: &str, how: Result<(), String>, now: Instant) {
         let Some(session) = self.rex.attached.get_mut(id) else {
             return;
@@ -1561,8 +1506,7 @@ impl State {
         self.say("rex", said);
     }
 
-    /// A watch answered an [`Ask::Move`]: the block's window goes along,
-    /// and the view follows; one that stayed shakes.
+    /// A watch answered an [`Ask::Move`]: the window goes along, or shakes.
     fn rex_went(&mut self, endpoint: &str, block: &str, went: Result<Went, String>) {
         let key = (endpoint.to_owned(), block.to_owned());
         let Some(moving) = self.rex.moving.remove(&key) else {
@@ -1593,8 +1537,7 @@ impl State {
         self.rehome_block(endpoint, block, &went.to, moving.beside, true);
     }
 
-    /// A watch answered an [`Ask::Find`]: a block moved to a session not
-    /// attached here brings that session along, quietly.
+    /// A watch answered an [`Ask::Find`]: the block's session is attached.
     fn rex_found(
         &mut self,
         endpoint: &str,
@@ -1635,7 +1578,6 @@ impl State {
         self.rex.attached.insert(session.to_owned(), about);
     }
 
-    /// The window of `block` on the server at `endpoint`.
     fn rex_window_of(&self, endpoint: &str, block: &str) -> Option<ToplevelId> {
         self.rex_windows.iter().find_map(|(id, (s, b))| {
             let about = self.rex.attached.get(s)?;
@@ -1643,11 +1585,7 @@ impl State {
         })
     }
 
-    /// Files `block` under session `to`, attached here, and puts its window
-    /// on that session's workspace: `beside`'s, else the first with a
-    /// window of it, else a new one at the bottom named after it. With
-    /// `follow`, the view goes along under an app; else it stays where it
-    /// is. A block with no window gets one.
+    /// Files `block` under attached session `to`, its window on its workspace.
     fn rehome_block(
         &mut self,
         endpoint: &str,
@@ -1729,8 +1667,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// A watch answered an [`Ask::Undo`]: the session that came back is
-    /// attached again, as it was.
+    /// A watch answered an [`Ask::Undo`]: the session is attached again.
     fn rex_undone(&mut self, endpoint: &str, back: Result<String, String>) {
         let ended = &mut self.rex.ended;
         let at = match &back {
@@ -1930,8 +1867,7 @@ impl State {
         (!view.stale.is_empty()).then_some(view)
     }
 
-    /// The session and block of every Rex window here and every one on its
-    /// way.
+    /// The session and block of every Rex window here or on its way.
     fn rex_open(&self) -> impl Iterator<Item = &(String, String)> {
         let launching = self.launching.iter().filter_map(|l| l.rex.as_ref());
         let coming = self.rex.term.coming.iter().map(|c| &c.block);
@@ -2029,10 +1965,9 @@ impl State {
         (!taken).then_some(row)
     }
 
-    /// Moves to the workspace a Rex block's new window belongs on, right
-    /// before it is placed: its session's, or the empty one at the bottom of
-    /// the stack, which takes the session's name. Windows map long after the
-    /// attach, and the workspace in view then may be any.
+    /// Moves to the workspace a Rex block's new window belongs on, right before
+    /// it is placed: windows map long after the attach, and the workspace in
+    /// view then may be any.
     fn go_to_session(&mut self, id: ToplevelId) {
         let Some((session, _)) = self.rex_windows.get(&id) else {
             return;
@@ -2112,7 +2047,6 @@ impl State {
         self.close_session(session);
     }
 
-    /// Asks the session's windows to close.
     fn close_session(&self, session: &str) {
         for (id, _) in self.rex_windows.iter().filter(|(_, (s, _))| s == session) {
             if let Some(Some(tl)) = self.toplevels.get(*id) {
@@ -2206,11 +2140,9 @@ impl State {
         self.workspaces.move_focused(dy, closed)
     }
 
-    /// Asks block `id`'s server to move it into the nearest session `dy`
-    /// away on that server ([`block_target`]); its answer brings it there.
-    /// Down past the last, a new session takes it, unless it is its
-    /// session's only block. A block already on its way stays put. False if
-    /// there is none to ask.
+    /// Asks block `id`'s server to move it into the nearest session `dy` away
+    /// ([`block_target`]), or a new one past the last; the answer brings it
+    /// there. False if there is none to ask.
     fn move_block(&mut self, id: ToplevelId, dy: i32) -> bool {
         let Some((session, block)) = self.rex_windows.get(&id).cloned() else {
             return false;
@@ -2260,11 +2192,9 @@ impl State {
         true
     }
 
-    /// The terminal keybinding, whose own command is `cmd`. On a session's
-    /// workspace it is a new shell block in the session, on its machine;
-    /// anywhere else a new session here ([`Self::rex_new_session`]). False
-    /// leaves the key to its binding. The window opens when the server
-    /// answers ([`Self::poll_rex_making`]).
+    /// The terminal keybinding, whose own command is `cmd`: a new shell block
+    /// in the session in view, else a new session here
+    /// ([`Self::rex_new_session`]). False leaves the key to its binding.
     pub(crate) fn rex_terminal(&mut self, cmd: &str) -> bool {
         let now = Instant::now();
         let Some(session) = self.session_in_view() else {
@@ -2295,10 +2225,8 @@ impl State {
         true
     }
 
-    /// A new session on this machine's server, opening on the workspace in
-    /// view, or on one of its own when that is empty, and named after it if
-    /// it has a name. `cmd` runs instead when no session comes
-    /// ([`Self::poll_rex_creating`]).
+    /// A new session on this machine's server, opening on the workspace in view
+    /// or one of its own. `cmd` runs instead when no session comes.
     fn rex_new_session(&mut self, cmd: &str) -> bool {
         if !self.rex.local_terminals {
             return false;
@@ -2355,8 +2283,7 @@ impl State {
         self.open_session(id, about, true);
     }
 
-    /// Opens a session's blocks that aren't open yet, from what is known
-    /// `about` it; with `show`, the screen goes where they will land.
+    /// Opens a session's blocks that aren't open yet; `show` goes to them.
     fn open_session(&mut self, id: &str, about: Attached, show: bool) {
         let about = Attached {
             others: Vec::new(),
@@ -2412,8 +2339,8 @@ impl State {
     }
 
     /// Opens a terminal window attached to the session's `block`, unless one
-    /// is already here or on its way. With `beside` it opens beside the focused window, else where the
-    /// session's order has it.
+    /// is already here or on its way: beside the focused window with
+    /// `beside`, else where the session's order has it.
     fn open_block(
         &mut self,
         session: &str,

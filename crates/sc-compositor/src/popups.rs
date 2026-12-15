@@ -76,7 +76,6 @@ mod tests {
 
     #[test]
     fn target_for_rotated_app_is_the_landscape_area() {
-        // Rotated fullscreen app: the area is the axis-swapped output.
         assert_eq!(
             unconstrain_target((0, 0, 2400, 1080), (0, 0), (0, 0), 3.0),
             (0, 0, 800, 360)

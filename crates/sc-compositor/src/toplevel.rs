@@ -445,10 +445,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// After a block that came back on start is placed: the screen stays on
-    /// the workspace that held `was`, unless that was empty or held only the
-    /// same session's blocks. Then it lands on the session's first block, or
-    /// the one in front when termxy crashed.
+    /// Where the screen lands after a block that came back on start is placed.
     fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId]) {
         self.needs_render = true;
         let session = self.rex_windows.get(&id).map(|(s, _)| s);
@@ -721,8 +718,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// One per workspace with windows: its name, unless `minimap_names` is
-    /// off, and the machine it runs on.
+    /// One per workspace with windows: its name (if `minimap_names`) and machine.
     fn minimap_labels(&self, now: std::time::Instant) -> Vec<crate::minimap::Label> {
         use crate::minimap::Label;
         let (rows, _) = self.workspaces.layout();
@@ -1078,8 +1074,7 @@ impl State {
         }
     }
 
-    /// Another window took the front beside columns: the ones still
-    /// fullscreen go back to their columns. Requested counts too.
+    /// Windows still fullscreen behind a new front go back to their columns.
     fn leave_fullscreen_behind(&mut self, front: Option<ToplevelId>) {
         let columns = self.columns_mode();
         let behind: Vec<ToplevelSurface> = self
@@ -1567,11 +1562,9 @@ impl State {
             .or_else(|| self.workspaces.before(id))
     }
 
-    /// A floating dialog: its rect (physical, view space, centred in the
-    /// usable area), the origin its buffer is drawn at, and the draw scale
-    /// (`dpi`, shrunk for one wider than the screen: GTK can't go below its
-    /// minimum width). `None` for an app or an oversize dialog, which are
-    /// maximized.
+    /// A floating dialog's rect (physical, centred in the usable area), the
+    /// origin its buffer is drawn at, and the draw scale: `dpi`, shrunk when
+    /// GTK's minimum width is wider than the screen. `None` when maximized.
     pub(crate) fn floating_dialog(
         &self,
         id: ToplevelId,
@@ -1729,10 +1722,8 @@ fn commit_needs_frame(owner: Option<ToplevelId>, drawn: &[ToplevelId]) -> bool {
 }
 
 /// Whether a fullscreen `tid` goes back to its column now that `front` is in
-/// front. Beside columns it would be a column the size of the screen. A
-/// phone shows one window at a time, so there it keeps the screen for when
-/// it comes back, as it does on a wide output with no window in front (the
-/// overview, an empty workspace, the lock).
+/// front. Only beside columns: a phone shows one window at a time, so there
+/// it keeps the screen for when it comes back.
 fn leaves_fullscreen(columns: bool, front: Option<ToplevelId>, tid: ToplevelId) -> bool {
     columns && front.is_some_and(|f| f != tid)
 }

@@ -436,8 +436,7 @@ pub fn on_press(state: &mut State) {
     press_arm_gesture(state, x, y);
 }
 
-/// While open the menu owns every press; outside dismisses without
-/// falling through.
+/// While open the menu owns every press; outside dismisses without falling through.
 fn press_icon_menu(state: &mut State, x: f32, y: f32) -> Stage {
     let Some(menu) = &state.icon_menu else {
         return Stage::Fallthrough;
@@ -536,7 +535,6 @@ fn press_arm_gesture(state: &mut State, x: f32, y: f32) {
             start_y,
             source,
         } => {
-            // Arm a launch, page drag and pull-down from the same point.
             state.pending_launch = Some(PendingLaunch {
                 app_id: app_id.clone(),
                 origin,
@@ -776,8 +774,7 @@ fn release_icon_tap(state: &mut State) -> Stage {
     Stage::Fallthrough
 }
 
-/// Release-classified: up opens the switcher, right slides onto the top
-/// card. Bounces Home when there is no app.
+/// Release-classified: up opens the switcher, right slides onto the top card.
 fn release_bar_drag(state: &mut State, x: f32, y: f32) {
     let Some((start_x, start_y)) = state.bar_drag_start.take() else {
         return;

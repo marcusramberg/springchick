@@ -103,8 +103,8 @@ struct Drm {
     )>,
     refresh_mhz: i32,
     device_fd: DrmDeviceFd,
-    /// `None` means blanking falls back to freezing the last frame.
     connector: connector::Handle,
+    /// `None` means blanking falls back to freezing the last frame.
     dpms_prop: Option<property::Handle>,
     crtc: crtc::Handle,
     /// Restored when a gamma client releases. `None` if the CRTC has no LUT.
@@ -163,7 +163,6 @@ fn primary_surface(
     }
 }
 
-/// Whether the connector is a panel built into the computer.
 fn is_builtin(device: &DrmDevice, conn: connector::Handle) -> bool {
     use smithay::reexports::drm::control::connector::Interface;
     device.get_connector(conn, false).is_ok_and(|c| {
@@ -251,8 +250,7 @@ impl Drm {
         self.mirrors.iter().any(|m| m.lit)
     }
 
-    /// For the rail: external when the main connector isn't a built-in
-    /// panel, or something mirrors it.
+    /// External when the main connector isn't a built-in panel, or something mirrors it.
     fn displays(&self) -> sc_status::Displays {
         if is_builtin(&self.device, self.connector) && !self.mirroring() {
             sc_status::Displays::BUILT_IN
@@ -561,13 +559,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         state.capture_formats = Some((cap_node, group_formats(renderer.dmabuf_formats())));
     }
 
-    // DPMS really blanks; without it we can only freeze the last frame.
     let dpms_prop = find_dpms_prop(&device_fd, connector_handle);
     if dpms_prop.is_none() {
         warn!("connector exposes no DPMS property; blanking will freeze, not power off");
     }
 
-    // Snapshot the ramp to restore when a client releases control.
     let gamma_size = device_fd
         .get_crtc(crtc_handle)
         .map(|info| info.gamma_length())
@@ -656,9 +652,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fell_back: false,
     };
 
-    // calloop sources
-
-    // 1. DRM page-flip events.
     event_loop
         .handle()
         .insert_source(drm_notifier, |event, meta, app| match event {
@@ -704,7 +697,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| format!("insert drm source: {e}"))?;
 
-    // 2. libinput.
     let mut libinput =
         Libinput::new_with_udev(LibinputSessionInterface::from(app.drm._session.clone()));
     libinput
@@ -718,7 +710,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| format!("insert libinput source: {e}"))?;
 
-    // 3. udev display hotplug on our GPU. The rescan is idempotent.
+    // udev display hotplug on our GPU. The rescan is idempotent.
     let gpu_dev_id = device_fd.dev_id().ok();
     let udev_backend = udev::UdevBackend::new(&seat_name).map_err(|e| format!("udev: {e}"))?;
     event_loop
@@ -735,7 +727,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| format!("insert udev source: {e}"))?;
 
-    // 4. Session activate/deactivate (VT switch).
     event_loop
         .handle()
         .insert_source(session_notifier, |event, _, app| match event {
@@ -760,7 +751,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| format!("insert session source: {e}"))?;
 
-    // 5. Client traffic, so an idle compositor sleeps.
+    // Client traffic, so an idle compositor sleeps.
     event_loop
         .handle()
         .insert_source(
@@ -772,7 +763,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .map_err(|e| format!("insert wayland display source: {e}"))?;
 
-    // 6. New client connections.
     event_loop
         .handle()
         .insert_source(
@@ -784,7 +774,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .map_err(|e| format!("insert wayland listener source: {e}"))?;
 
-    // 7. Pre-suspend blanking; see `sleep`. Absent without logind.
+    // Pre-suspend blanking; see `sleep`. Absent without logind.
     if let Some(sleep) = crate::sleep::spawn() {
         let acks = sleep.acks;
         event_loop
@@ -892,10 +882,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for (cmd, reply) in requests.into_iter().flatten() {
             let _ = reply.send(app.record_cmd(cmd));
         }
-        // Long presses are polled here: page-flips stop on an idle screen.
         if crate::catalog_watch::take(&catalog_dirty) {
             app.state.reload_catalog();
         }
+        // Long presses are polled here: page-flips stop on an idle screen.
         crate::keybinds::poll(&mut app.state);
         app.state.poll_notices();
         app.state.poll_rail_status();
@@ -999,8 +989,7 @@ struct App {
     /// What `pointers` were last told, to notice a reload.
     pointing: sc_config::Pointers,
     waking_button: Option<u32>,
-    /// The last `reconcile_outputs` lit another screen than the one asked
-    /// for, which wouldn't light.
+    /// The screen asked for wouldn't light, so the last `reconcile_outputs` lit another.
     fell_back: bool,
 }
 
@@ -1770,9 +1759,7 @@ impl App {
         );
     }
 
-    /// Re-reads what is plugged in after hotplug, and makes the screens so:
-    /// a new one mirrors at once, and with the one screen that was on gone
-    /// the built-in comes back.
+    /// Re-reads what is plugged in after hotplug, and makes the screens so.
     fn refresh_outputs(&mut self) {
         self.drm.mirrors_stale = false;
         let connected = crate::mirror::connected(&self.drm.device);
@@ -1957,8 +1944,7 @@ impl App {
         }
     }
 
-    /// The lid closed or opened: the built-in screen goes off under it, and
-    /// comes back as it was.
+    /// The lid closed or opened: the built-in screen goes off under it and comes back.
     fn set_lid(&mut self, closed: bool) {
         if !self.state.screens.set_lid(closed) {
             return;
@@ -1969,9 +1955,7 @@ impl App {
         }
     }
 
-    /// Makes the connectors what `State::screens` says: the main one is the
-    /// primary, the others that are on mirror it, and the rest are dark. Then
-    /// apps get the main screen's size and scale, and clients hear of it.
+    /// Makes the connectors what `State::screens` says, then tells apps and clients.
     fn reconcile_outputs(&mut self) -> Result<(), String> {
         let lit: Vec<connector::Handle> = self
             .state
@@ -2016,10 +2000,7 @@ impl App {
         self.reconcile_with(lit, before, was_mirroring, swapped)
     }
 
-    /// When the screen chosen as main won't light: the old main stays, if
-    /// it is still there and lit, or else the first other screen that will
-    /// light is main and alone. The screens show it as a fallback, and
-    /// record it as nobody's choice.
+    /// The chosen main won't light: keep the old one if lit, else the first that will.
     fn light_any(&mut self, failed: connector::Handle) -> Result<Vec<connector::Handle>, String> {
         let old = self.drm.connector;
         let mut others: Vec<(connector::Handle, String)> = self
@@ -2049,8 +2030,7 @@ impl App {
         Err("no screen would light".into())
     }
 
-    /// The rest of `reconcile_outputs`, with the main screen in place:
-    /// mirrors for the others in `lit`, the scale, and the news.
+    /// The rest of `reconcile_outputs`, with the main screen in place.
     fn reconcile_with(
         &mut self,
         lit: Vec<connector::Handle>,

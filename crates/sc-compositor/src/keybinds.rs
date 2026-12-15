@@ -100,7 +100,6 @@ pub fn resolve(config: Config) -> KeyBindings {
     KeyBindings::new(entries, long_press).with_chords(chords)
 }
 
-/// Either Super key.
 fn is_switch_modifier(keysym: u32) -> bool {
     keysym == xkb::keysyms::KEY_Super_L || keysym == xkb::keysyms::KEY_Super_R
 }
@@ -292,10 +291,8 @@ fn key_input(
                 state.keys.swallowed.insert(keysym);
                 return FilterResult::Intercept(());
             }
-            // An open drawer has the keys, as the omnibar does below, but
-            // for the labelled hardware ones: the volume keys move the
-            // Sound drawer's slider as they would the volume without it, and
-            // the brightness keys the Displays drawer's.
+            // An open drawer has the keys, as the omnibar does below, except the
+            // labelled hardware ones, whose bindings move its sliders.
             let hardware = HARDWARE
                 .iter()
                 .any(|a| state.keys.tracker.bindings().binds_action(keysym, mask, a));
@@ -468,9 +465,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
     }
 }
 
-/// The hardware keys leave it open, and so does what only moves about the
-/// workspaces under it or takes a picture, the sheet included. Every other
-/// binding, a launch included, takes over the screen and closes it.
+/// What leaves the omnibar open: hardware keys, moves about the workspaces, a picture.
 fn keeps_omnibar(action: &Action) -> bool {
     matches!(
         action,
@@ -662,7 +657,6 @@ mod tests {
 
     #[test]
     fn shift_is_only_a_modifier() {
-        // Letters fold to lowercase, so `p` and `P` are the same key.
         let p = resolve_keysym("p").unwrap();
         assert_eq!(fold_case(resolve_keysym("P").unwrap()), p);
         assert_eq!(fold_case(p), p);
@@ -676,7 +670,6 @@ mod tests {
             fold_case(resolve_keysym("ISO_Left_Tab").unwrap()),
             resolve_keysym("Tab").unwrap()
         );
-        // Non-letter keysyms pass through.
         for name in ["Print", "exclam", "F5", "XF86PowerOff", "Escape"] {
             let sym = resolve_keysym(name).unwrap();
             assert_eq!(fold_case(sym), sym, "{name}");

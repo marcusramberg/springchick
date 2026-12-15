@@ -26,9 +26,8 @@ pub enum DebugCmd {
         name: String,
         hold_ms: u32,
     },
-    /// Press or release a key and return at once, leaving it held, so chords
-    /// (`keydown Super_L`, `key Tab`, `keyup Super_L`) can be scripted. Takes no
-    /// in-flight slot.
+    /// `keydown`/`keyup`: returns at once, leaving the key as it is, so chords
+    /// can be scripted. Takes no in-flight slot.
     KeyHold {
         name: String,
         down: bool,
@@ -37,8 +36,7 @@ pub enum DebugCmd {
     /// under it, falling back to the gesture funnel. Spelled `tap` too.
     Touch(f32, f32),
     /// Take over a drag from the search app with the finger still down. `at`
-    /// (output pixels) is for driving it by hand; a real handoff uses the live
-    /// touch.
+    /// (output pixels) drives it by hand; a real handoff uses the live touch.
     Drag {
         app_id: String,
         at: Option<(f32, f32)>,
@@ -49,8 +47,7 @@ pub enum DebugCmd {
     /// Answers `ok enabled|disabled ROTATION`.
     Rotation(Option<bool>),
     /// Supersampling for mirrors: `Some(Some(s))` forces `s`, `Some(None)`
-    /// returns to following the mirrors, `None` just queries.
-    /// Answers `ok SCALE WxH`.
+    /// follows the mirrors again, `None` queries. Answers `ok SCALE WxH`.
     RenderScale(Option<Option<f64>>),
     /// Re-read `config.toml` (live settings only) and rescan the catalog.
     Reload,
@@ -84,8 +81,7 @@ pub enum DebugCmd {
     Record(Option<(String, f64)>),
     Home,
     /// Open an app as an icon tap would (raise, else launch); `new_window`
-    /// forces a new instance. The search app uses this for attribution and
-    /// de-duplication.
+    /// forces a new instance. The search app launches through this.
     Launch {
         app_id: String,
         new_window: bool,
@@ -654,7 +650,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             let _ = reply.send("ok\n".into());
         }
         DebugCmd::Touch(x, y) => {
-            // Held ~120ms so clients register a tap.
             let slot = smithay::backend::input::TouchSlot::from(Some(0));
             let time = InputTime::now();
             crate::touch::down(state, x, y, slot, time);

@@ -50,9 +50,7 @@ impl Swiping {
     }
 }
 
-/// The rail as drawn: its width in physical px, whether each workspace has
-/// windows, the current one, what the ones that are Rex sessions show, the
-/// clock and the status at the foot.
+/// The rail as drawn. `width` is in physical px.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rail {
     pub width: f32,
@@ -225,7 +223,6 @@ impl ColumnMotion {
 pub struct RowSlide {
     leaving: Vec<(ToplevelId, Rect)>,
     dir: f32,
-    /// View heights the incoming row is from its place.
     offset: Spring,
     /// Under the fingers: nothing moves by itself.
     held: bool,
@@ -781,8 +778,7 @@ impl State {
         }
     }
 
-    /// Px of a column's width and of a workspace's height: what a swipe of
-    /// one of either covers.
+    /// The px a swipe of one column, and of one workspace, covers.
     fn swipe_spans(&self) -> (f32, f32) {
         let area = self.columns_area(self.layers.usable(self.dpi));
         let gap = (GAP_LOGICAL * self.dpi as f32).round();
@@ -846,9 +842,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// The current workspace `at` view heights below its place under the
-    /// fingers, the one above or below showing behind it. With none there
-    /// it only gives a little.
+    /// The row `at` view heights off its place under the fingers.
     fn hold_rows(&mut self, at: f32) {
         use crate::workspaces::stretch;
         let side = if at == 0.0 {
@@ -873,10 +867,9 @@ impl State {
         self.row_slide.hold(shown, side, uncovered);
     }
 
-    /// The fingers lifted at `time` ms. Through the columns the focus moves
-    /// the swipe's way and the view settles on it; between workspaces the
-    /// one uncovered comes in. Either carries on at the fingers' speed. A
-    /// short, slow or cancelled swipe springs back.
+    /// The fingers lifted at `time` ms: the focus or the workspace goes the
+    /// swipe's way, carrying on at the fingers' speed. A short, slow or
+    /// cancelled swipe springs back.
     pub(crate) fn swipe_end(&mut self, cancelled: bool, time: u32) {
         let Some(s) = self.swiping.take() else {
             return;

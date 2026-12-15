@@ -194,7 +194,6 @@ fn worker(tx: &calloop::channel::Sender<Event>, rx_ack: &Receiver<()>) {
             // Closing the fd is what lets logind proceed.
             drop(inhibitor.take());
         } else {
-            // Resumed. The inhibitor was consumed; re-arm for the next suspend.
             debug!(target: "springchick::debug", "resumed; re-arming the sleep inhibitor");
             if tx.send(Event::Resumed).is_err() {
                 return;

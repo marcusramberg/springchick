@@ -315,8 +315,7 @@ fn frost_live(
         .blur_backdrop(renderer, framebuffer, size, &region, sigma);
 }
 
-/// Paint the cached frost for `key`, priming it from what's drawn so far.
-/// `clip` of `None` paints everything.
+/// Paint `key`'s cached frost, primed from what's drawn; `clip` narrows it.
 fn frost_cached(
     renderer: &mut GlesRenderer,
     framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
@@ -456,8 +455,7 @@ impl Card {
         Card::inverse_transform(card_t).transform_rect_in(on_screen, &framebuffer)
     }
 
-    /// The view's left as a unit vector in a frame drawn with `card_t`: where
-    /// the fan's shadow falls on a card turned against the view.
+    /// The view's left as a unit vector in a `card_t` frame: the shadow's side.
     fn view_left(view: Size<i32, Physical>, base: Transform, card_t: Transform) -> (f32, f32) {
         let at = |x: i32| {
             let px = Rectangle::new((x, 0).into(), (1, 1).into());
@@ -472,9 +470,8 @@ impl Card {
     }
 
     /// Where the root surface actually lands: a backgrounded toplevel keeps its
-    /// configured size, so it may be smaller or offset from the card. Shadow,
-    /// scrim and the shader mask all use this. The root is `elements.last()`:
-    /// the slice is front-to-back.
+    /// configured size, so it may be smaller or offset from the card. The root
+    /// is `elements.last()`: the slice is front-to-back.
     fn drawn_bounds(
         &self,
         elements: &[WaylandSurfaceRenderElement<GlesRenderer>],
@@ -562,8 +559,7 @@ fn card_layer_elements(
 
 type ScaledTexture = RescaleRenderElement<RelocateRenderElement<TextureRenderElement<GlesTexture>>>;
 
-/// Everything a card draws under one mask: the app tree (front-to-back, with
-/// any docked layers first), the OSK slide-out, and the mask's bounds.
+/// What a card draws under one mask; front-to-back, docked layers first.
 struct CardContent {
     elements: SurfaceElements,
     closing: Option<ScaledTexture>,
@@ -598,8 +594,7 @@ fn closing_element(
     ))
 }
 
-/// The OSK sliding out of `host`'s card: drawn at its slid position and
-/// clipped by the card mask, which spans its resting rect. Marks it drawn.
+/// The OSK sliding out of `host`'s card, under the card mask. Marks it drawn.
 fn card_closing(
     renderer: &mut GlesRenderer,
     ctx: &mut DrawCtx<'_>,
@@ -855,7 +850,6 @@ fn round_app(frame: &mut GlesFrame<'_, '_>, size: Size<i32, Physical>, ctx: &Dra
     mask_rounded(frame, ctx, radius, card_rect, 0.5);
 }
 
-/// `rgb` as an opaque clear colour.
 fn opaque(rgb: u32) -> Color32F {
     let [_, r, g, b] = rgb.to_be_bytes().map(|c| c as f32 / 255.0);
     Color32F::new(r, g, b, 1.0)
@@ -881,7 +875,7 @@ fn draw_wallpaper(
     )
 }
 
-/// Pass 1: clear, below-app layers, and the app if opaquely fullscreen.
+/// Clear, below-app layers, and the app if opaquely fullscreen.
 /// Rotated or blurred apps get their own passes.
 fn pass_background(
     renderer: &mut GlesRenderer,
@@ -1064,7 +1058,7 @@ fn card_transform(
     ctx.transform + card_rotation(stored, drawn_size(elements, ctx.app_scale), size).transform()
 }
 
-/// Pass 2: the scaled app card over Home. Consumes `plan.app_elements`.
+/// The scaled app card over Home. Consumes `plan.app_elements`.
 fn pass_app_card(
     renderer: &mut GlesRenderer,
     framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
@@ -1291,7 +1285,6 @@ fn pass_switcher_cards(
         }
         let card_t = card_transform(ctx, tl.rotation, &app_elements, size);
         let upright = card_t == ctx.base();
-        // Docked layers sit in view space, so only an upright card carries them.
         let mut elements = if upright {
             card_layer_elements(renderer, ctx, tl.surface.wl_surface(), card.alpha)
         } else {
@@ -1482,8 +1475,7 @@ fn pass_dialog(
     )
 }
 
-/// Each panel's shadow, then its window masked to the rounded panel; the
-/// tabs of the stashed ones after.
+/// Each panel's shadow, then its masked window; the stashed ones' tabs after.
 fn pass_pips(
     renderer: &mut GlesRenderer,
     framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
@@ -1594,8 +1586,7 @@ fn draw_closing(
     Ok(())
 }
 
-/// The rail's strip, over any column scrolled under it and under the
-/// overlays: its ground, a bar docked there drawn again, the workspace dots.
+/// The rail's strip, over any column scrolled under it and under the overlays.
 fn pass_rail(
     renderer: &mut GlesRenderer,
     framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
@@ -1630,8 +1621,7 @@ fn pass_rail(
     Ok(())
 }
 
-/// The blur behind the minimap's glass; [`pass_chrome`] draws the panel over
-/// it. Ramps out with the panel.
+/// The blur behind the minimap's panel ([`pass_chrome`]), ramping out with it.
 fn pass_minimap_frost(
     renderer: &mut GlesRenderer,
     framebuffer: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,
@@ -1733,7 +1723,6 @@ fn send_frame_callbacks(ctx: &mut DrawCtx<'_>) {
     }
 }
 
-/// Collect all obligations for a surface whose contents were drawn.
 fn collect_surface_obligations(surface: &WlSurface, ctx: &mut DrawCtx<'_>) {
     send_frames_surface_tree(surface, ctx.prep.frame_time);
     crate::presentation::take_feedback(surface, &mut ctx.sinks.presented);

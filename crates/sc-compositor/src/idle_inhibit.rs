@@ -90,7 +90,6 @@ mod tests {
         assert!(!inhibited_by(&set(&["bg-app"]), Some(&"app"), mapped_layer));
     }
 
-    /// dms relays a D-Bus screensaver inhibit onto its bar layer surface.
     #[test]
     fn mapped_layer_inhibitor_counts() {
         assert!(inhibited_by(&set(&["bar"]), Some(&"app"), mapped_layer));

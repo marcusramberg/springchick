@@ -109,8 +109,7 @@ fn wrap(font: &Font, words: &str, width: f32) -> Vec<String> {
     lines
 }
 
-/// Over a workspace whose machine has been away too long to wait for: what
-/// happened, what is kept, and the way out.
+/// The notice over a workspace whose machine has been away too long.
 fn card(
     canvas: &Canvas,
     font: &Font,

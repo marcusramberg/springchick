@@ -29,7 +29,7 @@ pub fn derive_floor(capacities: &[u32]) -> Option<u32> {
     Some(floor.min(1024))
 }
 
-/// `(cpu index, cpu_capacity)`; also used by [`crate::resources`].
+/// `(cpu index, cpu_capacity)` of every CPU that reports one.
 pub fn read_capacities() -> Vec<(u32, u32)> {
     let Ok(entries) = std::fs::read_dir(CPU_DIR) else {
         return Vec::new();

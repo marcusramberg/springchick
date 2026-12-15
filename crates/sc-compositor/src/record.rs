@@ -620,8 +620,7 @@ fn submit_loop(shared: &Shared, jobs: Receiver<Job>, pairs: &[(Dmabuf, Dmabuf)],
     shared.draining.store(true, Ordering::Release);
 }
 
-/// Writes the bitstream and timestamps, and frees returned pairs. Ends at the
-/// encoder's LAST buffer; returns the frames written.
+/// Writes the stream until the encoder's LAST buffer; returns the frame count.
 fn drain_loop(
     shared: &Shared,
     mapped: Vec<Mapped>,

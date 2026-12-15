@@ -35,7 +35,6 @@ struct FrameInner {
     /// View size `region` was cut from. A rotation between `capture_output`
     /// and `copy` invalidates both it and the client's buffer.
     view: Size<i32, BufferCoord>,
-    /// A second copy is an `already_used` protocol error.
     used: bool,
 }
 

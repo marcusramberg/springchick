@@ -197,8 +197,7 @@ impl Workspaces {
         self.step_from_current(dy)
     }
 
-    /// The view's left edge that puts each of the current row's columns in
-    /// its place: mid-view with `center`, else at the view's left edge.
+    /// The view's left edge that shows each column of the current row.
     fn anchors(&self, center: bool) -> Vec<f32> {
         let mut left = 0.0;
         self.row()
@@ -241,12 +240,9 @@ impl Workspaces {
         edge + out * stretch(unstretch(over) + rest)
     }
 
-    /// A swipe that `moved` the view to `scroll` was let go at `velocity`
-    /// area widths a second. A flick goes its way however short, but one
-    /// back toward where the swipe began only returns there; otherwise past
-    /// `commit` the focus moves the way of the swipe. It lands at least one
-    /// column along, on the anchor nearest to where the view was thrown, or
-    /// nothing changes.
+    /// A swipe that `moved` the view to `scroll` was let go at `velocity` area
+    /// widths a second. A flick, or a swipe past `commit`, moves the focus at
+    /// least one column its way; a flick back toward the start changes nothing.
     pub fn settle_swipe(
         &mut self,
         scroll: f32,
@@ -307,8 +303,7 @@ impl Workspaces {
         row.focus = at;
     }
 
-    /// Focus stays on the same window, or passes to the right neighbour of a
-    /// focused one (the left at the row's end).
+    /// The focus of a window taken passes right, or left at the row's end.
     fn take(&mut self, r: usize, i: usize) {
         let row = &mut self.rows[r];
         row.windows.remove(i);
@@ -474,10 +469,8 @@ impl Workspaces {
     }
 
     /// Carries the focused window to the nearest workspace up (`dy` < 0) or
-    /// down that `closed` does not hold shut, and follows it. Down, that is
-    /// at worst the empty last one; up past only closed ones, a new
-    /// workspace at the top. A row's only window carried onto an empty one
-    /// takes the row's name along.
+    /// down that `closed` does not hold shut, making one if there is none, and
+    /// follows it. A row's only window takes the row's name to an empty one.
     pub fn move_focused(&mut self, dy: i32, closed: impl Fn(&[ToplevelId]) -> bool) -> bool {
         let Some(id) = self.focused() else {
             return false;

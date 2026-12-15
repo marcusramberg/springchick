@@ -61,7 +61,7 @@ pub(crate) fn draw(
         theme,
     );
 
-    // ---- bar: session │ mode › field … unread
+    // The bar: session │ mode › field … unread.
     let mut x = session(canvas, font, view, top, theme, scale);
     x = text(canvas, font, view.mode, x, top, s(BAR), theme.muted);
     unread(canvas, font, view.unread, width, top, theme, scale);
@@ -92,7 +92,6 @@ pub(crate) fn draw(
         theme,
     );
 
-    // ---- list
     let body = top + s(BAR + 1.0);
     let list_w = list_width(width);
     rule(
@@ -177,7 +176,7 @@ pub(crate) fn draw(
         canvas.restore();
     }
 
-    // ---- ledger: what Enter does
+    // The ledger: what Enter does.
     let lx = list_w + s(PAD);
     let ly = body + s(12.0);
     canvas.save();
@@ -309,8 +308,7 @@ fn unread(canvas: &Canvas, font: &Font, n: usize, width: f32, top: f32, theme: T
     text(canvas, font, &label, x, top, BAR * scale, theme.accent);
 }
 
-/// A new notice as the bar on its own: who it's from, its title and the
-/// start of its body, with its time running out along the hairline.
+/// A new notice as the bar on its own, its time running out along the hairline.
 fn draw_banner(
     canvas: &Canvas,
     width: f32,
@@ -382,8 +380,7 @@ fn wrap(font: &Font, s: &str, width: f32) -> Vec<String> {
     lines
 }
 
-/// A kept thing's thumbnail, as large as fits, never larger than it is
-/// at this scale, with a hairline round it.
+/// A kept thing's thumbnail, as large as fits but never upscaled.
 fn draw_thumb(canvas: &Canvas, png: &[u8], area: Rect, theme: &Theme, scale: f32) {
     let Some(image) = Image::from_encoded(Data::new_copy(png)) else {
         return;
@@ -594,8 +591,7 @@ fn draw_diagram(canvas: &Canvas, font: &Font, d: &Diagram, area: Rect, theme: &T
     }
 }
 
-/// Each column's `(x, width)`: widths as on screen, squeezed when the row is
-/// wider than the output.
+/// Each column's `(x, width)`, squeezed when the row is wider than the output.
 fn spread(cells: &[Cell], left: f32, right: f32, scale: f32) -> Vec<(f32, f32)> {
     let gaps = GAP * scale * cells.len().saturating_sub(1) as f32;
     let total: f32 = cells.iter().map(|c| c.width).sum();

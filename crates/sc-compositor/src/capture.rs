@@ -60,11 +60,9 @@ pub fn offscreen(
     }
 }
 
-/// Blit a panel-space scene into `fb`, undoing the view rotation and
-/// aspect-fitting into `dst_size`. Shared by external mirroring (where the
-/// external panel is not being held sideways) and screen capture (where
-/// clients are owed pixels in the space the output advertises). An exact
-/// aspect match fills; anything else letterboxes on black.
+/// Blit a panel-space scene into `fb` upright, aspect-fit into `dst_size`
+/// on black: an external panel isn't held sideways, and capture clients are
+/// owed pixels in the space the output advertises.
 pub fn blit_upright(
     renderer: &mut GlesRenderer,
     fb: &mut <GlesRenderer as RendererSuper>::Framebuffer<'_>,

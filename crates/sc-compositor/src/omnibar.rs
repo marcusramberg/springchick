@@ -21,8 +21,7 @@ pub(crate) struct OmnibarState {
     pub open: bool,
     changed: Option<Instant>,
     blank: bool,
-    /// A blank screen opened it and nobody has used it since: it goes
-    /// with the blank.
+    /// A blank screen opened it, unused since: it goes with the blank.
     unasked: bool,
     /// Names given to workspaces, the latest first.
     used: Vec<String>,

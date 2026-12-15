@@ -28,7 +28,6 @@ const SCHEME_KEY: &str = "/org/gnome/desktop/interface/color-scheme";
 pub struct Wallpaper {
     dark: Option<PathBuf>,
     light: Option<PathBuf>,
-    /// `wallpaper_behind_windows`: also under the columns.
     behind_windows: bool,
     /// The scheme watcher's flag; started by the first `wallpaper_light`.
     is_light: Option<Arc<AtomicBool>>,

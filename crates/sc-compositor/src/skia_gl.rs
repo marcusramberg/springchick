@@ -121,8 +121,6 @@ impl CardDecor {
     }
 }
 
-/// Clipped to outside the card: apps are often translucent, and an unclipped
-/// shadow shows through them as a dark wash.
 /// Launching icon: eased in over the ramp, then breathes at the rate (rad/s),
 /// shrinking and darkening by these fractions at the trough.
 const LAUNCH_RAMP_SECS: f32 = 0.25;
@@ -546,7 +544,6 @@ impl SkiaGl {
         self.flush_draws();
     }
 
-    /// Manual surface acquisition, as in `draw_icon_menu`.
     pub fn draw_folder_panel(
         &mut self,
         folder: &crate::render::FolderView,
@@ -690,7 +687,6 @@ impl SkiaGl {
         self.ensure_font();
         self.upload_missing_icons(icon_cache);
 
-        // Manual acquisition: the body needs `&self.icon_images` and `&self.font`.
         if !self.ensure_surface() {
             return;
         }
@@ -764,8 +760,6 @@ impl SkiaGl {
             self.theme.foreground,
             self.scale,
         );
-
-        // No bar here: the chrome overlay draws the pill.
 
         if let Some(view) = arrange {
             for slot in anim_slots.iter().chain(dock_slots.iter()) {
@@ -1134,8 +1128,7 @@ impl SkiaGl {
     }
 
     /// All cards' decor in one pass, back-to-front, after the cards were
-    /// drawn. Each card's pieces are clipped out of every card in front, which
-    /// is what the old draw order (shadow, card, scrim, badge per card) gave.
+    /// drawn. Each card's pieces are clipped out of every card in front.
     /// The shadow and scrim are [`crate::gles_fx`]'s.
     pub fn draw_cards_decor(
         &mut self,
@@ -1344,8 +1337,7 @@ fn draw_cursor_cross(canvas: &skia_safe::Canvas, x: f32, y: f32, scale: f32) {
     }
 }
 
-/// A glass strip rounded on its inner side, with a chevron pointing back
-/// into the view.
+/// A glass strip rounded on its inner side, its chevron pointing into the view.
 fn draw_pip_tab(canvas: &skia_safe::Canvas, tab: &crate::pip::PipTab, theme: Theme, scale: f32) {
     if tab.alpha <= 0.0 {
         return;
@@ -1400,9 +1392,7 @@ fn draw_region_select(
     canvas.draw_rect(Rect::from_xywh(x, y, rw, rh), &border);
 }
 
-/// Photocopier scan: a brief white pop over the captured rect, a light bar
-/// swept down it, and a border that fades out. A region flash draws only
-/// around its rect; the full flash covers the output.
+/// Photocopier scan: a white pop, a bar swept down the rect, a fading border.
 fn draw_screenshot_flash(
     canvas: &skia_safe::Canvas,
     w: f32,
@@ -1478,8 +1468,7 @@ fn draw_touch_marks(
     }
 }
 
-/// A glass panel above the bottom edge, over the blur `render` put there: a
-/// strip of marks per workspace, and a bracket around what is in view.
+/// The minimap's glass panel, over the blur `render` put there.
 fn draw_minimap(
     canvas: &skia_safe::Canvas,
     layout: &crate::minimap::Layout,
@@ -1617,8 +1606,7 @@ fn draw_volume_osd(
     }
 }
 
-/// Seconds since launch while an app is waiting for its window. With several
-/// in flight, the oldest wins.
+/// Seconds since the oldest pending launch of `app_id`.
 fn launch_pulse(launch_pulses: &[(String, f32)], app_id: &str) -> Option<f32> {
     launch_pulses
         .iter()

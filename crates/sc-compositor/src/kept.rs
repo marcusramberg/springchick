@@ -165,8 +165,7 @@ fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgba, info.width, info.height))
 }
 
-/// Everything a client writes for each type, or `None` past [`MAX_DATA`]
-/// or when it never starts.
+/// What a client writes per type; `None` past [`MAX_DATA`] or if it stalls.
 fn read_all(pipes: Vec<(String, OwnedFd)>) -> Option<Vec<(String, Vec<u8>)>> {
     let mut total = 0u64;
     let mut parts = Vec::new();

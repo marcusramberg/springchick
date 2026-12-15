@@ -71,7 +71,7 @@ pub fn locker_to_run(locker: &str, locked: bool) -> Option<&str> {
     (!locker.is_empty() && !locked).then_some(locker)
 }
 
-/// Split out so the locked-without-surface rule is testable.
+/// What to draw: black while locked without a surface.
 pub fn lock_view(locked: bool, has_surface: bool) -> LockView {
     match (locked, has_surface) {
         (false, _) => LockView::Unlocked,
