@@ -1,5 +1,5 @@
-//! The environment and the clock, read one way for every crate. Only `std`,
-//! so anything may depend on it.
+//! The environment, the clock and a process's parents, read one way for
+//! every crate. Only `std`, so anything may depend on it.
 //!
 //! What reads the environment takes it as `env`: `std::env::var_os`, or a
 //! test's closure.
@@ -80,6 +80,27 @@ pub fn which<S: Into<OsString>>(
     let path = env("PATH")?.into();
     let mut found = std::env::split_paths(&path).map(|dir| dir.join(program));
     found.find(executable)
+}
+
+/// The `PPid` of a `/proc/<pid>/status`.
+fn ppid(status: &str) -> Option<u32> {
+    let line = status.lines().find_map(|line| line.strip_prefix("PPid:"))?;
+    line.trim().parse().ok()
+}
+
+/// [`ancestors`], over any way of finding a parent.
+fn walk(pid: u32, max: usize, parent: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
+    let up = |pid| parent(pid).filter(|&up| up > 1);
+    std::iter::successors(up(pid), |&at| up(at))
+        .take(max)
+        .collect()
+}
+
+/// `pid`'s parents, the nearest first and at most `max`. Stops before pid 1,
+/// which every process comes from.
+pub fn ancestors(pid: u32, max: usize) -> Vec<u32> {
+    let status = |pid| std::fs::read_to_string(format!("/proc/{pid}/status"));
+    walk(pid, max, |pid| ppid(&status(pid).ok()?))
 }
 
 #[cfg(test)]
@@ -184,5 +205,26 @@ mod tests {
         );
         assert_eq!(which(root.join("a/tool").to_str().unwrap(), env), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_parent_comes_from_the_status_file() {
+        let status = "Name:\tfoot\nUmask:\t0022\nTgid:\t42\nPid:\t42\nPPid:\t17\nTracerPid:\t0\n";
+        assert_eq!(ppid(status), Some(17));
+        assert_eq!(ppid("Name:\tfoot\nPid:\t42\n"), None);
+        assert_eq!(ppid(""), None);
+        assert!(!ancestors(std::process::id(), 16).is_empty());
+    }
+
+    #[test]
+    fn the_walk_up_stops_at_the_limit_at_init_and_at_a_process_that_is_gone() {
+        let tree = |links: &'static [(u32, u32)]| {
+            move |pid| links.iter().find(|link| link.0 == pid).map(|link| link.1)
+        };
+        let long = tree(&[(10, 9), (9, 8), (8, 7), (7, 6), (6, 5)]);
+        assert_eq!(walk(10, 3, long), [9, 8, 7]);
+        assert_eq!(walk(10, 6, long), [9, 8, 7, 6, 5]);
+        assert_eq!(walk(10, 6, tree(&[(10, 9), (9, 1)])), [9]);
+        assert_eq!(walk(10, 6, tree(&[(10, 0)])), [0u32; 0]);
     }
 }

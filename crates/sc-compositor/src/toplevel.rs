@@ -215,7 +215,7 @@ impl State {
         if let Some(child) = spawn_app(entry, &self.wayland_socket, &token, scope.as_deref()) {
             self.launching.push(Launching {
                 app_id: app_id.to_string(),
-                pid: child.id() as i32,
+                pid: child.id(),
                 child,
                 token,
                 started: std::time::Instant::now(),
@@ -249,8 +249,8 @@ impl State {
             }
         }
         let pid = surface.client()?.get_credentials(&self.dh).ok()?.pid;
-        let chain = provenance::ancestry(pid);
-        let pids: Vec<i32> = self.launching.iter().map(|l| l.pid).collect();
+        let chain = provenance::ancestry(pid.try_into().ok()?);
+        let pids: Vec<u32> = self.launching.iter().map(|l| l.pid).collect();
         let i = provenance::match_ancestry(&pids, &chain)?;
         Some(self.launching.remove(i))
     }

@@ -84,7 +84,7 @@ pub(crate) struct Launching {
     pub app_id: String,
     pub child: Child,
     /// Kept apart from `child` because reaping consumes the handle.
-    pub pid: i32,
+    pub pid: u32,
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,

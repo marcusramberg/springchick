@@ -118,7 +118,8 @@ pub fn serve(
                 (NAME, "Notify") => match notification(&msg) {
                     Some((mut item, replaces)) => {
                         item.pid = msg.sender().and_then(|s| sender_pid(bus, &s));
-                        item.parents = item.pid.map(parents).unwrap_or_default();
+                        let up = |pid| sc_env::ancestors(pid, 16);
+                        item.parents = item.pid.map(up).unwrap_or_default();
                         let (id, out) = notices.borrow_mut().notify(item, replaces);
                         emit(bus, &out.signals);
                         outbox.borrow_mut().extend(out.events);
@@ -160,32 +161,6 @@ fn sender_pid(bus: &LocalConnection, sender: &str) -> Option<u32> {
         )
         .ok()?;
     Some(pid)
-}
-
-fn parents(pid: u32) -> Vec<u32> {
-    let mut chain = Vec::new();
-    let mut at = pid;
-    while chain.len() < 16 {
-        let Some(up) = std::fs::read_to_string(format!("/proc/{at}/status"))
-            .ok()
-            .and_then(|s| ppid(&s))
-        else {
-            break;
-        };
-        if up <= 1 {
-            break;
-        }
-        chain.push(up);
-        at = up;
-    }
-    chain
-}
-
-fn ppid(status: &str) -> Option<u32> {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("PPid:"))
-        .and_then(|v| v.trim().parse().ok())
 }
 
 fn error(msg: &Message, name: &str) -> Message {
@@ -292,13 +267,6 @@ mod tests {
             strip_markup("<b>Ada</b>: 1 &lt; 2 &amp;&amp; <i>so</i> on"),
             "Ada: 1 < 2 && so on"
         );
-    }
-
-    #[test]
-    fn the_parent_comes_from_the_status_file() {
-        assert_eq!(ppid("Name:\tfoot\nPid:\t42\nPPid:\t17\n"), Some(17));
-        assert_eq!(ppid("Name:\tfoot\n"), None);
-        assert!(!parents(std::process::id()).is_empty());
     }
 
     #[test]
