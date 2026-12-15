@@ -447,7 +447,8 @@ impl State {
 
     /// After a block that came back on start is placed: the screen stays on
     /// the workspace that held `was`, unless that was empty or held only the
-    /// same session's blocks. Then it lands on the session's first block.
+    /// same session's blocks. Then it lands on the session's first block, or
+    /// the one in front when termxy crashed.
     fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId]) {
         self.needs_render = true;
         let session = self.rex_windows.get(&id).map(|(s, _)| s);
@@ -459,8 +460,11 @@ impl State {
             return;
         }
         let (rows, current) = self.workspaces.layout();
-        if let Some(&first) = rows[current].first() {
-            self.raise_toplevel_centered(first, true);
+        let front = self.rex.term.front(std::time::Instant::now());
+        let was_front = |w: &&ToplevelId| front.is_some() && self.rex_windows.get(w) == front;
+        let row = rows[current];
+        if let Some(&land) = row.iter().find(was_front).or(row.first()) {
+            self.raise_toplevel_centered(land, true);
         }
     }
 
@@ -482,13 +486,15 @@ impl State {
     pub(crate) fn unregister_toplevel(&mut self, surface: &WlSurface) {
         let mut closed = None;
         let mut block = None;
+        let mut in_front = false;
         for (idx, slot) in self.toplevels.iter_mut().enumerate() {
             if let Some(tl) = slot {
                 if tl.surface.wl_surface() == surface {
                     closed = Some(idx);
                     *slot = None;
                     block = self.rex_windows.remove(&idx);
-                    if self.activated == Some(idx) {
+                    in_front = self.activated == Some(idx);
+                    if in_front {
                         self.activated = None;
                     }
                     break;
@@ -496,7 +502,7 @@ impl State {
             }
         }
         if let Some(id) = closed {
-            self.term_window_went(id, block);
+            self.term_window_went(id, block, in_front);
             // It may name the closed window.
             self.before_map = None;
             self.forget_pip(id);

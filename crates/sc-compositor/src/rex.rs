@@ -1756,10 +1756,9 @@ impl State {
     }
 
     fn rex_state(&self, id: &str, session: &Attached, now: Instant) -> link::State {
-        let attaching = self
-            .launching
-            .iter()
-            .any(|l| l.rex.as_ref().is_some_and(|(s, _)| s == id));
+        let launching = self.launching.iter().filter_map(|l| l.rex.as_ref());
+        let coming = self.rex.term.coming.iter().map(|c| &c.block);
+        let attaching = launching.chain(coming).any(|(s, _)| s == id);
         let link = match self.rex.watches.get(&session.endpoint) {
             Some(w) => Link::after(now.saturating_duration_since(w.heard), w.rtt),
             None => Link::Ok {

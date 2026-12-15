@@ -34,6 +34,10 @@ const RESTART: Duration = Duration::from_secs(2);
 /// This many crashes in this long, and its blocks open the old way.
 const CRASHES: usize = 3;
 const CRASHES_IN: Duration = Duration::from_secs(60);
+/// After a window that never came, new blocks open the old way this long.
+const REST: Duration = Duration::from_secs(60);
+/// How long after a crash the window that was in front keeps the front.
+const FRONT_FOR: Duration = Duration::from_secs(30);
 
 /// A block whose window is on its way.
 pub(crate) struct Coming {
@@ -74,6 +78,10 @@ pub(crate) struct TermLink {
     away: bool,
     /// The rows as they were when a crash took the first window.
     rows: Option<Vec<Vec<ToplevelId>>>,
+    /// The block in front at the last crash, and when that was.
+    front: Option<((String, String), Instant)>,
+    /// When a window last failed to come in time.
+    missed: Option<Instant>,
 }
 
 fn socket() -> Option<PathBuf> {
@@ -163,6 +171,21 @@ impl TermLink {
             .retain(|at| now.saturating_duration_since(*at) < CRASHES_IN);
         self.crashes.len() >= CRASHES
     }
+
+    fn resting(&self, now: Instant) -> bool {
+        self.missed
+            .is_some_and(|at| now.saturating_duration_since(at) < REST)
+    }
+
+    pub(crate) fn front(&self, now: Instant) -> Option<&(String, String)> {
+        let (block, at) = self.front.as_ref()?;
+        (now.saturating_duration_since(*at) < FRONT_FOR).then_some(block)
+    }
+
+    fn take_coming(&mut self, block: &str) -> Option<Coming> {
+        let at = self.coming.iter().position(|c| c.block.1 == block)?;
+        Some(self.coming.remove(at))
+    }
 }
 
 /// The block a tag names.
@@ -181,7 +204,8 @@ impl State {
     /// Whether termxy takes another block.
     pub(crate) fn term_ready(&mut self) -> bool {
         let term = &mut self.rex.term;
-        if !self.rex.use_term || term.keeps_crashing(Instant::now()) {
+        let now = Instant::now();
+        if !self.rex.use_term || term.keeps_crashing(now) || term.resting(now) {
             return false;
         }
         !term.away || term.connect().is_ok()
@@ -207,19 +231,24 @@ impl State {
             states.data_map.get::<XdgToplevelTagSurfaceData>()?.tag()
         })?;
         let block = tagged(&tag)?;
-        let coming = &mut self.rex.term.coming;
-        let at = coming.iter().position(|c| c.block.1 == block)?;
+        let coming = self.rex.term.take_coming(block)?;
         self.rex.term.closed.remove(block);
-        Some(coming.remove(at))
+        Some(coming)
     }
 
     pub(crate) fn term_window_came(&mut self, id: ToplevelId) {
         self.rex.term.windows.insert(id);
+        self.rex.term.missed = None;
     }
 
     /// A window closed, still in its row. One of termxy's that it didn't
     /// report comes back, without moving the screen unless it was in front.
-    pub(crate) fn term_window_went(&mut self, id: ToplevelId, block: Option<(String, String)>) {
+    pub(crate) fn term_window_went(
+        &mut self,
+        id: ToplevelId,
+        block: Option<(String, String)>,
+        in_front: bool,
+    ) {
         if !self.rex.term.windows.remove(&id) {
             return;
         }
@@ -233,13 +262,13 @@ impl State {
             }
             return;
         }
-        let in_front = self.activated == Some(id);
         let (rows, _) = self.workspaces.layout();
         let rows: Vec<Vec<ToplevelId>> = rows.iter().map(|r| r.to_vec()).collect();
         let term = &mut self.rex.term;
         if term.rows.is_none() {
             warn!("termxy went away, asking for its windows again");
             term.crashes.push(Instant::now());
+            term.front = None;
         }
         let rows = term.rows.get_or_insert(rows);
         let place = place(rows, id).unwrap_or((usize::MAX, 0));
@@ -247,7 +276,9 @@ impl State {
             place,
             ..Coming::new(block.clone(), false)
         });
-        if !in_front {
+        if in_front {
+            term.front = Some((block, Instant::now()));
+        } else {
             self.rex_hush(block);
         }
     }
@@ -257,9 +288,10 @@ impl State {
         self.rex.term.read();
         for block in std::mem::take(&mut self.rex.term.failed) {
             let session = self.rex_session_of(&block);
-            self.rex.term.coming.retain(|c| c.block.1 != block);
+            let coming = self.rex.term.take_coming(&block);
             if let Some(session) = session {
-                self.open_block_alone(&session, &block, false);
+                let beside = coming.is_some_and(|c| c.beside);
+                self.open_block_alone(&session, &block, beside);
             }
         }
         let term = &mut self.rex.term;
@@ -273,6 +305,9 @@ impl State {
         if away && !term.away && term.coming.iter().any(waited) {
             warn!("termxy isn't there, opening terminals the old way");
             term.away = true;
+        }
+        if term.coming.iter().any(late) {
+            term.missed = Some(now);
         }
         let stuck = term.keeps_crashing(now) || term.away;
         let mut alone = Vec::new();
@@ -370,6 +405,36 @@ mod tests {
         term.crashes.push(start);
         assert!(term.keeps_crashing(start));
         assert!(!term.keeps_crashing(start + CRASHES_IN));
+    }
+
+    #[test]
+    fn a_window_that_never_came_rests_it_for_a_minute() {
+        let start = Instant::now();
+        let mut term = TermLink::default();
+        assert!(!term.resting(start));
+        term.missed = Some(start);
+        assert!(term.resting(start));
+        assert!(!term.resting(start + REST));
+    }
+
+    #[test]
+    fn the_block_in_front_at_a_crash_keeps_the_front_for_a_while() {
+        let start = Instant::now();
+        let mut term = TermLink::default();
+        assert_eq!(term.front(start), None);
+        term.front = Some((block("block:1"), start));
+        assert_eq!(term.front(start), Some(&block("block:1")));
+        assert_eq!(term.front(start + FRONT_FOR), None);
+    }
+
+    #[test]
+    fn a_block_taken_off_the_way_keeps_its_place_beside() {
+        let mut term = TermLink::default();
+        term.coming.push(Coming::new(block("block:1"), false));
+        term.coming.push(Coming::new(block("block:2"), true));
+        assert!(term.take_coming("block:2").is_some_and(|c| c.beside));
+        assert!(term.take_coming("block:2").is_none());
+        assert_eq!(term.coming.len(), 1);
     }
 
     #[test]
