@@ -9,7 +9,7 @@ use sc_controls_model::{
 };
 
 use crate::net::{nets, Net, Security, Snapshot};
-use crate::{Alert, Icon, Model, State};
+use crate::{Icon, Model, State};
 
 /// A failure stays on show this long, ms, unless a verb comes first.
 const FAILED_MS: u64 = 10_000;
@@ -149,9 +149,9 @@ impl Tool {
             Icon::new(State::Searching)
         };
         if self.failed.is_some() {
-            icon.status = Some(Alert::Failed);
+            icon.status = Some(Tone::Failed);
         } else if self.agent.is_some() && self.prompt.is_some() {
-            icon.status = Some(Alert::Attention);
+            icon.status = Some(Tone::Attention);
         }
         let model = |switch: Switch, verbs, status| Model {
             title: "Wi-Fi".into(),
@@ -1070,7 +1070,7 @@ mod tests {
             ("wrong password for Telenor-7F21".into(), Some(Tone::Failed))
         );
         let model = tool.model().unwrap();
-        assert_eq!(model.icon.status, Some(Alert::Failed));
+        assert_eq!(model.icon.status, Some(Tone::Failed));
         let prompt = model.prompt.unwrap();
         assert_eq!(prompt.row, "Telenor-7F21");
         assert_eq!(prompt.error.as_deref(), Some("That password didn't work."));
@@ -1102,7 +1102,7 @@ mod tests {
             ("wrong password for Telenor-7F21".into(), Some(Tone::Failed))
         );
         let model = tool.model().unwrap();
-        assert_eq!(model.icon.status, Some(Alert::Failed));
+        assert_eq!(model.icon.status, Some(Tone::Failed));
         let error = model.prompt.unwrap().error;
         assert_eq!(error.as_deref(), Some("That password didn't work."));
         // The failure NetworkManager then reports is the same one.
@@ -1138,7 +1138,7 @@ mod tests {
         );
         assert!(wrong(&tool));
         let model = tool.model().unwrap();
-        assert_eq!(model.icon.status, Some(Alert::Failed));
+        assert_eq!(model.icon.status, Some(Tone::Failed));
         let error = model.prompt.unwrap().error;
         assert_eq!(error.as_deref(), Some("That password didn't work."));
         // Asked about it after all, this tool has nothing better; and the
@@ -1230,7 +1230,7 @@ mod tests {
         assert_eq!(tone, Some(Tone::Failed));
         assert_eq!(
             (model.prompt, model.icon.status),
-            (None, Some(Alert::Failed))
+            (None, Some(Tone::Failed))
         );
 
         assert_eq!(failed(36).0 .0, "couldn't connect to fjordnett (reason 36)");
@@ -1391,7 +1391,7 @@ mod tests {
         let mut tool = tool(idle());
         assert!(tool.event(wanted.clone(), 0).is_empty());
         let model = tool.model().unwrap();
-        assert_eq!(model.icon.status, Some(Alert::Attention));
+        assert_eq!(model.icon.status, Some(Tone::Attention));
         let prompt = model.prompt.unwrap();
         assert_eq!(prompt.row, "fjordnett-5G");
         assert_eq!(

@@ -12,6 +12,7 @@ mod tool;
 #[cfg(feature = "nm")]
 mod watch;
 
+use sc_controls_model::Tone;
 use serde::{Deserialize, Serialize};
 
 pub use net::{id, name, AccessPoint, Security, Snapshot};
@@ -36,9 +37,10 @@ pub struct Icon {
     /// False with no internet, or a sign-in page in the way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online: Option<bool>,
-    /// The square at the hub, whatever the state.
+    /// The square at the hub, whatever the state: amber while a password
+    /// is asked for, red once a connect has failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<Alert>,
+    pub status: Option<Tone>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,15 +51,6 @@ pub enum State {
     Connecting,
     Connected,
     Hotspot,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Alert {
-    /// Amber: a password is being asked for.
-    Attention,
-    /// Red: a connect failed.
-    Failed,
 }
 
 impl Icon {

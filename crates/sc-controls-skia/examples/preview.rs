@@ -1351,7 +1351,7 @@ fn clock_screen(canvas: &Canvas, dial: &Dial, bench: &Bench, fonts: &Fonts) {
 
 /// Every state of each icon, as the specs' tables have them.
 fn icon_sheet(canvas: &Canvas, bench: &Bench) {
-    use sc_controls_wifi::{Alert, State};
+    use sc_controls_wifi::State;
     let icon = |state, strength, online, status| Icon {
         state,
         strength,
@@ -1369,12 +1369,9 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         (icon(State::Connected, Some(20), Some(true), None), None),
         (icon(State::Connected, Some(92), Some(false), None), None),
         (icon(State::Connected, Some(64), Some(false), None), None),
+        (icon(State::Searching, None, None, Some(Tone::Failed)), None),
         (
-            icon(State::Searching, None, None, Some(Alert::Failed)),
-            None,
-        ),
-        (
-            icon(State::Searching, None, None, Some(Alert::Attention)),
+            icon(State::Searching, None, None, Some(Tone::Attention)),
             None,
         ),
         (icon(State::Hotspot, None, None, None), None),
@@ -1408,14 +1405,8 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         (dots(ts::State::NeedsLogin, false, None), None),
         (dots(ts::State::Running, false, None), None),
         (dots(ts::State::Running, true, None), None),
-        (
-            dots(ts::State::Running, true, Some(ts::Alert::Attention)),
-            None,
-        ),
-        (
-            dots(ts::State::Running, false, Some(ts::Alert::Failed)),
-            None,
-        ),
+        (dots(ts::State::Running, true, Some(Tone::Attention)), None),
+        (dots(ts::State::Running, false, Some(Tone::Failed)), None),
     ];
     for (i, (icon, t)) in states.iter().enumerate() {
         let tile = tile(i, 1);

@@ -8,7 +8,7 @@ use sc_controls_model::Tone;
 use sc_controls_shell::{ninths, Grade};
 use sc_controls_sound as sound;
 use sc_controls_tailscale as ts;
-use sc_controls_wifi::{Alert, Icon, State};
+use sc_controls_wifi::{Icon, State};
 use skia_safe::{paint, Canvas, Color, Paint, PathBuilder, RRect, Rect};
 
 use crate::Ink;
@@ -66,9 +66,9 @@ pub fn wifi(canvas: &Canvas, icon: &Icon, ink: &Ink, t: Option<f32>) {
         }
     };
     let square = match icon.status {
-        Some(Alert::Attention) => Some(ink.amber),
-        Some(Alert::Failed) => Some(ink.red),
-        None => square,
+        Some(Tone::Attention) => Some(ink.amber),
+        Some(Tone::Failed) => Some(ink.red),
+        Some(Tone::Progress | Tone::Done) | None => square,
     };
     let unlit = if icon.state == State::Off {
         ink.ghost
@@ -108,9 +108,9 @@ pub fn tailscale(canvas: &Canvas, icon: &ts::Icon, ink: &Ink, t: Option<f32>) {
         ts::State::Running => (T.len(), ink.lit, icon.exit_node.then_some(ink.primary)),
     };
     let status = match icon.status {
-        Some(ts::Alert::Attention) => Some(ink.amber),
-        Some(ts::Alert::Failed) => Some(ink.red),
-        None => status,
+        Some(Tone::Attention) => Some(ink.amber),
+        Some(Tone::Failed) => Some(ink.red),
+        Some(Tone::Progress | Tone::Done) | None => status,
     };
     let unlit = if icon.state == ts::State::Off {
         ink.ghost

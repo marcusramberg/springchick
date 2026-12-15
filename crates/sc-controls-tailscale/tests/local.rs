@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use sc_controls_model::Tone;
 use sc_controls_server::Tool as _;
-use sc_controls_tailscale::{watch_at, Alert, Handle, Model, State, NOT_ALLOWED};
+use sc_controls_tailscale::{watch_at, Handle, Model, State, NOT_ALLOWED};
 use serde_json::{json, Value};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -356,7 +356,7 @@ fn the_tailnet_is_read_and_an_exit_node_put_to_use() {
     // The exit node goes offline behind the tool's back: the bus says so.
     fake.change(|d| d.fox_online = false, json!({"NetMap": {"Peers": []}}));
     let model = watched.until("the icon asks for attention", |m| {
-        m.icon.is_some_and(|i| i.status == Some(Alert::Attention))
+        m.icon.is_some_and(|i| i.status == Some(Tone::Attention))
     });
     assert!(status(&model)
         .unwrap()
@@ -383,7 +383,7 @@ fn a_user_who_is_not_the_operator_is_told_how_to_become_it() {
     watched.tool.act(None, "radio");
     let model = watched.until("it failed", |m| m.icon.is_some_and(|i| i.status.is_some()));
     assert_eq!(status(&model), Some((NOT_ALLOWED, Some(Tone::Failed))));
-    assert_eq!(model.icon.unwrap().status, Some(Alert::Failed));
+    assert_eq!(model.icon.unwrap().status, Some(Tone::Failed));
     assert!(model.switch.as_ref().unwrap().on);
     assert_eq!(fake.asked().len(), 1);
 }

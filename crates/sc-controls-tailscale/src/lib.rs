@@ -10,6 +10,7 @@ mod tool;
 #[cfg(feature = "local")]
 mod watch;
 
+use sc_controls_model::Tone;
 use serde::{Deserialize, Serialize};
 
 pub use net::{Account, Backend, Path, Peer, Place, Snapshot};
@@ -36,9 +37,11 @@ pub struct Icon {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub exit_node: bool,
-    /// The dot at the top of the T, whatever the state.
+    /// The dot at the top of the T, whatever the state: amber while the
+    /// exit node is offline or tailscaled has a warning, red once something
+    /// asked for was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<Alert>,
+    pub status: Option<Tone>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,13 +52,4 @@ pub enum State {
     /// Logged out, or waiting for an admin's approval.
     NeedsLogin,
     Running,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Alert {
-    /// Amber: the exit node is offline, or tailscaled has a warning.
-    Attention,
-    /// Red: something asked for was refused.
-    Failed,
 }

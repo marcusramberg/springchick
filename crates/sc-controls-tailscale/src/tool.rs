@@ -10,7 +10,7 @@ use sc_controls_model::{
 };
 
 use crate::net::{Backend, Path, Peer, Snapshot};
-use crate::{Alert, Icon, Model, State};
+use crate::{Icon, Model, State};
 
 /// What every refusal for want of permission says, and how to be given it.
 pub const NOT_ALLOWED: &str = "not allowed. Run \"sudo tailscale set --operator=$USER\" once.";
@@ -384,9 +384,9 @@ impl Tool {
         let stuck = exit.is_some_and(|peer| !peer.is_some_and(|p| p.online));
         let failed = |n: &Note| n.status.tone == Some(Tone::Failed);
         let alert = if self.note.as_ref().is_some_and(failed) {
-            Some(Alert::Failed)
+            Some(Tone::Failed)
         } else if running && (stuck || !snapshot.health.is_empty()) {
-            Some(Alert::Attention)
+            Some(Tone::Attention)
         } else {
             None
         };
@@ -1046,7 +1046,7 @@ mod tests {
             status(&model),
             ("nas just went offline", Some(Tone::Failed))
         );
-        assert_eq!(model.icon.unwrap().status, Some(Alert::Failed));
+        assert_eq!(model.icon.unwrap().status, Some(Tone::Failed));
         assert_eq!(tool.deadline(), Some(LAPSE));
         tool.tick(LAPSE);
         assert_eq!(tool.model().status, None);
@@ -1109,10 +1109,7 @@ mod tests {
         })
         .model();
         let icon = model.icon.unwrap();
-        assert_eq!(
-            (icon.exit_node, icon.status),
-            (true, Some(Alert::Attention))
-        );
+        assert_eq!((icon.exit_node, icon.status), (true, Some(Tone::Attention)));
         assert_eq!(
             status(&model),
             (
@@ -1130,7 +1127,7 @@ mod tests {
             ..home()
         })
         .model();
-        assert_eq!(model.icon.unwrap().status, Some(Alert::Attention));
+        assert_eq!(model.icon.unwrap().status, Some(Tone::Attention));
         assert!(status(&model)
             .0
             .starts_with("the exit node has left the tailnet"));
@@ -1146,7 +1143,7 @@ mod tests {
         })
         .model();
         assert_eq!(status(&model), (warning, Some(Tone::Attention)));
-        assert_eq!(model.icon.unwrap().status, Some(Alert::Attention));
+        assert_eq!(model.icon.unwrap().status, Some(Tone::Attention));
     }
 
     #[test]
@@ -1381,7 +1378,7 @@ mod tests {
         let model = tool.model();
         assert_eq!(status(&model), (NOT_ALLOWED, Some(Tone::Failed)));
         assert!(NOT_ALLOWED.starts_with("not allowed"));
-        assert_eq!(model.icon.unwrap().status, Some(Alert::Failed));
+        assert_eq!(model.icon.unwrap().status, Some(Tone::Failed));
         tool.act(Some("mv:NO"), "longer", 20);
         assert_eq!(tool.model().status, None);
 
