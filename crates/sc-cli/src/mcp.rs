@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, Write};
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 
 use crate::commands::{self, Arg, Command, Kind, COMMANDS};
@@ -201,7 +202,7 @@ fn call(cmd: &Command, args: &Map<String, Value>, send: Send) -> Result<Value, S
         Some(path) => {
             let png = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let _ = std::fs::remove_file(&path);
-            Ok(json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }))
+            Ok(json!({ "type": "image", "data": STANDARD.encode(&png), "mimeType": "image/png" }))
         }
     }
 }
@@ -214,25 +215,6 @@ fn shot_path(runtime_dir: Option<std::ffi::OsString>) -> Result<std::path::PathB
         .ok_or("screenshot: XDG_RUNTIME_DIR is not set, so it needs a path")?;
     let name = format!("springchick-mcp-{}.png", std::process::id());
     Ok(std::path::PathBuf::from(dir).join(name))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -377,14 +359,5 @@ mod tests {
         assert!(path.starts_with("/run/user/1000"));
         assert!(shot_path(None).is_err());
         assert!(shot_path(Some("".into())).is_err());
-    }
-
-    #[test]
-    fn base64_pads() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
     }
 }

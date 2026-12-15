@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use sc_controls_model::{Model, Prompt, Row, Shape, ShellVerb, Tone};
 use sc_controls_shell::{footer, Chart, Grade, Key, Qr, Shell};
@@ -667,27 +668,6 @@ impl Drop for Screen {
     }
 }
 
-/// For the escape code that hands the terminal something to copy.
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for group in bytes.chunks(3) {
-        let padded = [
-            group[0],
-            *group.get(1).unwrap_or(&0),
-            *group.get(2).unwrap_or(&0),
-        ];
-        let bits = u32::from_be_bytes([0, padded[0], padded[1], padded[2]]);
-        for digit in 0..4 {
-            match digit <= group.len() {
-                true => out.push(DIGITS[(bits >> (18 - 6 * digit)) as usize & 63] as char),
-                false => out.push('='),
-            }
-        }
-    }
-    out
-}
-
 fn size() -> (usize, usize) {
     match tcgetwinsize(std::io::stdout()) {
         Ok(size) if size.ws_col > 0 && size.ws_row > 0 => {
@@ -784,7 +764,7 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
                         // The terminal's own clipboard, wherever it is.
                         ShellVerb::Copy => {
                             let mut out = std::io::stdout().lock();
-                            let copy = format!("\x1b]52;c;{}\x07", base64(action.value.as_bytes()));
+                            let copy = format!("\x1b]52;c;{}\x07", STANDARD.encode(&action.value));
                             let _ = out.write_all(copy.as_bytes()).and_then(|_| out.flush());
                         }
                         ShellVerb::Open => link = Some(action.value),
@@ -1457,17 +1437,5 @@ mod tests {
         for line in narrow.text().iter().filter(|l| l.starts_with('│')) {
             assert_eq!(line.width(), 30, "{line}");
         }
-    }
-
-    #[test]
-    fn what_is_copied_goes_to_the_terminal_in_base64() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(
-            base64(b"fox.tail3f2a.ts.net"),
-            "Zm94LnRhaWwzZjJhLnRzLm5ldA=="
-        );
     }
 }

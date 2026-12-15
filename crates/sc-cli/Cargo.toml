@@ -8,5 +8,6 @@ license.workspace = true
 sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
 sc-ipc = { path = "../sc-ipc" }
+base64 = "0.22"
 bpaf = { version = "0.9", features = ["autocomplete"] }
 serde_json = "1"

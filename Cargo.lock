@@ -3115,6 +3115,7 @@ dependencies = [
 name = "sc-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bpaf",
  "sc-catalog",
  "sc-config",
@@ -3178,6 +3179,7 @@ dependencies = [
 name = "sc-controls"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "rpassword",
  "rustix 1.1.4",
  "sc-controls-battery",

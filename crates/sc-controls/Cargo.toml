@@ -8,6 +8,7 @@ license.workspace = true
 sc-controls-client = { path = "../sc-controls-client" }
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-shell = { path = "../sc-controls-shell" }
+base64 = "0.22"
 rpassword = "7"
 rustix = { version = "1", features = ["termios"] }
 serde_json = "1"
