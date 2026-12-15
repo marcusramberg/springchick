@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use sc_controls_model::Session;
+use sc_controls_model::{SecretString, Session};
 use serde_json::{json, Value};
 
 use crate::rex::{Control, Error, Hangup};
@@ -60,9 +60,16 @@ pub struct Handle {
     tool: Sender<Input>,
 }
 
-impl Handle {
+impl sc_controls_server::Tool for Handle {
+    /// Its one verb is the shell's: going to an agent's terminal.
+    fn act(&self, _row: Option<&str>, _verb: &str) {}
+
+    fn answer(&self, _row: &str, _text: SecretString) {}
+
+    fn cancel(&self, _row: &str) {}
+
     /// The sessions a shell has attached, or `None` once it has gone.
-    pub fn sessions(&self, sessions: Option<Vec<Session>>) {
+    fn sessions(&self, sessions: Option<Vec<Session>>) {
         let _ = self.tool.send(Input::Sessions(sessions));
     }
 }

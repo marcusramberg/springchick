@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::Connection;
+use sc_controls_model::SecretString;
 use sc_light::Light;
 
 use crate::tool::{Call, Event, Tool};
@@ -47,17 +48,20 @@ pub struct Handle {
     tool: Sender<Input>,
 }
 
-impl Handle {
+impl sc_controls_server::Tool for Handle {
     /// A key or click. `row` is `None` for a verb whose scope is the drawer.
-    pub fn act(&self, row: Option<&str>, verb: &str) {
+    fn act(&self, row: Option<&str>, verb: &str) {
         let _ = self.tool.send(Input::Act {
             row: row.map(Into::into),
             verb: verb.into(),
         });
     }
 
+    /// It asks nothing that is typed.
+    fn answer(&self, _row: &str, _text: SecretString) {}
+
     /// A slider dragged to `level`, from 0 to 1.
-    pub fn set(&self, row: &str, level: f32) {
+    fn set(&self, row: &str, level: f32) {
         let _ = self.tool.send(Input::Set {
             row: row.into(),
             level,
@@ -65,14 +69,14 @@ impl Handle {
     }
 
     /// The switch waiting to be kept, undone.
-    pub fn cancel(&self, row: &str) {
+    fn cancel(&self, row: &str) {
         let _ = self.tool.send(Input::Cancel { row: row.into() });
     }
 
     /// A drawer somewhere is on show, or none is any more. This comes back
     /// once the model is up to date, so a shell that has been answered has
     /// it to draw.
-    pub fn visible(&self, open: bool) {
+    fn visible(&self, open: bool) {
         let (fresh, wait) = mpsc::sync_channel(1);
         if self.tool.send(Input::Visible(open, fresh)).is_ok() {
             let _ = wait.recv_timeout(FRESH);

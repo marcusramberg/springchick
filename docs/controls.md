@@ -177,9 +177,10 @@ A tool doesn't have to keep its rows up to date while no client has said
 the rows are current, so a client that waits for the answer has a model it
 can show.
 
-That is everything a tool has to do. In Rust, `sc_controls_server::Server`
+That is everything a tool has to do. In Rust, `sc_controls_server::run`
 handles the socket and a `Tool` does the rest.
-`crates/sc-controls-wifi/src/main.rs` is the complete Wi-Fi service.
+`crates/sc-controls-wifi/src/main.rs` is the complete Wi-Fi service: it hands
+`run` the `Handle` that `watch` returns, which is the tool's `Tool`.
 `crates/sc-controls/examples/hello-tool.py` is a tool that uses none of this
 code, and the command's tests run against it.
 

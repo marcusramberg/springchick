@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sc_controls_model::SecretString;
 use serde_json::Value;
 
 use crate::dump::{batches, Dump};
@@ -59,18 +60,23 @@ pub struct Handle {
     tool: Sender<Input>,
 }
 
-impl Handle {
+impl sc_controls_server::Tool for Handle {
     /// A key or click. `row` is `None` for a verb whose scope is the drawer.
-    pub fn act(&self, row: Option<&str>, verb: &str) {
+    fn act(&self, row: Option<&str>, verb: &str) {
         let _ = self.tool.send(Input::Act {
             row: row.map(Into::into),
             verb: verb.into(),
         });
     }
 
+    /// It asks nothing that is typed, and nothing twice.
+    fn answer(&self, _row: &str, _text: SecretString) {}
+
+    fn cancel(&self, _row: &str) {}
+
     /// A slider dragged to `level`. The latest wins: a level not yet set
     /// when the next comes is dropped.
-    pub fn set(&self, row: &str, level: f32) {
+    fn set(&self, row: &str, level: f32) {
         let _ = self.tool.send(Input::Set {
             row: row.into(),
             level,
@@ -80,7 +86,7 @@ impl Handle {
     /// A drawer somewhere is on show, or none is any more. PipeWire says
     /// everything as it happens, so the model is always current and this
     /// changes nothing.
-    pub fn visible(&self, _open: bool) {}
+    fn visible(&self, _open: bool) {}
 }
 
 impl Drop for Handle {

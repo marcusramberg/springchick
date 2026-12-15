@@ -55,9 +55,9 @@ pub struct Handle {
     tool: Sender<Input>,
 }
 
-impl Handle {
+impl sc_controls_server::Tool for Handle {
     /// A key or click. `row` is `None` for a verb whose scope is the drawer.
-    pub fn act(&self, row: Option<&str>, verb: &str) {
+    fn act(&self, row: Option<&str>, verb: &str) {
         let _ = self.tool.send(Input::Act {
             row: row.map(Into::into),
             verb: verb.into(),
@@ -65,7 +65,7 @@ impl Handle {
     }
 
     /// The open prompt, answered. A comparison's answer is empty.
-    pub fn answer(&self, row: &str, text: SecretString) {
+    fn answer(&self, row: &str, text: SecretString) {
         let _ = self.tool.send(Input::Answer {
             row: row.into(),
             text,
@@ -73,12 +73,12 @@ impl Handle {
     }
 
     /// The open prompt or confirmation, dismissed.
-    pub fn cancel(&self, row: &str) {
+    fn cancel(&self, row: &str) {
         let _ = self.tool.send(Input::Cancel { row: row.into() });
     }
 
     /// A drawer somewhere is on show, or none is any more.
-    pub fn visible(&self, open: bool) {
+    fn visible(&self, open: bool) {
         let _ = self.tool.send(Input::Visible(open));
     }
 }

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sc_controls_model::Tone;
+use sc_controls_server::Tool as _;
 use sc_controls_tailscale::{watch_at, Alert, Handle, Model, State, NOT_ALLOWED};
 use serde_json::{json, Value};
 

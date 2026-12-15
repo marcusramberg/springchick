@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -177,6 +178,22 @@ impl Server {
             thread::spawn(move || connection(stream, &id, &shared, &*tool));
         }
         Ok(())
+    }
+}
+
+/// The whole service: `start` is handed the way to publish and hands back
+/// the tool, which is served on [`Server::listen`]'s socket until it ends.
+pub fn run<T: Tool>(id: &str, socket: &str, start: impl FnOnce(Publisher) -> T) -> ExitCode {
+    let served = Server::listen(id, socket).and_then(|server| {
+        let tool = start(server.publisher());
+        server.serve(tool)
+    });
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{id}: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dbus::arg::PropMap;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
+use sc_controls_model::SecretString;
 
 use crate::bus::{
     self, Bus, Past, Refusal, LOGIND, LOGIND_PATH, MANAGER, PROFILES, UPOWER, UPOWER_PATH,
@@ -56,19 +57,24 @@ pub struct Handle {
     tool: Sender<Input>,
 }
 
-impl Handle {
+impl sc_controls_server::Tool for Handle {
     /// A key or click. `row` is `None` for a verb whose scope is the drawer.
-    pub fn act(&self, row: Option<&str>, verb: &str) {
+    fn act(&self, row: Option<&str>, verb: &str) {
         let _ = self.tool.send(Input::Act {
             row: row.map(Into::into),
             verb: verb.into(),
         });
     }
 
+    /// It asks nothing that is typed, and nothing twice.
+    fn answer(&self, _row: &str, _text: SecretString) {}
+
+    fn cancel(&self, _row: &str) {}
+
     /// A drawer somewhere is on show, or none is any more. While none is
     /// the charge is sent only every so often, so this comes back once the
     /// model is up to date: a shell that has been answered has it to draw.
-    pub fn visible(&self, open: bool) {
+    fn visible(&self, open: bool) {
         let (fresh, wait) = mpsc::sync_channel(1);
         if self.tool.send(Input::Visible(open, fresh)).is_ok() {
             let _ = wait.recv_timeout(FRESH);

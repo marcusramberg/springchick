@@ -6,6 +6,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sc_controls_model::SecretString;
+
 use crate::local::{Local, Notice, Refusal};
 use crate::tool::{Call, Daemon, Event, Tool};
 use crate::Model;
@@ -52,24 +54,27 @@ pub struct Handle {
     tool: Sender<Input>,
 }
 
-impl Handle {
+impl sc_controls_server::Tool for Handle {
     /// A key or click. `row` is `None` for a verb whose scope is the drawer.
-    pub fn act(&self, row: Option<&str>, verb: &str) {
+    fn act(&self, row: Option<&str>, verb: &str) {
         let _ = self.tool.send(Input::Act {
             row: row.map(Into::into),
             verb: verb.into(),
         });
     }
 
+    /// It asks nothing that is typed.
+    fn answer(&self, _row: &str, _text: SecretString) {}
+
     /// The open confirmation, dismissed.
-    pub fn cancel(&self, row: &str) {
+    fn cancel(&self, row: &str) {
         let _ = self.tool.send(Input::Cancel { row: row.into() });
     }
 
     /// A drawer somewhere is on show, or none is any more. While none is
     /// the rows are not kept up, so this comes back only once they are: a
     /// shell that has been answered has the model to draw.
-    pub fn visible(&self, open: bool) {
+    fn visible(&self, open: bool) {
         let (fresh, wait) = mpsc::sync_channel(1);
         if self.tool.send(Input::Visible(open, fresh)).is_ok() {
             let _ = wait.recv_timeout(FRESH);

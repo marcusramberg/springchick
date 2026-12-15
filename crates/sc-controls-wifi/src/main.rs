@@ -4,43 +4,12 @@
 
 use std::process::ExitCode;
 
-use sc_controls_model::SecretString;
-use sc_controls_server::{Server, Tool};
-use sc_controls_wifi::{Handle, ID, SOCKET};
-
-struct Wifi(Handle);
-
-impl Tool for Wifi {
-    fn act(&self, row: Option<&str>, verb: &str) {
-        self.0.act(row, verb);
-    }
-
-    fn answer(&self, row: &str, text: SecretString) {
-        self.0.answer(row, text);
-    }
-
-    fn cancel(&self, row: &str) {
-        self.0.cancel(row);
-    }
-
-    fn visible(&self, open: bool) {
-        self.0.visible(open);
-    }
-}
+use sc_controls_wifi::{watch, ID, SOCKET};
 
 fn main() -> ExitCode {
-    let served = Server::listen(ID, SOCKET).and_then(|server| {
-        let publisher = server.publisher();
+    sc_controls_server::run(ID, SOCKET, |publisher| {
         // It is NetworkManager's secret agent for as long as it runs, so it
         // stays up with no client attached.
-        let tool = sc_controls_wifi::watch(move |model| publisher.publish(model.as_ref()));
-        server.serve(Wifi(tool))
-    });
-    match served {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{ID}: {e}");
-            ExitCode::FAILURE
-        }
-    }
+        watch(move |model| publisher.publish(model.as_ref()))
+    })
 }
