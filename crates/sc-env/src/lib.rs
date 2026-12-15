@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,6 +62,24 @@ pub fn runtime_dir_or_tmp<S: Into<OsString>>(env: impl Fn(&'static str) -> Optio
 pub fn unix_secs() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_secs())
+}
+
+/// `program` as a shell finds it: a path as it is, a name in `PATH`. Only
+/// an executable file counts.
+pub fn which<S: Into<OsString>>(
+    program: &str,
+    env: impl Fn(&'static str) -> Option<S>,
+) -> Option<PathBuf> {
+    let executable = |path: &PathBuf| {
+        let file = std::fs::metadata(path);
+        file.is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    };
+    if program.is_empty() || program.contains('/') {
+        return Some(PathBuf::from(program)).filter(executable);
+    }
+    let path = env("PATH")?.into();
+    let mut found = std::env::split_paths(&path).map(|dir| dir.join(program));
+    found.find(executable)
 }
 
 #[cfg(test)]
@@ -134,5 +153,36 @@ mod tests {
     fn the_clock_counts_from_1970() {
         // 2023 at the least, and not milliseconds.
         assert!((1_700_000_000..100_000_000_000).contains(&unix_secs()));
+    }
+
+    #[test]
+    fn a_program_is_the_first_executable_of_its_name_on_the_path() {
+        let root = std::env::temp_dir().join(format!("sc-env-which-{}", std::process::id()));
+        let file = |name: &str, mode: u32| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        file("a/tool", 0o644);
+        std::fs::create_dir_all(root.join("b/tool")).unwrap();
+        let tool = file("c/tool", 0o755);
+        file("d/tool", 0o755);
+        let path = ["a", "b", "c", "d"].map(|dir| root.join(dir));
+        let path = std::env::join_paths(path).unwrap();
+        let env = |key: &str| (key == "PATH").then(|| path.clone());
+
+        assert_eq!(which("tool", env), Some(tool.clone()));
+        assert_eq!(which("other", env), None);
+        assert_eq!(which("", env), None);
+        assert_eq!(which("tool", |_| None::<OsString>), None);
+        // A path is not looked for, only looked at.
+        assert_eq!(
+            which(tool.to_str().unwrap(), |_| None::<OsString>),
+            Some(tool)
+        );
+        assert_eq!(which(root.join("a/tool").to_str().unwrap(), env), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

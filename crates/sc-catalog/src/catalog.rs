@@ -271,7 +271,7 @@ pub fn parse_desktop_in(path: &Path, contents: &str, env: &DesktopEnv) -> Option
         return None;
     }
     if let Some(try_exec) = try_exec {
-        resolve_program(&try_exec)?;
+        sc_env::which(&try_exec, std::env::var_os)?;
     }
 
     let exec = match exec {
@@ -383,7 +383,7 @@ pub fn is_bare_terminal(command: &str) -> bool {
 /// `$TERMINAL`, else the first known emulator on PATH.
 fn terminal_prefix() -> Option<Vec<String>> {
     if let Ok(terminal) = std::env::var("TERMINAL") {
-        if !terminal.is_empty() && resolve_program(&terminal).is_some() {
+        if !terminal.is_empty() && sc_env::which(&terminal, std::env::var_os).is_some() {
             let args = TERMINALS
                 .iter()
                 .find(|(name, _)| terminal.ends_with(name))
@@ -396,7 +396,7 @@ fn terminal_prefix() -> Option<Vec<String>> {
     }
 
     TERMINALS.iter().find_map(|(name, args)| {
-        resolve_program(name)?;
+        sc_env::which(name, std::env::var_os)?;
         let mut prefix = vec![name.to_string()];
         prefix.extend(args.iter().map(|a| a.to_string()));
         Some(prefix)
@@ -485,35 +485,6 @@ fn show_in_this_desktop(
         return !listed(not);
     }
     true
-}
-
-fn resolve_program(program: &str) -> Option<PathBuf> {
-    if program.is_empty() {
-        return None;
-    }
-    if program.contains('/') {
-        let path = PathBuf::from(program);
-        return is_executable(&path).then_some(path);
-    }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(program))
-            .find(|candidate| is_executable(candidate))
-    })
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 #[cfg(test)]
