@@ -3122,6 +3122,7 @@ dependencies = [
  "bpaf",
  "sc-catalog",
  "sc-config",
+ "sc-env",
  "sc-ipc",
  "serde_json",
 ]

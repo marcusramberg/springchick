@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
 sc-ipc = { path = "../sc-ipc" }

@@ -47,7 +47,7 @@ pub fn state_home<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) ->
 
 /// `$XDG_RUNTIME_DIR`.
 pub fn runtime_dir<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> Option<PathBuf> {
-    env("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir.into()))
+    set(&env, "XDG_RUNTIME_DIR").map(PathBuf::from)
 }
 
 /// [`runtime_dir`], else `/tmp`: a socket's two ends must agree on it,
@@ -118,5 +118,8 @@ mod tests {
         assert_eq!(runtime_dir(&unset), None);
         assert_eq!(runtime_dir_or_tmp(&set), PathBuf::from("/run/me"));
         assert_eq!(runtime_dir_or_tmp(&unset), PathBuf::from("/tmp"));
+        let empty = env(&[("XDG_RUNTIME_DIR", "")]);
+        assert_eq!(runtime_dir(&empty), None);
+        assert_eq!(runtime_dir_or_tmp(&empty), PathBuf::from("/tmp"));
     }
 }

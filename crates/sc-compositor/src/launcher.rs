@@ -20,7 +20,7 @@ pub fn spawn_exec(exec: &str, wayland_display: &str, token: &str) -> Option<Chil
 fn scopes_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        sc_env::runtime_dir(|key| std::env::var(key).ok())
+        sc_env::runtime_dir(std::env::var_os)
             .is_some_and(|dir| dir.join("systemd/private").exists())
     })
 }

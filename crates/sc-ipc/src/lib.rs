@@ -18,7 +18,7 @@ pub fn socket_path() -> PathBuf {
     if let Ok(p) = std::env::var("SPRINGCHICK_DEBUG_SOCK") {
         return p.into();
     }
-    sc_env::runtime_dir_or_tmp(|key| std::env::var(key).ok()).join("springchick-ipc.sock")
+    sc_env::runtime_dir_or_tmp(std::env::var_os).join("springchick-ipc.sock")
 }
 
 /// The reply line, `ok…` or `err…`. `Err` is the socket failing. Waits as

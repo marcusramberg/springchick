@@ -189,7 +189,7 @@ fn call(cmd: &Command, args: &Map<String, Value>, send: Send) -> Result<Value, S
     let mut args = args.clone();
     let mut shot = None;
     if cmd.name == "screenshot" && args.get("path").is_none_or(Value::is_null) {
-        let path = shot_path(std::env::var_os("XDG_RUNTIME_DIR"))?;
+        let path = shot_path(sc_env::runtime_dir(std::env::var_os))?;
         args.insert("path".into(), path.to_string_lossy().into());
         shot = Some(path);
     }
@@ -209,12 +209,9 @@ fn call(cmd: &Command, args: &Map<String, Value>, send: Send) -> Result<Value, S
 
 /// In the runtime directory, which only this user and so the compositor can
 /// write. Not `/tmp`: the compositor would follow a link left under the name.
-fn shot_path(runtime_dir: Option<std::ffi::OsString>) -> Result<std::path::PathBuf, String> {
-    let dir = runtime_dir
-        .filter(|dir| !dir.is_empty())
-        .ok_or("screenshot: XDG_RUNTIME_DIR is not set, so it needs a path")?;
-    let name = format!("springchick-mcp-{}.png", std::process::id());
-    Ok(std::path::PathBuf::from(dir).join(name))
+fn shot_path(runtime_dir: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    let dir = runtime_dir.ok_or("screenshot: XDG_RUNTIME_DIR is not set, so it needs a path")?;
+    Ok(dir.join(format!("springchick-mcp-{}.png", std::process::id())))
 }
 
 #[cfg(test)]
@@ -343,7 +340,7 @@ mod tests {
         // The fake compositor wrote nothing, so the first two fail either way.
         assert!(text(&replies[0]).1 && text(&replies[1]).1);
         assert_eq!(text(&replies[2]), ("ok", false));
-        match std::env::var_os("XDG_RUNTIME_DIR") {
+        match sc_env::runtime_dir(std::env::var_os) {
             Some(_) => {
                 assert!(sent[0].starts_with("screenshot /"), "{sent:?}");
                 assert_eq!(sent[..2], [sent[0].clone(), sent[0].clone()]);
@@ -358,6 +355,5 @@ mod tests {
         let path = shot_path(Some("/run/user/1000".into())).unwrap();
         assert!(path.starts_with("/run/user/1000"));
         assert!(shot_path(None).is_err());
-        assert!(shot_path(Some("".into())).is_err());
     }
 }
