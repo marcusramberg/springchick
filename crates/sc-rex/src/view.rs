@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-const TERMINAL: &str = "com.superlogical.terminal";
+use crate::proto::terminal::CREATOR;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
@@ -26,7 +26,7 @@ pub fn terminals(view: &Value) -> Vec<Block> {
         ids.extend(blocks.iter().filter_map(|b| b["block_id"].as_str()));
         for id in ids {
             let about = blocks.iter().find(|b| b["block_id"] == id);
-            let terminal = about.is_some_and(|b| b["creator_name"] == TERMINAL);
+            let terminal = about.is_some_and(|b| b["creator_name"] == CREATOR);
             if terminal && !found.iter().any(|b: &Block| b.id == id) {
                 found.push(Block {
                     id: id.to_owned(),
@@ -84,9 +84,9 @@ mod tests {
                     "before": {"block_id": "b"},
                     "after": {"split": {"before": {"block_id": "a"}, "after": {"block_id": "files"}}},
                 }},
-                "blocks": [block("a", TERMINAL), block("b", TERMINAL), block("files", "com.superlogical.fs")],
+                "blocks": [block("a", CREATOR), block("b", CREATOR), block("files", "com.superlogical.fs")],
             }]},
-            {"layers": [{"layout": {"block_id": "c"}, "blocks": [block("c", TERMINAL), block("loose", TERMINAL)]}]},
+            {"layers": [{"layout": {"block_id": "c"}, "blocks": [block("c", CREATOR), block("loose", CREATOR)]}]},
         ]});
         let ids: Vec<String> = terminals(&view).into_iter().map(|b| b.id).collect();
         assert_eq!(ids, ["b", "a", "c", "loose"]);

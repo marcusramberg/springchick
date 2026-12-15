@@ -26,6 +26,19 @@ pub fn request(id: &str, method: &str, payload: Value) -> String {
     json!({"type": "request", "id": id, "method": method, "payload": payload}).to_string()
 }
 
+/// The payload of a block's own method, such as [`terminal::TITLE`].
+pub fn block(session: &str, block: &str, args: Value) -> Value {
+    json!({"session_id": session, "block_id": block, "args": args})
+}
+
+/// The names of the creator of terminal blocks and of its block methods.
+pub mod terminal {
+    /// A terminal block's `creator_name`.
+    pub const CREATOR: &str = "com.superlogical.terminal";
+    pub const TITLE: &str = "com.superlogical.terminal.title";
+    pub const WRITE: &str = "com.superlogical.terminal.write";
+}
+
 /// A failed call. Branch on `code`; `message` is for people and its wording
 /// changes between releases.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +146,14 @@ mod tests {
         assert!(fresh.get("reconnect_token").is_none());
         let again: Value = serde_json::from_str(&hello("sc", "1", Some("t"))).unwrap();
         assert_eq!(again["reconnect_token"], "t");
+    }
+
+    #[test]
+    fn a_block_method_s_arguments_go_under_args() {
+        assert_eq!(
+            block("session:s", "block:b", json!({"data": "ls\r"})),
+            json!({"session_id": "session:s", "block_id": "block:b", "args": {"data": "ls\r"}})
+        );
     }
 
     #[test]

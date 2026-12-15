@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use calloop::channel::{channel, Event};
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, Mode, PostAction};
-use sc_rex::proto::Incoming;
+use sc_rex::proto::{self, terminal, Incoming};
 use sc_rex::term::{Item, Splitter};
 use sc_rex::Control;
 use serde_json::json;
@@ -114,8 +114,8 @@ fn exercise(
     // printf so the needle is the program's output, not the echo of typing.
     let line = "printf 'sc-%s-ok\\n' evloop\r";
     let write_id = control.send(
-        "com.superlogical.terminal.write",
-        json!({"session_id": sid, "block_id": bid, "args": {"data": line}}),
+        terminal::WRITE,
+        proto::block(sid, bid, json!({"data": line})),
     )?;
 
     let mut state = State {

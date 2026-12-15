@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use sc_controls_model::{SecretString, Session};
-use sc_rex::proto::Incoming;
+use sc_rex::proto::{self, terminal, Incoming};
 use sc_rex::{Control, Error, Hangup, Link};
 use serde_json::{json, Value};
 
@@ -19,7 +19,7 @@ use crate::{Model, APPS};
 
 /// What a server's client list calls this program.
 const NAME: &str = "sc-controls-agents";
-const TERMINAL: &str = "com.superlogical.terminal";
+const PROGRAM_STATUS: &str = "com.superlogical.terminal.program_status";
 /// A read waits this long before a ping; a few such silences and it is gone.
 const WAIT: Duration = Duration::from_secs(10);
 const SILENCES: u32 = 3;
@@ -258,7 +258,7 @@ fn listen(
                         server: server.into(),
                         session: session.into(),
                     })?,
-                    "block_event" if what["creator_name"] == TERMINAL => {
+                    "block_event" if what["creator_name"] == terminal::CREATOR => {
                         // Already in what was read.
                         if read_at.get(block).is_some_and(|at| seq <= *at) {
                             continue;
@@ -330,20 +330,9 @@ fn next(rex: &mut Control<Link>) -> Result<Option<(u64, Value)>, Error> {
     event
 }
 
-/// A block's own method: `com.superlogical.terminal.title` and such.
-fn on_block(
-    rex: &mut Control<Link>,
-    session: &str,
-    block: &str,
-    method: &str,
-) -> Result<(Value, u64), Error> {
-    let payload = json!({"session_id": session, "block_id": block, "args": {}});
-    rex.call(method, payload)
-}
-
 fn title(rex: &mut Control<Link>, session: &str, block: &str) -> Option<String> {
-    let method = "com.superlogical.terminal.title";
-    let (said, _) = on_block(rex, session, block, method).ok()?;
+    let ask = proto::block(session, block, json!({}));
+    let (said, _) = rex.call(terminal::TITLE, ask).ok()?;
     said["title"].as_str().map(String::from)
 }
 
@@ -371,12 +360,12 @@ fn read(rex: &mut Control<Link>) -> Result<(Snapshot, HashMap<String, u64>), Err
             Err(e) => return Err(e),
         };
         let terminals = blocks["blocks"].as_array().into_iter().flatten();
-        for block in terminals.filter(|b| b["creator_name"] == TERMINAL) {
+        for block in terminals.filter(|b| b["creator_name"] == terminal::CREATOR) {
             let Some(block) = block["block_id"].as_str() else {
                 continue;
             };
-            let method = "com.superlogical.terminal.program_status";
-            let (status, seq) = match on_block(rex, id, block, method) {
+            let ask = proto::block(id, block, json!({}));
+            let (status, seq) = match rex.call(PROGRAM_STATUS, ask) {
                 Ok(said) => said,
                 Err(Error::Rpc(_)) => continue,
                 Err(e) => return Err(e),

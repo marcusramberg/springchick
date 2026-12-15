@@ -759,16 +759,9 @@ fn holder(
     block: &str,
 ) -> Result<Option<(String, String)>, sc_rex::Error> {
     let (list, _) = control.call("session.list", json!({}))?;
-    for (id, label) in labels(&list) {
-        match control.call("session.view", json!({"session_id": id})) {
-            Ok((view, _)) if sc_rex::view::terminals(&view).iter().any(|b| b.id == block) => {
-                return Ok(Some((id, label)));
-            }
-            Ok(_) | Err(sc_rex::Error::Rpc(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(None)
+    let mut labels = labels(&list);
+    let held = control.holder(labels.keys(), block)?;
+    Ok(held.and_then(|id| labels.remove_entry(&id)))
 }
 
 /// Brings back the session this connection's client ended last.

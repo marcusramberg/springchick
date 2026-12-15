@@ -25,7 +25,8 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use sc_rex::input::Input;
-use sc_rex::proto::Incoming;
+use sc_rex::proto::terminal::{TITLE, WRITE};
+use sc_rex::proto::{self, Incoming};
 use sc_rex::term::{Item, Splitter};
 use sc_rex::{Control, Data, Hangup, Link};
 use serde_json::{json, Value};
@@ -116,7 +117,7 @@ struct State {
 
 impl State {
     fn send(&mut self, method: &str, args: Value) -> Result<Option<String>, sc_rex::Error> {
-        let payload = block_payload(&self.session, &self.block, args);
+        let payload = proto::block(&self.session, &self.block, args);
         match &mut self.live {
             Some(live) => live.control.send(method, payload).map(Some),
             None => Ok(None),
@@ -285,7 +286,7 @@ impl State {
                 json!({"session_id": session, "block_ids": [block]}),
             )?;
         }
-        control.call(RESIZE, block_payload(&session, &block, size()?))?;
+        control.call(RESIZE, proto::block(&session, &block, size()?))?;
         let (data, hangup) = match (resumable, hangup) {
             (Some(data), Some(hangup)) => (data, hangup),
             _ => {
@@ -394,13 +395,7 @@ fn is_local(server: &str) -> bool {
     !["https://", "wss://"].iter().any(|s| server.starts_with(s))
 }
 
-const WRITE: &str = "com.superlogical.terminal.write";
 const RESIZE: &str = "com.superlogical.terminal.resize";
-const TITLE: &str = "com.superlogical.terminal.title";
-
-fn block_payload(session: &str, block: &str, args: Value) -> Value {
-    json!({"session_id": session, "block_id": block, "args": args})
-}
 
 /// The child's exit code as ours; one that doesn't fit is still a failure.
 fn exit_status(code: &Value) -> u8 {
@@ -424,18 +419,9 @@ fn holder(endpoint: &str, block: &str) -> Result<Option<String>, Fail> {
     let (all, _) = control
         .call("session.attach_all", json!({"event_scope": "session"}))
         .map_err(away)?;
-    let ids = all["sessions"].as_array().into_iter().flatten();
-    let mut found = None;
-    for id in ids.filter_map(|s| s["session_id"].as_str()) {
-        match control.call("session.view", json!({"session_id": id})) {
-            Ok((view, _)) if sc_rex::view::terminals(&view).iter().any(|b| b.id == block) => {
-                found = Some(id.to_owned());
-                break;
-            }
-            Ok(_) | Err(sc_rex::Error::Rpc(_)) => {}
-            Err(e) => return Err(away(e)),
-        }
-    }
+    let sessions = all["sessions"].as_array().into_iter().flatten();
+    let ids = sessions.filter_map(|s| s["session_id"].as_str());
+    let found = control.holder(ids, block).map_err(away)?;
     control.close();
     Ok(found)
 }
@@ -461,7 +447,7 @@ fn seed(control: &mut Control<Link>, session: &str, block: &str) -> Result<Strin
     });
     let (first, _) = control.call(
         "com.superlogical.terminal.format",
-        block_payload(session, block, args),
+        proto::block(session, block, args),
     )?;
     let mut content = first["content"].as_str().unwrap_or_default().to_owned();
     if let Some(id) = first["id"].as_u64() {
@@ -469,7 +455,7 @@ fn seed(control: &mut Control<Link>, session: &str, block: &str) -> Result<Strin
             let args = json!({"id": id, "offset": content.len(), "max_bytes": BLOB_CHUNK});
             let (more, _) = control.call(
                 "com.superlogical.terminal.blob_read",
-                block_payload(session, block, args),
+                proto::block(session, block, args),
             )?;
             let data = more["data"].as_str().unwrap_or_default();
             content.push_str(data);
@@ -485,7 +471,7 @@ fn seed(control: &mut Control<Link>, session: &str, block: &str) -> Result<Strin
 /// in the seed, and without it the host shows its own command line.
 fn title(control: &mut Control<Link>, session: &str, block: &str) -> String {
     let set = control
-        .call(TITLE, block_payload(session, block, json!({})))
+        .call(TITLE, proto::block(session, block, json!({})))
         .ok()
         .and_then(|(v, _)| v["title"].as_str().map(str::to_owned))
         .filter(|t| !t.is_empty());

@@ -7,6 +7,7 @@ use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use sc_rex::proto::{self, terminal};
 use sc_rex::term::{Item, Splitter};
 use sc_rex::{Control, Data};
 use serde_json::json;
@@ -49,8 +50,10 @@ fn exercise(
     // printf so the needle is the program's output, not the echo of typing.
     let say = |control: &mut Control<UnixStream>, word: &str| {
         let line = format!("printf 'sc-%s-ok\\n' {word}\r");
-        let args = json!({"session_id": sid, "block_id": bid, "args": {"data": line}});
-        control.call("com.superlogical.terminal.write", args)
+        control.call(
+            terminal::WRITE,
+            proto::block(sid, bid, json!({"data": line})),
+        )
     };
 
     say(control, "first")?;
