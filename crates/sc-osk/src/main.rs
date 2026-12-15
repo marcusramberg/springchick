@@ -1,9 +1,7 @@
 //! springchick's on-screen keyboard. It types through uinput, so every client
-//! sees a real keyboard; input-method-v2 says when to show and what the field
+//! sees a real keyboard. input-method-v2 says when to show and what the field
 //! wants, and commits what the keymap can't type (emoji, accents, €), which
-//! needs the client to speak text-input-v3. Keys are labelled from the seat keymap, and the bar above them
-//! follows the app in front (wlr-foreign-toplevel). Standalone: any other
-//! keyboard can replace it.
+//! needs a text-input-v3 client.
 
 mod accents;
 mod draw;
@@ -81,8 +79,7 @@ const NUMERIC_PURPOSES: [u32; 3] = [2, 3, 4];
 /// A whitelist, so a purpose we have not thought about gets no completion.
 const PROSE_PURPOSES: [u32; 3] = [0, 1, 7];
 
-/// Every input to [`grid::layout`] but the keymap itself, which invalidates
-/// the grid by hand.
+/// Every input to [`grid::layout`] but the keymap, which invalidates by hand.
 type GridKey = (Page, Bar, bool, u32, u32, u32, usize);
 
 struct Toplevel {
@@ -299,8 +296,7 @@ fn ipc(line: &str) -> Option<String> {
     sc_ipc::query(line)
 }
 
-/// A hunspell dictionary by name, in the XDG data dirs. Distributions split
-/// between `hunspell/` and myspell's older path.
+/// The word list `name`, in the XDG data dirs.
 fn find_list(name: &str) -> Option<std::path::PathBuf> {
     let dirs =
         std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
@@ -364,8 +360,7 @@ impl App {
             .unwrap_or((400, 800))
     }
 
-    /// The keys keep their portrait width in landscape, centred, so they
-    /// keep their portrait height too.
+    /// Portrait width, centred, in landscape too: the keys keep their height.
     fn keys_w(&self) -> u32 {
         let (out_w, out_h) = self.output_size();
         self.width.min(out_w.min(out_h) as u32)
@@ -375,8 +370,7 @@ impl App {
         ((self.width - self.keys_w()) / 2) as f32
     }
 
-    /// Key-row height and the blank band under it, from the output as it is
-    /// now. The compositor draws its home pill over that band.
+    /// Key-row height and the blank band under it, from the output as it is.
     fn size_for_output(&self) -> (u32, u32) {
         let (out_w, out_h) = self.output_size();
         let squash = if out_w > out_h { 0.8 } else { 1.0 };
@@ -395,7 +389,6 @@ impl App {
         self.width = 0;
     }
 
-    /// What the grid is built from. Unchanged, and the old one still fits.
     fn grid_key(&self) -> GridKey {
         (
             self.osk.page,
@@ -533,8 +526,6 @@ impl App {
         self.track(outs);
     }
 
-    /// Follows what we just typed, learns finished words, and rebuilds the
-    /// strip.
     fn track(&mut self, outs: &[Out]) {
         let Some(keymap) = &self.keymap else { return };
         let layout = self.active_layout;
@@ -623,7 +614,6 @@ impl App {
         }
     }
 
-    /// Types suggestion `i` in place of the word in progress.
     fn take_suggestion(&mut self, i: usize) {
         let Some(keymap) = &self.keymap else { return };
         let Some((word, _)) = self.strip.get(i).cloned() else {

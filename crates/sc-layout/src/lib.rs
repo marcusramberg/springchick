@@ -222,7 +222,6 @@ fn grid_metrics_below(width: f32, height: f32, grid_top: f32) -> GridMetrics {
     }
 }
 
-/// Cell `index` on the page offset by `x_offset`.
 fn grid_slot(gm: &GridMetrics, index: usize, x_offset: f32, app_id: String) -> IconSlot {
     let col = index % gm.cols;
     let row = index / gm.cols;
@@ -261,8 +260,7 @@ fn badge_of(ir: Rect) -> Rect {
 
 const DOT_SIZE_FRAC: f32 = 0.07;
 
-/// Centered between the label and `bottom`; shrinks to fit (the dock band
-/// leaves little room on squarish outputs).
+/// Centered between the label and `bottom`; shrinks to fit a short dock band.
 fn dot_of(icon: Rect, label: Rect, bottom: f32) -> Rect {
     let top = label.y + label.h;
     let space = (bottom - top).max(0.0);
@@ -328,8 +326,6 @@ pub fn slot_at_center(app_id: String, cx: f32, cy: f32, width: f32, height: f32)
     }
 }
 
-/// `page == model.pages.len()` is the library page: no grid, but the same
-/// dock, dots and bar.
 impl Layout {
     /// Slides the arrange buttons sideways off camera cutouts (a corner
     /// punch-hole sits right where "Add" goes).
@@ -347,6 +343,8 @@ impl Layout {
     }
 }
 
+/// `page == model.pages.len()` is the library page: no grid, but the same
+/// dock, dots and bar.
 pub fn compute(width: f32, height: f32, page: usize, model: &ShellModel) -> Layout {
     // +1 for the library page, which the model never stores.
     let page_count = model.pages.len().max(1) + 1;
@@ -503,7 +501,6 @@ mod tests {
         };
         let under = pill_under(app, w, h);
         let screen = pill_rect(w, h);
-        // Must agree with the screen-edge pill at scale 1.
         assert!((under.x - screen.x).abs() < 0.01, "{under:?} vs {screen:?}");
         assert!((under.y - screen.y).abs() < 0.01, "{under:?} vs {screen:?}");
         assert!((under.w - screen.w).abs() < 0.01);
@@ -554,7 +551,6 @@ mod tests {
         for &(w, h) in SIZES {
             let l = compute(w, h, 0, &m);
             for (i, slot) in l.grid.iter().enumerate() {
-                // The label must end before the next row's icon.
                 if let Some(below) = l.grid.get(i + grid_metrics(w, h).cols) {
                     let label_bottom = slot.label_rect.y + slot.label_rect.h;
                     assert!(

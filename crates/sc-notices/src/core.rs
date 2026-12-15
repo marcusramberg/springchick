@@ -227,8 +227,7 @@ impl Notices {
     }
 }
 
-/// FNV-1a over each type and its bytes, in type order: the same copy gets
-/// the same digest whatever order the types came in.
+/// FNV-1a over each type and its bytes, in type order whatever order they came.
 fn digest(parts: &[(String, Vec<u8>)]) -> u64 {
     let mut sorted: Vec<_> = parts.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));

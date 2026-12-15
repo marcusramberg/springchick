@@ -24,8 +24,7 @@ const FOLDERS: &[&str] = &[
     "Other",
 ];
 
-/// Main categories to folders, best match first. Additional categories are
-/// ignored.
+/// Main categories to folders, best match first. Additional ones are ignored.
 const MAIN: &[(&str, &str)] = &[
     ("AudioVideo", "Media"),
     ("Audio", "Media"),

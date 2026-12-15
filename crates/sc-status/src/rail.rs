@@ -32,13 +32,11 @@ fn fill(color: Color) -> Paint {
 const STEP_SECS: f64 = 1.2;
 /// From the rail's foot to the bottom icon's.
 const FOOT: f32 = 11.0;
-/// Between one icon's visible edge and the next.
 const ICON_GAP: f32 = 12.0;
 
-/// The rail's contents, `w` × `h`. Two magnets: the clock sticks to the
-/// top, the icons to the foot, `order` top to bottom (`None`: all of them).
-/// Only what the machine has shows, closed up towards the foot. `clock` is
-/// `HH:MM`; `secs` the time the icons move by, `None` to hold them still.
+/// The rail's contents, `w` × `h`: `clock` (`HH:MM`) at the top, the icons
+/// the machine has closed up towards the foot, in `order` top to bottom
+/// (`None`: all). `secs` moves the icons; `None` holds them still.
 #[allow(clippy::too_many_arguments)]
 pub fn column(
     canvas: &Canvas,
@@ -167,9 +165,7 @@ pub fn size(icon: RailIcon, status: &Status) -> Option<(f32, f32)> {
     }
 }
 
-/// The battery as dots, centred on (`x`, `y`): a status dot over a 3×3
-/// grid, a ninth of the charge to a grid dot. `fade` is the charging dot's
-/// opacity.
+/// Centred on (`x`, `y`); `fade` is the charging dot's opacity.
 fn battery_dots(
     canvas: &Canvas,
     (x, y): (f32, f32),

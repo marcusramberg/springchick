@@ -201,7 +201,7 @@ pub fn draw(
     for (i, (word, r)) in strip.iter().enumerate() {
         let r = Rect::from_xywh(r.x, r.y, r.w, r.h);
         if i > 0 {
-            // Hairline separators, as iOS has: no boxes, just divided space.
+            // Hairline separators, as iOS has.
             paint.set_color(function);
             canvas.draw_rect(
                 Rect::from_xywh(r.left(), r.top() + r.height() * 0.2, 1.0, r.height() * 0.6),
@@ -288,8 +288,7 @@ pub fn draw(
     }
 }
 
-/// Scissors, two sheets, a clipboard: narrower than the words.
-/// Draws `key` as an icon, if it has one.
+/// Draws `key` as an icon, if it has one: narrower than the words.
 fn icon(canvas: &skia_safe::Canvas, key: Key, r: Rect, fill: Color, ink: Color) -> bool {
     let s = r.width().min(r.height()) * 0.5;
     let (cx, cy) = (r.center_x(), r.center_y());

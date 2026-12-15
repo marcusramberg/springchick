@@ -62,15 +62,13 @@ fn line(canvas: &Canvas, from: (f32, f32), to: (f32, f32), color: Color, width: 
     canvas.draw_line(from, to, &stroke(color, width));
 }
 
-/// An arc of radius `r` round (`cx`, `cy`), from `start` degrees clockwise
-/// from +x, through `sweep`.
+/// `start` and `sweep` in degrees, `start` clockwise from +x.
 fn arc(canvas: &Canvas, (cx, cy): (f32, f32), r: f32, start: f32, sweep: f32, paint: &Paint) {
     let oval = Rect::from_ltrb(cx - r, cy - r, cx + r, cy + r);
     canvas.draw_arc(oval, start, sweep, false, paint);
 }
 
-/// How many of `n` steps a connection in progress shows at phase `t`
-/// (0..1); all of them while motion is reduced.
+/// Steps of `n` shown at phase `t` (0..1); all of them with motion reduced.
 fn steps(t: Option<f32>, n: usize) -> usize {
     t.map_or(n, |t| ((t * (n + 1) as f32) as usize).min(n))
 }

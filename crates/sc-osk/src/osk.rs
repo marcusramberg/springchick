@@ -487,7 +487,6 @@ mod tests {
             0.0,
         );
         assert_eq!(k.up(0), [Press(42), Press(2), Release(2), Release(42)]);
-        // AltGr is how a Norwegian layout reaches @ $ [ ] { }.
         k.down(
             1,
             Key::Char {

@@ -146,7 +146,6 @@ mod tests {
 
     #[test]
     fn a_short_flick_reads_full_speed() {
-        // Three events: the old low-pass read this at about half speed.
         let mut t = Tracker::begin(Pt { x: 0.5, y: 0.9 });
         for i in 1..=3 {
             t.update(

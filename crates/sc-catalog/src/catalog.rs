@@ -118,7 +118,6 @@ pub fn parse_exec_with(exec: &str, ctx: &ExecContext) -> Vec<String> {
                     }
                     if c == '\\' && quote == '"' {
                         match chars.peek() {
-                            // Only these four are escapable; anything else keeps the backslash.
                             Some('"' | '`' | '$' | '\\') => {
                                 current.push(chars.next().unwrap_or_default())
                             }
@@ -376,11 +375,9 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("xterm", &["-e"]),
 ];
 
-/// The flags that let an emulator close a window that still runs a
-/// program without asking first.
+/// Flags that let an emulator close a window still running a program unasked.
 const CLOSE_UNASKED: &[(&str, &[&str])] = &[("ghostty", &["--confirm-close-surface=false"])];
 
-/// Adds those flags right after the emulator in `prefix`, when it has any.
 fn close_unasked(prefix: &mut Vec<String>) {
     let Some(program) = prefix.first() else {
         return;
@@ -404,8 +401,7 @@ pub fn is_bare_terminal(command: &str) -> bool {
         || std::env::var("TERMINAL").is_ok_and(|t| t.rsplit('/').next() == Some(name))
 }
 
-/// `$TERMINAL`, else the first known emulator on PATH; the run-command flag
-/// differs between them.
+/// `$TERMINAL`, else the first known emulator on PATH.
 fn terminal_prefix() -> Option<Vec<String>> {
     if let Ok(terminal) = std::env::var("TERMINAL") {
         if !terminal.is_empty() && resolve_program(&terminal).is_some() {
@@ -435,7 +431,7 @@ fn split_locale(key: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// `\s`, `\n`, `\t`, `\r`, `\\`. Applied before Exec quoting, per the spec.
+/// Applied before Exec quoting, per the spec.
 fn unescape_value(value: &str) -> String {
     if !value.contains('\\') {
         return value.to_string();
@@ -597,7 +593,6 @@ mod tests {
         assert!(is_bare_terminal("foot"));
         assert!(is_bare_terminal(" alacritty "));
         assert!(is_bare_terminal("/usr/bin/kitty"));
-        // A command run in a terminal is not the terminal.
         assert!(!is_bare_terminal("foot sh -c nmtui"));
         assert!(!is_bare_terminal("pkill -SIGRTMIN sc-osk"));
         assert!(!is_bare_terminal(""));
@@ -618,7 +613,6 @@ mod tests {
 
     #[test]
     fn parse_exec_accepts_single_quotes() {
-        // Not in the spec, but common.
         assert_eq!(
             parse_exec("'/nix/store/x y/bin/app' --run 'https://h/?a=1&b=2'"),
             ["/nix/store/x y/bin/app", "--run", "https://h/?a=1&b=2"]
@@ -639,7 +633,6 @@ mod tests {
 
     #[test]
     fn parse_exec_keeps_percent_encoding_in_quoted_urls() {
-        // Field codes aren't recognised inside quotes, so %20 survives.
         assert_eq!(
             parse_exec(r#"app "https://h/a%20b?x=1""#),
             ["app", "https://h/a%20b?x=1"]
@@ -727,7 +720,6 @@ mod tests {
 
     #[test]
     fn localized_name_wins_regardless_of_line_order() {
-        // Localized line first; the unlocalized one must not overwrite it.
         let contents = "[Desktop Entry]\nType=Application\nExec=x\nName[nb]=Filer\nName=Files\n";
         let entry =
             parse_desktop_in(Path::new("/x/a.desktop"), contents, &env_for("nb", &[])).unwrap();
@@ -812,8 +804,7 @@ mod tests {
             terminal: true,
             ..Default::default()
         };
-        // htop must be the command but not argv[0]; with no terminal installed
-        // launch_command returns None.
+        // With no terminal installed launch_command returns None.
         if let Some(command) = launch_command(&entry) {
             assert_ne!(command.argv.first().map(String::as_str), Some("htop"));
             assert_eq!(command.argv.last().map(String::as_str), Some("htop"));

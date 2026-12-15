@@ -6,9 +6,8 @@
 //!
 //! Ranking is a word list with a frequency per word (`word\tf`, `f` 0..255
 //! on AOSP's log scale; `scripts/aosp-wordlist.py` makes one), plus the words
-//! and word pairs you have typed, which carry the most weight. A hunspell
-//! `.dic` has no frequencies and ranked badly however it was sorted, which is
-//! why the list format is not hunspell.
+//! and word pairs you have typed, which carry the most weight. Not a hunspell
+//! `.dic`, which has no frequencies.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -342,7 +341,7 @@ mod tests {
         assert_eq!(c(&p, "tas")[0], "tastatur", "only after that word");
     }
 
-    /// The default: no list at all, just what you have typed.
+    /// The default configuration.
     #[test]
     fn works_with_no_list_at_all() {
         let mut p = Predict::default();

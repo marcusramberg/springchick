@@ -1,13 +1,10 @@
 //! Finding Rex servers on a tailnet. Pure: it reads what
 //! `tailscale status --json` printed.
 //!
-//! Nothing marks a device as running Rex, so every computer that is online
-//! could be one. A server started with `--tailscale` is a tailnet device of
-//! its own, named `rex` unless `--tailscale-hostname` says otherwise, on port
-//! 443: the name is the convention, `rex`, `rex-NAME` or `NAME-rex`.
+//! Nothing marks a device as running Rex. A server started with `--tailscale`
+//! is a device of its own on port 443, named `rex`, `rex-NAME` or `NAME-rex`;
 //! Tailscale numbers a second `rex` as `rex-1`, which names no machine. Any
-//! other machine is asked on [`PORT`], where a server it runs itself is
-//! published (`tailscale serve`, a login server).
+//! other online computer is asked on [`PORT`].
 
 use serde_json::Value;
 

@@ -130,9 +130,7 @@ impl WindowTransform {
     }
 }
 
-/// A dragged card's radius at `scale`: from the screen's own corners (or
-/// rounded from lift-off on a square one), approaching the deck's radius at
-/// full travel so the hand-off is seamless.
+/// A dragged card's radius, from the screen's corners to the deck's by `scale`.
 fn drag_radius(scale: f32, corners: Corners) -> f32 {
     let lift = if corners.screen > 0.0 {
         corners.screen
@@ -147,8 +145,7 @@ fn home_slide_out(progress: f32, width: f32) -> f32 {
     sc_anim::ease_out_cubic(progress) * width
 }
 
-/// Full through the switcher band, easing out across the go-home band. Also
-/// drives the settle to Home.
+/// Full through the switcher band, easing out across the go-home band.
 fn grab_backdrop_blur(up: f32) -> f32 {
     use sc_input::thresholds as th;
     const SHARP_AT: f32 = 2.0 / 3.0;
@@ -194,7 +191,6 @@ pub struct Dots {
 
 impl Scene {
     /// When true, home must not be drawn: it would paint over the window.
-    /// Mirrors the renderer's `is_fullscreen` threshold.
     pub fn window_covers_screen(&self) -> bool {
         self.window.is_none_or(|(_, t)| t.scale >= 0.99)
     }
@@ -216,8 +212,7 @@ fn over_home() -> Scene {
     }
 }
 
-/// The live fan with its front card at `t`, back to front. `alpha` fades the
-/// neighbours only.
+/// The live fan, front card at `t`, back to front. `alpha` fades the others.
 fn fan_with_front(
     front: ToplevelId,
     t: &WindowTransform,
@@ -286,7 +281,6 @@ pub fn compute_scene(
                     WindowTransform::from_zoom_progress(p, *origin, w, h, corners)
                 }
             };
-            // Only the sideways slide moves Home.
             let home_shift = match open_mode {
                 crate::ui_state::OpenMode::SlideFromLeft => home_slide_out(p, w),
                 _ => 0.0,
@@ -416,13 +410,11 @@ pub fn compute_scene(
             offset,
             ..
         } => {
-            // Full-height rounded cards sliding as a pair. The current card shifts by
-            // `offset` widths; the neighbour sits one card plus gap away.
+            // Full-height rounded cards sliding as a pair.
             const QS_SCALE: f32 = 1.0;
             let gap = w * 0.03;
             let step = w * QS_SCALE + gap;
             let off = offset.value;
-            // Anchored to the usable area, where the fullscreen app sits.
             let cur_cx = usable_origin.0 + w / 2.0 + off * w;
             let cy = usable_origin.1 + h / 2.0;
             let mut cards = Vec::with_capacity(2);
@@ -474,7 +466,6 @@ pub fn compute_scene(
             };
             let mut card_rects = view.layout((w, h));
             let mut ghost = view.ghost((w, h));
-            // From Home the deck rises from below; from a grab `enter` is already 1.
             let travel = 1.0 - enter.value.clamp(0.0, 1.0);
             // Far enough that the front card clears the edge it sits by.
             let (dx, dy) = if *exit_left {
@@ -842,7 +833,7 @@ mod tests {
 
     #[test]
     fn grabbing_band_b_unfolds_live_fan() {
-        let state = grabbing(7, 0.95, 0.75, vec![7, 3, 1]); // band B
+        let state = grabbing(7, 0.95, 0.75, vec![7, 3, 1]);
         let scene = compute_scene(&state, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
         assert!(scene.window.is_none(), "fan uses the card path, not window");
         assert_eq!(scene.cards.len(), 3, "front + two neighbours");

@@ -1,10 +1,7 @@
 //! The two connections, over any byte stream the caller opens.
 //!
-//! Nothing here spawns or polls. The control connection handshakes blocking
-//! and can then be switched to non-blocking and driven from an event loop
-//! with [`Control::send`] and [`Control::poll`]. A data stream only receives,
-//! so a thread sitting in [`Data::recv`] and feeding a channel is enough.
-//! `examples/evloop.rs` wires both into calloop.
+//! Nothing here spawns or polls: drive [`Control`] from an event loop and
+//! sit a thread in [`Data::recv`], as `examples/evloop.rs` does.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -473,7 +470,6 @@ mod tests {
         let (mut control, _stream) = connect();
         let big = json!({"data": "x".repeat(70_000)});
         assert!(matches!(control.send("a.b", big), Err(Error::Protocol(_))));
-        // The connection is still usable.
         assert!(control.call("a.b", json!({})).is_ok());
     }
 }

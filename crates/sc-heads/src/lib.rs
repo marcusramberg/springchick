@@ -1,18 +1,6 @@
-//! Which screens are on, and which one is main. springchick mirrors: every
-//! screen that is on shows the same picture, and the main one is the one
-//! whose size and scale apps see. This holds the rules for both, with no
-//! DRM or Wayland in it, so the compositor and the Displays tool agree:
-//!
-//! - A new screen comes on at once.
-//! - With the built-in screen on, it is main; otherwise the first screen
-//!   that is on, in connector order, is.
-//! - With the lid closed the built-in screen is off, and comes back as it
-//!   was when the lid opens.
-//! - No setup leaves every screen off. Unplugging the only screen that is
-//!   on brings the built-in one back.
-//!
-//! A screen's scale is remembered by what its EDID says it is
-//! ([`Head::key`]), so it comes back on replug and at start.
+//! Which screens are on, and which one is main: the rules the compositor
+//! and the Displays tool share, with no DRM or Wayland in them. They are
+//! set out under Displays in `docs/controls.md`.
 
 #![forbid(unsafe_code)]
 
@@ -168,15 +156,15 @@ impl Screens {
         main_of(self.lit())
     }
 
-    /// The screens connected now, as the connectors say. A new one comes on.
-    /// When the one screen on has gone, the built-in comes back, or the
-    /// first there is.
     /// What was chosen wouldn't light, and `name` alone is on instead,
     /// until something else is chosen, plugged in or the lid moves.
     pub fn fall_back(&mut self, name: &str) {
         self.fallback = Some(name.to_string());
     }
 
+    /// The screens connected now, as the connectors say. A new one comes on.
+    /// When the one screen on has gone, the built-in comes back, or the
+    /// first there is.
     pub fn connect(&mut self, mut heads: Vec<Head>) -> Option<Rescued> {
         self.fallback = None;
         let was: Vec<String> = self.lit().iter().map(|h| h.name.clone()).collect();
@@ -367,7 +355,6 @@ mod tests {
             })
         );
         assert_eq!(lit(&s), ["eDP-1"]);
-        // Plugged in again, it mirrors, and the built-in stays on.
         s.connect(vec![head("eDP-1"), head("DP-3")]);
         assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
     }
@@ -406,7 +393,6 @@ mod tests {
         s.apply(&want(&[("DP-3", false)])).unwrap();
         s.set_lid(true);
         assert_eq!(lit(&s), ["DP-3"]);
-        // And opening it gives back what was chosen.
         s.set_lid(false);
         assert_eq!(lit(&s), ["eDP-1"]);
         // A laptop alone with its lid shut keeps its panel: logind decides.
@@ -450,7 +436,6 @@ mod tests {
         assert_eq!(lit(&s), ["DP-3"]);
         s.set_lid(false);
         assert_eq!(lit(&s), ["eDP-1", "DP-3"]);
-        // And so does a hotplug.
         s.fall_back("DP-3");
         assert_eq!(lit(&s), ["DP-3"]);
         s.connect(vec![head("eDP-1"), head("DP-3")]);

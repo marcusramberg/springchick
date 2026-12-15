@@ -2,8 +2,8 @@
 //! and the messages Rex puts inside a terminal stream.
 //!
 //! Written from the protocol document every server serves at `/llms.txt`
-//! (API revision 31). Payloads stay `serde_json::Value`: the server ignores
-//! fields it doesn't know and so do we.
+//! ([`proto::API_REVISION`]). Payloads stay `serde_json::Value`: the server
+//! ignores fields it doesn't know and so do we.
 
 #![forbid(unsafe_code)]
 

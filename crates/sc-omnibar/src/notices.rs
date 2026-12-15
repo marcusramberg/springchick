@@ -1,6 +1,5 @@
 //! The notices mode: what sc-notices keeps, a group per source, the newest
-//! group first. Each group opens with a header row, a label the cursor
-//! passes over.
+//! group first.
 
 use crate::{diagram, plural, row, Facts, Kind, Note, Plan, Row, Side, Target, Text};
 
@@ -47,7 +46,6 @@ pub struct Notice {
     pub alt: Option<String>,
     /// A screenshot's file, when it was saved.
     pub path: Option<String>,
-    /// It has a thumbnail.
     pub thumb: bool,
 }
 

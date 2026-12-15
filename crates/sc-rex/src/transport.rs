@@ -43,7 +43,6 @@ impl<T: Read + Write + Send> ReadWrite for T {}
 /// The port an `https://` endpoint means when it names none.
 const HTTPS: u16 = 443;
 
-/// Where an endpoint points.
 #[derive(Debug, PartialEq)]
 enum Address<'a> {
     Unix(&'a str),

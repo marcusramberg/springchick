@@ -88,8 +88,7 @@ pub fn icon(px: &sc_icons::IconPixels) -> Option<Image> {
     Some(small.image_snapshot())
 }
 
-/// `x` is the left edge, or the right one when `end`; `y` the vertical centre.
-/// Cut short with an ellipsis past `max` wide. Returns the width drawn.
+/// `x` is the left edge (right when `end`), `y` the centre. Returns the width.
 #[allow(clippy::too_many_arguments)]
 fn text(
     canvas: &Canvas,
@@ -173,10 +172,7 @@ pub fn wrap(font: &mut Font, body: &str) -> Vec<String> {
     lines
 }
 
-/// The clock on the left; signal, Wi-Fi and the battery on the right.
-/// Centred on `y`, `pad` in from the screen's edges. Styled after fjordxy's
-/// rail: Plex Mono, text in `foreground`, marks as tall as a digit in `muted`
-/// and colour only for a state that will pass.
+/// The clock on the left, the marks on the right; centred on `y`, `pad` in.
 fn status_row(canvas: &Canvas, w: f32, y: f32, pad: f32, look: &mut Scene) {
     let ink = rgba(look.theme.foreground, 1.0);
     let mark = rgba(look.theme.muted, 1.0);
@@ -287,8 +283,7 @@ pub fn bar(
     });
 }
 
-/// Its symbol, and its colour when on: the disc's fill, or the symbol's ink
-/// on a tile.
+/// Its symbol, and its colour when on: the disc's fill, or a tile symbol's ink.
 fn toggle_look(toggle: Toggle, theme: &sc_config::Theme) -> (Symbol, u32) {
     match toggle {
         Toggle::Airplane => (Symbol::Plane, theme.caution),
@@ -504,7 +499,7 @@ pub struct Notes<'a> {
     pub now: u64,
     /// By [`icon_key`].
     pub icons: &'a std::collections::HashMap<String, Option<Image>>,
-    /// sc-bar is the notification daemon: another one would get them all.
+    /// sc-notices is there to send them.
     pub serving: bool,
 }
 
@@ -541,8 +536,7 @@ fn centred(canvas: &Canvas, font: &mut Font, s: &str, (x, y): (f32, f32), size: 
     );
 }
 
-/// A notification's card: icon, title, body and when it came, over its first
-/// `buttons` action buttons.
+/// A notification's card, over its first `buttons` action buttons.
 #[allow(clippy::too_many_arguments)]
 fn card(
     canvas: &Canvas,

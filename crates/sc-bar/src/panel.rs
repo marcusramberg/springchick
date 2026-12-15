@@ -240,8 +240,7 @@ impl Grid {
     }
 }
 
-/// The tiles under the toggles and sliders: the torch, the hotspot, then the
-/// shortcuts.
+/// The tiles under the toggles and sliders: torch, hotspot, then the shortcuts.
 fn last_rows(c: &Controls) -> Vec<Control> {
     let tile = |t: Toggle| t.get(c).map(|_| Control::Toggle(t));
     tile(Toggle::Torch)
@@ -433,7 +432,6 @@ impl Panel {
         self.drag.is_none() && self.shown.target <= 0.0 && self.shown.value <= 0.0
     }
 
-    /// The slider under the finger, if it's dragging one.
     pub fn dragged_slider(&self) -> Option<Slider> {
         match self.drag {
             Some(Drag::Slider { slider, .. }) => Some(slider),

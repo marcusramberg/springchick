@@ -13,7 +13,7 @@ pub struct Haptics {
 }
 
 impl Haptics {
-    /// `None` without a session bus; the error says why.
+    /// Fails without a session bus.
     pub fn new(app_id: &'static str) -> Result<Haptics, dbus::Error> {
         Connection::new_session().map(|conn| Haptics { conn, app_id })
     }

@@ -1,6 +1,5 @@
-//! Pure gesture decisions for the shell: page drags, pull-down search, the
-//! Home bar, the switcher deck, and quick-switch. Distances are output pixels,
-//! compared against [`thresholds`](crate::thresholds).
+//! Pure gesture decisions for the shell. Distances are output pixels, compared
+//! against [`thresholds`](crate::thresholds).
 
 use crate::thresholds as th;
 
@@ -78,7 +77,6 @@ pub fn is_arrange_page_swipe(dx: f32, width: f32) -> bool {
     dx.abs() > width * th::ARRANGE_PAGE_SWIPE_FRAC
 }
 
-/// `dy_down` is positive downward.
 pub fn is_pull_down_search(dx: f32, dy_down: f32, height: f32) -> bool {
     dy_down > height * th::PULL_DOWN_SEARCH_FRAC && dy_down > dx.abs()
 }
@@ -95,7 +93,6 @@ pub fn is_switcher_tap(dx: f32, dy: f32) -> bool {
     dx.abs() < th::SWITCHER_TAP_SLOP_PX && dy.abs() < th::SWITCHER_TAP_SLOP_PX
 }
 
-/// `dy_up` is positive upward.
 pub fn classify_bar_release(dx: f32, dy_up: f32, width: f32, height: f32) -> BarRelease {
     if dy_up > height * th::BAR_RAISE_FRAC {
         BarRelease::OpenSwitcher
@@ -193,8 +190,6 @@ pub fn classify_quick_switch_release(
     has_prev: bool,
     has_next: bool,
 ) -> QuickSwitchRelease {
-    // Rightward reveals the `prev` slot and reports +1; leftward -1.
-    // `target` follows the slide direction.
     if offset >= th::QUICK_SWITCH_COMMIT_FRAC && has_prev {
         QuickSwitchRelease::Commit {
             dir: 1,

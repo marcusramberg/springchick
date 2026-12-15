@@ -1,5 +1,5 @@
-//! What a long press offers, from the springboard prototype's layouts. Keyed
-//! by what the key types, so it follows the active keymap.
+//! What a long press offers, keyed by what the key types, so it follows the
+//! active keymap.
 
 const TABLE: &[(&str, &str)] = &[
     ("a", "à á â ä æ ã å ā ą"),

@@ -20,7 +20,6 @@ use sc_shell_model::{unix_now, FrecencyStore};
 /// Must match `SEARCH_APP_ID` in the compositor.
 const APP_ID: &str = "chick.springchick.Search";
 const COLS: usize = 4;
-/// Two rows of apps.
 const APP_LIMIT: usize = 2 * COLS;
 const HIT_LIMIT: usize = 6;
 /// Matches the compositor's `arrange::HOLD_MS`.
@@ -432,7 +431,6 @@ fn ipc_drag(app_id: &str) -> bool {
     ipc_cmd(&format!("drag {app_id}"))
 }
 
-/// False on any failure.
 fn ipc_cmd(line: &str) -> bool {
     sc_ipc::send(line).is_ok_and(|reply| sc_ipc::is_ok(&reply))
 }

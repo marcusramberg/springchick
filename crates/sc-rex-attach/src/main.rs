@@ -5,8 +5,7 @@
 //! already has, so what the host can't draw (Kitty graphics, say) is lost.
 //!
 //! A server that stops answering doesn't end this: the terminal keeps its
-//! last screen, and the connection is tried again until it is back. Keys
-//! typed meanwhile are dropped, never sent late. A block whose window
+//! last screen and the connection is tried again. A block whose window
 //! moves to another session is followed there.
 
 #![forbid(unsafe_code)]
@@ -73,8 +72,7 @@ impl From<std::io::Error> for Fail {
     }
 }
 
-/// What the thread that reads the block's stream sends, with the number of
-/// the stream or of the reader it is from.
+/// What the stream's reader thread sends, with the stream's or reader's number.
 enum Piece {
     Chunk(u64, Vec<u8>),
     /// The stream is over for good: the block closed.
@@ -99,7 +97,6 @@ struct State {
     block: String,
     handle: LoopHandle<'static, State>,
     pieces: Sender<Piece>,
-    /// `None` while the server is away.
     live: Option<Live>,
     /// Continues this client on a new connection, for a minute after a drop.
     token: Option<String>,
@@ -239,8 +236,7 @@ impl State {
         }
     }
 
-    /// Lets the connections go and keeps the stream for a resume. Nothing
-    /// typed and unsent survives.
+    /// Drops the connections and unsent typing; keeps the stream for a resume.
     fn down(&mut self) {
         let Some(live) = self.live.take() else {
             return;
@@ -255,8 +251,7 @@ impl State {
         // server would end this client and its claim on the block at once.
     }
 
-    /// Joins the server: continues the client and its stream when the server
-    /// still has them, else attaches anew and draws the block's screen again.
+    /// Joins the server: a resume if it kept the client, else attaching anew.
     fn up(&mut self) -> Result<(), Fail> {
         let link = sc_rex::connect(&self.server)?;
         link.set_timeout(Some(HANDSHAKE))?;
@@ -334,8 +329,7 @@ impl State {
         Ok(())
     }
 
-    /// [`Self::up`] in the session that holds the block now: Rex moves
-    /// windows between sessions. Gone once none does.
+    /// [`Self::up`] in the session that holds the block now; `Gone` with none.
     fn rejoin(&mut self) -> Result<(), Fail> {
         let mut why = "the block is closed".to_owned();
         for _ in 0..FOLLOWS {
@@ -356,7 +350,6 @@ impl State {
         Err(Fail::Gone(why))
     }
 
-    /// Every [`TICK`]: is the server still there, or is it back.
     fn tick(&mut self) {
         let Some(live) = &mut self.live else {
             if let Err(Fail::Gone(why)) = self.rejoin() {
@@ -409,8 +402,7 @@ fn block_payload(session: &str, block: &str, args: Value) -> Value {
     json!({"session_id": session, "block_id": block, "args": args})
 }
 
-/// The child's exit code as ours. One that doesn't fit, as a death by signal
-/// may be told, is still a failure.
+/// The child's exit code as ours; one that doesn't fit is still a failure.
 fn exit_status(code: &Value) -> u8 {
     match code.as_i64() {
         Some(code) => u8::try_from(code).unwrap_or(1),
@@ -423,8 +415,7 @@ fn size() -> std::io::Result<Value> {
     Ok(json!({"columns": size.ws_col, "rows": size.ws_row}))
 }
 
-/// The session on the server at `endpoint` whose view has `block`; `None`
-/// when none has it. A server that does not answer is away.
+/// The session at `endpoint` whose view has `block`; a silent server is away.
 fn holder(endpoint: &str, block: &str) -> Result<Option<String>, Fail> {
     let away = |e: sc_rex::Error| Fail::Away(e.to_string());
     let link = sc_rex::connect(endpoint)?;

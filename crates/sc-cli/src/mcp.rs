@@ -152,7 +152,6 @@ fn tool(cmd: &Command) -> Value {
     })
 }
 
-/// The wire line a call stands for.
 fn line(cmd: &Command, args: &Map<String, Value>) -> Result<String, String> {
     if let Some(stray) = args
         .keys()

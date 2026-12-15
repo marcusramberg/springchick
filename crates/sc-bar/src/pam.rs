@@ -55,8 +55,7 @@ struct Credentials {
     password: CString,
 }
 
-/// Answers PAM's prompts: the password for hidden ones, the user name for
-/// visible ones.
+/// Answers PAM's prompts: the password to hidden ones, the user name to others.
 unsafe extern "C" fn converse(
     count: c_int,
     messages: *mut *const PamMessage,

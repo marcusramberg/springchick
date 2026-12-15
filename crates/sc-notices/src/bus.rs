@@ -162,7 +162,6 @@ fn sender_pid(bus: &LocalConnection, sender: &str) -> Option<u32> {
     Some(pid)
 }
 
-/// `pid`'s parents, nearest first, short of init.
 fn parents(pid: u32) -> Vec<u32> {
     let mut chain = Vec::new();
     let mut at = pid;
@@ -267,7 +266,6 @@ fn is_app_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Drops `<b>`-style tags and decodes the entities that come with them.
 fn strip_markup(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut tag = false;

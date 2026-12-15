@@ -16,8 +16,7 @@ pub const SLOTS: usize = 3;
 #[derive(Default)]
 pub struct Tracker {
     word: String,
-    /// The word before `word`, for predicting the next one. Gone whenever we
-    /// stop knowing where the cursor is.
+    /// The word before `word`; gone whenever we lose track of the cursor.
     prev: Option<String>,
     shift: bool,
     altgr: bool,
@@ -145,9 +144,6 @@ pub fn hit(cells: &[(String, Rect)], x: f32, y: f32) -> Option<usize> {
 
 /// Swaps `typed` for `word` and adds a space: backspaces over what is there,
 /// then types the word as real keys, so it lands in a terminal too.
-///
-/// Going through backspace rather than the input method is also what an
-/// autocorrect would need, if one is ever wanted.
 pub fn accept(typed: &str, word: &str, find: &dyn Fn(char) -> Option<(u16, u8)>) -> Vec<Out> {
     let mut out = Vec::new();
     for _ in 0..typed.chars().count() {
@@ -182,7 +178,7 @@ pub fn accept(typed: &str, word: &str, find: &dyn Fn(char) -> Option<(u16, u8)>)
 mod tests {
     use super::*;
 
-    /// A tiny US-like keymap: codes 30.. are "asdf", 2 is '1'/'!'.
+    /// A tiny US-like keymap.
     fn label(code: u16, level: u8) -> Option<String> {
         let c = match code {
             2 => return Some(if level & SHIFT != 0 { "!" } else { "1" }.into()),
@@ -288,7 +284,6 @@ mod tests {
         assert_eq!(t.word(), "a");
     }
 
-    /// Past the start of our word is the app's text, which we never saw.
     #[test]
     fn backspacing_past_the_start_gives_up_rather_than_guesses() {
         let mut t = Tracker::default();

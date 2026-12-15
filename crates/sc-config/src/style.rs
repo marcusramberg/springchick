@@ -38,10 +38,8 @@ pub const GAP: f32 = 4.0;
 /// compositor's workspace dots, and sc-bar's status around them.
 pub const RAIL: f32 = 32.0;
 
-/// The rail's column, logical px down from its top, after fjordxy's: the
-/// clock as hours over minutes on two lines from `PAD`, a `GAP`, then one
-/// line per workspace with its dot centred in it. Top-anchored, so a
-/// workspace coming or going moves no other dot.
+/// The rail's column, logical px from its top: two clock lines, a `GAP`,
+/// a line per workspace. Top-anchored, so adding one moves no other dot.
 pub mod rail {
     pub const PAD: f32 = 8.0;
     pub const LINE: f32 = 20.0;

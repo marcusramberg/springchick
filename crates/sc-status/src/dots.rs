@@ -43,7 +43,7 @@ pub enum Status {
     Charging,
     /// Red, below 10%.
     Critical,
-    /// Orange, below 30%.
+    /// Amber, below 30%.
     Low,
     /// In the grid's tone, at 100%.
     Full,

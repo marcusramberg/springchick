@@ -362,7 +362,6 @@ mod tests {
 
     #[test]
     fn a_bare_key_bound_only_under_modifiers_passes_through_both_ways() {
-        // `Super+s` bound, bare `s` not: the bare release must be forwarded.
         const S: u32 = 0x73;
         let logo = ModMask {
             logo: true,

@@ -90,8 +90,7 @@ impl DeckRow {
         self.spans.get(card).copied().unwrap_or(1.0)
     }
 
-    /// Left edge of the overview card at spatial column `col`, in view
-    /// widths from the row's first: each card takes its span, then a gap.
+    /// Left edge of overview column `col`, in view widths from the row's first.
     fn overview_left(&self, col: f32) -> f32 {
         let n = self.cards.len();
         let step = |s: usize| self.span(n - 1 - s) * OVERVIEW_SCALE + OVERVIEW_COL_GAP;
@@ -125,14 +124,12 @@ const FRONT_SCALE: f32 = 0.62;
 const FOLDED_PEEK_FRAC: f32 = 0.17;
 /// Per unit of scroll, once a card has passed the front slot.
 const SLIDE_OFF_FRAC: f32 = 1.15;
-/// The newest passed card parks this much of its width at the right edge;
-/// older passed cards slide off.
+/// The share of its width the newest passed card parks at the right edge.
 const PASSED_PEEK_FRAC: f32 = 0.28;
 const DIM_PER_STEP: f32 = 0.16;
 const DIM_MAX: f32 = 0.55;
 
-/// Between workspaces in the deck, in screen heights: the neighbours peek in
-/// above and below the current one.
+/// Between workspaces in the deck, in screen heights: the neighbours peek in.
 const ROW_PITCH: f32 = 0.728;
 /// Scrim on a workspace one row away.
 const ROW_DIM: f32 = 0.45;
@@ -149,21 +146,18 @@ const OVERVIEW_ROWS: f32 = 3.3;
 /// Cards left of the focused one the overview keeps on screen.
 const OVERVIEW_LEAD: f32 = 2.0;
 
-/// Badge side as a fraction of card width, sitting above the card's top edge
-/// with nothing over the client's pixels.
+/// Badge side over card width. It sits above the card, off the client's pixels.
 const CARD_ICON_FRAC: f32 = 0.20;
 /// Cap in logical px, so a wide low-dpi panel doesn't get a huge badge.
 const CARD_ICON_MAX_LOGICAL: f32 = 45.0;
 pub const CARD_ICON_INSET_FRAC: f32 = 0.05;
 const CARD_ICON_GAP_FRAC: f32 = 0.3;
 const CARD_CLOSE_INSET_FRAC: f32 = 0.03;
-/// The dots' touch strip, as a fraction of the width; the dots themselves
-/// sit in the gutter the deck leaves ([`front_slot`]).
+/// The dots' touch strip as a share of the width; the dots sit in the gutter.
 const DOTS_STRIP_FRAC: f32 = 0.09;
 pub const DOTS_GUTTER_FRAC: f32 = 0.06;
 
-/// Top of the overview's first row: its margin, or on a wide output the
-/// room the first row's badges need.
+/// Top of the overview's first row: its margin, or badge room on a wide output.
 fn overview_top((w, h): (f32, f32)) -> f32 {
     (h * OVERVIEW_TOP).max(w * OVERVIEW_SCALE * CARD_ICON_FRAC * 1.5)
 }
@@ -262,8 +256,7 @@ impl DeckView<'_> {
         (self.row_pos - 1.0).clamp(0.0, (self.rows.len() as f32 - OVERVIEW_ROWS).max(0.0))
     }
 
-    /// Centre of the overview slot whose left edge is `left` view widths
-    /// from its row's first visible one.
+    /// Centre of the overview slot `left` view widths along its row.
     fn overview_cell(&self, left: f32, row: usize, (w, h): (f32, f32)) -> (f32, f32) {
         let x = w * (OVERVIEW_LEFT + left);
         let y = overview_top((w, h))
@@ -356,12 +349,9 @@ fn depth_dim(depth: f32) -> f32 {
     (depth.max(0.0) * DIM_PER_STEP).min(DIM_MAX)
 }
 
-/// Card rects, back-to-front. As `scroll` grows the focused card slides off
-/// right, parks as the right-hand sliver, and pushes the previous sliver off.
-///
-/// `close` is a toplevel being dragged on the close axis and its signed
-/// progress: positive lifts it by `progress * h`, negative pushes it down.
-/// Close is a slide, never a shrink.
+/// One deck's card rects, in deck order. As `scroll` grows the focused card
+/// slides off right and parks as the right-hand sliver. `close` lifts that
+/// toplevel by `progress * h` (negative pushes it down): a slide, not a shrink.
 pub fn layout(
     cards: &[ToplevelId],
     scroll: f32,
@@ -390,8 +380,8 @@ pub fn layout(
             let center_x = if rel >= 0.0 {
                 front_cx - rel * gap_back
             } else {
-                // The newest passed card parks at the right edge; each older one continues
-                // a card-width further right, off screen.
+                // Older passed cards each continue a card-width further right,
+                // off screen.
                 let p = -rel;
                 if p <= 1.0 {
                     (front_cx + p * slide_off).min(passed_cap)
@@ -477,9 +467,8 @@ pub fn focused_card(cards: &[ToplevelId], scroll: f32) -> Option<ToplevelId> {
     cards.get(i).copied()
 }
 
-/// Fades for the deck's icon badges and the focused card's title. `visible`
-/// follows the deck; `title_alpha` cross-fades on focus change. The title is
-/// owned here so the outgoing one survives its fade-out.
+/// Fades for the deck's icon badges and the focused card's title. Owns the
+/// title text so the outgoing one survives its fade-out.
 pub struct CardChrome {
     visible: Spring,
     title_alpha: Spring,
@@ -635,7 +624,6 @@ mod tests {
 
     #[test]
     fn right_sliver_is_the_card_above_the_active_one() {
-        // The parked pile shows cards[1] (just above focus), not cards[0].
         let rects = layout(&[0, 1, 2, 3], 2.0, SIZE, None, CORNER);
         let top = rects.iter().max_by_key(|r| r.z).unwrap();
         assert_eq!(top.toplevel, 1, "wrong card shows in the right sliver");

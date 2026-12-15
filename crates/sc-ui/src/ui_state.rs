@@ -210,9 +210,8 @@ pub enum UiState {
         zoom: Spring,
         close: Option<CardClose>,
         carry: Option<Carry>,
-        /// 0 = below the bottom edge, 1 = at rest. Starts at 1 from a grab (the
-        /// settle already placed it); only the Home-bar swipe-up plays the rise.
-        /// Retargeted to 0 to leave; settled at 0 tells `Tick` the exit is done.
+        /// 0 = below the bottom edge, 1 = at rest. Retargeted to 0 to leave;
+        /// settled at 0 tells `Tick` the exit is done.
         enter: Spring,
         /// Exit off the left edge instead of sinking. Set by tap-outside dismiss.
         exit_left: bool,
@@ -675,8 +674,6 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     ..
                 } => {
                     progress.step(dt);
-                    // Hand over just before the asymptotic tail, which only delays the first
-                    // card step or touch.
                     let handover = progress.value
                         >= match target {
                             NavTarget::Switcher => SWITCHER_HANDOVER,
@@ -729,7 +726,6 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     row_pos.step(dt);
                     zoom.step(dt);
                     enter.step(dt);
-                    // Settled at 0: the deck has finished sinking.
                     if enter.target == 0.0 && enter.is_settled() {
                         *state = UiState::home(0, 1);
                         return Effect::None;
@@ -760,7 +756,6 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 } if *releasing => {
                     offset.step(dt);
                     if offset.is_settled() {
-                        // The committed neighbour, or back to where we started.
                         let (toplevel, app_id) = commit
                             .take()
                             .unwrap_or_else(|| (*current, current_app.clone()));
@@ -773,13 +768,11 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
         }
         UiEvent::EnterSwitcher { decks, row } => {
             debug!(target: "springchick::debug", "EnterSwitcher decks={:?}", decks);
-            // Already fanned by the settle, so no entrance.
             *state = UiState::switcher(decks, row, Spring::new(1.0));
             Effect::None
         }
         UiEvent::OpenSwitcherFromHome { decks, row } => {
             debug!(target: "springchick::debug", "OpenSwitcherFromHome decks={:?}", decks);
-            // Only from Home; the grab path has its own entry.
             if matches!(state, UiState::Home { .. }) && decks.iter().any(|(c, _)| !c.is_empty()) {
                 *state = UiState::switcher(decks, row, Spring::zoom(0.0, 1.0));
             }
@@ -930,8 +923,8 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
     }
 }
 
-/// States and events the tests here, in `scene` and in `input_dispatch`
-/// build over and over. The app id is always "x": nothing branches on it.
+/// States and events the tests here and in `scene` build over and over.
+/// The app id is always "x": nothing branches on it.
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
@@ -956,8 +949,7 @@ pub(crate) mod fixtures {
         state
     }
 
-    /// A grab placed straight above where it began, with no drag behind it:
-    /// the tracker has neither samples nor velocity.
+    /// A grab straight above its start: the tracker has no samples or velocity.
     pub(crate) fn grabbing(
         toplevel: ToplevelId,
         from_y: f32,
@@ -1027,7 +1019,6 @@ pub(crate) mod fixtures {
         );
     }
 
-    /// `ToplevelClosed`.
     pub(crate) fn closed(
         state: &mut UiState,
         toplevel: ToplevelId,

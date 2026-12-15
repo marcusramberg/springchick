@@ -318,7 +318,6 @@ pub struct Omnibar {
     /// On an app row, which of its windows Tab has picked; `None` opens a new one.
     instance: Option<usize>,
     shift: Shift,
-    /// The workspace rename names.
     renaming: usize,
     /// Notices the cursor landed on since they were last taken.
     seen: Vec<u32>,
@@ -326,7 +325,6 @@ pub struct Omnibar {
     armed: bool,
 }
 
-/// What Shift is doing while the sheet is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Shift {
     #[default]
@@ -447,8 +445,7 @@ impl Omnibar {
             .collect()
     }
 
-    /// The facts as rename sees them: the workspace it names is the one
-    /// it is on.
+    /// The facts as rename sees them: on the workspace it names.
     fn rename_facts(&self) -> Facts {
         Facts {
             workspace: self.renaming,
@@ -475,13 +472,10 @@ impl Omnibar {
         self.settle(i);
     }
 
-    /// The workspaces changed under the open sheet: a binding went to
-    /// another window, moved one or resized it. The rows follow and the
-    /// field stays. With `follow` the focus moved, and the overview's
-    /// cursor goes with it; otherwise it stays on what it was on, wherever
-    /// that row went, with the window Tab picked. Rename keeps naming its
-    /// workspace. The notices stay [`Self::set_notices`]'s: the sheet knows
-    /// of ones read that the store may not have heard of yet.
+    /// The workspaces changed under the open sheet: the rows follow and the
+    /// field stays. With `follow` the overview's cursor goes with the focus;
+    /// otherwise it stays on its row. The notices stay [`Self::set_notices`]'s:
+    /// the sheet knows of ones read that the store may not have heard of yet.
     pub fn set_facts(&mut self, facts: Facts, follow: bool) {
         let on = self.current().map(|r| r.target.clone());
         let picked = self.picked();
@@ -502,16 +496,13 @@ impl Omnibar {
         }
     }
 
-    /// The window Tab picked on the selected app.
     fn picked(&self) -> Option<u64> {
         let windows = self.instances();
         self.instance.and_then(|i| windows.get(i)).map(|w| w.id)
     }
 
-    /// Where the workspace rename names is in `facts`. It stays where any
-    /// of its windows stayed, and goes with them when the rows above it
-    /// changed. One with no windows is the empty last one, until a window
-    /// moves in and a new empty one follows it.
+    /// Where the workspace rename names is in `facts`: with its windows. One
+    /// with none is the empty last one, until a window moves in.
     fn renamed_in(&self, facts: &Facts) -> usize {
         let was = self.renaming_windows();
         if was.is_empty() {
@@ -571,8 +562,7 @@ impl Omnibar {
         self.cursor.min(self.rows.len().saturating_sub(1))
     }
 
-    /// The selected app's open windows, nearest first: this workspace, then
-    /// outward.
+    /// The selected app's windows, nearest first: this workspace, then outward.
     fn instances(&self) -> Vec<&Window> {
         let Some(Target::App(id)) = self.current().map(|r| &r.target) else {
             return Vec::new();
@@ -926,8 +916,7 @@ impl Omnibar {
         None
     }
 
-    /// The notice under the cursor goes; the cursor takes the next one,
-    /// or the one before when it was the last.
+    /// Drops the cursor's notice; the cursor takes the next, else the prior.
     fn dismiss(&mut self) -> Option<Outcome> {
         let Target::Notice { id, .. } = self.current()?.target else {
             return None;
@@ -1231,8 +1220,7 @@ pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
     rows
 }
 
-/// A session by its name, or by its machine and then its name: "fox" finds
-/// every session on fox. Hits are only those in the name.
+/// By name, or by machine then name; the hits are only those in the name.
 fn session_match(q: &str, s: &Session) -> Option<sc_catalog::Match> {
     let by_name = sc_catalog::scored(q, &s.name, 0.0);
     let machine = s.machine();
@@ -1254,7 +1242,6 @@ fn session_match(q: &str, s: &Session) -> Option<sc_catalog::Match> {
     }
 }
 
-/// Under an end, before and after the first Enter.
 fn end_note(s: &Session, armed: bool) -> Note {
     let (name, on) = (&s.name, s.machine());
     let text = if armed {
@@ -1463,8 +1450,7 @@ mod tests {
         }
     }
 
-    /// Workspaces of LibreWolf windows, the empty last one after them, and
-    /// the one in view.
+    /// Workspaces of LibreWolf windows, an empty last one, and the one in view.
     fn stacked(rows: &[&[u64]], workspace: usize) -> Facts {
         let mut f = facts();
         f.windows.clear();

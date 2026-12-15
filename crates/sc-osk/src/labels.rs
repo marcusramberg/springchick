@@ -92,11 +92,8 @@ mod tests {
         assert_eq!(k.label(1, 0, 0), None, "escape types nothing");
     }
 
-    /// What [`reverse`] promises is that pressing those codes with those
-    /// modifiers types the character. Level 2 being AltGr is a property of the
-    /// key type, so check it against a real xkb state machine.
-    ///
-    /// [`reverse`]: Keymap::reverse
+    /// Level 2 being AltGr is a property of the key type, so check what
+    /// `reverse` promises against a real xkb state machine.
     #[test]
     fn altgr_really_types_the_altgr_level() {
         let k = Keymap::from_names("no", "").expect("xkeyboard-config");
@@ -115,7 +112,6 @@ mod tests {
         }
     }
 
-    /// A Norwegian layout hides most ASCII punctuation behind AltGr.
     #[test]
     fn reverse_reaches_altgr_symbols() {
         let k = Keymap::from_names("no", "").expect("xkeyboard-config");

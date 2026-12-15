@@ -110,9 +110,7 @@ pub struct ShellModel {
     pub scales: std::collections::BTreeMap<String, f64>,
 }
 
-/// Puts `app` in `cells[cell]`, shifting occupants toward `from` (the cell
-/// it left) or else the nearest empty cell. With none free, the last cell's
-/// app falls off and is returned.
+/// Occupants shift toward `from`, else the nearest gap. Returns what fell off.
 fn put(
     cells: &mut Vec<AppId>,
     cap: usize,
@@ -153,7 +151,6 @@ fn trim(cells: &mut Vec<AppId>) {
     }
 }
 
-/// Returns the cell it held.
 fn vacate(cells: &mut Vec<AppId>, app: &str) -> Option<usize> {
     let i = cells.iter().position(|a| a == app)?;
     cells[i].clear();

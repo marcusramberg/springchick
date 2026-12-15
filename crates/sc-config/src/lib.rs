@@ -489,10 +489,8 @@ pub const OSK_DEVICE_NAME: &str = "springchick osk";
 /// have typed before; `dictionaries` adds cold-start suggestions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Predict {
-    /// Word list names (`"nb"`, `"en_US"`): `springchick/predict/NAME.txt`
-    /// in the XDG data dirs, `word\tfrequency` lines as
-    /// `scripts/aosp-wordlist.py` writes them. Several make the keyboard
-    /// bilingual.
+    /// Word list names (`"nb"`, `"en_US"`), each `springchick/predict/NAME.txt`
+    /// in the XDG data dirs. Several make the keyboard bilingual.
     pub dictionaries: Vec<String>,
 }
 
@@ -693,7 +691,6 @@ impl Default for OskColors {
     }
 }
 
-/// `"#rrggbb"`; anything else keeps `default`.
 fn parse_rail(names: &[String]) -> Vec<RailIcon> {
     let mut icons = Vec::new();
     for name in names {
@@ -706,6 +703,7 @@ fn parse_rail(names: &[String]) -> Vec<RailIcon> {
     icons
 }
 
+/// `"#rrggbb"`; anything else keeps `default`.
 fn parse_color(key: &str, v: Option<&toml::Value>, default: u32) -> u32 {
     let Some(v) = v else { return default };
     v.as_str()
@@ -856,7 +854,6 @@ pub const DEFAULT_LONG_PRESS_MS: u64 = 800;
 /// The FP5 panel is illegible at 1:1.
 pub const DEFAULT_DPI: f64 = 3.0;
 
-/// 10 minutes.
 pub const DEFAULT_IDLE_BLANK_SECS: u64 = 600;
 
 /// Without a known panel shape.
@@ -940,17 +937,15 @@ pub const DEFAULT_UCLAMP_MIN: UclampMin = UclampMin::Auto;
 
 pub const DEFAULT_GPU_MIN_MHZ: GpuMinMhz = GpuMinMhz::Auto;
 
-/// Still a no-op unless the connector reports `vrr_capable`.
 pub const DEFAULT_VRR: bool = true;
 
 pub const DEFAULT_ROTATION_SETTLE_MS: u64 = 400;
 
 pub const DEFAULT_ROTATION_FADE_MS: u64 = 130;
-/// Off: only fullscreen apps turn.
 pub const DEFAULT_ROTATE_UI: bool = false;
 
 impl Default for Resources {
-    /// 10:1 CPU weights; the compositor sits above both at 200 (`nix/module.nix`).
+    /// The compositor sits above both CPU weights at 200 (`nix/module.nix`).
     fn default() -> Resources {
         Resources {
             enable: true,
@@ -968,7 +963,6 @@ impl Default for Resources {
     }
 }
 
-/// Each bad value drops back to its default.
 fn parse_resources(raw: Option<RawResources>) -> Resources {
     let d = Resources::default();
     let Some(raw) = raw else { return d };
@@ -1133,7 +1127,7 @@ fn parse_uclamp_min(v: Option<&toml::Value>) -> UclampMin {
 /// The documented example is the built-in behavior, so the two can't drift.
 const DEFAULT_TOML: &str = include_str!("../../../config.example.toml");
 
-/// Serde mirror of the file; validation lives in one place.
+/// The `[keybinds]` table.
 #[derive(Deserialize, Default)]
 struct RawConfig {
     long_press_ms: Option<u64>,
@@ -1143,7 +1137,6 @@ struct RawConfig {
     unknown: toml::Table,
 }
 
-/// Unknown top-level keys are ignored.
 #[derive(Deserialize, Default)]
 struct RawConfigFile {
     main: Option<RawMain>,
@@ -1553,8 +1546,7 @@ impl Config {
         }
     }
 
-    /// This file's bindings over the built-in ones: one on a built-in's
-    /// trigger replaces it, `none` frees it, the rest stay.
+    /// Bindings over the built-ins: a shared trigger replaces, `none` frees.
     fn over_defaults(mut self) -> Config {
         let defaults = Config::defaults().bindings;
         let taken = |b: &Binding| {
@@ -1630,9 +1622,6 @@ fn convert(raw: RawBinding) -> Result<Converted, String> {
     })
 }
 
-// config.toml discovery and loading. A missing file is normal; unreadable or
-// unparseable warns but never aborts.
-
 use std::path::{Path, PathBuf};
 use tracing::info;
 
@@ -1647,8 +1636,7 @@ fn config_home(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".config")))
 }
 
-/// `$XDG_CONFIG_HOME/springchick/config.toml` (or `~/.config/...`), then
-/// `/etc/springchick/config.toml`.
+/// The user's `springchick/config.toml` (XDG, else `~/.config`), then `/etc`'s.
 fn candidate_paths(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let xdg = config_home(&env).map(|base| base.join("springchick/config.toml"));
 
@@ -1696,8 +1684,7 @@ pub fn screenshot_dir() -> Option<PathBuf> {
     .map(|p| p.join("Screenshots"))
 }
 
-/// Tables merge key by key and `[[tables]]` append, so bindings from several
-/// files add up. Anything else `over` sets replaces what `base` had.
+/// Tables merge key by key, `[[tables]]` append; anything else `over` replaces.
 fn merge(base: &mut toml::Table, over: toml::Table) {
     use toml::Value;
     for (key, value) in over {
@@ -1716,9 +1703,7 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
 /// Files merged per load, since repeating an include at each level is exponential.
 const MAX_INCLUDES: usize = 256;
 
-/// `text`, read from `path`, on top of its includes, later ones over earlier.
-/// `Err` is `text` itself being bad, a wrong-typed value included; a bad
-/// include is only skipped.
+/// `text` over its includes, later ones winning. `Err` is `text` itself bad.
 fn expand(
     text: &str,
     path: &Path,
@@ -1777,8 +1762,7 @@ fn read_include(path: &Path, chain: &mut Vec<PathBuf>, reads: &mut usize) -> Opt
         .ok()
 }
 
-/// `Err` is the file rejected whole. Its bindings layer over the built-in
-/// ones, so a file says only how it differs.
+/// `Err` is the file rejected whole. Its bindings layer over the built-in ones.
 fn parse_strict(text: &str, path: &Path) -> Result<Config, toml::de::Error> {
     let mut chain = Vec::from_iter(std::fs::canonicalize(path));
     let table = expand(text, path, &mut chain, &mut 0)?;
@@ -2204,8 +2188,6 @@ mod tests {
         }
     }
 
-    /// The example is the defaults, so everything in it but the bindings
-    /// has to be what the code falls back to without a file.
     #[test]
     fn the_example_states_the_code_defaults() {
         let mut example = Config::defaults();
@@ -2270,7 +2252,6 @@ mod tests {
         assert_eq!(fold_key_name("space"), "space");
     }
 
-    /// Shift is only a modifier, so either spelling replaces the built-in.
     #[test]
     fn a_capital_spelling_overrides_the_lowercase_built_in() {
         let dir = tempfile::tempdir().unwrap();
@@ -2599,7 +2580,6 @@ mod tests {
                 zone("Asia/Tokyo", None)
             ]
         );
-        // A name for a zone that isn't listed names nothing.
         let text = "[clock]\nnames = { \"Asia/Tokyo\" = \"Tokyo\" }\n";
         assert!(Config::parse(text).clock.zones.is_empty());
         let keys = unknown_keys(&toml::from_str("[clock]\nzone = [\"UTC\"]\n").unwrap());
@@ -2837,7 +2817,6 @@ mod tests {
         let left = find("h", PressKind::Short).unwrap();
         assert_eq!(left.action, Action::WindowLeft);
         assert!(left.mods.logo && !left.mods.shift, "Super+h, not a bare h");
-        // Shift is only a modifier, so the carry binds lowercase j too.
         let carry = cfg
             .bindings
             .iter()
@@ -2894,8 +2873,7 @@ mod tests {
             find("Tab", PressKind::Short).unwrap().action,
             Action::SwitcherNext
         );
-        // Shift is only a modifier: the reverse step binds Tab too, not
-        // ISO_Left_Tab.
+        // Bound as Tab, not ISO_Left_Tab.
         let prev = cfg
             .bindings
             .iter()

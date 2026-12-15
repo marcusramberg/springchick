@@ -1,11 +1,5 @@
 //! Which servers a search asks, where, and what it keeps of their answers
 //! from one search to the next. Pure: the caller dials and reads the clock.
-//!
-//! A machine that turned out to be no Rex server is left alone for
-//! [`OTHER`], one that did not answer in time for [`SILENT`]. One that
-//! answered as a server is asked straight away on every search, at the
-//! endpoint that answered, for [`SERVER`] after it last did. Hosts the
-//! config names are asked every time.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;

@@ -12,9 +12,8 @@ pub struct Light {
     dir: PathBuf,
     pub max: u32,
     min: u32,
-    /// The value maps logarithmically onto the levels, as perceived
-    /// brightness does, unless the driver says its scale already is (Phosh's
-    /// `brightness-manager.c`).
+    /// Value maps logarithmically onto levels, as perceived brightness does,
+    /// unless the driver's scale already is (Phosh's `brightness-manager.c`).
     logarithmic: bool,
 }
 

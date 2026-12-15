@@ -1,9 +1,7 @@
 //! UPower for the battery, NetworkManager and ModemManager for the radios,
 //! BlueZ for airplane mode: all on the system bus. A service that isn't
 //! there is left out. Tailscale has no bus signals here, so `watch` polls
-//! it. The Bluetooth rune is the Bluetooth tool's, which knows what rfkill
-//! holds off and what is being paired, and the volume is the Sound tool's,
-//! which a shell hears itself.
+//! it. The rune and the volume come from their tools (`docs/controls.md`).
 
 use std::collections::HashMap;
 use std::sync::mpsc;

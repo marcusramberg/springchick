@@ -136,7 +136,6 @@ pub enum Op {
     Read {
         ids: Vec<u32>,
     },
-    /// Everything goes.
     Clear,
     /// A new item, with its data in the fd that comes with this line: the
     /// `parts` one after another, then `thumb` bytes of PNG.
@@ -217,11 +216,8 @@ pub fn take_lines(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
     lines
 }
 
-/// A subscribed connection to the daemon. Poll its fd, then take [`events`].
-/// Nothing here waits: a shell's frame loop is no place to, and a daemon
-/// that can't take a line is as good as gone.
-///
-/// [`events`]: Client::events
+/// A subscribed connection to the daemon. Poll its fd, then take
+/// [`Client::events`]. Nothing here waits: a shell's frame loop is no place to.
 pub struct Client {
     stream: UnixStream,
     buf: Vec<u8>,
@@ -262,8 +258,7 @@ impl Client {
         Ok(())
     }
 
-    /// What has arrived, without waiting. An error means the daemon went
-    /// away: connect again.
+    /// What has arrived, without waiting. An error means connect again.
     pub fn events(&mut self) -> io::Result<Vec<Event>> {
         let mut chunk = [0u8; 16 * 1024];
         loop {
@@ -288,7 +283,7 @@ impl AsFd for Client {
     }
 }
 
-/// Each part's bytes, one after another, in a sealed-off memfd.
+/// Each part's bytes, one after another, in a memfd.
 pub fn pack(parts: &[&[u8]]) -> io::Result<OwnedFd> {
     let fd = rustix::fs::memfd_create("sc-notices", rustix::fs::MemfdFlags::CLOEXEC)?;
     let mut file = std::fs::File::from(fd);

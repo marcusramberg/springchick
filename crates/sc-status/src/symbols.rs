@@ -74,8 +74,7 @@ impl Symbol {
         )
     }
 
-    /// Scale that makes the symbols look one size: they fill the grid unevenly.
-    /// Their lines stay one weight.
+    /// Evens out symbols that fill the grid unevenly; lines stay one weight.
     fn optical(self) -> f32 {
         match self {
             Symbol::Bluetooth => 0.86,

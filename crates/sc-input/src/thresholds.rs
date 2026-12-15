@@ -17,8 +17,6 @@ pub const QUICK_SWITCH_PROGRESS: f32 = 0.15;
 pub const QUICK_SWITCH_MAX_RISE: f32 = 0.04;
 pub const QUICK_SWITCH_VELOCITY: f32 = 1.5;
 
-// Home screen / switcher deck
-
 /// Travel from an icon press that still counts as a tap. Pixels, not a
 /// fraction: finger jitter doesn't scale with screen size.
 pub const ICON_TAP_SLOP_PX: f32 = 12.0;
@@ -29,8 +27,7 @@ pub const SWITCHER_TAP_SLOP_PX: f32 = 15.0;
 
 /// Travel (fraction of width) for a slow page drag to commit.
 pub const PAGE_COMMIT_FRAC: f32 = 0.3;
-/// Page-drag speed that commits regardless of distance. Low-passed velocity,
-/// see [`HOME_FLICK_VELOCITY`].
+/// Page-drag speed (widths/s) that commits regardless of distance.
 pub const PAGE_FLICK_VELOCITY: f32 = 0.7;
 /// Minimum travel before speed alone can commit a page flick.
 pub const PAGE_FLICK_MIN_FRAC: f32 = 0.04;

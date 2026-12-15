@@ -181,8 +181,7 @@ enum Target {
     Lock,
 }
 
-/// The one finger followed: where it went down, where and when it last
-/// moved, and how fast (px/s).
+/// The one finger followed. `at` is when it last moved; `vx`, `vy` are px/s.
 struct Finger {
     id: i32,
     target: Target,
@@ -210,13 +209,11 @@ struct App {
     /// Logical px; 0 until configured.
     bar_w: u32,
     bar_h: u32,
-    /// Docked down the left of a wide view. Where columns tile that is the
-    /// compositor's rail, whose workspace dots take the middle.
+    /// Docked down the left of a wide view.
     vertical: bool,
     /// `[main] layout`, as the compositor read it.
     layout: sc_config::Layout,
-    /// The compositor tiles columns here, and draws the rail and shows the
-    /// banners itself.
+    /// The compositor tiles columns here: the rail and banners are its own.
     columns: bool,
     /// The bar is unmapped, for the compositor's rail.
     aside: bool,
@@ -241,7 +238,6 @@ struct App {
     epoch: Instant,
     last_tick: f64,
     center: Center,
-    /// sc-notices, while it is there.
     notices: Option<sc_notices::Client>,
     /// When to look for sc-notices again, and how long it waits after that.
     notices_retry: f64,
@@ -257,10 +253,8 @@ struct App {
     /// `[bar] rail`.
     rail: Option<Vec<sc_config::RailIcon>>,
     banner_tick: f64,
-    /// Notifications' icons, by [`draw::icon_key`].
-    /// `None` while the icon thread looks.
+    /// Notification icons by [`draw::icon_key`]; `None` while the thread looks.
     note_icons: HashMap<String, Option<skia_safe::Image>>,
-    /// Read once, for the icons of apps that notify.
     icon_jobs: mpsc::Sender<Icons>,
     session_lock: SessionLockState,
     locked: Option<Locked>,
@@ -523,8 +517,7 @@ fn buffer<'a>(
         .ok()
 }
 
-/// Scans the apps and decodes icons off the thread that draws: either can
-/// take a good part of a second.
+/// Off the drawing thread: a scan or a decode can take a good part of a second.
 fn find_icons(jobs: mpsc::Receiver<Icons>, send: impl Fn(Update)) {
     let mut catalog = sc_catalog::scan_apps();
     let dirs = sc_icons::theme_dirs(&sc_catalog::xdg_data_dirs());
@@ -565,7 +558,6 @@ fn find_icons(jobs: mpsc::Receiver<Icons>, send: impl Fn(Update)) {
                         && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= 2 << 20)
                 };
                 let pixels = if name.is_empty() || (name.contains('/') && !plain(name)) {
-                    // Its initial on a tile.
                     sc_icons::placeholder(&app_name)
                 } else {
                     sc_icons::resolve_with_dirs(name, &dirs)
@@ -576,8 +568,7 @@ fn find_icons(jobs: mpsc::Receiver<Icons>, send: impl Fn(Update)) {
     }
 }
 
-/// `HH:MM` and `2026-11-16` in local time, and the seconds until the
-/// first changes.
+/// `HH:MM`, `2026-11-16` (local time) and the seconds until the first changes.
 fn clock() -> (String, String, i64) {
     // SAFETY: plain libc calls on a zeroed out-struct.
     let tm = unsafe {
@@ -612,8 +603,7 @@ impl App {
         self.epoch.elapsed().as_secs_f64()
     }
 
-    /// The lock screen's or the sheet's size, or the output's before either
-    /// is configured.
+    /// The lock screen's or sheet's size; the output's until one is configured.
     fn screen(&self) -> (f32, f32) {
         match (&self.locked, &self.sheet) {
             (Some(l), _) if l.w > 0 => (l.w as f32, l.h as f32),
@@ -638,8 +628,7 @@ impl App {
         ))
     }
 
-    /// Buffer px for a surface `w`×`h` logical, which the surface is told to
-    /// show at that size.
+    /// Buffer px for a `w`×`h` logical surface, told to show at that size.
     fn sized(
         &self,
         surface: &wl_surface::WlSurface,
@@ -828,8 +817,7 @@ impl App {
         }
     }
 
-    /// The user tapped a notification: its app hears, and comes to the front.
-    /// A tap on one of its buttons is the app's alone to answer.
+    /// A tap on a notification raises its app; on a button, only tells the app.
     fn open_notification(&mut self, id: u32, action: Option<String>) {
         // One whose app can't hear any more (from an earlier session, or
         // already opened elsewhere) has no use for its buttons, and a tap
@@ -903,8 +891,7 @@ impl App {
         }
     }
 
-    /// Draws the banner now, or once the frame in flight is shown; puts its
-    /// surface away when it has gone back up.
+    /// Now, or once the frame in flight is shown; unmapped once it is back up.
     fn draw_banner(&mut self) {
         if self.center.banner_gone() {
             self.drop_banner();
@@ -977,8 +964,7 @@ impl App {
         }
     }
 
-    /// Along the top, or down the left of a wide output. Unmapped where the
-    /// compositor draws the rail.
+    /// Top, or a wide output's left; unmapped where the compositor has a rail.
     fn dock(&mut self) {
         let size = self.output_state.outputs().next();
         let info = size.and_then(|o| self.output_state.info(&o));
@@ -1121,8 +1107,7 @@ impl App {
         self.draw_bar();
     }
 
-    /// Draws the sheet for a change to Notification Centre's list, which is
-    /// drawn over the rest every frame: nothing else needs drawing again.
+    /// For a change to the list alone, which is drawn over the rest each frame.
     fn redraw_list(&mut self) {
         if let Some(sheet) = &mut self.sheet {
             sheet.repaint = true;
@@ -1259,8 +1244,7 @@ impl App {
         }
     }
 
-    /// Asks the compositor for the lock and puts the lock screen on it.
-    /// Asked again while locked (the screen went dark), back to the cover.
+    /// Asks the compositor for the lock; asked while locked, back to the cover.
     fn lock(&mut self) {
         self.showing += 1;
         self.sensor_off();

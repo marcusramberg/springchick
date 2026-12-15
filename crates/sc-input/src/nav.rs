@@ -45,8 +45,6 @@ pub fn classify_release(t: &Tracker) -> NavTarget {
     if progress < th::BACK_TO_APP_MAX_PROGRESS {
         return NavTarget::BackToApp;
     }
-    // Home on any quick flick, or on dragging far enough. Only a slow drag
-    // settles in the fan.
     if t.velocity.y <= th::HOME_FLICK_VELOCITY {
         return NavTarget::Home;
     }
@@ -90,7 +88,6 @@ mod tests {
 
     #[test]
     fn quick_flick_goes_home_not_to_the_switcher() {
-        // Velocity is what the low-pass reports for a 20% flick in ~120ms.
         let t = t_with(
             Pt { x: 0.5, y: 0.95 },
             Pt { x: 0.5, y: 0.75 },

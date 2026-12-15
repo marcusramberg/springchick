@@ -1,10 +1,6 @@
 //! What the bar and the sheet show, read and changed the way Phosh does:
-//! UPower for the battery, NetworkManager and ModemManager for the radios,
-//! BlueZ, logind and sysfs for the backlight and the torch, feedbackd for
-//! silent mode, power-profiles-daemon, MPRIS, `wpctl` for the volume,
-//! `gsettings` for dark mode, `nmcli` to start the hotspot, and springchick's IPC for rotation and the
-//! app shortcuts. A setting
-//! whose service isn't there is left out.
+//! over D-Bus, sysfs, a few command-line tools and springchick's IPC. A
+//! setting whose service isn't there is left out.
 //!
 //! Airplane mode has no service of its own: it turns the Wi-Fi, mobile and
 //! Bluetooth radios off, and is on while all of them are.
@@ -162,8 +158,7 @@ pub fn watch_lock(send: impl Fn(bool) + Send + 'static) {
     });
 }
 
-/// Signals `changed` for every property change under `paths`, and for names
-/// coming and going (media players).
+/// Signals `changed` for property changes under `paths` and name owner changes.
 fn forward(bus: Connection, paths: &[&'static str], changed: mpsc::Sender<Msg>) {
     let mut rules = vec![MatchRule::new_signal(
         "org.freedesktop.DBus",
@@ -206,7 +201,6 @@ impl Buses {
 
 fn run(buses: &Buses, rx: mpsc::Receiver<Msg>, send: impl Fn(System)) {
     let mut last = None;
-    // Sends what there is, when it is news.
     let publish = |tools: &Tools, last: &mut Option<System>| {
         let system = read(buses, tools);
         if last.as_ref() != Some(&system) {
@@ -265,8 +259,8 @@ fn run(buses: &Buses, rx: mpsc::Receiver<Msg>, send: impl Fn(System)) {
                 eprintln!("sc-bar: {change:?} failed: {e}");
             }
             match change {
-                // The sheet shows the slider where the finger left it; reading
-                // it back for every step of a drag is what made dragging slow.
+                // The sheet shows the slider where the finger left it:
+                // reading it back for every step of a drag is slow.
                 Change::Slider(Slider::Volume, value) => tools.volume = Some(value),
                 Change::Slider(Slider::Brightness, _) => {}
                 _ => {

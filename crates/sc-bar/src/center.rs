@@ -410,8 +410,7 @@ impl Center {
             .retain(|key, _| rows.iter().any(|r| r.key() == *key));
     }
 
-    /// The list from the view's top, unscrolled: the header, then the cards
-    /// by app, each app's newest first, stacked unless spread out.
+    /// The list from the view's top, unscrolled: the header, then cards by app.
     fn layout(&self, view: View) -> Vec<Row> {
         let k = view.k();
         let mut rows = Vec::new();

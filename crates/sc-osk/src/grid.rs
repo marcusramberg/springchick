@@ -472,7 +472,6 @@ mod tests {
         );
     }
 
-    /// Real xkeyboard-config data: one grid has to serve every layout.
     #[test]
     fn real_layouts_lay_themselves_out() {
         let row_h = 260.0 / 4.8;
