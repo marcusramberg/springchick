@@ -41,7 +41,7 @@ use crate::state::State;
 use crate::ui_state::{self, ToplevelId};
 
 /// What every Rex block's window is a window of.
-const REX_APP_ID: &str = "rex";
+pub(crate) const REX_APP_ID: &str = "rex";
 
 /// The program in each block's terminal, and what a server's client list
 /// calls it.
@@ -237,6 +237,9 @@ pub(crate) struct Rex {
     making: Vec<Receiver<Made>>,
     /// The terminal key makes a session on this machine's server.
     local_terminals: bool,
+    /// `[rex] terminal`: termxy shows the blocks.
+    pub(crate) use_term: bool,
+    pub(crate) term: crate::term_link::TermLink,
     /// Sessions being made here for the terminal key.
     creating: Vec<Creating>,
     /// Sessions made on a workspace that had windows, by id: those windows,
@@ -285,6 +288,7 @@ impl Rex {
 
     pub(crate) fn set_config(&mut self, config: &sc_config::Rex) {
         self.local_terminals = config.local_terminals;
+        self.use_term = config.terminal == sc_config::RexTerminal::Termxy;
         let configured = |entry: &String| {
             let server = probe::configured(entry);
             if server.is_none() {
@@ -677,7 +681,11 @@ fn beat(
     for id in sessions {
         calls += 1;
         let others = match control.call("session.list_clients", json!({"session_id": id})) {
-            Ok((clients, _)) => Some(link::others(&clients, me, ATTACH)),
+            Ok((clients, _)) => Some(link::others(
+                &clients,
+                me,
+                &[ATTACH, crate::term_link::NAME],
+            )),
             Err(sc_rex::Error::Rpc(e)) if e.code == "session_not_found" => None,
             // The server answered, which is what the beat is for.
             Err(sc_rex::Error::Rpc(_)) => Some(Vec::new()),
@@ -1096,6 +1104,7 @@ impl State {
         self.poll_rex_creating();
         self.poll_rex_restore();
         let now = Instant::now();
+        self.poll_term(now);
         self.poll_rex_watches(now);
         let view = self.rex_view(now);
         let marks = self.rex_marks(now);
@@ -1670,7 +1679,9 @@ impl State {
         let attached = &self.rex.attached;
         let ours = |s: &str| attached.get(s).is_some_and(|a| a.endpoint == endpoint);
         let mut launching = false;
-        for (s, b) in self.launching.iter_mut().filter_map(|l| l.rex.as_mut()) {
+        let coming = self.rex.term.coming.iter_mut().map(|c| &mut c.block);
+        let on_their_way = self.launching.iter_mut().filter_map(|l| l.rex.as_mut());
+        for (s, b) in on_their_way.chain(coming) {
             if b == block && ours(s) {
                 // It maps on its new session's workspace.
                 to.clone_into(s);
@@ -1924,7 +1935,24 @@ impl State {
     /// way.
     fn rex_open(&self) -> impl Iterator<Item = &(String, String)> {
         let launching = self.launching.iter().filter_map(|l| l.rex.as_ref());
-        self.rex_windows.values().chain(launching)
+        let coming = self.rex.term.coming.iter().map(|c| &c.block);
+        self.rex_windows.values().chain(launching).chain(coming)
+    }
+
+    /// The session block `id` is open in here.
+    pub(crate) fn rex_session_of(&self, id: &str) -> Option<String> {
+        self.rex_open()
+            .find(|(_, b)| b == id)
+            .map(|(s, _)| s.clone())
+    }
+
+    pub(crate) fn rex_endpoint(&self, session: &str) -> Option<&str> {
+        Some(self.rex.attached.get(session)?.endpoint.as_str())
+    }
+
+    /// The block's window is to map without moving the screen.
+    pub(crate) fn rex_hush(&mut self, block: (String, String)) {
+        self.rex.quiet.insert(block);
     }
 
     /// The sessions the last search found, and the ones attached here
@@ -2398,6 +2426,34 @@ impl State {
         if self.rex_open().any(|(s, b)| s == session && b == block) {
             return;
         }
+        if self.term_ready() {
+            let block = (session.to_owned(), block.to_owned());
+            let coming = crate::term_link::Coming::new(block, beside);
+            self.rex.term.coming.push(coming);
+            return;
+        }
+        self.launch_block(session, endpoint, block, label, beside);
+    }
+
+    /// Opens a block in a terminal of its own after termxy couldn't.
+    pub(crate) fn open_block_alone(&mut self, session: &str, block: &str, beside: bool) {
+        let Some(about) = self.rex.attached.get(session) else {
+            return;
+        };
+        let known = about.blocks.iter().find(|b| b.id == block);
+        let label = known.map_or("shell", |b| &b.label).to_owned();
+        let endpoint = about.endpoint.clone();
+        self.launch_block(session, &endpoint, block, &label, beside);
+    }
+
+    fn launch_block(
+        &mut self,
+        session: &str,
+        endpoint: &str,
+        block: &str,
+        label: &str,
+        beside: bool,
+    ) {
         let program = attach_program();
         // Quoted: the entry's exec is parsed again, and none of these is
         // ours to vouch for.

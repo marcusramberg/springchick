@@ -120,15 +120,20 @@ fn millis(rtt: Duration) -> String {
 
 /// Who else is attached to a session, from `session.list_clients`: every
 /// client but ours, named by its device and listed once. Ours are the
-/// `program` clients that reached the server as `me` did (`server.whoami`).
-pub fn others(clients: &serde_json::Value, me: &serde_json::Value, program: &str) -> Vec<String> {
+/// `programs` clients that reached the server as `me` did (`server.whoami`).
+pub fn others(
+    clients: &serde_json::Value,
+    me: &serde_json::Value,
+    programs: &[&str],
+) -> Vec<String> {
     let same = |a: &serde_json::Value, b: &serde_json::Value| {
         ["node", "uid", "user_id"].iter().all(|k| a[k] == b[k]) && a["kind"] == b["kind"]
     };
     let mut names: Vec<String> = Vec::new();
     for client in clients["clients"].as_array().into_iter().flatten() {
         let (who, info) = (&client["principal"], &client["info"]);
-        if info["name"] == program && same(who, &me["principal"]) {
+        let ours = info["name"].as_str().is_some_and(|n| programs.contains(&n));
+        if ours && same(who, &me["principal"]) {
             continue;
         }
         let name = [&who["node"], &info["label"], &info["name"], &who["display"]]
@@ -218,15 +223,16 @@ mod tests {
         let clients = json!({"clients": [
             client("laptop", "sc-rex-attach"),
             client("laptop", "sc-rex-attach"),
+            client("laptop", "termxy"),
             client("mac", "Rex.app"),
             client("mac", "rex"),
             client("laptop", "rex"),
             {"principal": {"kind": "peer", "uid": 1000, "display": "uid 1000"}, "info": {"name": "rex", "label": "studio"}},
         ]});
         assert_eq!(
-            others(&clients, &me, "sc-rex-attach"),
+            others(&clients, &me, &["sc-rex-attach", "termxy"]),
             ["mac", "laptop", "studio"]
         );
-        assert_eq!(others(&json!({}), &me, "sc-rex-attach"), [] as [&str; 0]);
+        assert_eq!(others(&json!({}), &me, &["sc-rex-attach"]), [] as [&str; 0]);
     }
 }

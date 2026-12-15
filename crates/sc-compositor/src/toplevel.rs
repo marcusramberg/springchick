@@ -314,11 +314,14 @@ impl State {
         // Identity comes from the launch when one claims this window (see
         // `provenance`). Unclaimed windows get `unknown_N` unless the client id
         // matches the catalog; `resolve_app_id` may still fix them.
-        let claimed = (!is_search)
+        let coming = self.claim_coming(surface.wl_surface());
+        let from_term = coming.is_some();
+        let claimed = (!is_search && !from_term)
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
-        let beside = claimed.as_ref().is_some_and(|l| l.beside);
+        let beside =
+            claimed.as_ref().is_some_and(|l| l.beside) || coming.as_ref().is_some_and(|c| c.beside);
         let (claimed_app_id, rex) = claimed
             .map(|l| {
                 info!(
@@ -331,7 +334,9 @@ impl State {
                 (l.app_id, l.rex)
             })
             .unzip();
-        let rex = rex.flatten();
+        let claimed_app_id =
+            claimed_app_id.or_else(|| from_term.then(|| crate::rex::REX_APP_ID.to_owned()));
+        let rex = rex.flatten().or(coming.map(|c| c.block));
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if is_search {
             SEARCH_APP_ID.to_string()
@@ -355,6 +360,9 @@ impl State {
         let id = self.toplevels.len();
         if let Some(block) = rex {
             self.rex_windows.insert(id, block);
+            if from_term {
+                self.term_window_came(id);
+            }
             if beside {
                 self.open_beside(id);
             }
@@ -473,12 +481,13 @@ impl State {
 
     pub(crate) fn unregister_toplevel(&mut self, surface: &WlSurface) {
         let mut closed = None;
+        let mut block = None;
         for (idx, slot) in self.toplevels.iter_mut().enumerate() {
             if let Some(tl) = slot {
                 if tl.surface.wl_surface() == surface {
                     closed = Some(idx);
                     *slot = None;
-                    self.rex_windows.remove(&idx);
+                    block = self.rex_windows.remove(&idx);
                     if self.activated == Some(idx) {
                         self.activated = None;
                     }
@@ -487,6 +496,7 @@ impl State {
             }
         }
         if let Some(id) = closed {
+            self.term_window_went(id, block);
             // It may name the closed window.
             self.before_map = None;
             self.forget_pip(id);

@@ -511,6 +511,17 @@ pub struct Rex {
     /// The terminal key makes a session on this machine's server rather
     /// than a plain terminal, and that server's sessions come back on start.
     pub local_terminals: bool,
+    pub terminal: RexTerminal,
+}
+
+/// What shows Rex blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RexTerminal {
+    /// A terminal of its own for each, running `sc-rex-attach`.
+    #[default]
+    Ghostty,
+    /// One process for all of them.
+    Termxy,
 }
 
 impl Default for Rex {
@@ -518,6 +529,7 @@ impl Default for Rex {
         Self {
             hosts: Vec::new(),
             local_terminals: true,
+            terminal: RexTerminal::default(),
         }
     }
 }
@@ -1193,6 +1205,7 @@ struct RawPredict {
 struct RawRex {
     hosts: Option<Vec<String>>,
     local_terminals: Option<bool>,
+    terminal: Option<String>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1437,6 +1450,10 @@ impl Config {
         let rex = file.rex.map_or_else(Rex::default, |r| Rex {
             hosts: r.hosts.unwrap_or_default(),
             local_terminals: r.local_terminals.unwrap_or(true),
+            terminal: match r.terminal.as_deref() {
+                Some("termxy") => RexTerminal::Termxy,
+                _ => RexTerminal::Ghostty,
+            },
         });
         let clock = file.clock.map_or_else(Clock::default, |c| {
             let mut names = c.names.unwrap_or_default();
@@ -2547,6 +2564,14 @@ mod tests {
         );
         let keys = unknown_keys(&toml::from_str("[rex]\nhost = [\"fox\"]\n").unwrap());
         assert_eq!(keys, ["rex.host"]);
+    }
+
+    #[test]
+    fn rex_terminal_is_ghostty_unless_it_names_termxy() {
+        let of = |text| Config::parse(text).rex.terminal;
+        assert_eq!(of(""), RexTerminal::Ghostty);
+        assert_eq!(of("[rex]\nterminal = \"termxy\"\n"), RexTerminal::Termxy);
+        assert_eq!(of("[rex]\nterminal = \"xterm\"\n"), RexTerminal::Ghostty);
     }
 
     #[test]

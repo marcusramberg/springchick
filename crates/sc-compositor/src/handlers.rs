@@ -6,7 +6,7 @@ use smithay::desktop::{PopupKind, PopupManager};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{ResizeEdge, XdgToplevel};
 use smithay::reexports::wayland_server::protocol::wl_buffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -45,6 +45,7 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagHandler;
 use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
@@ -91,12 +92,30 @@ impl CompositorHandler for State {
     }
 }
 
+impl XdgToplevelTagHandler for State {
+    fn set_tag(&mut self, toplevel: XdgToplevel, _: String) {
+        let Some(surface) = self.xdg_shell_state.get_toplevel(&toplevel) else {
+            return;
+        };
+        if self.is_from_term(surface.wl_surface())
+            && self.toplevel_id(surface.wl_surface()).is_none()
+        {
+            self.register_toplevel(surface.clone());
+            self.configure_maximized(&surface);
+        }
+    }
+}
+
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Its tag, which says what it is, comes next.
+        if self.is_from_term(surface.wl_surface()) {
+            return;
+        }
         // Registered first, so the configure knows the window's column.
         self.register_toplevel(surface.clone());
         self.configure_maximized(&surface);

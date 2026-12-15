@@ -34,6 +34,7 @@ use smithay::wayland::shell::xdg::{ToplevelSurface, XdgShellState};
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
 use sc_catalog::AppEntry;
 use sc_icons::IconPixels;
@@ -248,6 +249,8 @@ pub(crate) struct State {
     pub xdg_decoration_state: XdgDecorationState,
     #[allow(dead_code)] // Keeps the global registered.
     pub xdg_dialog_state: XdgDialogState,
+    /// termxy's windows say which block they are with it.
+    pub _toplevel_tags: XdgToplevelTagManager,
     pub shm_state: ShmState,
     /// Global created by the backend once importable formats are known.
     pub dmabuf_state: DmabufState,
@@ -659,6 +662,7 @@ impl State {
         // Portal file choosers have no in-process parent; the dialog hint is the
         // only thing marking them for CSD.
         let xdg_dialog_state = XdgDialogState::new::<Self>(&dh);
+        let toplevel_tags = XdgToplevelTagManager::new::<Self>(&dh);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let dmabuf_state = DmabufState::new();
@@ -787,6 +791,7 @@ impl State {
             popups: PopupManager::default(),
             xdg_decoration_state,
             xdg_dialog_state,
+            _toplevel_tags: toplevel_tags,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,

@@ -1,0 +1,389 @@
+//! Rex blocks shown by termxy, one process for all their windows, instead
+//! of a terminal running `sc-rex-attach` for each. It listens on
+//! `term.sock`, and is told the whole list of blocks to show each time that
+//! changes. Its windows say which block they are by their tag.
+//!
+//! It reports every window it closes on purpose. One that goes without a
+//! word went with a crash, and stays on the list.
+
+use std::collections::HashSet;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource;
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagSurfaceData;
+use tracing::{info, warn};
+
+use crate::state::State;
+use crate::ui_state::ToplevelId;
+
+/// What its Rex clients are called.
+pub(crate) const NAME: &str = "termxy";
+const TAG: &str = "rex:";
+
+/// A window that takes longer is opened the old way. It maps before its
+/// server answers, so a slow machine is no reason.
+const MAP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long it may take to be there, at login or after a crash.
+const RESTART: Duration = Duration::from_secs(2);
+/// This many crashes in this long, and its blocks open the old way.
+const CRASHES: usize = 3;
+const CRASHES_IN: Duration = Duration::from_secs(60);
+
+/// A block whose window is on its way.
+pub(crate) struct Coming {
+    /// Session and block.
+    pub block: (String, String),
+    pub beside: bool,
+    since: Instant,
+    /// Where its window was before a crash, as row and column.
+    place: (usize, usize),
+}
+
+impl Coming {
+    pub(crate) fn new(block: (String, String), beside: bool) -> Coming {
+        Coming {
+            block,
+            beside,
+            since: Instant::now(),
+            place: (usize::MAX, 0),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TermLink {
+    stream: Option<UnixStream>,
+    unread: Vec<u8>,
+    pid: Option<i32>,
+    sent: Option<Value>,
+    pub coming: Vec<Coming>,
+    /// Its windows here.
+    windows: HashSet<ToplevelId>,
+    /// Blocks it said it closed, whose windows are still here.
+    closed: HashSet<String>,
+    /// Blocks whose saved screen it can't read.
+    failed: Vec<String>,
+    crashes: Vec<Instant>,
+    /// It wasn't there when last waited for.
+    away: bool,
+    /// The rows as they were when a crash took the first window.
+    rows: Option<Vec<Vec<ToplevelId>>>,
+}
+
+fn socket() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(PathBuf::from(dir).join("springchick/term.sock"))
+}
+
+impl TermLink {
+    fn connect(&mut self) -> std::io::Result<()> {
+        let stream = UnixStream::connect(socket().ok_or(ErrorKind::NotFound)?)?;
+        stream.set_nonblocking(true)?;
+        self.hang_up();
+        self.away = false;
+        self.stream = Some(stream);
+        Ok(())
+    }
+
+    fn hang_up(&mut self) {
+        (self.stream, self.pid, self.sent) = (None, None, None);
+        self.unread.clear();
+    }
+
+    /// Takes what it has said so far.
+    fn read(&mut self) {
+        let Some(stream) = &mut self.stream else {
+            return;
+        };
+        let mut buffer = [0; 4096];
+        let up = loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => break false,
+                Ok(n) => self.unread.extend_from_slice(&buffer[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break true,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break false,
+            }
+        };
+        while let Some(end) = self.unread.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.unread.drain(..=end).collect();
+            if let Ok(said) = serde_json::from_slice(&line) {
+                self.on_said(&said);
+            }
+        }
+        if !up {
+            self.hang_up();
+        }
+    }
+
+    fn on_said(&mut self, said: &Value) {
+        let block = said["block"].as_str().unwrap_or_default().to_owned();
+        match said["event"].as_str() {
+            Some("hello") => self.pid = said["pid"].as_i64().and_then(|p| p.try_into().ok()),
+            Some("closed") => {
+                self.coming.retain(|c| c.block.1 != block);
+                self.closed.insert(block);
+            }
+            Some("failed") => {
+                warn!(block, why = %said["message"], "termxy can't show a Rex block");
+                self.closed.insert(block.clone());
+                self.failed.push(block);
+            }
+            _ => {}
+        }
+    }
+
+    fn send(&mut self, list: Value) {
+        if self.sent.as_ref() == Some(&list) {
+            return;
+        }
+        let Some(stream) = &mut self.stream else {
+            return;
+        };
+        let line = format!("{}\n", json!({"call": "blocks", "blocks": list}));
+        match stream.write_all(line.as_bytes()) {
+            Ok(()) => self.sent = Some(list),
+            // Half a line may have gone out.
+            Err(e) => {
+                warn!(%e, "cannot write to termxy");
+                self.hang_up();
+            }
+        }
+    }
+
+    /// Whether it crashed too often lately to be asked again.
+    fn keeps_crashing(&mut self, now: Instant) -> bool {
+        self.crashes
+            .retain(|at| now.saturating_duration_since(*at) < CRASHES_IN);
+        self.crashes.len() >= CRASHES
+    }
+}
+
+/// The block a tag names.
+fn tagged(tag: &str) -> Option<&str> {
+    tag.strip_prefix(TAG).filter(|block| !block.is_empty())
+}
+
+fn place(rows: &[Vec<ToplevelId>], id: ToplevelId) -> Option<(usize, usize)> {
+    rows.iter().enumerate().find_map(|(row, windows)| {
+        let column = windows.iter().position(|w| *w == id)?;
+        Some((row, column))
+    })
+}
+
+impl State {
+    /// Whether termxy takes another block.
+    pub(crate) fn term_ready(&mut self) -> bool {
+        let term = &mut self.rex.term;
+        if !self.rex.use_term || term.keeps_crashing(Instant::now()) {
+            return false;
+        }
+        !term.away || term.connect().is_ok()
+    }
+
+    /// Whether a window is one of termxy's, which is registered once its
+    /// tag comes.
+    pub(crate) fn is_from_term(&mut self, surface: &WlSurface) -> bool {
+        self.rex.term.read();
+        let pid = surface
+            .client()
+            .and_then(|c| c.get_credentials(&self.dh).ok())
+            .map(|c| c.pid);
+        pid.is_some() && pid == self.rex.term.pid
+    }
+
+    /// The block a new window of termxy's shows.
+    pub(crate) fn claim_coming(&mut self, surface: &WlSurface) -> Option<Coming> {
+        if !self.is_from_term(surface) {
+            return None;
+        }
+        let tag = with_states(surface, |states| {
+            states.data_map.get::<XdgToplevelTagSurfaceData>()?.tag()
+        })?;
+        let block = tagged(&tag)?;
+        let coming = &mut self.rex.term.coming;
+        let at = coming.iter().position(|c| c.block.1 == block)?;
+        self.rex.term.closed.remove(block);
+        Some(coming.remove(at))
+    }
+
+    pub(crate) fn term_window_came(&mut self, id: ToplevelId) {
+        self.rex.term.windows.insert(id);
+    }
+
+    /// A window closed, still in its row. One of termxy's that it didn't
+    /// report comes back, without moving the screen unless it was in front.
+    pub(crate) fn term_window_went(&mut self, id: ToplevelId, block: Option<(String, String)>) {
+        if !self.rex.term.windows.remove(&id) {
+            return;
+        }
+        let Some(block) = block else { return };
+        self.rex.term.read();
+        if self.rex.term.closed.remove(&block.1) {
+            let failed = &mut self.rex.term.failed;
+            if let Some(at) = failed.iter().position(|b| *b == block.1) {
+                failed.remove(at);
+                self.open_block_alone(&block.0, &block.1, false);
+            }
+            return;
+        }
+        let in_front = self.activated == Some(id);
+        let (rows, _) = self.workspaces.layout();
+        let rows: Vec<Vec<ToplevelId>> = rows.iter().map(|r| r.to_vec()).collect();
+        let term = &mut self.rex.term;
+        if term.rows.is_none() {
+            warn!("termxy went away, asking for its windows again");
+            term.crashes.push(Instant::now());
+        }
+        let rows = term.rows.get_or_insert(rows);
+        let place = place(rows, id).unwrap_or((usize::MAX, 0));
+        term.coming.push(Coming {
+            place,
+            ..Coming::new(block.clone(), false)
+        });
+        if !in_front {
+            self.rex_hush(block);
+        }
+    }
+
+    /// Tells termxy what to show when that has changed.
+    pub(crate) fn poll_term(&mut self, now: Instant) {
+        self.rex.term.read();
+        for block in std::mem::take(&mut self.rex.term.failed) {
+            let session = self.rex_session_of(&block);
+            self.rex.term.coming.retain(|c| c.block.1 != block);
+            if let Some(session) = session {
+                self.open_block_alone(&session, &block, false);
+            }
+        }
+        let term = &mut self.rex.term;
+        if term.rows.take().is_some() {
+            term.coming.sort_by_key(|c| c.place);
+            term.hang_up();
+        }
+        let late = |c: &Coming| now.saturating_duration_since(c.since) > MAP_TIMEOUT;
+        let away = !term.coming.is_empty() && term.stream.is_none() && term.connect().is_err();
+        let waited = |c: &Coming| now.saturating_duration_since(c.since) > RESTART;
+        if away && !term.away && term.coming.iter().any(waited) {
+            warn!("termxy isn't there, opening terminals the old way");
+            term.away = true;
+        }
+        let stuck = term.keeps_crashing(now) || term.away;
+        let mut alone = Vec::new();
+        term.coming.retain(|c| {
+            let keep = !stuck && !late(c);
+            if !keep {
+                alone.push((c.block.clone(), c.beside));
+            }
+            keep
+        });
+        for ((session, block), beside) in alone {
+            info!(block, "termxy opened no window for a Rex block");
+            self.open_block_alone(&session, &block, beside);
+        }
+        let list = self.term_list();
+        if self.rex.term.sent.is_some() || list.as_array().is_some_and(|l| !l.is_empty()) {
+            self.rex.term.send(list);
+        }
+    }
+
+    // Every block is sent as visible: a window that isn't drawn gets no
+    // frame callbacks, and termxy draws nothing without them.
+    fn term_list(&self) -> Value {
+        let term = &self.rex.term;
+        let mut windows: Vec<&ToplevelId> = term.windows.iter().collect();
+        windows.sort();
+        let open = windows.into_iter().filter_map(|w| self.rex_windows.get(w));
+        let open = open.filter(|(_, block)| !term.closed.contains(block));
+        let coming = term.coming.iter().map(|c| &c.block);
+        open.chain(coming)
+            .filter_map(|(session, block)| {
+                let server = self.rex_endpoint(session)?;
+                Some(json!({"id": block, "session": session, "server": server, "visible": true}))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link() -> (TermLink, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let term = TermLink {
+            stream: Some(ours),
+            ..TermLink::default()
+        };
+        (term, theirs)
+    }
+
+    fn block(id: &str) -> (String, String) {
+        ("session:1".to_owned(), id.to_owned())
+    }
+
+    #[test]
+    fn it_says_who_it_is_and_what_it_closed() {
+        let (mut term, mut theirs) = link();
+        term.coming.push(Coming::new(block("block:1"), false));
+        theirs
+            .write_all(b"{\"event\":\"hello\",\"pid\":42}\n{\"event\":\"closed\",\"block\":\"block:1\",\"why\":\"gone\"}\n{\"event\":\"fai")
+            .unwrap();
+        term.read();
+        assert_eq!(term.pid, Some(42));
+        assert!(term.closed.contains("block:1") && term.coming.is_empty());
+        theirs
+            .write_all(b"led\",\"block\":\"block:2\",\"why\":\"snapshot\"}\n")
+            .unwrap();
+        term.read();
+        assert_eq!(term.failed, ["block:2"]);
+        drop(theirs);
+        term.read();
+        assert!(term.stream.is_none() && term.pid.is_none());
+    }
+
+    #[test]
+    fn a_list_is_sent_once() {
+        let (mut term, mut theirs) = link();
+        term.send(json!([]));
+        term.send(json!([]));
+        term.send(json!([{"id": "block:1"}]));
+        drop(term);
+        let mut all = String::new();
+        theirs.read_to_string(&mut all).unwrap();
+        assert_eq!(all.lines().count(), 2);
+    }
+
+    #[test]
+    fn three_crashes_in_a_minute_are_too_many() {
+        let mut term = TermLink::default();
+        let start = Instant::now();
+        term.crashes = vec![start; 2];
+        assert!(!term.keeps_crashing(start));
+        term.crashes.push(start);
+        assert!(term.keeps_crashing(start));
+        assert!(!term.keeps_crashing(start + CRASHES_IN));
+    }
+
+    #[test]
+    fn a_tag_names_a_block() {
+        assert_eq!(tagged("rex:block:1"), Some("block:1"));
+        assert_eq!(tagged("rex:"), None);
+        assert_eq!(tagged("main"), None);
+    }
+
+    #[test]
+    fn windows_come_back_in_the_order_they_had() {
+        let rows = vec![vec![4], vec![2, 7]];
+        assert_eq!(place(&rows, 7), Some((1, 1)));
+        assert!(place(&rows, 4) < place(&rows, 2));
+        assert_eq!(place(&rows, 9), None);
+    }
+}
