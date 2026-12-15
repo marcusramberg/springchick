@@ -382,7 +382,7 @@ fn create_session(endpoint: &str, label: Option<&str>) -> Created {
         Ok((control, _)) => control,
         Err(e) => return Created::NoServer(e.to_string()),
     };
-    let mut ask = json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]});
+    let mut ask = json!({"initial_windows": [{"layout": {"block": shell_block(endpoint)}}]});
     if let Some(label) = label {
         ask["label"] = json!(label);
     }
@@ -452,11 +452,37 @@ fn block_ids(made: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A new shell block on the server at `endpoint`. The server started before
+/// the desktop, so a shell on this machine is told of it here; one on another
+/// machine can't reach it.
+fn shell_block(endpoint: &str) -> Value {
+    let mut block = json!({"flavor": SHELL});
+    if sc_rex::remote(endpoint).is_none() {
+        let display = std::env::var("WAYLAND_DISPLAY").ok();
+        block["options"] = json!({"env": desktop_env(display.as_deref())});
+    }
+    block
+}
+
+fn desktop_env(display: Option<&str>) -> Value {
+    let mut env = json!({
+        "XDG_CURRENT_DESKTOP": "springchick",
+        "XDG_SESSION_TYPE": "wayland",
+        // Asks the client showing the block, sc-rex-attach.
+        "BROWSER": "rex-open",
+    });
+    if let Some(display) = display {
+        env["WAYLAND_DISPLAY"] = json!(display);
+    }
+    env
+}
+
 /// Asks for a new shell block in the session, in a window of its own; the
 /// session's layout there is the server's business. The connection is the
 /// watch's, attached at [`join`]: acting on a session needs the stream
 /// attached to it ("conflict, stream is not attached" otherwise).
 fn new_block(
+    endpoint: &str,
     control: &mut Control<sc_rex::Link>,
     session: &str,
 ) -> Result<Vec<String>, sc_rex::Error> {
@@ -464,7 +490,7 @@ fn new_block(
         "session.new_window",
         json!({
             "session_id": session,
-            "layout": {"block": {"flavor": SHELL}},
+            "layout": {"block": shell_block(endpoint)},
         }),
     )?;
     Ok(block_ids(&made))
@@ -825,7 +851,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
                 let mut dead = false;
                 let made = match &mut server {
                     None => Err("the server is not answering".to_string()),
-                    Some((control, _)) => new_block(control, &session).map_err(|e| {
+                    Some((control, _)) => new_block(endpoint, control, &session).map_err(|e| {
                         // An RPC error is the server answering; anything else
                         // is the connection, which the next loop rejoins.
                         dead = !matches!(e, sc_rex::Error::Rpc(_));
@@ -2398,6 +2424,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_shell_on_this_machine_is_told_of_the_desktop() {
+        let here = shell_block("/run/user/1000/rex/server.sock");
+        assert_eq!(here["flavor"], SHELL);
+        assert_eq!(here["options"]["env"]["BROWSER"], "rex-open");
+        let away = shell_block("https://fox.example.ts.net:7297");
+        assert_eq!(away, json!({"flavor": SHELL}));
+    }
+
+    #[test]
+    fn a_shell_is_told_the_display_there_is() {
+        let env = desktop_env(Some("springchick-3"));
+        assert_eq!(env["WAYLAND_DISPLAY"], "springchick-3");
+        assert!(desktop_env(None).get("WAYLAND_DISPLAY").is_none());
+    }
 
     #[test]
     fn a_block_lands_where_the_session_has_it() {

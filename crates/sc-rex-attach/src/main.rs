@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+mod open;
+
 use std::error::Error;
 use std::io::Write;
 use std::process::ExitCode;
@@ -170,6 +172,14 @@ impl State {
             if matches!(&msg, Incoming::Response { id, .. } if Some(id) == self.writing.as_ref()) {
                 self.writing = None;
                 self.type_more()?;
+            }
+            if let Incoming::Event { payload, .. } = &msg {
+                if payload["type"] == "client_perform_requested" {
+                    let reply = open::answer(&payload["payload"], is_local(&self.server));
+                    if let Some(live) = &mut self.live {
+                        live.control.send("client.reply", reply)?;
+                    }
+                }
             }
         }
     }
@@ -384,6 +394,11 @@ fn read(
             }
         }
     })
+}
+
+/// Whether `server` is a socket on this machine and not one on a tailnet.
+fn is_local(server: &str) -> bool {
+    !["https://", "wss://"].iter().any(|s| server.starts_with(s))
 }
 
 const WRITE: &str = "com.superlogical.terminal.write";
