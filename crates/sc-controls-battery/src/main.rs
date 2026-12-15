@@ -1,6 +1,4 @@
-//! `org.springchick.battery`: the Battery tool as a service, one per user. systemd
-//! starts it the first time something connects to its socket; everything
-//! that shows or drives it after that is a client.
+//! `org.springchick.battery`: the Battery tool as a service, one per user.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +8,6 @@ use sc_controls_battery::{Handle, ID, SOCKET};
 use sc_controls_model::SecretString;
 use sc_controls_server::{Server, Tool};
 
-/// The running tool, as its clients' calls reach it.
 struct Battery(Handle);
 
 impl Tool for Battery {

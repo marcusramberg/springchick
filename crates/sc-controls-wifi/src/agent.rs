@@ -32,8 +32,7 @@ const NEED_AUTH: u32 = 60;
 const FAILED: u32 = 120;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// With nothing asked there is nothing to answer, and only the bus wakes
-/// this thread.
+/// With nothing asked, only the bus wakes this thread.
 const IDLE: Duration = Duration::from_secs(3600);
 /// With a question open, how often to look for its answer.
 const ASKED: Duration = Duration::from_millis(100);
@@ -61,8 +60,7 @@ fn error(msg: &Message, name: &str, text: &str) -> Message {
     msg.error(&name, &CString::new(text).unwrap_or_default())
 }
 
-/// Runs until the tool is gone. `tool` hears what happens; `replies` brings
-/// the answers to what NetworkManager asked.
+/// Runs until the tool is gone, telling `tool` and answering from `replies`.
 pub(crate) fn run(tool: Sender<Input>, replies: Receiver<Reply>) {
     let Ok(bus) = Connection::new_system() else {
         return;
@@ -193,8 +191,7 @@ pub(crate) fn run(tool: Sender<Input>, replies: Receiver<Reply>) {
     }
 }
 
-/// The SSID a `GetSecrets` is about, when it is a Wi-Fi password the user
-/// may be asked for.
+/// The SSID a `GetSecrets` is about, when it is a Wi-Fi password to ask for.
 fn wanted(msg: &Message) -> Option<Vec<u8>> {
     type Args = (
         HashMap<String, PropMap>,

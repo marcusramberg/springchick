@@ -1,13 +1,7 @@
 //! The Displays tool: which screens are on, the main screen's scale, and
-//! the built-in brightness. springchick mirrors, so every screen that is on
-//! shows the same picture and the drawer only chooses which ones are on.
-//! A switch waits [`KEEP_SECS`] to be kept and otherwise goes back, so a
-//! choice that leaves you looking at a dark screen undoes itself.
-//!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! a shell's messages. Under it [`Tool`] has no Wayland or D-Bus in it: it
-//! is fed the screens the compositor's wlr-output-management reports and
-//! the backlight's value, and answers with the [`Call`]s to make.
+//! the built-in brightness. springchick mirrors, so the drawer only chooses
+//! which screens are on; a switch not kept within [`KEEP_SECS`] seconds
+//! undoes itself, so one that leaves you at a dark screen doesn't stick.
 
 #![forbid(unsafe_code)]
 

@@ -1,8 +1,5 @@
-//! The clock's drawer: the time with its seconds, this month with its ISO
-//! weeks, and the time elsewhere. No tool is behind it: a shell draws it
-//! from the clock on the wall, and it looks and opens as the others do. It
-//! is there to be glanced at, so nothing in it is picked and Escape is its
-//! only key.
+//! The clock's drawer: the time, this month with its ISO weeks, and the
+//! time elsewhere. No tool is behind it: a shell draws it from the clock.
 
 use chrono::{DateTime, Datelike, Days, FixedOffset, Local, NaiveDate, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -203,8 +200,7 @@ impl Face {
     }
 }
 
-/// The six weeks that hold `today`'s month, from the one its first day is
-/// in.
+/// The six weeks that hold `today`'s month, from the one its first day is in.
 fn weeks(today: NaiveDate, first: Weekday) -> [Week; ROWS] {
     let month = today.with_day(1).unwrap_or(today);
     let lead = month.weekday().days_since(first);
@@ -241,7 +237,6 @@ fn elsewhere(zone: &Zone, now: Moment) -> Elsewhere {
     }
 }
 
-/// `+8 h`, `−6 h`, and `+4:30` where it isn't whole hours.
 fn ahead(seconds: i32) -> String {
     let sign = if seconds < 0 { '−' } else { '+' };
     let minutes = seconds.abs() / 60;
@@ -529,8 +524,7 @@ mod tests {
         let out: Vec<u32> = days.filter(|d| d.out).map(|d| d.day).collect();
         assert_eq!(out, [30, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-        // A month that starts on the week's first day starts the grid, and
-        // February's four weeks are still six.
+        // February 2027 starts on the week's first day, and is still six weeks.
         let february = Face::at(oslo((2027, 2, 14), (9, 0, 0)), &Setup::default(), None);
         assert_eq!(firsts(&february), [1, 8, 15, 22, 1, 8]);
         assert_eq!(numbers(&february), [5, 6, 7, 8, 9, 10]);

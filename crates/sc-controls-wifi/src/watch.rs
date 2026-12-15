@@ -28,7 +28,6 @@ pub(crate) enum Input {
     Fainter,
     /// A saved profile was edited.
     Edited,
-    /// A scan finished.
     Scanned,
     /// The device at this path failed.
     Failed {
@@ -55,7 +54,6 @@ pub(crate) enum Input {
     Cancel {
         row: String,
     },
-    /// A drawer somewhere is on show, or none is any more.
     Visible(bool),
     Stop,
 }
@@ -203,8 +201,7 @@ pub fn watch(send: impl Fn(Option<Model>) + Send + 'static) -> Handle {
     Handle { tool }
 }
 
-/// Makes `calls`, and those their refusals bring. True when NetworkManager
-/// was asked for something, and so is worth reading again.
+/// Makes `calls` and those their refusals bring. True when worth reading again.
 fn carry_out(
     mut calls: VecDeque<Call>,
     nm: &mut Option<Nm>,

@@ -1,19 +1,7 @@
 //! What a tool and its clients say to each other, a line of JSON each way
 //! over the tool's socket. A client calls, the tool replies, and to a
 //! client that has subscribed the tool sends its whole model whenever it
-//! changes:
-//!
-//! ```text
-//! → {"id":1,"call":"describe"}
-//! ← {"id":1,"ok":{"id":"org.springchick.wifi","v":1,"methods":{…}}}
-//! → {"id":2,"call":"subscribe"}
-//! ← {"id":2,"ok":null}
-//! ← {"event":"model","model":{"title":"Wi-Fi",…}}
-//! → {"id":3,"call":"act","args":{"row":"fjordnett","verb":"connect"}}
-//! ← {"id":3,"ok":null}
-//! → {"id":4,"call":"set","args":{"row":"volume","level":0.58}}
-//! ← {"id":4,"ok":null}
-//! ```
+//! changes. `docs/controls.md` writes an exchange out.
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};

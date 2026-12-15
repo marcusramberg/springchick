@@ -21,28 +21,24 @@ use crate::Model;
 const SETTLE: Duration = Duration::from_millis(50);
 /// And the bus is read on their say-so no more often than this.
 const APART: Duration = Duration::from_secs(1);
-/// Who else keeps the computer awake is on no signal: with a drawer open
-/// to show it, the bus is read this often regardless.
+/// Inhibitors are on no signal: with a drawer open the bus is read this often.
 const OPEN: Duration = Duration::from_secs(5);
 /// And otherwise this often, in case a signal went missing.
 const CLOSED: Duration = Duration::from_secs(60);
-/// UPower's history is read again this often with a drawer open, and this
-/// often with none.
+/// How often UPower's history is read again, with a drawer open and with none.
 const HISTORY_OPEN: Duration = Duration::from_secs(60);
 const HISTORY_CLOSED: Duration = Duration::from_secs(300);
 /// A system bus that isn't there is looked for this often.
 const RETRY: Duration = Duration::from_secs(5);
 /// A shell is told its drawer's rows are fresh within this, or not told.
 const FRESH: Duration = Duration::from_secs(2);
-/// How long the listener waits on a quiet bus before it looks at whether
-/// the tool is still there to tell.
+/// How long the listener waits on a quiet bus before checking for the tool.
 const IDLE: Duration = Duration::from_secs(60);
 /// How long a sleep is remembered: as long as the history it is cut from.
 const DAY: u64 = 86_400;
 
 /// What wakes the tool.
 enum Input {
-    /// Something on the bus has changed.
     Changed,
     /// The computer is about to sleep, or has just woken.
     Sleep(bool),
@@ -50,8 +46,7 @@ enum Input {
         row: Option<String>,
         verb: String,
     },
-    /// A drawer somewhere is on show, or none is any more. The sender is
-    /// told once the model is up to date with that.
+    /// The sender is told once the model is up to date with it.
     Visible(bool, SyncSender<()>),
     Stop,
 }
@@ -87,7 +82,7 @@ impl Drop for Handle {
     }
 }
 
-/// Milliseconds since 1970: staying awake ends by the clock on the wall.
+/// Milliseconds since 1970.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_millis() as u64)
@@ -140,7 +135,6 @@ fn hear(bus: &Connection, tool: &Sender<Input>) {
         });
     }
 
-    // A battery put in or taken out.
     for signal in ["DeviceAdded", "DeviceRemoved"] {
         let mut device = MatchRule::new_signal(UPOWER, signal);
         device.path = Some(UPOWER_PATH.into());
@@ -288,8 +282,7 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
     Handle { tool }
 }
 
-/// Makes `calls`, and tells the tool of any that came to nothing. True
-/// when a profile was asked for, and so the bus is worth reading again.
+/// Makes `calls`, telling the tool of failures. True if a profile was asked.
 fn carry_out(calls: Vec<Call>, bus: &mut Option<Bus>, tool: &mut Tool) -> bool {
     let asked = calls.iter().any(|call| matches!(call, Call::Profile(_)));
     for call in calls {

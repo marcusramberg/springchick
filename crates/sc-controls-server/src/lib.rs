@@ -1,9 +1,6 @@
 //! A tool's side of its socket. A tool is one process per user: it
 //! publishes its model, every client that has subscribed gets it, and what
 //! any of them picks comes back as a call on the [`Tool`].
-//!
-//! systemd starts the tool the first time something connects, and hands it
-//! the socket; started by hand it binds the socket itself.
 
 #![forbid(unsafe_code)]
 
@@ -77,7 +74,7 @@ impl Shared {
     }
 }
 
-/// Writes one line to a client. False when it has gone, or will not read.
+/// False when the client has gone, or will not read.
 fn write(out: &Mutex<UnixStream>, line: &str) -> bool {
     let mut out = out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let sent = out
@@ -90,7 +87,7 @@ fn write(out: &Mutex<UnixStream>, line: &str) -> bool {
     sent.is_ok()
 }
 
-/// The ids a model has, under `key` in each of the objects at `path`.
+/// Every `key` in the objects reached by following `lists` down the model.
 fn ids(model: &Value, lists: &[&str], key: &str) -> HashSet<String> {
     let mut found = vec![model];
     for list in lists {
@@ -256,8 +253,7 @@ fn connection(stream: UnixStream, id: &str, shared: &Shared, tool: &dyn Tool) {
     }
 }
 
-/// Does what a call asks. Hands back its result, and for a client that has
-/// just subscribed the model's line to follow it.
+/// A call's result, and for a new subscriber the model's line to follow it.
 fn answer(
     call: Call,
     key: u64,

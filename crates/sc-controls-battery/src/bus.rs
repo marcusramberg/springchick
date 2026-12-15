@@ -24,8 +24,7 @@ const UPOWER_CONF: &str = "/etc/UPower/UPower.conf";
 /// And what it does when it isn't told.
 const PERCENTAGE_ACTION: f64 = 2.0;
 
-/// power-profiles-daemon's name, path and interface: since 0.20, and the
-/// one before, which a newer one still answers to.
+/// power-profiles-daemon's name and path: since 0.20, and the one before it.
 pub(crate) const PROFILES: [(&str, &str); 2] = [
     (
         "org.freedesktop.UPower.PowerProfiles",
@@ -41,8 +40,7 @@ pub(crate) const MANAGER: &str = "org.freedesktop.login1.Manager";
 const WHO: &str = "Battery";
 const WHY: &str = "kept awake from the Battery drawer";
 
-/// A day of the charge, and more readings than UPower has in one, so that
-/// it hands over each as it wrote it down.
+/// A day, and more readings than UPower has in one, so it averages none.
 const DAY: u32 = 86_400;
 const EVERY_READING: u32 = 10_000;
 
@@ -128,8 +126,7 @@ impl Bus {
         self.bus.with_proxy(name, path, TIMEOUT)
     }
 
-    /// What the bus says now, or nothing with no UPower to ask. `asleep`
-    /// is when the computer was seen to sleep.
+    /// What the bus says now, or nothing with no UPower to ask.
     pub fn read(&mut self, past: Past, asleep: &[(u64, u64)]) -> Option<Snapshot> {
         let battery = self.battery(past == Past::Asked).ok()?;
         let offset = chrono::Local::now().offset().local_minus_utc();
@@ -251,8 +248,7 @@ impl Bus {
         })
     }
 
-    /// What others hold against sleeping or idling: a `block`, since a
-    /// `delay` only asks for a moment's notice.
+    /// Others' `block` inhibitors; a `delay` only asks for a moment's notice.
     fn inhibitors(&self) -> Vec<Inhibitor> {
         type Held = (Vec<(String, String, String, String, u32, u32)>,);
         let listed: Result<Held, _> =
@@ -270,7 +266,6 @@ impl Bus {
             .collect()
     }
 
-    /// Asks the bus for what `call` says.
     pub fn call(&mut self, call: &Call) -> Result<(), Refusal> {
         match call {
             Call::Profile(profile) => {

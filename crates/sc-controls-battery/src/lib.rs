@@ -1,11 +1,6 @@
-//! The Battery tool: the battery's charge and its last day, the power
-//! profile, and keeping the computer awake. It is there only on a computer
-//! with a battery.
-//!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! a shell's messages. Under it [`Tool`] has no bus in it: it is fed what
-//! UPower, power-profiles-daemon and logind say as a [`Snapshot`], and
-//! answers with the [`Call`]s to make.
+//! The Battery tool: the charge and its last day, the power profile, and
+//! keeping the computer awake. [`watch`] runs it; under it [`Tool`] is the
+//! state machine, with no bus in it.
 
 #![forbid(unsafe_code)]
 

@@ -2,7 +2,6 @@
 //! the whole [`Model`] every time something changes, and a shell sends back a
 //! [`Message`] and never changes the model itself.
 //!
-//!
 //! A tool is a small service of its own, one per user, and everything that
 //! shows or drives it is a client on its socket: [`protocol`] is what they
 //! say to each other, and a [`manifest`] is how a tool is found.
@@ -135,8 +134,7 @@ pub struct Row {
     pub sub: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mark: bool,
-    /// A dot in `mark`'s place that says where the row runs and how it is
-    /// doing, in place of `mark`.
+    /// A dot in place of `mark`: where the row runs and how it is doing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<Marker>,
     /// A name the tool's manifest maps to an icon, drawn before `name`.
@@ -151,10 +149,8 @@ pub struct Row {
     /// The `sub` line's: amber for attention, red for failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
-    /// How full, from 0 to 1, drawn as a meter under the name: a battery's
-    /// charge. A row with the verbs [`LESS`] or [`MORE`] is a slider:
-    /// selectable, stepped with `h` and `l`, and dragged with [`Message::Set`].
-    /// Above 1 it is drawn full, in amber.
+    /// How full, from 0 to 1, drawn as a meter under the name, and full in
+    /// amber above 1. With the verbs [`LESS`] or [`MORE`] the row is a slider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<f32>,
     /// The level is held and not heard: drawn faint, with `muted` at the
@@ -512,7 +508,6 @@ mod tests {
         );
         assert_eq!(model.row("nFx1").unwrap().values["copy-ip"], "100.101.7.12");
         assert!(model.row("login").unwrap().qr.is_some());
-        // A row there only to be read has no verbs.
         assert!(model.row("nas").unwrap().verbs.is_empty());
         assert_eq!(model.verb("copy-ip").unwrap().shell, Some(ShellVerb::Copy));
         assert_eq!(model.verb("open").unwrap().shell, Some(ShellVerb::Open));
@@ -521,7 +516,6 @@ mod tests {
             (ShellVerb::Copy.done(), ShellVerb::Open.done()),
             ("copied", "opened")
         );
-        // And back out the way it came in.
         let again: Model<serde_json::Value> =
             serde_json::from_str(&serde_json::to_string(&model).unwrap()).unwrap();
         assert_eq!(again, model);
@@ -578,7 +572,7 @@ mod tests {
         let show = model.row("show").unwrap().choice.as_ref().unwrap();
         assert!(show.pending());
         assert_eq!(show.current, Some(0));
-        // A choice without `current` acts on every key, as before.
+        // A choice without `current` acts on every key.
         assert!(!model
             .row("scale")
             .unwrap()

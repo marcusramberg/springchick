@@ -1,10 +1,6 @@
 //! The Agents tool: every coding agent in a Rex terminal of a session the
 //! shell has attached, here or on another machine, those that need you
 //! first. A switcher: Enter goes to the agent's terminal.
-//!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! what the shell says. Under it [`Tool`] has no socket in it: it is fed
-//! what each Rex server says and answers with the model.
 
 #![forbid(unsafe_code)]
 

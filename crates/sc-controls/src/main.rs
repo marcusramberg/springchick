@@ -10,7 +10,7 @@ mod tui;
 
 use std::process::ExitCode;
 
-/// Done, failed, used wrongly, not allowed.
+/// Exit codes, after 0 for done.
 const FAILED: u8 = 1;
 const USAGE: u8 = 2;
 const NOT_ALLOWED: u8 = 3;

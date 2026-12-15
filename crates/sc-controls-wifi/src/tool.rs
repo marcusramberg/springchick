@@ -11,8 +11,7 @@ use sc_controls_model::{
 use crate::net::{nets, Net, Security, Snapshot};
 use crate::{Alert, Icon, Model, State};
 
-/// A failure stays on the icon and the status line this long, ms, unless a
-/// verb comes first.
+/// A failure stays on show this long, ms, unless a verb comes first.
 const FAILED_MS: u64 = 10_000;
 /// A second scan this soon after one does nothing.
 const SCAN_MS: u64 = 10_000;
@@ -634,9 +633,7 @@ impl Tool {
         self.status = status(format!("connecting to {}", net.name), Some(Tone::Progress));
     }
 
-    /// The password typed for `ssid` was wrong: says so, asks again, and
-    /// hands back the call that takes the profile it made away again. A
-    /// wrong password is never saved.
+    /// The password for `ssid` was wrong. A wrong password is never saved.
     fn reject(&mut self, ssid: Vec<u8>, now: u64) -> Call {
         let name = crate::name(&ssid);
         (self.joining, self.made) = (None, None);

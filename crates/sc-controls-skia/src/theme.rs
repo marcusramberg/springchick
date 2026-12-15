@@ -59,14 +59,11 @@ impl Theme {
 pub(crate) mod wash {
     /// The drawer's outline and the rule over its keys.
     pub const HAIRLINE: f32 = 0.16;
-    /// Under the pointer.
     pub const HOVER: f32 = 0.06;
-    /// Lit ink.
     pub const LIT: f32 = 0.62;
     /// On, but idle.
     pub const IDLE: f32 = 0.35;
-    /// An unlit arc, a switch that is off, the selected row, an empty
-    /// meter, the box round a row's key.
+    /// Unlit arcs, off switches, the selected row, an empty meter, a key's box.
     pub const OFF: f32 = 0.18;
     /// A dot of a grid that is on, and not part of its letter.
     pub const FAINT: f32 = 0.14;

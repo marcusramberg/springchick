@@ -104,17 +104,14 @@ pub struct Reading {
 /// The chart has a reading for each quarter of an hour, and a day of them.
 const QUARTER: u64 = 900;
 const QUARTERS: u64 = 96;
-/// UPower writes the charge down only when it changes. Two readings this
-/// close have nothing between them because nothing happened, not because
-/// nobody was looking.
+/// UPower writes the charge down only when it changes: two readings this
+/// close have nothing between them because nothing happened.
 const STEADY: f64 = 1.5;
 
 /// UPower's history as a chart's series: a reading each quarter of an hour
-/// back from `now`, for the quarters the computer was awake in, and what
-/// the battery says `current`ly as the last. Time asleep or switched off
-/// has none: the charge is another when it ends, or UPower has started
-/// since, or it is in `asleep`, the sleeps seen from here as when each began
-/// and ended.
+/// back from `now`, and what the battery says `current`ly as the last. A
+/// quarter asleep or switched off has none; `asleep` is the sleeps seen
+/// from here, as when each began and ended.
 pub fn history(
     readings: &[Reading],
     asleep: &[(u64, u64)],
@@ -123,7 +120,6 @@ pub fn history(
 ) -> Vec<Point> {
     let mut readings: Vec<&Reading> = readings.iter().filter(|r| r.at <= now).collect();
     readings.sort_by_key(|r| r.at);
-    // Which quarter a moment is in, counting back from now.
     let quarter = |at: u64| (now - at) / QUARTER;
     let slept = |quarter: u64| {
         let middle = now.saturating_sub(quarter * QUARTER + QUARTER / 2);
@@ -176,7 +172,6 @@ mod tests {
 
     const NOW: u64 = 1_797_080_400;
 
-    /// A reading `minutes` ago.
     fn at(minutes: u64, percent: f64, state: u32) -> Reading {
         Reading {
             at: NOW - minutes * 60,
@@ -241,7 +236,6 @@ mod tests {
     #[test]
     fn time_asleep_at_the_wall_is_skipped_when_the_sleep_was_seen() {
         let readings = [at(240, 100.0, FULL)];
-        // Asleep from three hours ago to one hour ago.
         let asleep = [(NOW - 180 * 60, NOW - 60 * 60)];
         let points = history(&readings, &asleep, NOW, Some((100.0, false)));
         let minutes: Vec<u64> = ago(&points).into_iter().map(|(m, _)| m).collect();

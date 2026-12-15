@@ -1,6 +1,4 @@
 //! `org.springchick.sound`: the Sound tool as a service, one per user.
-//! systemd starts it the first time something connects to its socket;
-//! everything that shows or drives it after that is a client.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +8,6 @@ use sc_controls_model::SecretString;
 use sc_controls_server::{Server, Tool};
 use sc_controls_sound::{Handle, ID, SOCKET};
 
-/// The running tool, as its clients' calls reach it.
 struct Sound(Handle);
 
 impl Tool for Sound {

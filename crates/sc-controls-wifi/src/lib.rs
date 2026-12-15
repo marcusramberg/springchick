@@ -1,10 +1,5 @@
 //! The Wi-Fi tool: the networks in range, and connecting, disconnecting,
 //! forgetting, scanning and the radio's switch.
-//!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! a shell's messages. Under it [`Tool`] has no bus in it: it is fed what
-//! NetworkManager says as a [`Snapshot`] and [`Event`]s, and answers with
-//! the [`Call`]s to make.
 
 #![forbid(unsafe_code)]
 

@@ -13,16 +13,14 @@ const TITLE: &str = "Battery";
 const LAPSE: u64 = 10_000;
 /// With no drawer open, the charge alone is news at most this often.
 const APART: u64 = 10_000;
-/// Names and reasons come from any application on the bus: this much of
-/// one is shown.
+/// How much is shown of a name or reason, which any application may set.
 const NAME: usize = 40;
 /// Below this, on battery, the drawer says what happens when it runs out.
 const CRITICAL: f64 = 10.0;
 /// And at this, on battery, staying awake ends.
 const AWAKE_ENDS: f64 = 10.0;
 
-/// How long to stay awake, as the row shows it and in minutes. The first
-/// is off, and the last has no end.
+/// How long to stay awake, as shown and in minutes: off first, no end last.
 const AWAKE: [(&str, Option<u64>); 6] = [
     ("off", Some(0)),
     ("30 min", Some(30)),
@@ -71,8 +69,7 @@ pub struct Tool {
     last: usize,
     /// When staying awake ends by itself.
     until: Option<u64>,
-    /// The model the shells have, when they were sent it, and when they
-    /// are owed the next.
+    /// The model the shells have, when it was sent, and when the next is owed.
     sent: Option<Model>,
     sent_at: u64,
     owed: Option<u64>,
@@ -130,8 +127,7 @@ fn state(battery: &Battery) -> State {
     }
 }
 
-/// Why `profile` is held back, for after `the computer is`: no words for
-/// a reason that has none here yet. Only performance ever is.
+/// Why performance is held back, for after `the computer is`; empty if unknown.
 fn held_back(profiles: &Profiles, profile: &str) -> Option<&'static str> {
     match profiles.degraded.as_str() {
         _ if profile != PERFORMANCE => None,
@@ -142,8 +138,7 @@ fn held_back(profiles: &Profiles, profile: &str) -> Option<&'static str> {
     }
 }
 
-/// Who asked for a profile, from its `ApplicationId`: `Steam` of
-/// `com.valvesoftware.Steam`.
+/// An `ApplicationId`'s last part: `Steam` of `com.valvesoftware.Steam`.
 fn app(id: &str) -> String {
     let dotted = id.contains('.') && !id.contains(char::is_whitespace);
     let name = match id.rsplit('.').next() {
@@ -153,9 +148,7 @@ fn app(id: &str) -> String {
     clean(name)
 }
 
-/// What another application holds against sleep, or else against the
-/// screen going off: in full for a line of its own, and in short for after
-/// another.
+/// Who else holds off sleep, or else the screen: said in full, and in short.
 fn kept(inhibitors: &[Inhibitor]) -> Option<(String, String)> {
     let holds = |what: &str| {
         let held =
@@ -354,7 +347,6 @@ impl Tool {
         let state = state(battery);
         let percent = battery.percent.clamp(0.0, 100.0);
 
-        // ---- the charge, and how it got here
         let sub = match (state, battery.state) {
             (State::Discharging, _) if battery.to_empty > 0 => {
                 format!("{} left", lasting(battery.to_empty))
@@ -414,7 +406,6 @@ impl Tool {
             });
         }
 
-        // What happens when it runs out, while that is near.
         let nearly = state == State::Discharging && percent < CRITICAL;
         let warning = battery.critical.as_ref().filter(|_| nearly).and_then(|c| {
             let does = match c.action.as_str() {
@@ -442,7 +433,6 @@ impl Tool {
         }
     }
 
-    /// The row that keeps the computer awake, and says who else does.
     fn awake_row(&self, snapshot: &Snapshot) -> Row {
         let other = kept(&snapshot.inhibitors);
         let sub = match (self.awake, self.until) {
@@ -521,7 +511,6 @@ impl Tool {
     }
 }
 
-/// A row a profile, with a key each, and what holds one back or in place.
 fn profile_rows(profiles: &Profiles) -> Vec<Row> {
     let rows = profiles.offered.iter().enumerate().map(|(i, profile)| {
         let held = held_back(profiles, profile);
@@ -1101,7 +1090,7 @@ mod tests {
         assert!(tool
             .snapshot(Some(with(battery(5.0, CHARGING))), NOW)
             .is_empty());
-        // With the battery gone there is no drawer to turn it off from.
+        // And with the battery gone.
         assert_eq!(
             tool.snapshot(Some(Snapshot::default()), NOW),
             [Call::Release]

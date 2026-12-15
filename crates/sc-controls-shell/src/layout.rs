@@ -372,9 +372,8 @@ impl Layout {
         Hit::Inside
     }
 
-    /// The level a press or drag at `x` sets the slider `id` to: from 0 at
-    /// its bar's left to 1 at its right, in hundredths, wherever along the
-    /// drawer the finger has gone since.
+    /// The level a press or drag at `x` sets the slider `id` to: 0 at its
+    /// bar's left to 1 at its right, in hundredths, and no further either way.
     pub fn level_at(&self, id: &str, x: f32) -> Option<f32> {
         self.items.iter().find_map(|item| match item {
             Item::Meter(meter) if meter.slider && meter.id == id => {
@@ -405,8 +404,7 @@ pub(crate) struct View<'a> {
     pub flash: Option<(&'a str, &'static str)>,
     /// Seconds since 1970, for how long ago a row's `since` was.
     pub now: u64,
-    /// The slider under a finger, and where the finger has it: drawn
-    /// there, ahead of the tool.
+    /// The slider under a finger and its level, drawn ahead of the tool.
     pub dragging: Option<(&'a str, f32)>,
 }
 
@@ -457,7 +455,6 @@ pub(crate) fn layout<I>(
     });
     let list_top = y;
 
-    // ---- the rows, in their own space
     let mut items = Vec::new();
     let mut content = 0.0;
     // What the list keeps in view: the open prompt, or else the selection.
@@ -482,8 +479,7 @@ pub(crate) fn layout<I>(
             let top = content;
             let info = row.verbs.is_empty();
             let selected = !info && view.selected == Some(row.id.as_str()) && !asked;
-            // A series is a chart and a level a meter, whatever else the
-            // row has.
+            // A series is a chart, a level a meter, whatever else the row has.
             let item = if !row.series.is_empty() {
                 Item::Chart(chart_box(row, content))
             } else if let Some(level) = row.level {
@@ -533,7 +529,6 @@ pub(crate) fn layout<I>(
         items.push(Item::Prompt(boxed));
     }
 
-    // ---- what stays put under them
     let status_width = inner - 2.0 * STATUS_INSET;
     let status_lines = match &model.status {
         Some(status) => wrap(measure, &status.text, SMALL, status_width),
@@ -622,8 +617,7 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         w: inner,
         h: (lines + 2.0 * ROW_PAD_Y).max(ROW_MIN),
     };
-    // The key's box is no narrower than it is tall, near enough, with a
-    // hairline round it.
+    // The key's box: no narrower than tall, near enough, in a hairline.
     let key = row.key.as_ref().filter(|_| choice.is_none()).map(|key| {
         let w = (measure.mono(key, KEY_TEXT) + 2.0 * (KEY_PAD_X + 1.0)).max(KEY_MIN);
         let h = KEY_LINE + 2.0;
@@ -635,8 +629,7 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         };
         (key.clone(), boxed)
     });
-    // What sits at the row's end: the word just done, its choice, its key,
-    // or its trailing text.
+    // The row's end: the word just done, its choice, its key or trailing text.
     let small = |text: &str| measure.mono(text, SMALL);
     let age = row.since.map(|since| ago(view.now, since));
     let end = match (flash, &choice, &key, &row.trailing) {
@@ -679,8 +672,7 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
     }
 }
 
-/// Where a row's text starts, and how wide it may run with nothing at the
-/// row's end.
+/// Where a row's text starts, and its width with nothing at the row's end.
 fn text_span() -> (f32, f32) {
     let x = PAD + ROW_PAD_X + MARK + ROW_GAP;
     (x, WIDTH - PAD - ROW_PAD_X - x)
@@ -835,8 +827,7 @@ fn prompt_box(
     }
 }
 
-/// `text` on lines no wider than `width`, broken at spaces. A word too long
-/// for a line is broken where it has to be.
+/// `text` broken at spaces into lines within `width`; a longer word is split.
 fn wrap(measure: &dyn Measure, text: &str, size: f32, width: f32) -> Vec<String> {
     let fits = |s: &str| measure.mono(s, size) <= width;
     let mut lines = Vec::new();
@@ -1330,8 +1321,7 @@ mod tests {
         assert_eq!(first.rect.y, chart.rect.bottom());
         assert_eq!(at(first.rect.y + 8.0), Hit::Row("power-saver".into()));
 
-        // A meter without small print is that much shorter, and one past
-        // full is full.
+        // Without small print a meter is that much shorter; past full is full.
         m.sections[0].rows[0].sub = None;
         m.sections[0].rows[0].level = Some(1.4);
         let layout = shell.layout(&m, &Mono, TALL);
@@ -1410,7 +1400,6 @@ mod tests {
         assert_eq!(code.rect.x, 10.0 + 28.0);
         assert_eq!(code.note, ["scan to log in", "on a phone"]);
         assert_eq!(layout.content, code.rect.bottom() + QR_BOTTOM);
-        // Both are in the window.
         assert!(row.rect.y >= layout.scroll);
         assert!(code.rect.bottom() <= layout.scroll + layout.list.h);
     }

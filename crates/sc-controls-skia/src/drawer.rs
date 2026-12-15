@@ -15,7 +15,6 @@ use crate::text::{draw as text, width, Align};
 use crate::theme::{rgba, wash};
 use crate::{Fonts, Theme};
 
-/// The shadow under the drawer: its drop, blur and opacity.
 const SHADOW_DY: f32 = 18.0;
 const SHADOW_SIGMA: f32 = 20.0;
 const SHADOW_ALPHA: f32 = 0.3;
@@ -56,9 +55,7 @@ fn tone(tone: Option<Tone>, theme: &Theme) -> Color {
     rgba(rgb, 1.0)
 }
 
-/// Starts a drawer `width` by `height`, as far in as `entering` has it:
-/// its sheet is a shadow, a hairline round it and the surface. [`leave`]
-/// ends it.
+/// Starts a drawer's sheet, as far in as `entering` has it. [`leave`] ends it.
 pub(crate) fn enter(
     canvas: &Canvas,
     (width, height): (f32, f32),
@@ -170,7 +167,6 @@ pub fn drawer(
         draw_switch(canvas, switch, fonts, theme);
     }
 
-    // ---- the rows, through their window
     let list = skia(layout.list);
     let (up, down) = layout.fades();
     // A DstIn fade needs its own layer or it eats the sheet.
@@ -254,7 +250,6 @@ pub fn drawer(
     }
     canvas.restore();
 
-    // ---- what stays put under them
     for (i, line) in layout.status.lines.iter().enumerate() {
         let at = (PAD + STATUS_INSET, layout.status.y + i as f32 * SMALL_LINE);
         let color = tone(layout.status.tone, theme);
@@ -416,8 +411,7 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
             Align::Start,
         );
     }
-    // What the row ends in: the word for what was just done to it, its
-    // choice between chevrons, its key in a box, or its trailing text.
+    // What the row ends in: a done word, its choice, its key or trailing text.
     let y = rect.center_y() - SMALL_LINE / 2.0;
     if let (None, None, Some((key, boxed))) = (row.flash, &row.choice, &row.key) {
         let boxed = skia(*boxed);
@@ -503,9 +497,6 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     }
 }
 
-/// A level: its name and what it comes to, the meter, and its small print.
-/// A slider is highlighted like a row and filled in plain ink: amber past
-/// full, and faint while muted.
 fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
     let rect = skia(meter.rect);
     let bar = skia(meter.bar);
@@ -584,8 +575,6 @@ fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
     }
 }
 
-/// A series: a line over a faint area with a guide half way up, a tick
-/// where time was skipped, blue where it was charging, and a dot at now.
 fn draw_chart(canvas: &Canvas, chart: &ChartBox, fonts: &Fonts, theme: &Theme) {
     let plot = skia(chart.plot);
     let (w, h) = CHART;
@@ -651,8 +640,7 @@ fn draw_chart(canvas: &Canvas, chart: &ChartBox, fonts: &Fonts, theme: &Theme) {
     }
 }
 
-/// A code to point a phone at: black on white in either theme, since that
-/// is what a camera reads.
+/// A code for a phone: black on white in either theme, as a camera reads it.
 fn draw_qr(canvas: &Canvas, code: &QrBox, fonts: &Fonts, theme: &Theme) {
     let rect = skia(code.rect);
     canvas.draw_rrect(rounded(rect, QR_RADIUS), &fill(Color::WHITE));
@@ -744,8 +732,7 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
     }
 }
 
-/// The field with the keys, a dot for each character typed. Hands back its
-/// foot.
+/// The field with the keys, a dot per character typed. Returns its foot.
 fn draw_field(canvas: &Canvas, field: Rect, typed: usize, fonts: &Fonts, theme: &Theme) -> f32 {
     // The field has the keys for as long as it is there.
     canvas.draw_rrect(rounded(field, FIELD_RADIUS), &fill(rgba(theme.bg, 1.0)));
@@ -778,8 +765,7 @@ fn draw_field(canvas: &Canvas, field: Rect, typed: usize, fonts: &Fonts, theme: 
     field.bottom()
 }
 
-/// A code, large. One to type elsewhere has the digits typed so far in
-/// full ink and the rest faint, so the other device's progress shows.
+/// A code, large; the digits typed so far on the other device in full ink.
 fn draw_code(canvas: &Canvas, code: &CodeLine, fonts: &Fonts, theme: &Theme) {
     let (fg, faint) = (rgba(theme.fg, 1.0), rgba(theme.fg_faint, 1.0));
     let mut x = code.x;

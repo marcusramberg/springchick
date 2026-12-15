@@ -1,8 +1,6 @@
 //! The tool, running: PipeWire's news and a shell's messages in, the model
-//! out. PipeWire is read through `pw-dump --monitor`, whose objects come as
-//! PipeWire's registry changes, so nothing is polled. Changes go through
-//! `wpctl`, which is WirePlumber's mixer-api and default-nodes-api, the
-//! same paths pavucontrol's volumes and `wpctl set-default` take.
+//! out. PipeWire is read through `pw-dump --monitor`, so nothing is polled,
+//! and changed through `wpctl`.
 
 use std::collections::VecDeque;
 use std::io::BufReader;
@@ -21,8 +19,7 @@ use crate::Model;
 
 /// A PipeWire that has stopped, or never started, is looked for this often.
 const RETRY: Duration = Duration::from_secs(2);
-/// pw-dump's arrays come in bursts as a device appears: gathered this long
-/// before the drawer is made again.
+/// pw-dump's arrays come in bursts, so they are gathered this long first.
 const SETTLE: Duration = Duration::from_millis(15);
 /// And all it says at the start, this long.
 const FIRST: Duration = Duration::from_millis(150);
@@ -39,8 +36,7 @@ enum Gone {
 
 /// What wakes the tool.
 enum Input {
-    /// One of pw-dump's arrays; `fresh` for the first from a new pw-dump,
-    /// which has all there is.
+    /// One of pw-dump's arrays. `fresh`: the first of a new pw-dump, whole.
     Batch {
         fresh: bool,
         batch: Value,
@@ -98,8 +94,7 @@ fn now() -> u64 {
     since.map_or(0, |since| since.as_millis() as u64)
 }
 
-/// Reads pw-dump for as long as the tool is there to tell, starting it
-/// again whenever PipeWire comes back.
+/// Reads pw-dump, starting it again whenever PipeWire comes back.
 fn listen(tool: &Sender<Input>) {
     loop {
         let spawned = Command::new("pw-dump")
@@ -141,9 +136,6 @@ fn read(out: std::process::ChildStdout, tool: &Sender<Input>) -> bool {
 }
 
 /// Makes the calls to `wpctl` one after another, on a thread of its own.
-/// A volume for a node that is still waiting for its last is replaced by
-/// it, so a slider dragged quickly sets only the levels there is time for,
-/// and the last.
 #[derive(Clone)]
 struct Runner {
     pending: Arc<(Mutex<VecDeque<Call>>, Condvar)>,
@@ -200,8 +192,7 @@ fn args(call: &Call) -> Vec<String> {
     }
 }
 
-/// Makes one call. True when wpctl did it within [`WPCTL`]; one that hangs
-/// is killed, and has failed.
+/// Makes one call. False when wpctl failed or was killed at [`WPCTL`].
 fn wpctl(call: &Call) -> bool {
     let spawned = Command::new("wpctl")
         .args(args(call))

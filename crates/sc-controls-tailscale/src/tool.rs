@@ -84,8 +84,7 @@ pub struct Tool {
     link_until: Option<u64>,
     note: Option<Note>,
     confirm: Option<Confirm>,
-    /// The city chosen in each of Mullvad's countries, by country code.
-    /// None chosen is the best there.
+    /// The city chosen per Mullvad country code; with none, the best there.
     city: BTreeMap<String, String>,
     /// The login profile asked for, until tailscaled is on it.
     switching: Option<String>,
@@ -157,8 +156,7 @@ fn verbs(sections: &[Section]) -> Vec<Verb> {
     .collect()
 }
 
-/// One of Mullvad's countries: its cities by name, and the exit nodes in
-/// each.
+/// One of Mullvad's countries: its cities by name, with their exit nodes.
 struct Country<'a> {
     code: &'a str,
     name: &'a str,
@@ -166,8 +164,7 @@ struct Country<'a> {
 }
 
 impl<'a> Country<'a> {
-    /// The best exit node there, or in one city of it: one that is online
-    /// before one that isn't, then by Mullvad's own ranking.
+    /// Its best exit node, or `city`'s: online first, then Mullvad's rank.
     fn best(&self, city: Option<&str>) -> Option<&'a Peer> {
         fn rank(peer: &Peer) -> (bool, i64, std::cmp::Reverse<&str>) {
             let priority = peer.place.as_ref().map_or(0, |place| place.priority);
@@ -511,7 +508,7 @@ impl Tool {
         let using = |peer: &Peer| snapshot.exit.as_deref() == Some(peer.id.as_str());
         let mut sections = Vec::new();
 
-        // ---- exit node: none, then this tailnet's own
+        // None, then this tailnet's own.
         let mut rows = vec![Row {
             id: "exit:none".into(),
             name: "none".into(),
@@ -547,7 +544,7 @@ impl Tool {
             rows,
         });
 
-        // ---- mullvad: a row a country, with its cities to step through
+        // A row a country, with its cities to step through.
         let countries = countries(snapshot);
         if !countries.is_empty() {
             let rows = countries.iter().map(|country| {
@@ -592,7 +589,7 @@ impl Tool {
             });
         }
 
-        // ---- the local network, which an exit node takes away
+        // The local network, which an exit node takes away.
         if exit.is_some() {
             let sub = match snapshot.lan {
                 true => "printers and the router stay reachable",
@@ -615,7 +612,7 @@ impl Tool {
             });
         }
 
-        // ---- devices: everything on the tailnet but Mullvad's
+        // Everything on the tailnet but Mullvad's.
         let mut devices: Vec<&Peer> = snapshot.peers.iter().collect();
         devices.retain(|p| p.place.is_none());
         devices.sort_by_key(|p| (!p.online, p.name.as_str()));
@@ -662,7 +659,7 @@ impl Tool {
             });
         }
 
-        // ---- account: only when there is another to change to
+        // Only when there is another to change to.
         if snapshot.accounts.len() > 1 {
             let rows = snapshot.accounts.iter().map(|account| {
                 let current = snapshot.account.as_ref() == Some(&account.id);
@@ -684,8 +681,7 @@ impl Tool {
         sections
     }
 
-    /// A verb on one of Mullvad's countries: a step through its cities, or
-    /// its best exit node put to use.
+    /// A verb on a Mullvad country: step its city, or use its best node.
     fn mullvad(&mut self, snapshot: &Snapshot, code: &str, verb: &str, now: u64) -> Vec<Call> {
         let countries = countries(snapshot);
         let Some(country) = countries.iter().find(|c| c.code == code) else {
@@ -733,7 +729,6 @@ impl Tool {
         });
     }
 
-    /// What was asked for didn't happen.
     fn refused(&mut self, text: String, now: u64) {
         if self.link == Link::Asked {
             self.unlink();
@@ -743,8 +738,7 @@ impl Tool {
     }
 }
 
-/// The exit node in use: `Some(None)` for one that isn't on the tailnet
-/// any more.
+/// The exit node in use: `Some(None)` for one no longer on the tailnet.
 fn exit(snapshot: &Snapshot) -> Option<Option<&Peer>> {
     let id = snapshot.exit.as_deref().filter(|id| !id.is_empty())?;
     Some(snapshot.peer(id))
@@ -1014,7 +1008,6 @@ mod tests {
         let model = tool.model();
         assert_eq!(model.absent.as_deref(), Some("Tailscale isn't installed"));
         assert!(model.unlisted);
-        // And nothing is asked of a tailscaled that isn't there.
         assert_eq!(tool.act(None, "radio", 0), []);
     }
 
@@ -1089,7 +1082,6 @@ mod tests {
             ("nas just went offline", Some(Tone::Failed))
         );
         assert_eq!(model.icon.unwrap().status, Some(Alert::Failed));
-        // It goes by itself, or with the next verb.
         assert_eq!(tool.deadline(), Some(LAPSE));
         tool.tick(LAPSE);
         assert_eq!(tool.model().status, None);
@@ -1163,7 +1155,6 @@ mod tests {
                 Some(Tone::Attention)
             )
         );
-        // It keeps its mark, in amber, with nothing to do to it.
         let nas = model.row("exit:nNs4").unwrap();
         assert!(nas.mark && nas.verbs.is_empty());
         assert_eq!(nas.tone, Some(Tone::Attention));
@@ -1426,7 +1417,6 @@ mod tests {
         assert_eq!(status(&model), (NOT_ALLOWED, Some(Tone::Failed)));
         assert!(NOT_ALLOWED.starts_with("not allowed"));
         assert_eq!(model.icon.unwrap().status, Some(Alert::Failed));
-        // The next verb clears it.
         tool.act(Some("mv:NO"), "longer", 20);
         assert_eq!(tool.model().status, None);
 

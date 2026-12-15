@@ -110,8 +110,7 @@ impl Hangup {
     }
 }
 
-/// `https://name[:port]` or `wss://…` for a server on a tailnet, else a
-/// Unix socket's path, with or without `unix://`.
+/// `https://name[:port]` or `wss://…` on a tailnet, else a Unix socket's path.
 fn connect(endpoint: &str, wait: Duration) -> io::Result<(Stream, String, Hangup)> {
     let remote = ["https://", "wss://"]
         .iter()
@@ -150,8 +149,7 @@ fn connect(endpoint: &str, wait: Duration) -> io::Result<(Stream, String, Hangup
     ))
 }
 
-/// The public web's roots: a tailnet server's certificate is an ordinary
-/// one for its `ts.net` name.
+/// The public web's roots: a tailnet server's certificate is an ordinary one.
 fn tls() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG
@@ -225,8 +223,7 @@ impl Control {
     }
 
     /// Calls `method` and waits for its answer and its `seq`: the events up
-    /// to it are already in the answer. Events that come meanwhile are kept
-    /// for [`Control::event`].
+    /// to it are already in the answer.
     pub fn call(&mut self, method: &str, payload: Value) -> Result<(Value, u64), Error> {
         self.next += 1;
         let id = self.next.to_string();

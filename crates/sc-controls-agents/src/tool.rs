@@ -56,7 +56,6 @@ pub struct Block {
 }
 
 impl Block {
-    /// The agent in it: a root record whose app is one.
     fn agent(&self) -> Option<&Record> {
         let root = self.records.get("")?;
         APPS.contains(&root.app.as_deref()?).then_some(root)
@@ -83,7 +82,6 @@ struct Server {
     known: Snapshot,
 }
 
-/// Where an agent's session is, and how the way there is.
 #[derive(Clone)]
 struct Place<'a> {
     host: Option<&'a str>,
@@ -91,11 +89,9 @@ struct Place<'a> {
     link: LinkState,
 }
 
-/// An agent to list: its terminal's id, the terminal, its root record and
-/// where it is.
+/// An agent to list: terminal id, terminal, root record and where it is.
 type Listed<'a> = (&'a str, &'a Block, &'a Record, Place<'a>);
 
-/// The agents in `session` on `server`.
 fn agents<'a>(server: &'a Server, session: &str, place: &Place<'a>, found: &mut Vec<Listed<'a>>) {
     let blocks = server.known.blocks.iter();
     for (id, block) in blocks.filter(|(_, b)| b.session == session) {
@@ -108,8 +104,7 @@ fn agents<'a>(server: &'a Server, session: &str, place: &Place<'a>, found: &mut 
 pub struct Tool {
     local: String,
     servers: BTreeMap<String, Server>,
-    /// What a shell said it has attached; without one, the local server's
-    /// sessions that any client is attached to.
+    /// What a shell said it has attached; `None` without a shell.
     told: Option<Vec<Session>>,
     sent: Option<Model>,
 }
@@ -271,7 +266,6 @@ impl Tool {
         }
     }
 
-    /// The agents to list, where each is.
     fn listed(&self) -> Vec<Listed<'_>> {
         let mut found = Vec::new();
         match &self.told {

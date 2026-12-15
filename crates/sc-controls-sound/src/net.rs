@@ -117,8 +117,7 @@ fn number(props: &Value, key: &str) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
-/// The volume and mute as WirePlumber's mixer has them: the channels'
-/// average, on the cubic scale.
+/// Volume and mute as WirePlumber's mixer has them: channel average, cubic.
 fn volume(node: &Value) -> (f32, bool) {
     let params = node["info"]["params"]["Props"].as_array();
     let props = params.and_then(|p| p.iter().find(|p| p.get("channelVolumes").is_some()));
@@ -230,8 +229,7 @@ fn app(props: &Value) -> Option<String> {
     Some(name.to_string())
 }
 
-/// The default `sink` or `source`, by name: the one WirePlumber picked, or
-/// with none picked, the one the user chose.
+/// The default `sink` or `source` by name: WirePlumber's pick, else the user's.
 fn default(dump: &Dump, kind: &str) -> Option<String> {
     let defaults = dump.objects().find(|o| {
         o["type"].as_str() == Some(METADATA)
@@ -258,7 +256,6 @@ pub fn snapshot(dump: &Dump) -> Snapshot {
         .filter(|o| o["type"].as_str() == Some(NODE))
         .filter_map(|o| Some((o["id"].as_u64()? as u32, o)))
         .collect();
-    // Who feeds whom.
     let links: Vec<(u32, u32)> = dump
         .objects()
         .filter(|o| o["type"].as_str() == Some(LINK))
@@ -383,8 +380,7 @@ pub(crate) mod fixtures {
         ]})
     }
 
-    /// An ALSA card with its routes: `(index, direction, device, name,
-    /// description)`.
+    /// An ALSA card; a route is `(index, direction, device, name, description)`.
     pub fn card(id: u32, bus: Option<&str>, routes: &[(u32, &str, u32, &str, &str)]) -> Value {
         let routes: Vec<Value> = routes
             .iter()
@@ -401,8 +397,7 @@ pub(crate) mod fixtures {
                "info": {"props": props, "params": {"Route": routes}}})
     }
 
-    /// The Sound spec's desk: speakers on the built-in card, Bluetooth
-    /// headphones, a display, a microphone, Firefox and Spotify playing.
+    /// The Sound spec's desk: three outputs, a microphone, two apps playing.
     pub fn desk() -> Value {
         let alsa = |id: u32, class: &str, name: &str, description: &str, device: u32, at: u32| {
             node(
@@ -470,7 +465,6 @@ mod tests {
         );
         assert_eq!(desk.sink().unwrap().name, "alsa_output.speaker");
         assert_eq!(desk.source().unwrap().label, "Built-in microphone");
-        // On the cubic scale, as wpctl has it.
         assert!(near(desk.sinks[0].volume, 0.58));
         assert!(near(desk.sinks[1].volume, 0.45));
         let apps: Vec<(&str, Option<u32>)> = desk

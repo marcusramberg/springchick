@@ -33,10 +33,9 @@ impl Lines {
     }
 }
 
-/// Reads pw-dump's arrays from `input` until it ends, handing each to
-/// `each`, which says whether to go on. A name any client set can be
-/// anything, so bytes that aren't UTF-8 are read as the replacement
-/// character rather than ending the read. False when `each` stopped it.
+/// Hands each of pw-dump's arrays in `input` to `each` until it ends, or
+/// `each` says to stop, which is false. A name any client set can be
+/// anything, so bytes that aren't UTF-8 become the replacement character.
 pub fn batches(mut input: impl std::io::BufRead, mut each: impl FnMut(Value) -> bool) -> bool {
     let mut lines = Lines::default();
     let mut line = Vec::new();
@@ -96,8 +95,7 @@ impl Dump {
     }
 }
 
-/// An object written again: whatever it says now replaces what it said,
-/// but a metadata object's keys are each news of their own.
+/// An object written again replaces itself, except a metadata object's keys.
 fn merge(known: &mut Value, news: Value) {
     let Value::Object(news) = news else {
         return;
@@ -123,8 +121,7 @@ fn merge(known: &mut Value, news: Value) {
     }
 }
 
-/// A metadata object's changed keys, into the keys it had: a key with a
-/// null value has gone, and no keys at all is all of them cleared.
+/// Merges changed metadata keys: null removes a key, an empty list all.
 fn keys(list: &mut Vec<Value>, entries: Vec<Value>) {
     if entries.is_empty() {
         list.clear();
@@ -179,7 +176,6 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0][0]["name"], "bad \u{fffd}\u{fffd} name");
         assert_eq!(got[1], json!([{"id": 2}]));
-        // Told to stop, it stops.
         let two = b"[\n]\n[\n]\n".to_vec();
         let mut seen = 0;
         assert!(!batches(std::io::Cursor::new(two), |_| {
@@ -227,10 +223,8 @@ mod tests {
         assert_eq!(entries(&dump).len(), 2);
         assert!(entries(&dump).contains(&sink("headphones")));
         assert!(!entries(&dump).contains(&sink("speakers")));
-        // A key with no value has gone.
         dump.apply(json!([{"id": 33, "metadata": [{"subject": 0, "key": "default.audio.source", "value": null}]}]));
         assert_eq!(entries(&dump), [sink("headphones")]);
-        // And none at all is every key cleared.
         dump.apply(json!([{"id": 33, "metadata": []}]));
         assert!(entries(&dump).is_empty());
     }

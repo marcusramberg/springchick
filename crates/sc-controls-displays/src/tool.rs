@@ -1,10 +1,7 @@
 //! The tool itself, with no Wayland or D-Bus in it: the screens as the
 //! compositor last said, the backlight, and what the user has picked since,
-//! made into a [`Model`]. Time is passed in, in milliseconds: the keep
-//! countdown runs by it.
-//!
-//! springchick mirrors, so the drawer only chooses which screens are on.
-//! Which one is main follows `sc_heads`, as the compositor's does.
+//! made into a [`Model`]. Time is passed in, in milliseconds. Which screen
+//! is main follows `sc_heads`, as the compositor's does.
 
 use sc_controls_model::{Choice, Confirm, Row, Scope, Section, Status, Tone, Verb};
 use sc_heads::{edid, Head, Mode};
@@ -16,8 +13,7 @@ const TITLE: &str = "Displays";
 pub const KEEP_SECS: u64 = 15;
 /// A line about what just happened stays this long.
 const LAPSE: u64 = 10_000;
-/// The scales offered for the main screen; the one it has is added when
-/// it is none of these.
+/// The main screen's scales on offer; its own is added when none of these.
 const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 /// One step of the brightness keys, and of them with Shift.
 const STEP: f32 = 0.05;
@@ -94,8 +90,7 @@ struct Keep {
     until: u64,
     /// The screens that were on before, to go back to.
     back: Vec<(String, bool)>,
-    /// What going back says, when not that time ran out; `Some(None)` for
-    /// nothing, the line there already saying enough.
+    /// What going back says when not a timeout; `Some(None)` to say nothing.
     why: Option<Option<&'static str>>,
 }
 
@@ -115,13 +110,11 @@ struct Note {
 
 #[derive(Default)]
 pub struct Tool {
-    /// The screens: `None` before the compositor has been asked, and with
-    /// one that has no wlr-output-management.
+    /// `None` until the compositor is asked, or if it has no output manager.
     screens: Option<Vec<Screen>>,
     /// The compositor has been tried, whatever it said.
     tried: bool,
     lid_closed: bool,
-    /// The backlight's value, with one there.
     backlight: Option<f32>,
     /// The options picked with h/l and not yet applied.
     pick: Option<usize>,
@@ -215,8 +208,7 @@ impl Tool {
         });
     }
 
-    /// The screens that can be on: the built-in drops out under a closed
-    /// lid.
+    /// The screens that can be on: not the built-in under a closed lid.
     fn available(&self) -> Vec<&Screen> {
         let screens = self.screens.as_deref().unwrap_or_default();
         let lidded = |s: &&Screen| s.builtin() && self.lid_closed;
@@ -346,12 +338,10 @@ impl Tool {
                     return Vec::new();
                 };
                 let setup = self.setup(pick);
-                // A setup with the built-in on has it as main, and the person
-                // switching is looking at it: it can't leave them blind, so
-                // it isn't on a countdown. On a phone the rail goes with a
-                // narrow panel main, and nothing could keep it anyway.
-                // Under a closed lid the built-in is dark whatever it is
-                // shown as (it may be lit as a fallback), so that is no proof.
+                // With the built-in on it is main and the person switching is
+                // looking at it: it can't leave them blind, so no countdown.
+                // On a phone nothing could keep it anyway. Under a closed lid
+                // it is dark even when lit as a fallback: that is no proof.
                 let lights_builtin =
                     !self.lid_closed && setup.iter().any(|(n, on)| *on && sc_heads::is_builtin(n));
                 if !lights_builtin {

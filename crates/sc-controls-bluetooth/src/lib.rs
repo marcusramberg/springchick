@@ -1,12 +1,6 @@
 //! The Bluetooth tool: the devices paired with this computer and those in
 //! range, and connecting, disconnecting, pairing, forgetting, scanning and
-//! the adapter's switch. While it runs it is BlueZ's pairing agent, so a
-//! device asking to pair is asked about in the drawer.
-//!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! a shell's messages. Under it [`Tool`] has no bus in it: it is fed what
-//! BlueZ says as a [`Snapshot`] and [`Event`]s, and answers with the
-//! [`Call`]s to make.
+//! the adapter's switch.
 
 #![forbid(unsafe_code)]
 

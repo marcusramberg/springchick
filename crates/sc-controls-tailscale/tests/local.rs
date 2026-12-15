@@ -112,8 +112,7 @@ impl Fake {
         self.daemon.lock().unwrap().reads
     }
 
-    /// Waits for the tool to be on the bus: what is said there before it
-    /// is, is said to no one.
+    /// Waits for the tool to be on the bus: nothing said before is heard.
     fn heard(&self) {
         let by = Instant::now() + WAIT;
         while self.daemon.lock().unwrap().bus.is_empty() {
@@ -251,7 +250,6 @@ impl Fake {
     }
 }
 
-/// The tool, and the models it has sent.
 struct Watched {
     tool: Handle,
     models: Receiver<Model>,
@@ -271,8 +269,7 @@ impl Watched {
         }
     }
 
-    /// The first model sent, from now or already, that `is` what is waited
-    /// for.
+    /// The first model sent, from now or already, for which `is` holds.
     fn until(&mut self, what: &str, is: impl Fn(&Model) -> bool) -> Model {
         let by = Instant::now() + WAIT;
         loop {
@@ -287,7 +284,6 @@ impl Watched {
         }
     }
 
-    /// No model comes for a while.
     fn quiet(&mut self, how_long: Duration) -> bool {
         self.models.recv_timeout(how_long).is_err()
     }

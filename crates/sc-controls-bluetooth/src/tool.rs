@@ -12,23 +12,18 @@ use sc_controls_model::{
 use crate::device::{Absent, Blocked, Device, Snapshot};
 use crate::{Icon, Model, State};
 
-/// A failure stays on the icon and the status line this long, ms, unless a
-/// verb comes first.
+/// A failure stays on show this long, ms, unless a verb comes first.
 const FAILED_MS: u64 = 10_000;
 /// A scan lasts this long, unless stopped.
 const SCAN_MS: u64 = 30_000;
-/// A pairing the other device began is given this long to finish once it
-/// was answered, as BlueZ gives an agent; and a device the user agreed to
-/// pair with may ask for its services this long after.
+/// What BlueZ gives an agent, ms: an answered pairing has this long to finish.
 const PAIRING_MS: u64 = 60_000;
 
-/// A connected device's battery is low under this, in percent, and warned
-/// about once on its way down.
+/// A connected device's battery is low under this, in percent.
 const LOW: u8 = 15;
 /// And almost empty at this, warned about once more.
 const EMPTY: u8 = 5;
-/// Both warnings are given again only after the battery has been charged
-/// past this.
+/// Both warnings are given again only once the battery is charged past this.
 const REARM: u8 = 20;
 
 /// The longest passkey, in digits, and the longest legacy PIN.
@@ -174,8 +169,7 @@ impl Ask {
         }
     }
 
-    /// Whether BlueZ waits on an answer. The codes to type elsewhere are
-    /// answered at once.
+    /// Whether BlueZ waits on an answer, which a code to show doesn't.
     fn waits(&self) -> bool {
         !matches!(self, Ask::Display { .. } | Ask::DisplayPin { .. })
     }
@@ -230,11 +224,9 @@ pub struct Tool {
     /// The long call under way, and its device.
     busy: Option<(String, Op)>,
     asked: Option<Asked>,
-    /// A pairing the device began and the user accepted, and when: it is
-    /// trusted once it has paired, if it does so in time.
+    /// An accepted pairing the device began, and when: trusted once it pairs.
     trusting: Option<(String, u64)>,
-    /// The device the user last agreed to pair with, and when: it may ask
-    /// for its services before it is trusted.
+    /// The device last agreed to pair with, and when: its services are let in.
     approved: Option<(String, u64)>,
     /// When the scan under way ends.
     scan: Option<u64>,
@@ -347,7 +339,7 @@ fn why(op: Op, name: &str, failure: &Failure) -> Outcome {
     }
 }
 
-/// Connected devices, then those paired, then those nearby.
+/// By name, whatever its case, then by address.
 fn by_name(a: &Device, b: &Device) -> std::cmp::Ordering {
     let key = |d: &Device| d.name().to_lowercase();
     key(a).cmp(&key(b)).then_with(|| a.address.cmp(&b.address))
@@ -604,8 +596,7 @@ impl Tool {
         calls
     }
 
-    /// The warnings due for batteries running down: once at `LOW`, once
-    /// more at `EMPTY`, and again only after charging past `REARM`.
+    /// The warnings due for batteries running down.
     fn warn(&mut self) -> Vec<Call> {
         let Some(snapshot) = &self.snapshot else {
             return Vec::new();
@@ -629,8 +620,6 @@ impl Tool {
                 _ => continue,
             };
             self.warned.insert(device.address.clone(), due);
-            // The summary is plain text, and the name is in it as such;
-            // the body may be markup, and is escaped.
             let name = device.name();
             calls.push(Call::Notify(match due {
                 Warned::Low => Notice {
@@ -1047,13 +1036,9 @@ impl Tool {
         calls
     }
 
-    /// Gives up on a pairing the other device began that hasn't finished
-    /// in time, or, with a snapshot just read, whose device has gone: BlueZ
-    /// says nothing when the other side gives up after it was answered. A
-    /// device that pairs later, some other way, is not trusted on the
-    /// strength of this one. Any question unanswered for as long as BlueZ
-    /// waits goes too: BlueZ has stopped waiting, or the agent's connection
-    /// went with it.
+    /// Gives up on a pairing the other device began that is late or, with a
+    /// snapshot just read, gone: BlueZ says nothing when the other side gives
+    /// up once answered. A question BlueZ no longer waits on goes too.
     fn lapse(&mut self, now: u64, read: bool) {
         let gone = |address: &str| {
             let devices = self.snapshot.iter().flat_map(|s| &s.devices);
@@ -1587,7 +1572,6 @@ mod tests {
             ("pairing with JBL Flip 6".into(), Some(Tone::Progress))
         );
         assert_eq!(tool.model().verb("scan").unwrap().label, "scan");
-        // Begun here, pressing Enter was the consent: it is trusted.
         assert_eq!(
             said(&tool.event(done(Op::Pair, JBL), 2_000)),
             [format!("Trusted {JBL}"), format!("Connect {JBL}")]
@@ -1820,7 +1804,6 @@ mod tests {
         assert!(tool.event(Event::Withdrawn, 0).is_empty());
         assert_eq!(tool.model().prompt, None);
         assert_eq!(says(&tool), ("pairing cancelled".into(), None));
-        // An answer after that is to nothing.
         assert!(tool.answer(PIXEL, secret("123456"), 0).is_empty());
     }
 
@@ -2002,7 +1985,6 @@ mod tests {
         assert!(at(&mut tool, 4).is_empty());
         assert!(at(&mut tool, 20).is_empty());
         assert!(at(&mut tool, 14).is_empty());
-        // Charged past 20%, both are armed again.
         assert!(at(&mut tool, 21).is_empty());
         assert_eq!(
             at(&mut tool, 14),
@@ -2049,8 +2031,7 @@ mod tests {
         let [Call::Notify(notice)] = &calls[..] else {
             panic!("one warning: {calls:?}");
         };
-        // The summary is plain text: the name as it is drawn, with no
-        // control characters, and not escaped. The body is markup.
+        // The summary isn't markup: the name as it is drawn, not escaped.
         assert_eq!(notice.summary, "<b>Bob's</b> & \"co\" battery low");
         assert_eq!(notice.body, "10% left");
         assert_eq!((notice.device.as_str(), notice.critical), (XM5, false));
@@ -2358,7 +2339,6 @@ mod tests {
         }));
         let pixel = row(&tool, PIXEL);
         assert_eq!(pixel.name, "Your[31m keyboard");
-        // Whatever it calls itself, its kind and address say what it is.
         assert_eq!(pixel.sub.as_deref(), Some("phone · 21:F4"));
     }
 

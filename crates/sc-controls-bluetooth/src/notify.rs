@@ -26,8 +26,7 @@ pub(crate) struct Notifier {
 }
 
 impl Notifier {
-    /// Shows `notice`. With no session bus or no daemon it is dropped:
-    /// the drawer still says the battery is low.
+    /// Shows `notice`. Dropped with no bus or daemon: the drawer says it too.
     pub fn notify(&mut self, notice: &Notice) {
         if self.bus.is_none() {
             self.bus = Connection::new_session().ok();

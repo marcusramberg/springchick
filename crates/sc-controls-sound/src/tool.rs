@@ -16,22 +16,18 @@ const TITLE: &str = "Sound";
 const LAPSE: u64 = 10_000;
 /// The shells are sent a model at most this often, and always the last.
 const APART: u64 = 50;
-/// A level or mute asked for is shown over what PipeWire says until it
-/// says the same, or for this long.
+/// A level or mute asked for stands until PipeWire agrees, or for this long.
 const WANTED: u64 = 1_500;
-/// Names come from properties any client can set: this much of one is
-/// shown.
+/// Names come from properties any client can set: this much of one is shown.
 const NAME: usize = 40;
 /// What `h` and `l` step by, and `H` and `L`.
 const STEP: f32 = 0.05;
 const FINE: f32 = 0.01;
 
-/// The rows that aren't devices.
 const VOLUME: &str = "volume";
 const MIC: &str = "mic";
 const APP: &str = "app:";
-/// Outputs and inputs go by their node names under these, so that no
-/// name a client gives a device can be another row's id.
+/// Devices' node names go under these, so none can be another row's id.
 const OUT: &str = "out:";
 const IN: &str = "in:";
 const USE: &str = "use";
@@ -97,8 +93,7 @@ pub fn step(level: f32, verb: &str) -> f32 {
     }
 }
 
-/// A name as it is shown: no control characters, and no longer than
-/// [`NAME`].
+/// A name as it is shown: no control characters, at most [`NAME`] long.
 fn clean(text: &str) -> String {
     let shown = text.chars().filter(|c| !c.is_control()).take(NAME);
     shown.collect::<String>().trim().to_string()
@@ -180,11 +175,9 @@ fn verbs(sections: &[Section]) -> Vec<Verb> {
 
 /// What PipeWire has said.
 enum Said {
-    /// Nothing yet.
     Unknown,
-    /// It isn't running.
     Stopped,
-    /// There is no PipeWire to ask.
+    /// `pw-dump` isn't installed.
     Missing,
     Up(Snapshot),
 }
@@ -206,11 +199,9 @@ pub struct Tool {
     said: Said,
     note: Option<Note>,
     wanted: BTreeMap<u32, Wanted>,
-    /// The default output that has just gone, and until when the next one
-    /// is news.
+    /// The default output that just went, and until when the next one is news.
     went: Option<(String, u64)>,
-    /// The model the shells have, when they were sent it, and when they
-    /// are owed the next.
+    /// The model the shells have, when it was sent, and when the next is owed.
     sent: Option<Model>,
     sent_at: u64,
     owed: Option<u64>,
@@ -457,7 +448,6 @@ impl Tool {
         calls
     }
 
-    /// A slider's row.
     fn slider(&self, id: &str, name: &str, node: u32, volume: f32, muted: bool) -> Row {
         let (level, muted) = self.heard(node, volume, muted);
         Row {
@@ -663,7 +653,6 @@ mod tests {
         tool.model().expect("PipeWire has said something")
     }
 
-    /// The batch with the object `id` changed by `change`.
     fn with(mut batch: Value, id: u64, change: impl FnOnce(&mut Value)) -> Value {
         let objects = batch.as_array_mut().unwrap();
         let object = objects.iter_mut().find(|o| o["id"] == id).unwrap();
@@ -693,7 +682,6 @@ mod tests {
         assert_eq!(step(0.995, MORE_FINE), 1.0);
         assert_eq!(step(1.0, MORE), 1.0);
         assert_eq!(step(1.0, MORE_FINE), 1.0);
-        // Past 100%, keys don't go higher, and come down 5% at a time.
         assert_eq!(step(1.2, MORE), 1.2);
         assert_eq!(step(1.2, LESS), 1.15);
         assert_eq!(step(0.03, LESS), 0.0);
@@ -996,7 +984,6 @@ mod tests {
         ]);
         let m = model(&tool(batch));
         assert!(m.row("volume").is_none() && m.row("auto_null").is_none());
-        // Inputs and apps still show.
         assert_eq!(titles(&m), [Some("input"), Some("apps")]);
         assert_eq!(row(&m, "app:Firefox").sub, None);
         let status = m.status.unwrap();
@@ -1045,8 +1032,7 @@ mod tests {
         let ids: Vec<&str> = m.rows().map(|r| r.id.as_str()).collect();
         let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "{ids:?}");
-        // The volume row is still the default output, and the sink is a
-        // row of its own to use.
+        // The volume row is still the default output; the sink has its own row.
         assert_eq!(row(&m, "volume").sub.as_deref(), Some("Speakers"));
         assert_eq!(row(&m, "out:volume").verbs, ["use"]);
         assert_eq!(
@@ -1155,7 +1141,6 @@ mod tests {
         let m = model(&tool);
         assert_eq!(m.icon.unwrap().status, Some(Tone::Attention));
         assert_eq!(row(&m, "volume").trailing.as_deref(), Some("120%"));
-        // No status text for it.
         assert_eq!(m.status, None);
         assert!(tool.act(Some("volume"), MORE, T).is_empty());
         assert_eq!(
@@ -1305,7 +1290,6 @@ mod tests {
     fn the_shells_are_sent_a_model_at_most_every_50_ms_and_the_last_one() {
         let mut tool = tool(desk());
         assert!(tool.news(T).is_some());
-        // Nothing new is no news.
         assert_eq!(tool.news(T + 10), None);
         assert_eq!(tool.deadline(), None);
         tool.act(Some("volume"), MORE, T + 10);

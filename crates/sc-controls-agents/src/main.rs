@@ -1,6 +1,4 @@
 //! `org.springchick.agents`: the Agents tool as a service, one per user.
-//! systemd starts it the first time something connects to its socket;
-//! everything that shows or drives it after that is a client.
 
 #![forbid(unsafe_code)]
 
@@ -10,8 +8,7 @@ use sc_controls_agents::{Handle, ID, SOCKET};
 use sc_controls_model::{SecretString, Session};
 use sc_controls_server::{Server, Tool};
 
-/// The running tool, as its clients' calls reach it. Its one verb is the
-/// shell's: going to an agent's terminal.
+/// Its one verb, going to an agent's terminal, is the shell's.
 struct Agents(Handle);
 
 impl Tool for Agents {

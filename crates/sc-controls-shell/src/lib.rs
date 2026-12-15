@@ -41,8 +41,7 @@ pub const FLASH_SECS: f32 = 1.5;
 /// A slider being dragged tells its tool no more often than this.
 pub const SET_SECS: f32 = 0.05;
 
-/// A slider under a finger: where it has it, and whether the tool has yet
-/// to hear that.
+/// A slider under a finger: its level, and whether the tool has yet to hear it.
 struct Slide {
     row: String,
     level: f32,
@@ -95,8 +94,7 @@ pub struct Shell {
     age: f32,
     knob: Option<f32>,
     on: bool,
-    /// The row a shell verb was just done on, what it says of it, and for
-    /// how much longer.
+    /// The row a shell verb was just done on, its word, and the seconds left.
     flash: Option<(String, &'static str, f32)>,
     /// The time to say how long ago from, when not the clock's.
     now: Option<u64>,
@@ -126,8 +124,7 @@ impl Default for Shell {
     }
 }
 
-/// The rows the selection moves between: those with something to do. A row
-/// with no verbs is there to be read.
+/// The rows the selection moves between: those with a verb.
 fn pickable<I>(model: &Model<I>) -> impl Iterator<Item = &Row> {
     model.rows().filter(|row| !row.verbs.is_empty())
 }
@@ -212,8 +209,7 @@ impl Shell {
             return out;
         }
 
-        // A change already made is kept with Enter or undone with Escape,
-        // and no other key does anything until it is one or the other.
+        // A change already made takes only Enter (keep) and Escape (undo).
         if let Some(confirm) = model.confirm.as_ref().filter(|c| c.seconds.is_some()) {
             match key {
                 Key::Enter => out.messages.push(Message::Act {
@@ -291,8 +287,7 @@ impl Shell {
         out
     }
 
-    /// Does the verb `id`: a shell verb here, with a word on its row to say
-    /// so, and any other by telling the tool.
+    /// Does the verb `id`: a shell verb here, any other by telling the tool.
     fn run<I>(&mut self, model: &Model<I>, row: Option<&Row>, id: &str, out: &mut Outcome) {
         let Some(verb) = model.verb(id) else {
             return;
@@ -387,10 +382,9 @@ impl Shell {
         self.closing(model, true)
     }
 
-    /// The drawer is going with nobody having closed it: the rail went, or
-    /// the screen locked. The open prompt is cancelled and nothing typed is
-    /// kept, but a change waiting to be kept is left to its tool's clock,
-    /// which goes back by itself if nobody keeps it.
+    /// The drawer is going with nobody having closed it (the rail went, the
+    /// screen locked): as [`Shell::close`], but a change waiting to be kept is
+    /// left to its tool's clock.
     pub fn put_away<I>(&mut self, model: &Model<I>) -> Vec<Message> {
         self.closing(model, false)
     }
@@ -411,10 +405,9 @@ impl Shell {
             .collect()
     }
 
-    /// A finger or the pointer pressed or moved on the slider `row`, at
-    /// `level` ([`Layout::level_at`]). The bar follows it at once; the tool
-    /// is sent [`Message::Set`] at most every [`SET_SECS`], the level in
-    /// between held back for [`Shell::due`] or [`Shell::release`].
+    /// A press or drag on the slider `row`, at `level` ([`Layout::level_at`]).
+    /// The tool hears [`Message::Set`] at most every [`SET_SECS`]; the rest
+    /// waits for [`Shell::due`] or [`Shell::release`].
     pub fn slide<I>(&mut self, model: &Model<I>, row: &str, level: f32) -> Outcome {
         self.sync(model);
         let mut out = Outcome::default();
@@ -571,8 +564,7 @@ impl Shell {
         }
     }
 
-    /// One more character, without the buffer leaving a copy behind when it
-    /// has to grow.
+    /// One more character; a buffer that has to grow leaves no copy behind.
     fn push(&mut self, c: char) {
         if self.typed.len() + c.len_utf8() > self.typed.capacity() {
             let mut bigger = String::with_capacity(self.typed.capacity().max(TYPED) * 2);
@@ -603,8 +595,7 @@ fn is(key: &str, c: char) -> bool {
     key == &*c.encode_utf8(&mut [0; 4])
 }
 
-/// The verb a slider's own key `c` is on `row`, when `row` is a slider
-/// that answers it: `h` and `l` step, `H` and `L` step a little, `m` mutes.
+/// The verb the slider `row` has on its own key `c`, if any.
 fn slider_verb(row: Option<&Row>, c: char) -> Option<&'static str> {
     let row = row.filter(|row| row.is_slider())?;
     let verb = match c {
@@ -769,8 +760,7 @@ pub(crate) mod fixtures {
         }
     }
 
-    /// A drawer with what Power's has: a level and a series to read, rows
-    /// with a key of their own, and a choice.
+    /// A drawer like Power's: a level, a series, keyed rows and a choice.
     pub fn battery() -> Model<()> {
         use sc_controls_model::{Choice, Point};
         let read = |id: &str| Row {
@@ -825,8 +815,7 @@ pub(crate) mod fixtures {
         }
     }
 
-    /// A drawer with what Sound's has: two sliders, one muted and one past
-    /// full, an output to use, and a meter only to be read.
+    /// A drawer like Sound's: two sliders, an output and a meter to read.
     pub fn mixer() -> Model<()> {
         let slider = |id: &str, level: f32, verbs: &[&str]| Row {
             id: id.into(),
@@ -1211,8 +1200,7 @@ mod tests {
         assert_eq!((switch.on, switch.knob), (true, 1.0));
     }
 
-    /// A drawer with what Tailscale's has: rows only to be read, verbs the
-    /// shell does itself, a choice, and a link with a code.
+    /// A drawer like Tailscale's: rows to read, shell verbs, a choice, a link.
     fn tailnet() -> Model<()> {
         use sc_controls_model::{Choice, ShellVerb, Verb};
         let verb = |id: &str, key: &str, label: &str, scope, shell| Verb {
@@ -1453,8 +1441,7 @@ mod tests {
             ["act(power-saver, use)"]
         );
         assert_eq!(shell.selected(), Some("power-saver"));
-        // A key no row has is nobody's, and the keys' name in the footer
-        // is not a key.
+        // A key no row has is nobody's, as is the footer's name for the keys.
         assert!(!shell.key(&m, Key::Char('4')).handled);
         assert!(!shell.key(&m, Key::Char('–')).handled);
         // Below the choice there is only something to read.
@@ -1464,8 +1451,7 @@ mod tests {
         assert_eq!(shell.selected(), Some("awake"));
     }
 
-    /// A drawer with what Displays' has: a slider, a choice applied with
-    /// Enter, and a change waiting to be kept.
+    /// A drawer like Displays': a slider, a choice and a change to keep.
     fn screens() -> Model<()> {
         use sc_controls_model::{Choice, Confirm};
         let slider = Row {
@@ -1590,8 +1576,7 @@ mod tests {
         assert_eq!(shell.selected(), Some("speakers"));
         assert!(!shell.key(&m, Key::Char('l')).handled);
         assert_eq!(sent(&shell.key(&m, Key::Enter)), ["act(speakers, use)"]);
-        // A slider without fine steps has no H and L, and a meter only to
-        // be read is passed by.
+        // No fine steps, no H and L; and a meter only to be read is passed by.
         shell.key(&m, Key::Char('j'));
         assert_eq!(shell.selected(), Some("coarse"));
         assert!(!shell.key(&m, Key::Char('L')).handled);
@@ -1769,8 +1754,6 @@ mod tests {
             verb: "keep".into(),
             seconds: Some(12),
         });
-        // The rail went because the new main screen is narrow: the switch
-        // isn't undone, and goes back by itself unless kept.
         assert!(Shell::default().put_away(&m).is_empty());
         // A plain confirmation and a prompt are cancelled all the same.
         let mut forget = model(1);

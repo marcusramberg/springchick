@@ -1,14 +1,4 @@
 //! A drawer in the terminal: the same model and the same keys, in a box.
-//!
-//! ```text
-//! ┌─ Wi-Fi ────────────────────────────────┐
-//! │ wlan0                             [on] │
-//! │ known                                  │
-//! │ >● fjordnett-5G                    92% │
-//! │     connected · wpa3                   │
-//! └────────────────────────────────────────┘
-//!  j/k move  ↵ disconnect  s scan
-//! ```
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -23,8 +13,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::Fail;
 
-/// Between the box's sides, as the drawer is about 40 characters of its
-/// mono wide.
+/// Between the box's sides: the drawer is about 40 characters of its mono.
 const WIDTH: usize = 40;
 const NARROWEST: usize = 16;
 /// Under a row's name: its small print, and its prompt.
@@ -84,8 +73,7 @@ fn width(line: &[Span]) -> usize {
     line.iter().map(|(text, _)| text.width()).sum()
 }
 
-/// What the terminal shows: its lines, and where the cursor is while
-/// something is being typed.
+/// What the terminal shows: its lines, and where the cursor is while typing.
 #[derive(Debug, Default, PartialEq)]
 struct Frame {
     lines: Vec<Line>,
@@ -164,8 +152,7 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
     lines
 }
 
-/// One line inside the box: `left` from its left side, `right` up to its
-/// right.
+/// One line inside the box, `left` and `right` at its two sides.
 fn boxed(left: Line, right: Line, inner: usize) -> Line {
     let gap = (inner - 2).saturating_sub(width(&left) + width(&right));
     let mut line = vec![span("│ ", Style::Plain)];
@@ -184,8 +171,7 @@ enum Part {
     Prompt,
 }
 
-/// A code in half-height blocks, two of its squares to a character, with
-/// white round it and what it is for under it.
+/// A code in half-height blocks, two of its squares to a character.
 fn code_lines(code: &Qr, inner: usize) -> Vec<Line> {
     const QUIET: usize = 2;
     let room = (inner - 2).saturating_sub(INDENT.len());
@@ -225,8 +211,7 @@ fn code_lines(code: &Qr, inner: usize) -> Vec<Line> {
     lines
 }
 
-/// A series as a line of blocks, an eighth of the row's height to each
-/// step, blue where it was on its way up, over the times at its two ends.
+/// A series as a line of blocks, blue where it was on its way up.
 fn chart_lines(series: &[sc_controls_model::Point], inner: usize) -> Vec<Line> {
     const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let chart = Chart::new(series);
@@ -259,9 +244,7 @@ fn chart_lines(series: &[sc_controls_model::Point], inner: usize) -> Vec<Line> {
     ]
 }
 
-/// How full a row's level is, as a line under its name: in the colour of
-/// how much there is, with the rest of it faint. A slider's is plain, dim
-/// while muted, and yellow past full.
+/// How full a row's level is, as a line under its name.
 fn meter_line(row: &Row, level: f32, inner: usize) -> Line {
     let over = level > 1.0;
     let level = level.clamp(0.0, 1.0);
@@ -293,13 +276,11 @@ fn now() -> u64 {
 
 /// `flash` is what was just done to the row, said where it ends.
 fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Vec<Line> {
-    // A series is a chart in the row's place.
     if !row.series.is_empty() {
         return chart_lines(&row.series, inner);
     }
     let room = inner - 2;
-    // What the row ends in: the word for what was just done, its choice
-    // between chevrons, its own key, or its trailing text.
+    // What the row ends in.
     let end: Line = match (flash, &row.choice, &row.key, &row.trailing) {
         (Some(says), ..) => vec![span(says, Style::Green)],
         // Picked and not yet applied: waiting, in amber.
@@ -368,9 +349,7 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
     lines
 }
 
-/// The question, its field or its code, and what was wrong with the last
-/// answer. Hands back which of its lines the field is and the column typing
-/// has reached, for a prompt with a field.
+/// The prompt's lines, and where in them typing has reached if it has a field.
 fn prompt_lines(
     prompt: &Prompt,
     typed: usize,
@@ -397,8 +376,7 @@ fn prompt_lines(
         field = Some((lines.len(), 2 + width(&left)));
         lines.push(boxed(left, Vec::new(), inner));
     } else if let Some(code) = &prompt.code {
-        // The digits typed on the other device so far in full, the rest
-        // dim.
+        // The digits typed on the other device so far in full, the rest dim.
         let typed = prompt.entered.unwrap_or(usize::MAX);
         let mut digits = 0;
         let mut left = vec![span(INDENT, Style::Plain)];
@@ -423,9 +401,7 @@ fn prompt_lines(
     (lines, field)
 }
 
-/// The drawer in a terminal of `columns` by `rows`. `top` is how far the
-/// list is scrolled, kept from frame to frame. `link` is one the drawer
-/// was asked to open: a terminal can only show it, whole, to be followed.
+/// The drawer in a terminal of `columns` by `rows`, its list scrolled by `top`.
 fn frame<I>(
     model: &Model<I>,
     shell: &Shell,
@@ -438,7 +414,7 @@ fn frame<I>(
     let room = inner - 2;
     let rule = |count: usize| "─".repeat(count);
 
-    // ---- what stays put above the list
+    // What stays put above the list.
     let title = fit(&model.title, inner.saturating_sub(4));
     let mut head: Vec<Line> = vec![vec![
         span("┌─ ", Style::Plain),
@@ -460,7 +436,6 @@ fn frame<I>(
         head.push(boxed(left, vec![state], inner));
     }
 
-    // ---- the list
     let mut body: Vec<(Line, Part)> = Vec::new();
     let mut cursor = None;
     let mut asked = false;
@@ -503,7 +478,7 @@ fn frame<I>(
         ask(&mut body, prompt);
     }
 
-    // ---- what stays put under it
+    // What stays put under it.
     let status = model.status.as_ref();
     let mut said = status.map_or(Vec::new(), |s| wrap(&s.text, room));
     if said.is_empty() {
@@ -530,8 +505,8 @@ fn frame<I>(
         foot.push(vec![span(format!(" {link}"), Style::Plain)]);
     }
 
-    // ---- the list's window: the prompt, or else the selection, stays in
-    // it with a line to spare, and a cut edge fades
+    // The list's window: the prompt, or else the selection, stays in it with
+    // a line to spare, and a cut edge fades.
     let window = rows.saturating_sub(head.len() + foot.len()).max(1);
     let selection = selected.and_then(|id| model.rows().position(|r| r.id == id));
     let wanted = match model.prompt {
@@ -727,9 +702,7 @@ enum Event {
     Typed(Typed),
 }
 
-/// Runs a tool's drawer in the terminal until it is closed: one more
-/// client on the socket at `path`. `name` is the tool's, for when there is
-/// nothing to show.
+/// Runs the drawer of the tool at `path` in the terminal until it is closed.
 pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(Fail::new(
@@ -1134,7 +1107,6 @@ mod tests {
             styles(&bottom, 2)[..3],
             [Style::Plain, Style::Dim, Style::Dim]
         );
-        // And back up.
         let keys = [vec![Key::Down; 4], vec![Key::Up; 4]].concat();
         assert_eq!(drawn(&tool(home()), &keys, size).text(), expected);
     }
@@ -1351,8 +1323,7 @@ mod tests {
         assert!(frame.text()[2].ends_with("below │"));
     }
 
-    /// The Battery spec's laptop, as its tool has it: on battery at
-    /// `percent`, after a morning that went down, up at the wall, and down.
+    /// The Battery spec's laptop as its tool has it, on battery at `percent`.
     fn laptop(percent: f64) -> sc_controls_battery::Tool {
         use sc_controls_battery::{Battery, Health, Profiles, Snapshot, DISCHARGING};
         use sc_controls_model::Point;

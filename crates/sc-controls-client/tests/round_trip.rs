@@ -103,7 +103,6 @@ fn every_client_is_sent_the_model_and_any_of_them_can_act() {
     publisher.publish(Some(&model("one")));
     let (first, first_events) = client(&path);
     let (second, second_events) = client(&path);
-    // Each is told where things stand, then what changes.
     assert_eq!(status(&first_events), "one");
     assert_eq!(status(&second_events), "one");
     publisher.publish(Some(&model("two")));
@@ -141,7 +140,6 @@ fn every_client_is_sent_the_model_and_any_of_them_can_act() {
         ]
     );
 
-    // Nothing to control is news as well.
     publisher.publish(None::<&Value>);
     assert_eq!(first_events.recv_timeout(WAIT).unwrap(), Event::Model(None));
 }
@@ -173,10 +171,8 @@ fn a_tool_says_what_was_wrong_with_a_call() {
     };
     assert_eq!(code(client.tell(set("nowhere"))), Code::UnknownRow);
     assert!(heard.take().is_empty());
-    // A slider's level reaches the tool as it was sent.
     assert_eq!(client.tell(set("fjordnett")), Ok(()));
     assert_eq!(heard.soon(), ["set(fjordnett, 0.5)"]);
-    // And about itself.
     let described = client.describe().unwrap();
     assert_eq!(described["id"], "org.example.tool");
     assert_eq!(described["v"], 1);
@@ -218,7 +214,6 @@ fn a_client_hears_when_the_socket_goes() {
         other => panic!("{other:?}"),
     }
     assert_eq!(client.describe(), Err(CallError::Gone));
-    // And with nobody listening there is nothing to connect to.
     drop(listener);
     std::fs::remove_file(&path).unwrap();
     assert!(connect(&path, |_| {}).is_err());
@@ -231,7 +226,6 @@ fn a_socket_is_for_its_owner_alone_and_only_one_tool_holds_it() {
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(path.parent().unwrap()), 0o700);
-    // A second copy of the tool finds the socket taken.
     let second = Server::bind("org.example.tool", &path);
     assert_eq!(
         second.err().map(|e| e.kind()),

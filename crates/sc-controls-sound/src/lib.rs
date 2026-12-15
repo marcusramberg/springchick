@@ -1,12 +1,9 @@
 //! The Sound tool: the volume, the outputs and inputs, which of them is the
 //! default, the apps playing now and whether anything is recording.
 //!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! a shell's messages. Under it [`Tool`] has no PipeWire in it: it is fed
-//! what PipeWire says as a [`Snapshot`], made from `pw-dump --monitor`'s
-//! objects by [`Dump`], and answers with the [`Call`]s to make with `wpctl`.
-//! Volumes are WirePlumber's, on the cubic scale `wpctl` and pavucontrol
-//! show.
+//! [`watch`] runs it. [`Tool`] has no PipeWire in it: it is fed a
+//! [`Snapshot`] and answers with the [`Call`]s to make with `wpctl`. Volumes
+//! are on WirePlumber's cubic scale.
 
 #![forbid(unsafe_code)]
 

@@ -17,8 +17,7 @@ pub const TAILSCALED: &str = "/run/tailscale/tailscaled.sock";
 const SETTLE: Duration = Duration::from_millis(50);
 /// And tailscaled is read on its say-so no more often than this.
 const APART: Duration = Duration::from_secs(1);
-/// How a peer is reached is on no bus: with a drawer open to show it,
-/// tailscaled is read this often regardless.
+/// How a peer is reached is on no bus, so an open drawer reads this often.
 const OPEN: Duration = Duration::from_secs(5);
 /// And otherwise this often, in case some news went missing.
 const CLOSED: Duration = Duration::from_secs(60);
@@ -27,12 +26,10 @@ const RETRY: Duration = Duration::from_secs(2);
 /// A shell is told its drawer's rows are fresh within this, or not told.
 const FRESH: Duration = Duration::from_secs(2);
 
-/// What wakes the tool.
 enum Input {
     /// The bus is there to listen to, or no longer is.
     Up,
     Down,
-    /// Something tailscaled says has changed.
     Changed,
     LoginUrl(String),
     Error(String),
@@ -45,8 +42,7 @@ enum Input {
     Cancel {
         row: String,
     },
-    /// A drawer somewhere is on show, or none is any more. The sender is
-    /// told once the model is up to date with that.
+    /// The sender is told once the model is up to date with it.
     Visible(bool, SyncSender<()>),
     Stop,
 }
@@ -204,8 +200,7 @@ pub fn watch_at(socket: &Path, send: impl Fn(Model) + Send + 'static) -> Handle 
     Handle { tool }
 }
 
-/// Makes `calls` in order, up to the first that is refused. True when
-/// tailscaled was asked for something, and so is worth reading again.
+/// Makes `calls` until one is refused. True when there were any: read again.
 fn carry_out(calls: Vec<Call>, local: &Local, tool: &mut Tool, now: u64) -> bool {
     let asked = !calls.is_empty();
     for call in calls {

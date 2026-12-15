@@ -21,8 +21,7 @@ const ANSWER: Duration = Duration::from_secs(5);
 const BODY: u64 = 64 << 20;
 /// The exit nodes Tailscale resells are on a tailnet of their own.
 const MULLVAD: &str = ".mullvad.ts.net";
-/// What the bus is asked for: the state as it is now (2), and never the
-/// machine's private keys (16).
+/// What the bus is asked for: the state now (2), never private keys (16).
 const MASK: u32 = 2 | 16;
 
 /// Why tailscaled didn't do what it was asked.
@@ -41,7 +40,6 @@ pub(crate) enum Notice {
     Up,
     /// The state, the preferences, the peers or the warnings changed.
     Changed,
-    /// Where to log in.
     LoginUrl(String),
     /// Something tailscaled wants said.
     Error(String),
@@ -191,14 +189,12 @@ struct Notify {
     err_message: Option<String>,
 }
 
-/// The first label of a MagicDNS name, which is what a machine is called
-/// on the tailnet whatever it calls itself.
+/// The first label of a MagicDNS name: what the tailnet calls a machine.
 fn label(address: &str) -> Option<&str> {
     address.split('.').next().filter(|label| !label.is_empty())
 }
 
-/// An RFC 3339 time as seconds since 1970. None for one before then, which
-/// is how tailscaled writes "never".
+/// RFC 3339 to seconds since 1970. None before then: tailscaled's "never".
 fn unix(stamp: &str) -> Option<u64> {
     let number = |range: std::ops::Range<usize>| stamp.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);

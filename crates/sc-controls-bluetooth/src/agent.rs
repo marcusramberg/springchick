@@ -22,18 +22,15 @@ use crate::watch::Input;
 const AGENT: &str = "org.bluez.Agent1";
 const AGENT_PATH: &str = "/org/springchick/controls/bluetooth/agent";
 const AGENT_MANAGER: &str = "org.bluez.AgentManager1";
-/// It shows codes and can be typed into, so BlueZ picks the safest way to
-/// pair that the other device offers.
+/// Shows codes and takes typing, so BlueZ picks the safest pairing on offer.
 const CAPABILITY: &str = "KeyboardDisplay";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// With nothing asked there is nothing to answer, and only the bus wakes
-/// this thread.
+/// With nothing asked, only the bus wakes this thread.
 const IDLE: Duration = Duration::from_secs(3600);
 /// With a question open, how often to look for its answer.
 const ASKED: Duration = Duration::from_millis(100);
-/// A system bus that went, or never came, is tried again after this, and
-/// then after twice as long each time, up to the longest.
+/// The wait before retrying a lost system bus; it doubles up to `RETRY_MAX`.
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// A connection that stayed up this long starts the waiting over.
@@ -55,14 +52,11 @@ enum Response {
     Passkey(u32),
     /// The PIN, which the caller takes from the reply itself.
     Pin,
-    /// `org.bluez.Error.Rejected`.
     Rejected,
-    /// `org.bluez.Error.Canceled`.
     Canceled,
 }
 
-/// How `reply` answers the agent method `member`. An answer of the wrong
-/// kind, such as a yes to a passkey's question, is no answer.
+/// How `reply` answers the method `member`. One of the wrong kind is no answer.
 fn response(member: &str, reply: &Reply) -> Response {
     match (reply, member) {
         (Reply::Accept, "RequestConfirmation" | "RequestAuthorization") => Response::Done,
@@ -73,8 +67,7 @@ fn response(member: &str, reply: &Reply) -> Response {
     }
 }
 
-/// The call waiting about `device`, taken from those waiting. An answer
-/// about a device nothing waits on answers nothing.
+/// The call waiting about `device`, taken from those waiting.
 fn take<T>(waiting: &mut Vec<(String, T)>, device: &str) -> Option<T> {
     let at = waiting.iter().position(|(d, _)| d == device)?;
     Some(waiting.remove(at).1)
@@ -107,8 +100,6 @@ fn device(msg: &Message) -> Option<String> {
 }
 
 /// Runs until the tool is gone, connecting again when the system bus goes.
-/// `tool` hears what happens; `answers` brings the answers to what BlueZ
-/// asked.
 pub(crate) fn run(tool: Sender<Input>, answers: Receiver<Answer>) {
     let mut wait = RETRY;
     loop {
@@ -152,8 +143,7 @@ enum Served {
     },
 }
 
-/// Registers with BlueZ, and says so when it can't. No answer it gives is
-/// secret.
+/// Registers as BlueZ's default agent, and says so when it can't.
 fn register(bus: &Connection) {
     let manager = bus.with_proxy(BLUEZ, "/org/bluez", TIMEOUT);
     let path = Path::from(AGENT_PATH);
@@ -215,8 +205,7 @@ fn serve(bus: &Connection, tool: &Sender<Input>, answers: &Receiver<Answer>) -> 
         Box::new(move |msg, _| calls.send(msg).is_ok()),
     );
 
-    // The calls waiting on the user, and those waiting on whether a device
-    // may have a service, by device.
+    // By device: the calls waiting on the user, and on a service being allowed.
     let mut asked: Vec<(String, Message)> = Vec::new();
     let mut services: Vec<(String, Message)> = Vec::new();
     loop {
@@ -283,7 +272,6 @@ fn serve(bus: &Connection, tool: &Sender<Input>, answers: &Receiver<Answer>) -> 
                 continue;
             }
             let address = device(&msg).unwrap_or_default();
-            // What is asked, and whether BlueZ waits on the answer.
             let (ask, waits) = match member.as_str() {
                 "RequestConfirmation" => match msg.read2::<Path, u32>() {
                     Ok((_, passkey)) => (

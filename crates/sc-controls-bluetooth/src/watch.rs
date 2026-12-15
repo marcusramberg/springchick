@@ -16,8 +16,7 @@ use crate::Model;
 
 /// Bursts of signals are gathered this long before a read.
 const SETTLE: Duration = Duration::from_millis(50);
-/// A change in signal strength or a battery's level alone is read at most
-/// this often.
+/// How often a change in signal strength or a battery alone is read, at most.
 const FAINTER: Duration = Duration::from_secs(2);
 /// Read again regardless, in case a signal went missing.
 const REREAD: Duration = Duration::from_secs(60);
@@ -28,13 +27,9 @@ pub(crate) enum Input {
     Changed,
     /// A device's signal strength or battery, and nothing else.
     Fainter,
-    /// The agent is asked something.
     Asked(Ask),
-    /// And no longer is.
     Withdrawn,
-    /// A device that isn't trusted asks for a service.
     Service(String),
-    /// A long call came back.
     Done {
         op: Op,
         device: String,
@@ -51,7 +46,6 @@ pub(crate) enum Input {
     Cancel {
         row: String,
     },
-    /// A drawer somewhere is on show, or none is any more.
     Visible(bool),
     Stop,
 }
@@ -131,8 +125,7 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
                     Some(bluez) => bluez.read(),
                     None => Some(Err(crate::Absent::Daemon)),
                 };
-                // A connection that has gone is let go: the next read
-                // makes a new one.
+                // A dead connection is let go: the next read makes a new one.
                 if out.bluez.as_ref().is_some_and(Bluez::dead) {
                     out.bluez = None;
                 }
@@ -208,8 +201,7 @@ struct Out {
 }
 
 impl Out {
-    /// Makes `calls`, and those their refusals bring. True when BlueZ was
-    /// asked for something, and so is worth reading again.
+    /// Makes `calls` and those their refusals bring. True when BlueZ was asked.
     fn carry(&mut self, mut calls: VecDeque<Call>, tool: &mut Tool, now: u64) -> bool {
         let mut asked = false;
         while let Some(call) = calls.pop_front() {
@@ -250,8 +242,7 @@ impl Out {
         asked
     }
 
-    /// One of the long calls, on a thread of its own: its result comes back
-    /// as news.
+    /// A long call, on a thread of its own: its result comes back as news.
     fn start(&self, op: Op, device: String) {
         let path = self.bluez.as_ref().and_then(|b| b.path(&device));
         let done = self.done.clone();

@@ -37,8 +37,7 @@ const PREPARE: u32 = 40;
 const SECONDARIES: u32 = 90;
 const ACTIVATED: u32 = 100;
 
-/// `NM_CONNECTIVITY_*`. Unknown (0), with the check switched off, counts as
-/// online.
+/// `NM_CONNECTIVITY_*`. Unknown (0), with the check off, counts as online.
 const NONE: u32 = 1;
 const PORTAL: u32 = 2;
 const LIMITED: u32 = 3;
@@ -159,8 +158,7 @@ pub(crate) struct Net {
     pub active: bool,
 }
 
-/// The networks in range: one for each SSID, hidden ones left out, the
-/// connected one first and then the strongest.
+/// One network for each SSID in range, the connected first, then the strongest.
 pub(crate) fn nets(snapshot: &Snapshot) -> Vec<Net> {
     let mut nets: Vec<Net> = Vec::new();
     for ap in &snapshot.access_points {

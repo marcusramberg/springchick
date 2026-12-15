@@ -19,8 +19,7 @@ pub(crate) const BATTERY: &str = "org.bluez.Battery1";
 const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// A device in range answers a connect in well under this, and one that
-/// doesn't is said to be off or away.
+/// A device in range answers a connect in well under this.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pairing waits on the user comparing or typing a code.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
@@ -56,8 +55,6 @@ impl Bluez {
         self.bus.with_proxy(BLUEZ, path, timeout)
     }
 
-    /// Whether the connection has gone, so that nothing more can be read
-    /// on it.
     pub fn dead(&self) -> bool {
         self.dead
     }
@@ -68,9 +65,7 @@ impl Bluez {
         Path::new(format!("{adapter}/dev_{}", address.replace(':', "_"))).ok()
     }
 
-    /// What BlueZ says now, or why there is nothing; `None` when it
-    /// couldn't be read for now, such as a reply too slow during a scan,
-    /// with bluetoothd still there.
+    /// What BlueZ says, or why nothing; `None` when it was only slow to answer.
     pub fn read(&mut self) -> Option<Result<Snapshot, Absent>> {
         let read: Result<(Objects,), _> =
             self.proxy("/", TIMEOUT)
@@ -143,8 +138,7 @@ impl Bluez {
         Ok(snapshot)
     }
 
-    /// Asks BlueZ for what `call` says. The long calls, and what isn't
-    /// BlueZ's, aren't made here.
+    /// Makes `call`, unless it is a long one or isn't BlueZ's.
     pub fn call(&mut self, call: &Call) -> Result<(), Failure> {
         let not_ready = || Failure::new("org.bluez.Error.NotReady", "no adapter");
         let adapter = self.adapter.clone().ok_or_else(not_ready)?;
@@ -179,9 +173,7 @@ impl Bluez {
     }
 }
 
-/// One of the long calls on the device at `path`, made on a connection of
-/// its own so the tool goes on hearing BlueZ, and its agent being asked
-/// things, while it waits.
+/// A long call, on a connection of its own so the tool goes on hearing BlueZ.
 pub(crate) fn long(op: Op, path: &Path<'static>) -> Result<(), Failure> {
     let bus = Connection::new_system()?;
     let (method, timeout) = match op {
@@ -194,8 +186,7 @@ pub(crate) fn long(op: Op, path: &Path<'static>) -> Result<(), Failure> {
     Ok(())
 }
 
-/// What holds the Bluetooth radio off, as the kernel's rfkill says: a
-/// switch on the machine before a soft block, which is airplane mode.
+/// What rfkill holds the radio off with: a hardware switch before a soft block.
 fn rfkill() -> Option<Blocked> {
     let read = |dir: &std::path::Path, name| {
         std::fs::read_to_string(dir.join(name)).map(|s| s.trim().to_string())
@@ -216,8 +207,7 @@ fn rfkill() -> Option<Blocked> {
     blocked
 }
 
-/// Whether a failed call means bluetoothd isn't on the bus, or the bus
-/// itself has gone, rather than that it was slow to answer.
+/// Whether a failed call means bluetoothd or the bus has gone, not slowness.
 pub(crate) fn gone(error: &str) -> bool {
     ["ServiceUnknown", "NameHasNoOwner", "Disconnected"]
         .iter()

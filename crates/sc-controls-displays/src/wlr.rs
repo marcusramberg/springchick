@@ -1,12 +1,9 @@
 //! The compositor's screens, over wlr-output-management: each head as a
-//! [`Screen`] whenever the compositor says they changed, and a setup sent
-//! back as a configuration.
+//! [`Screen`], and a setup sent back as a configuration.
 //!
-//! Only springchick is spoken to. A tool started from a nested springchick
+//! Only springchick is spoken to: a tool started from a nested springchick
 //! would otherwise find the desktop it runs in, and could switch its
-//! screens off; so the display is `$WAYLAND_DISPLAY` only when that is a
-//! springchick socket, and otherwise the first springchick socket in the
-//! runtime directory.
+//! screens off.
 
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -36,7 +33,6 @@ const RETRY: Duration = Duration::from_secs(5);
 pub enum News {
     /// The screens; `None` with no compositor that offers them.
     Screens(Option<Vec<Screen>>),
-    /// The last configuration was applied, or wasn't.
     Applied(bool),
 }
 
@@ -98,7 +94,6 @@ impl Shared {
 #[derive(Clone, Default)]
 pub struct Outputs(Arc<Mutex<Option<Link>>>);
 
-/// The connection a setup goes out on, while there is one.
 type Link = (Connection, QueueHandle<Shared>, Shared);
 
 impl Outputs {
@@ -187,8 +182,7 @@ fn connect() -> Option<Connection> {
         })
 }
 
-/// One connection, until it goes. `Err` when there was none to make, or
-/// it offered no output manager.
+/// One connection until it goes. `Err`: none to make, or no output manager.
 fn serve(outputs: &Outputs, news: &Sender<News>) -> Result<(), ()> {
     let conn = connect().ok_or(())?;
     let shared = Shared(Arc::new(Mutex::new(Inner {

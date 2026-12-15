@@ -24,7 +24,6 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// A shell is told its drawer's rows are fresh within this, or not told.
 const FRESH: Duration = Duration::from_secs(2);
 
-/// What wakes the tool.
 enum Input {
     News(News),
     Act {
@@ -38,8 +37,7 @@ enum Input {
     Cancel {
         row: String,
     },
-    /// A drawer somewhere is on show, or none is any more. The sender is
-    /// told once the model is up to date with that.
+    /// The sender is told once the model is up to date with it.
     Visible(bool, SyncSender<()>),
     Stop,
 }
@@ -94,7 +92,6 @@ fn now() -> u64 {
     since.map_or(0, |since| since.as_millis() as u64)
 }
 
-/// Whether logind says the lid is shut. No logind, no lid.
 fn lid_closed(bus: Option<&Connection>) -> bool {
     bus.and_then(|bus| {
         bus.with_proxy("org.freedesktop.login1", "/org/freedesktop/login1", LOGIND)
@@ -209,8 +206,7 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
     Handle { tool }
 }
 
-/// Makes `calls`. A configuration's answer comes back as news; a level
-/// logind refuses is read back at the next look.
+/// A configuration's answer comes as news; a level logind refuses is reread.
 fn carry_out(
     calls: Vec<Call>,
     outputs: &Outputs,
@@ -226,7 +222,6 @@ fn carry_out(
                 let (Some(light), Some(bus)) = (light, bus) else {
                     continue;
                 };
-                // `level_for` keeps to the panel's least, so 0 is never black.
                 let level = light.level_for(value);
                 if let Err(e) = light.set(bus, "backlight", level, LOGIND) {
                     eprintln!("org.springchick.displays: logind SetBrightness: {e}");

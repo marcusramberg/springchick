@@ -108,8 +108,7 @@ pub fn kind(icon: Option<&str>) -> &'static str {
     }
 }
 
-/// The characters that turn text's direction around, with which a name can
-/// be made to read as another: embeddings, overrides and isolates.
+/// Characters that turn text's direction: embeddings, overrides and isolates.
 fn bidi(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }

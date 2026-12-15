@@ -67,8 +67,7 @@ impl Drop for Home {
     }
 }
 
-/// A tool with one network to join, which wants a password and then to be
-/// asked twice before it lets go again.
+/// A tool with one network: a password to join it, asked twice to drop it.
 #[derive(Clone)]
 struct Lamp {
     publisher: Publisher,
@@ -276,7 +275,7 @@ fn what_cannot_be_done_is_said_before_or_by_the_tool() {
     );
 }
 
-/// The example tool, which uses none of this repo's code.
+/// The example tool's process, killed when dropped.
 struct Python(Child);
 
 impl Drop for Python {
@@ -320,7 +319,7 @@ fn a_tool_with_none_of_our_code_is_a_tool() {
     let model: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(model["switch"]["on"], json!(false));
     assert_eq!(home.controls(&["hello", "on"], "").0, 0);
-    // It says no in the protocol's words.
+    // What isn't listed is refused before the tool is asked.
     let (code, _, err) = home.controls(&["hello", "pick", "wine"], "");
     assert_eq!((code, err.as_str()), (1, "wine is not listed"));
     let (code, out, _) = home.controls(&["hello", "describe"], "");
@@ -328,8 +327,7 @@ fn a_tool_with_none_of_our_code_is_a_tool() {
     assert_eq!((code, &described["id"]), (0, &json!("org.example.hello")));
 }
 
-/// A tool whose rows have ids nobody would type, and a verb the drawer
-/// does itself. It writes down what it is asked.
+/// A tool with ids nobody would type, which writes down what it is asked.
 #[derive(Clone)]
 struct Tailnet {
     publisher: Publisher,

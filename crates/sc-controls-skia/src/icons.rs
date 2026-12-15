@@ -27,8 +27,7 @@ fn stroke(color: Color, width: f32) -> Paint {
     paint
 }
 
-/// How many of `n` steps a connection in progress shows at phase `t`
-/// (0..1); all of them while motion is reduced.
+/// How many of `n` steps show at phase `t` (0..1); all while motion is reduced.
 fn steps(t: Option<f32>, n: usize) -> usize {
     t.map_or(n, |t| ((t * (n + 1) as f32) as usize).min(n))
 }
@@ -134,13 +133,10 @@ pub fn tailscale(canvas: &Canvas, icon: &ts::Icon, ink: &Ink, t: Option<f32>) {
 
 pub const BATTERY: (f32, f32) = (13.0, 18.0);
 
-/// The battery's grid of nine, a ninth of the charge to each and all in the
-/// colour of how much is left, under the dot that carries the state. Either
-/// side of that dot, one more while the computer is kept awake. `t` is the
-/// phase of its charging.
+/// The battery's grid of nine in the colour of how much is left, under the
+/// dot that carries the state. `t` is the phase of its charging.
 pub fn battery(canvas: &Canvas, icon: &battery::Icon, ink: &Ink, t: Option<f32>) {
-    /// The grid, in the order it fills: from the bottom, each row from its
-    /// middle.
+    /// The order the grid fills: from the bottom, each row from its middle.
     const FILL: [usize; 9] = [7, 6, 8, 4, 3, 5, 1, 0, 2];
     const DOT: f32 = 3.0;
     const PITCH: f32 = 5.0;
@@ -240,10 +236,8 @@ pub fn agents(canvas: &Canvas, icon: &agents::Icon, ink: &Ink) {
 
 pub const SOUND: (f32, f32) = (15.0, 13.0);
 
-/// A speaker, the square at its back the spot that carries the state, and
-/// two arcs for the level: none when silent, one below half. Muted, it is
-/// ghosted with a slash. Past 100% the square is amber, and red when a
-/// change came to nothing.
+/// A speaker with two arcs for the level, the square at its back the spot
+/// that carries the state. Muted, it is ghosted with a slash.
 pub fn sound(canvas: &Canvas, icon: &sound::Icon, ink: &Ink) {
     let color = if icon.muted { ink.ghost } else { ink.lit };
     let percent = (icon.volume * 100.0).round();

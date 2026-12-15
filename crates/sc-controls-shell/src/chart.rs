@@ -5,8 +5,7 @@
 use chrono::{DateTime, Local, TimeZone};
 use sc_controls_model::Point;
 
-/// A stretch between two readings this many times the shortest is time
-/// with no readings in it.
+/// A gap this many times the shortest one is time with no readings in it.
 const SKIPPED: f32 = 1.5;
 
 /// How many of a battery grid's nine dots `level`, from 0 to 1, lights: one

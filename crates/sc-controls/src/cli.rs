@@ -1,7 +1,6 @@
 //! A tool's verbs from a command line. Each connects as a client, sends
 //! what a key in the drawer would have, and waits on the model for how it
-//! went. Nothing here is about one tool: the verbs and rows are the
-//! model's own.
+//! went.
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{self, Receiver};
@@ -18,8 +17,7 @@ use crate::Fail;
 const FIRST: Duration = Duration::from_secs(5);
 /// A verb that changes nothing has changed nothing by now.
 const QUIET: Duration = Duration::from_secs(2);
-/// Something in progress (joining a network: the handshake, an address,
-/// the connectivity check) is given this long.
+/// Something in progress, such as joining a network, is given this long.
 const LIMIT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, PartialEq)]
@@ -180,7 +178,6 @@ impl Session {
         }
     }
 
-    /// Says what was picked, and hears that it was taken.
     fn tell(&self, message: Message) -> Result<(), Fail> {
         self.tool.tell(message).map_err(|e| match e {
             CallError::Tool(error) => Fail::new(error.message),
@@ -267,9 +264,7 @@ pub(crate) fn run(tool: &str, command: Command) -> Result<(), Fail> {
     Ok(())
 }
 
-/// One of the model's verbs, as its key in the drawer would do it: asked
-/// twice when it wants confirming, with the prompt answered if it opens
-/// one, and waited on until the status line has settled.
+/// One of the model's verbs, as its key in the drawer would do it.
 fn act(
     session: &mut Session,
     verb: &str,
@@ -348,7 +343,6 @@ fn act(
                 by = Instant::now() + LIMIT;
                 continue;
             }
-            // A comparison is a yes or a no.
             if prompt.kind == PromptKind::Compare {
                 let row = prompt.row.clone();
                 match yes(&prompt, stdin)? {
@@ -392,8 +386,7 @@ fn act(
     }
 }
 
-/// The id of the row a verb is meant for: named by its id, or by its name
-/// when only one row that takes the verb has it.
+/// The id of the row a verb is meant for, named by its id or its name.
 fn pick(model: &Model, verb: &str, named: Option<&str>) -> Result<String, Fail> {
     let takes = |row: &&sc_controls_model::Row| row.verbs.iter().any(|v| v == verb);
     let named = named.ok_or_else(|| Fail::usage(format!("{verb} what? It takes a row")))?;
@@ -437,8 +430,7 @@ fn from_stdin() -> Result<SecretString, Fail> {
     Ok(SecretString::from(answer))
 }
 
-/// A prompt that is only read, with its code and how much of it has been
-/// typed elsewhere.
+/// A prompt that is only read: its code, and how much of it has been typed.
 fn shown(prompt: &Prompt) -> String {
     let code = prompt.code.as_deref().unwrap_or("");
     let digits = code.chars().filter(char::is_ascii_alphanumeric).count();
@@ -450,8 +442,7 @@ fn shown(prompt: &Prompt) -> String {
     }
 }
 
-/// The answer to a comparison: y or yes, from the terminal or a line of
-/// standard input. Never taken for granted.
+/// The answer to a comparison, y or yes. Never taken for granted.
 fn yes(prompt: &Prompt, stdin: bool) -> Result<bool, Fail> {
     let code = prompt
         .code
@@ -496,8 +487,7 @@ fn json(model: &Option<Model>) -> String {
     serde_json::to_string(model).unwrap_or("null".into())
 }
 
-/// The rows as the drawer has them: a dot by the marked one, each section
-/// under its heading.
+/// The rows as the drawer has them, each section under its heading.
 fn list(model: &Model) -> String {
     // A series has no small print of its own: when it starts stands in.
     let small = |row: &sc_controls_model::Row| match (&row.sub, row.series.is_empty()) {
@@ -597,7 +587,6 @@ mod tests {
                 wait: false,
             })
         );
-        // A slider is set to a level, in percent or as a model has it.
         let set = |level| {
             Some(Command::Set {
                 row: "volume".into(),

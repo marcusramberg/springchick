@@ -1,6 +1,4 @@
-//! `org.springchick.wifi`: the Wi-Fi tool as a service, one per user. systemd
-//! starts it the first time something connects to its socket; everything
-//! that shows or drives it after that is a client.
+//! `org.springchick.wifi`: the Wi-Fi tool as a service, one per user.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +8,6 @@ use sc_controls_model::SecretString;
 use sc_controls_server::{Server, Tool};
 use sc_controls_wifi::{Handle, ID, SOCKET};
 
-/// The running tool, as its clients' calls reach it.
 struct Wifi(Handle);
 
 impl Tool for Wifi {

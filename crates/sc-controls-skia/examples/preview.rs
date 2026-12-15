@@ -1,6 +1,5 @@
-//! The specs' benches as PNGs: the Wi-Fi, Tailscale, Battery, Agents,
-//! Bluetooth, Sound and Displays drawers in each of their states and the clock's,
-//! beside a rail, in both themes.
+//! The specs' benches as PNGs: every drawer in each of its states and the
+//! clock's, beside a rail, in both themes.
 //!
 //!     cargo run -p sc-controls-skia --example preview [DIR]
 //!
@@ -80,14 +79,12 @@ fn on(ssid: &str, base: Snapshot) -> Snapshot {
     }
 }
 
-/// A Wi-Fi scene: what the tool went through, and the keys pressed since.
 struct Wifi {
     name: &'static str,
     tool: Tool,
     keys: Vec<Key>,
 }
 
-/// The icon on the rail, whichever tool's it is.
 enum Rail {
     Wifi(Icon),
     Tailscale(ts::Icon),
@@ -98,7 +95,6 @@ enum Rail {
     Displays(dsp::Icon),
 }
 
-/// A scene of any tool: its drawer, its icon, and the keys pressed.
 struct Scene {
     name: String,
     model: Option<sc_controls_model::Model<()>>,
@@ -238,7 +234,6 @@ fn tailnet() -> ts::Snapshot {
     }
 }
 
-/// The Tailscale spec's scenarios, and a few it only describes.
 fn tailscale_scenes() -> Vec<Scene> {
     let tool = |snapshot: ts::Snapshot| {
         let mut tool = ts::Tool::default();
@@ -334,9 +329,7 @@ fn tailscale_scenes() -> Vec<Scene> {
     scenes
 }
 
-/// The Battery spec's day, a reading each quarter of an hour: down from
-/// full, a night asleep, down again, an hour and a half at the wall, and
-/// down to `end`.
+/// The Battery spec's day, a reading each quarter of an hour, down to `end`.
 fn day(now: u64, end: f32, charging: bool) -> Vec<Point> {
     let mut points = Vec::new();
     // From and to so many quarters ago, and the charge at each.
@@ -355,7 +348,6 @@ fn day(now: u64, end: f32, charging: bool) -> Vec<Point> {
     points
 }
 
-/// The Battery spec's scenarios, and the states its tables describe.
 fn battery_scenes() -> Vec<Scene> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = since.map_or(0, |since| since.as_millis() as u64);
@@ -467,7 +459,6 @@ fn battery_scenes() -> Vec<Scene> {
     scenes
 }
 
-/// The Agents spec's bench: three machines' agents, some needing you.
 fn agent_scenes() -> Vec<Scene> {
     const HERE: &str = "/run/user/1000/rex/server.sock";
     const FOX: &str = "https://fox.tail3f2a.ts.net";
@@ -570,7 +561,6 @@ fn agent_scenes() -> Vec<Scene> {
     scenes
 }
 
-/// The Bluetooth spec's machine: at the desk, and what it goes through.
 fn bluetooth_scenes() -> Vec<Scene> {
     const XM5: &str = "AC:80:0A:3F:12:9E";
     const K3: &str = "DC:2C:26:41:7B:05";
@@ -744,8 +734,6 @@ fn bluetooth_scenes() -> Vec<Scene> {
     scenes
 }
 
-/// The Sound spec's bench: at the desk, with Bluetooth headphones, with no
-/// output, and the states its tables describe.
 fn sound_scenes() -> Vec<Scene> {
     const NOW: u64 = 1_797_108_380_000;
     let device = |id: u32, name: &str, label: &str, volume: f32, place| snd::Device {
@@ -847,8 +835,7 @@ fn sound_scenes() -> Vec<Scene> {
     ));
     scenes.push(scene("bluetooth", &tool(on_headphones()), Vec::new(), None));
 
-    // An app joins a call: WirePlumber switches the headphones to calls,
-    // and their microphone comes with it.
+    // An app joins a call: the headphones switch to calls, microphone and all.
     let calls = {
         let mut snapshot = on_headphones();
         snapshot.sinks[1].place = music(snd::Mode::Calls);
@@ -909,8 +896,6 @@ fn sound_scenes() -> Vec<Scene> {
     scenes
 }
 
-/// The Displays spec's machines: a laptop alone and docked, and desktops
-/// with one and two monitors.
 fn display_scenes() -> Vec<Scene> {
     use dsp::Mode;
     let screen = |name: &str, model: &str, (w, h): (i32, i32), scale: f64| dsp::Screen {
@@ -1166,8 +1151,7 @@ struct Dial {
     synced: Option<bool>,
 }
 
-/// The clock spec's bench with each of its boxes ticked, and the night the
-/// year turns in week 53.
+/// The clock spec's boxes each ticked, and the night the year turns in week 53.
 fn clock_scenes() -> Vec<Dial> {
     // 14:32:07 on 12 December 2026, in Oslo.
     let spec = Moment {
@@ -1318,8 +1302,7 @@ fn screen(canvas: &Canvas, scene: &Scene, bench: &Bench, fonts: &Fonts) {
     canvas.restore();
 }
 
-/// The rail with the clock on its top magnet, lit, and its drawer hanging
-/// down from it.
+/// The rail with the clock lit on its top magnet, its drawer hanging from it.
 fn clock_screen(canvas: &Canvas, dial: &Dial, bench: &Bench, fonts: &Fonts) {
     let (w, h) = SCREEN;
     let theme = &bench.theme;
@@ -1366,7 +1349,7 @@ fn clock_screen(canvas: &Canvas, dial: &Dial, bench: &Bench, fonts: &Fonts) {
     canvas.restore();
 }
 
-/// Every state of the icon, as the spec's table has them.
+/// Every state of each icon, as the specs' tables have them.
 fn icon_sheet(canvas: &Canvas, bench: &Bench) {
     use sc_controls_wifi::{Alert, State};
     let icon = |state, strength, online, status| Icon {
@@ -1412,7 +1395,6 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And Tailscale's, under them.
     let dots = |state, exit_node, status| ts::Icon {
         state,
         exit_node,
@@ -1443,7 +1425,6 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And Battery's, as its spec's table has them, with the dot half faded.
     let grid = |percent, state, awake| bat::Icon {
         percent,
         state,
@@ -1469,7 +1450,6 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And the robot's antenna, most serious first.
     use sc_controls_model::Tone;
     let tips = [
         Some(Tone::Failed),
@@ -1485,7 +1465,6 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And the rune, whose status colours all of it.
     let runes = [
         (bt::State::Off, None),
         (bt::State::Idle, None),
@@ -1503,7 +1482,6 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And the speaker's, as the Sound spec's table has them.
     let speaker = |volume, muted, status| snd::Icon {
         volume,
         muted,
@@ -1526,8 +1504,7 @@ fn icon_sheet(canvas: &Canvas, bench: &Bench) {
         canvas.restore();
     }
 
-    // And the screen on its stand, after the robot: idle, lit, and the
-    // neck waiting and failed.
+    // The screens share the robot's row.
     let stands = [
         (false, None),
         (true, None),

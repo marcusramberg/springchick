@@ -73,8 +73,7 @@ pub(crate) struct Nm {
     aps: HashMap<Vec<u8>, Path<'static>>,
     /// The saved Wi-Fi profiles in range or not, and their SSIDs.
     profiles: Vec<(Path<'static>, Vec<u8>)>,
-    /// What each profile is: its SSID if it is a Wi-Fi network's. Kept from
-    /// read to read, until [`Nm::forget_profiles`].
+    /// A profile's SSID if it is Wi-Fi's, kept until [`Nm::forget_profiles`].
     known: HashMap<Path<'static>, Option<Vec<u8>>>,
 }
 
@@ -102,8 +101,7 @@ impl Nm {
         self.bus.with_proxy(NM, path, TIMEOUT)
     }
 
-    /// What NetworkManager says now. `None` with no wireless device, or no
-    /// NetworkManager.
+    /// What NetworkManager says now, if it runs and there is a wireless device.
     pub fn read(&mut self) -> Option<Snapshot> {
         let snapshot = self.try_read().ok().flatten();
         if snapshot.is_none() {
@@ -228,8 +226,7 @@ impl Nm {
             .collect())
     }
 
-    /// Asks NetworkManager for what `call` says. An answer to its own
-    /// question is not asked here: that is the agent's to give.
+    /// Asks NetworkManager for what `call` says. `Secrets` is the agent's.
     pub fn call(&mut self, call: &Call) -> Result<(), Refusal> {
         let nm = self.bus.with_proxy(NM, NM_PATH, CALL_TIMEOUT);
         let device = self.device.clone().ok_or(Refusal::Failed)?;

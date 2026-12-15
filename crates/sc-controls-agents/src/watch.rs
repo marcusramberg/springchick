@@ -16,8 +16,7 @@ use crate::tool::{local_server, Block, Record, Snapshot, Tool};
 use crate::{Model, APPS};
 
 const TERMINAL: &str = "com.superlogical.terminal";
-/// A read waits this long, then the server is pinged; after a few such
-/// silences it is taken for gone.
+/// A read waits this long before a ping; a few such silences and it is gone.
 const WAIT: Duration = Duration::from_secs(10);
 const SILENCES: u32 = 3;
 /// A server that isn't there is looked for this often.
@@ -153,7 +152,6 @@ fn follow(server: String, news: Sender<Input>) -> Follow {
     Follow { stop, hangup }
 }
 
-/// What a record says, from Rex's JSON.
 fn record(v: &Value) -> Record {
     let text = |key: &str| v[key].as_str().map(String::from);
     let at = v["updated_at"].as_str().and_then(|at| {

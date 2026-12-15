@@ -1,19 +1,11 @@
 //! How a tool is found: a manifest in `springchick/controls/` under the XDG
 //! data directories, springchick's own tools' beside anyone else's.
-//!
-//! ```toml
-//! id = "org.springchick.wifi"
-//! name = "Wi-Fi"
-//! socket = "wifi.sock"
-//! icon = "wifi.svg"
-//! ```
 
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// Under each data directory, and under the runtime directory for the
-/// sockets.
+/// Under each data directory, and under the runtime directory for sockets.
 const DIR: &str = "springchick/controls";
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -92,8 +84,7 @@ fn data_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     home.into_iter().chain(system.collect::<Vec<_>>()).collect()
 }
 
-/// The manifests in `dirs`, by id. One found earlier stands in for a later
-/// one of the same id, as a user's file does for the system's.
+/// The manifests in `dirs`, by id; the first found of an id stands for it.
 fn found(dirs: &[PathBuf]) -> Vec<Manifest> {
     let mut manifests: Vec<Manifest> = Vec::new();
     for dir in dirs {
@@ -147,7 +138,6 @@ mod tests {
             assert!(wifi.is(name), "{name}");
         }
         assert!(!wifi.is("bluetooth"));
-        // The icon is optional.
         let bare =
             Manifest::parse("id = \"org.example.mpd\"\nname = \"mpd\"\nsocket = \"mpd.sock\"\n");
         assert_eq!(bare.unwrap().icon_path(), None);

@@ -1,10 +1,5 @@
 //! The Tailscale tool: the tailnet's devices, an exit node, logging in and
 //! out, and the switch.
-//!
-//! [`watch`] is all of it: it streams the [`Model`] and its [`Handle`] takes
-//! a shell's messages. Under it [`Tool`] has no socket in it: it is fed what
-//! tailscaled says as a [`Daemon`] and [`Event`]s, and answers with the
-//! [`Call`]s to make.
 
 #![forbid(unsafe_code)]
 

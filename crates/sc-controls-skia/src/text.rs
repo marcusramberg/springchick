@@ -52,8 +52,7 @@ fn font(face: &Typeface, size: f32) -> Font {
     font
 }
 
-/// `s` split where `face` runs out of glyphs: a network's name is other
-/// people's text. Each run comes with a font that can draw it.
+/// `s` split where `face` lacks glyphs, each run with a font that can draw it.
 fn runs(face: &Typeface, size: f32, s: &str) -> Vec<(String, Font)> {
     thread_local! {
         static FOUND: RefCell<HashMap<char, Option<Typeface>>> = Default::default();
@@ -107,24 +106,19 @@ pub(crate) fn width(face: &Typeface, size: f32, s: &str) -> f32 {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Align {
-    /// From `x` rightwards.
     Start,
-    /// Either side of `x`.
     Centre,
-    /// Up to `x`.
     End,
 }
 
-/// How far under the top of a line box `line` tall its text's baseline
-/// is, as CSS sets it.
+/// How far under the top of a line box `line` tall the baseline is, as in CSS.
 pub(crate) fn baseline(face: &Typeface, size: f32, line: f32) -> f32 {
     // Metrics are negative above the baseline.
     let (_, metrics) = font(face, size).metrics();
     (line - (metrics.descent - metrics.ascent)) / 2.0 - metrics.ascent
 }
 
-/// One line of text, centred in a line box `line` tall whose top is `top`,
-/// as CSS sets it. Returns its width.
+/// Text centred in a line box `line` tall at `top`. Returns its width.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     canvas: &Canvas,
@@ -139,8 +133,7 @@ pub(crate) fn draw(
     spaced(canvas, face, size, s, (x, top), line, color, align, 0.0)
 }
 
-/// [`draw`], with `spacing` after each character, the last too, as CSS's
-/// `letter-spacing` has it.
+/// [`draw`] with `spacing` after each character, the last too, as CSS has it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spaced(
     canvas: &Canvas,
