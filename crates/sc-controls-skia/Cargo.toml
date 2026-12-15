@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-shell = { path = "../sc-controls-shell" }
+sc-skia = { path = "../sc-skia" }
 sc-controls-wifi = { path = "../sc-controls-wifi", default-features = false }
 sc-controls-tailscale = { path = "../sc-controls-tailscale", default-features = false }
 sc-controls-battery = { path = "../sc-controls-battery", default-features = false }

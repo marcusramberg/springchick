@@ -4,11 +4,12 @@
 
 use sc_config::style::{radius, wash};
 use sc_config::Theme;
-use skia_safe::{Canvas, Font, Paint, RRect, Rect};
+use sc_skia::{fill, skia, stroke};
+use skia_safe::{Canvas, Font, RRect, Rect};
 
 use crate::omnibar_draw::{measure, text};
 use crate::rex::{Notice, RexView};
-use crate::skia_gl::{argb, fill, stroke, washed};
+use crate::skia_gl::{argb, washed};
 
 const LINE: f32 = 20.0;
 /// From a notice's edge to its text.
@@ -21,9 +22,7 @@ const CARD: f32 = 420.0;
 pub(crate) fn draw(canvas: &Canvas, view: &RexView, font: &Font, theme: Theme, scale: f32) {
     let corner = radius::WINDOW * scale;
     for r in &view.stale {
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(argb((wash::STALE * 255.0) as u8, theme.background));
+        let paint = fill(argb((wash::STALE * 255.0) as u8, theme.background));
         canvas.draw_rrect(RRect::new_rect_xy(skia(*r), corner, corner), &paint);
     }
     let centre = view.area.x + view.area.w / 2.0;
@@ -51,10 +50,6 @@ pub(crate) fn draw(canvas: &Canvas, view: &RexView, font: &Font, theme: Theme, s
         }
         None => {}
     }
-}
-
-fn skia(r: sc_layout::Rect) -> Rect {
-    Rect::from_xywh(r.x, r.y, r.w, r.h)
 }
 
 fn outline(canvas: &Canvas, r: Rect, corner: f32, theme: Theme, scale: f32) {

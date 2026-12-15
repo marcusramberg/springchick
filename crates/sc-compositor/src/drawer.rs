@@ -15,6 +15,7 @@ use sc_controls_model::{
 use sc_controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use sc_controls_skia::Fonts;
 use sc_layout::Rect;
+use sc_skia::{fill, skia};
 use skia_safe::{Canvas, FontMgr, RRect};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 use smithay::wayland::selection::data_device::set_data_device_selection;
@@ -22,7 +23,7 @@ use tracing::{info, warn};
 
 use crate::clock::{self, ClockState, CLOCK};
 use crate::pip::DragInput;
-use crate::skia_gl::{fill, washed};
+use crate::skia_gl::washed;
 use crate::state::State;
 
 /// The lit patch behind the icon of an open drawer, logical px.
@@ -596,10 +597,9 @@ pub(crate) fn draw(
     let desk = skia_safe::Rect::from_ltrb(view.left, 0.0, size.0, size.1);
     canvas.draw_rect(desk, &fill(washed(0, (1.0 - DESK_DIM) * shown)));
     if let Some(lit) = view.lit {
-        let patch = skia_safe::Rect::from_xywh(lit.x, lit.y, lit.w, lit.h);
         let radius = LIT_RADIUS * scale;
         let paint = fill(washed(colours.foreground, wash::HAIRLINE));
-        canvas.draw_rrect(RRect::new_rect_xy(patch, radius, radius), &paint);
+        canvas.draw_rrect(RRect::new_rect_xy(skia(lit), radius, radius), &paint);
     }
     canvas.save();
     canvas.translate(view.at);

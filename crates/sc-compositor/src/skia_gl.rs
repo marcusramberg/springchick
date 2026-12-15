@@ -10,6 +10,7 @@ use sc_shell_model::ShellModel;
 
 use sc_config::style::{pip, radius, wash};
 use sc_config::Theme;
+use sc_skia::{fill, skia, stroke};
 use skia_safe::gpu::gl::{Format, FramebufferInfo, Interface};
 use skia_safe::gpu::{
     backend_render_targets, direct_contexts, surfaces, DirectContext, SurfaceOrigin,
@@ -139,22 +140,6 @@ pub(crate) fn argb(alpha: u8, rgb: u32) -> Color {
 /// `rgb` at one of the [`wash`] steps.
 pub(crate) fn washed(rgb: u32, alpha: f32) -> Color {
     argb((alpha * 255.0).round() as u8, rgb)
-}
-
-/// An anti-aliased fill.
-pub(crate) fn fill(c: Color) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(c);
-    paint
-}
-
-/// An anti-aliased stroke, `width` wide.
-pub(crate) fn stroke(c: Color, width: f32) -> Paint {
-    let mut paint = fill(c);
-    paint.set_style(skia_safe::PaintStyle::Stroke);
-    paint.set_stroke_width(width);
-    paint
 }
 
 /// `t` of the way to white, for the paler rim and glow around `highlight`.
@@ -290,7 +275,6 @@ fn draw_card_title_text(
 fn card_chrome_rects(card: &CardDecor) -> (Rect, Rect) {
     let (icon, close) =
         crate::switcher::chrome_rects(card.x, card.y, card.w, card.shown, card.dpi, card.mirror);
-    let skia = |r: sc_layout::Rect| Rect::from_xywh(r.x, r.y, r.w, r.h);
     (skia(icon), skia(close))
 }
 
@@ -334,14 +318,7 @@ fn draw_ghost(
         return;
     }
     let outline = stroke(washed(foreground, wash::HAIRLINE * alpha), 1.5 * scale);
-    canvas.draw_rrect(
-        RRect::new_rect_xy(
-            Rect::from_xywh(rect.x, rect.y, rect.w, rect.h),
-            radius,
-            radius,
-        ),
-        &outline,
-    );
+    canvas.draw_rrect(RRect::new_rect_xy(skia(rect), radius, radius), &outline);
     let (cx, cy) = (rect.center_x(), rect.center_y());
     let r = rect.w * 0.115;
     let disc = fill(washed(foreground, wash::PRESSED * alpha));

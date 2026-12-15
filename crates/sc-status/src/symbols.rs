@@ -2,7 +2,8 @@
 //! grid, with circles, rects and lines written out as paths. The flashlight
 //! is our own.
 
-use skia_safe::{paint, Canvas, Color, Paint, Path};
+use sc_skia::fill;
+use skia_safe::{paint, Canvas, Color, Path};
 
 #[derive(Clone, Copy)]
 pub enum Symbol {
@@ -91,9 +92,7 @@ impl Symbol {
             return;
         };
         let size = size * self.optical();
-        let mut paint = Paint::default();
-        paint.set_anti_alias(true);
-        paint.set_color(color);
+        let mut paint = fill(color);
         paint.set_style(if self.filled() {
             paint::Style::StrokeAndFill
         } else {

@@ -199,7 +199,7 @@ pub fn draw(
     }
 
     for (i, (word, r)) in strip.iter().enumerate() {
-        let r = Rect::from_xywh(r.x, r.y, r.w, r.h);
+        let r = sc_skia::skia(*r);
         if i > 0 {
             // Hairline separators, as iOS has.
             paint.set_color(function);
@@ -226,7 +226,7 @@ pub fn draw(
     if let (Some(picker), Some(emoji)) = (picker, &mut fonts.emoji) {
         let a = picker.area();
         canvas.save();
-        canvas.clip_rect(Rect::from_xywh(a.x, a.y, a.w, a.h), None, true);
+        canvas.clip_rect(sc_skia::skia(a), None, true);
         for (cell, e) in picker.visible() {
             emoji.set_size(cell.h * 0.62);
             if let Some(face) = &fonts.shaper {
@@ -292,11 +292,7 @@ pub fn draw(
 fn icon(canvas: &skia_safe::Canvas, key: Key, r: Rect, fill: Color, ink: Color) -> bool {
     let s = r.width().min(r.height()) * 0.5;
     let (cx, cy) = (r.center_x(), r.center_y());
-    let mut stroke = Paint::default();
-    stroke.set_anti_alias(true);
-    stroke.set_color(ink);
-    stroke.set_style(skia_safe::paint::Style::Stroke);
-    stroke.set_stroke_width((s * 0.09).max(1.2));
+    let mut stroke = sc_skia::stroke(ink, (s * 0.09).max(1.2));
     stroke.set_stroke_cap(skia_safe::paint::Cap::Round);
     match key {
         // A plain smiley: the colour one shouts among grey keys.
@@ -348,18 +344,14 @@ fn icon(canvas: &skia_safe::Canvas, key: Key, r: Rect, fill: Color, ink: Color) 
             let back = Rect::from_xywh(cx - s * 0.42, cy - s * 0.48, s * 0.6, s * 0.72);
             let front = back.with_offset((s * 0.24, s * 0.24));
             canvas.draw_rrect(RRect::new_rect_xy(back, s * 0.1, s * 0.1), &stroke);
-            let mut cover = Paint::default();
-            cover.set_anti_alias(true);
-            cover.set_color(fill);
+            let cover = sc_skia::fill(fill);
             canvas.draw_rrect(RRect::new_rect_xy(front, s * 0.1, s * 0.1), &cover);
             canvas.draw_rrect(RRect::new_rect_xy(front, s * 0.1, s * 0.1), &stroke);
         }
         Key::Clip(Clip::Paste) => {
             let board = Rect::from_xywh(cx - s * 0.36, cy - s * 0.4, s * 0.72, s * 0.9);
             canvas.draw_rrect(RRect::new_rect_xy(board, s * 0.1, s * 0.1), &stroke);
-            let mut tab = Paint::default();
-            tab.set_anti_alias(true);
-            tab.set_color(ink);
+            let tab = sc_skia::fill(ink);
             let clip = Rect::from_xywh(cx - s * 0.2, cy - s * 0.52, s * 0.4, s * 0.2);
             canvas.draw_rrect(RRect::new_rect_xy(clip, s * 0.06, s * 0.06), &tab);
         }

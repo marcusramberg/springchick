@@ -6,6 +6,7 @@
 use skia_safe::{paint, Canvas, Color, Paint, Path, Rect};
 
 use sc_config::style::wash;
+use sc_skia::{fill, stroke};
 
 use crate::rail::rgba;
 use crate::{Agents, Alert, Antenna, Bluetooth, Displays, Radio, Sound, Tailscale, Wifi};
@@ -38,20 +39,6 @@ impl Ink {
             accent: rgba(theme.accent, 1.0),
         }
     }
-}
-
-fn fill(color: Color) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(color);
-    paint
-}
-
-fn stroke(color: Color, width: f32) -> Paint {
-    let mut paint = fill(color);
-    paint.set_style(paint::Style::Stroke);
-    paint.set_stroke_width(width);
-    paint
 }
 
 fn square(canvas: &Canvas, (x, y): (f32, f32), size: f32, color: Color) {

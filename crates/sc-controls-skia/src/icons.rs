@@ -9,23 +9,10 @@ use sc_controls_shell::{ninths, Grade};
 use sc_controls_sound as sound;
 use sc_controls_tailscale as ts;
 use sc_controls_wifi::{Icon, State};
-use skia_safe::{paint, Canvas, Color, Paint, PathBuilder, RRect, Rect};
+use sc_skia::{fill, stroke};
+use skia_safe::{paint, Canvas, Color, PathBuilder, RRect, Rect};
 
 use crate::Ink;
-
-fn fill(color: Color) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(color);
-    paint
-}
-
-fn stroke(color: Color, width: f32) -> Paint {
-    let mut paint = fill(color);
-    paint.set_style(paint::Style::Stroke);
-    paint.set_stroke_width(width);
-    paint
-}
 
 /// How many of `n` steps show at phase `t` (0..1); all while motion is reduced.
 fn steps(t: Option<f32>, n: usize) -> usize {

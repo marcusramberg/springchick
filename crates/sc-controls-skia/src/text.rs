@@ -4,8 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use sc_controls_shell::Measure;
+use sc_skia::fill;
 use skia_safe::font_style::{Slant, Weight, Width};
-use skia_safe::{Canvas, Color, Font, FontHinting, FontMgr, FontStyle, Paint, Typeface};
+use skia_safe::{Canvas, Color, Font, FontHinting, FontMgr, FontStyle, Typeface};
 
 /// IBM Plex: Mono for the drawer's text, Sans for its title and headings.
 #[derive(Clone)]
@@ -152,9 +153,7 @@ pub(crate) fn spaced(
         font.measure_str(run, None).0 + spacing * run.chars().count() as f32
     };
     let width: f32 = runs.iter().map(advance).sum();
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(color);
+    let paint = fill(color);
     let mut x = match align {
         Align::Start => x,
         Align::Centre => x - width / 2.0,

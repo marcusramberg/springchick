@@ -5,6 +5,7 @@ use sc_controls_shell::metrics::*;
 use sc_controls_shell::{
     ChartBox, CodeLine, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
 };
+use sc_skia::{fill, stroke};
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
     paint, BlendMode, BlurStyle, Canvas, Color, Color4f, MaskFilter, Paint, PathBuilder,
@@ -21,20 +22,6 @@ const SHADOW_ALPHA: f32 = 0.3;
 /// The focus ring round the prompt's field, astride its edge.
 const FOCUS: f32 = 2.0;
 const CARET: f32 = 1.0;
-
-pub(crate) fn fill(color: Color) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_color(color);
-    paint
-}
-
-pub(crate) fn stroke(color: Color, width: f32) -> Paint {
-    let mut paint = fill(color);
-    paint.set_style(paint::Style::Stroke);
-    paint.set_stroke_width(width);
-    paint
-}
 
 pub(crate) fn skia(r: sc_controls_shell::Rect) -> Rect {
     Rect::from_xywh(r.x, r.y, r.w, r.h)

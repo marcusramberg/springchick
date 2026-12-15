@@ -3096,6 +3096,7 @@ dependencies = [
  "sc-layout",
  "sc-light",
  "sc-notices",
+ "sc-skia",
  "sc-status",
  "skia-safe",
  "smithay-client-toolkit 0.21.1",
@@ -3154,6 +3155,7 @@ dependencies = [
  "sc-panel",
  "sc-rex",
  "sc-shell-model",
+ "sc-skia",
  "sc-status",
  "sc-ui",
  "sd-notify",
@@ -3301,6 +3303,7 @@ dependencies = [
  "sc-controls-sound",
  "sc-controls-tailscale",
  "sc-controls-wifi",
+ "sc-skia",
  "skia-safe",
 ]
 
@@ -3424,6 +3427,7 @@ dependencies = [
  "sc-ipc",
  "sc-layout",
  "sc-predict",
+ "sc-skia",
  "skia-safe",
  "smithay-client-toolkit 0.21.1",
  "wayland-client",
@@ -3496,11 +3500,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-skia"
+version = "0.1.0"
+dependencies = [
+ "sc-layout",
+ "skia-safe",
+]
+
+[[package]]
 name = "sc-status"
 version = "0.1.0"
 dependencies = [
  "dbus",
  "sc-config",
+ "sc-skia",
  "serde_json",
  "skia-safe",
 ]

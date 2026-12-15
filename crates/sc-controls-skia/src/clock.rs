@@ -4,9 +4,10 @@
 use sc_controls_shell::clock::metrics::*;
 use sc_controls_shell::clock::Layout;
 use sc_controls_shell::metrics::*;
+use sc_skia::fill;
 use skia_safe::{Canvas, Rect};
 
-use crate::drawer::{enter, fill, keys, leave, rounded, skia};
+use crate::drawer::{enter, keys, leave, rounded, skia};
 use crate::text::{baseline, draw as text, spaced, Align};
 use crate::theme::{rgba, wash};
 use crate::{Fonts, Theme};
