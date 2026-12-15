@@ -272,17 +272,16 @@ impl Local {
             "/usr/lib/systemd/system/tailscaled.service",
             "/lib/systemd/system/tailscaled.service",
         ];
-        const BINS: [&str; 4] = [
-            "/run/current-system/sw/bin",
-            "/usr/bin",
-            "/usr/sbin",
-            "/usr/local/bin",
-        ];
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut dirs = std::env::split_paths(&path).chain(BINS.map(PathBuf::from));
+        const BINS: &str = ":/run/current-system/sw/bin:/usr/bin:/usr/sbin:/usr/local/bin";
+        let path = |key| {
+            let mut path = std::env::var_os(key).unwrap_or_default();
+            path.push(BINS);
+            Some(path)
+        };
         self.socket.parent().is_some_and(|dir| dir.is_dir())
             || UNITS.iter().any(|unit| std::path::Path::new(unit).exists())
-            || dirs.any(|dir| dir.join("tailscale").is_file() || dir.join("tailscaled").is_file())
+            || sc_env::which("tailscale", path).is_some()
+            || sc_env::which("tailscaled", path).is_some()
     }
 
     /// Asks, and hands back the status and the body still to be read.

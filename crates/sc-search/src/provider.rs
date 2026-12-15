@@ -18,15 +18,10 @@ pub trait Provider: Send + Sync {
 /// Every provider whose backing tool is installed.
 pub fn detect() -> Vec<Box<dyn Provider>> {
     let mut out: Vec<Box<dyn Provider>> = Vec::new();
-    if on_path("dsearch") {
+    if sc_env::which("dsearch", std::env::var_os).is_some() {
         out.push(Box::new(Dsearch));
     }
     out
-}
-
-fn on_path(bin: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
 /// danksearch: `dsearch search --json` against its running index.
