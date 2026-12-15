@@ -72,7 +72,7 @@ pub struct Device {
     pub battery: Option<u8>,
 }
 
-/// The longest name BlueZ keeps, in bytes.
+/// The longest name BlueZ keeps, in bytes: no more characters are shown.
 const NAME: usize = 248;
 
 impl Device {
@@ -108,23 +108,11 @@ pub fn kind(icon: Option<&str>) -> &'static str {
     }
 }
 
-/// Characters that turn text's direction: embeddings, overrides and isolates.
-fn bidi(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
 /// A name anyone nearby may have chosen, made safe to show: no control
 /// characters, nothing that turns its direction around, and no longer than
 /// BlueZ allows.
 pub fn clean(name: &str) -> String {
-    let mut out = String::with_capacity(name.len().min(NAME));
-    for c in name.chars().filter(|c| !c.is_control() && !bidi(*c)) {
-        if out.len() + c.len_utf8() > NAME {
-            break;
-        }
-        out.push(c);
-    }
-    out
+    sc_controls_model::tool::clean(name, NAME)
 }
 
 #[cfg(test)]
@@ -148,21 +136,6 @@ mod tests {
             assert_eq!(kind(Some(icon)), word, "{icon}");
         }
         assert_eq!(kind(None), "device");
-    }
-
-    #[test]
-    fn a_name_loses_its_control_characters_and_what_bluez_wouldn_t_keep() {
-        assert_eq!(clean("Your\u{1b}[2J keyboard\n"), "Your[2J keyboard");
-        assert_eq!(clean("WH-1000XM5"), "WH-1000XM5");
-        // A right-to-left override would show this as "Keyboard.exe".
-        assert_eq!(clean("Key\u{202E}exe.draob\u{2069}"), "Keyexe.draob");
-        let long = "ø".repeat(200);
-        let cut = clean(&long);
-        assert!(cut.len() <= NAME && cut.len() == 248);
-        assert!(cut.chars().all(|c| c == 'ø'));
-        // A character that would cross the limit is left out whole.
-        let odd = format!("a{}", "ø".repeat(200));
-        assert_eq!(clean(&odd).len(), 247);
     }
 
     #[test]

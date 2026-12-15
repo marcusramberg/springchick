@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use sc_controls_model::tool::{Note, Sent, LAPSE};
 use sc_controls_model::{
     Row, Scope, Section, Status, Tone, Verb, LESS, LESS_FINE, MORE, MORE_FINE, MUTE,
 };
@@ -12,8 +13,6 @@ use crate::net::{Mode, Place, Snapshot};
 use crate::{Icon, Model};
 
 const TITLE: &str = "Sound";
-/// A line about what just happened stays this long.
-const LAPSE: u64 = 10_000;
 /// The shells are sent a model at most this often, and always the last.
 const APART: u64 = 50;
 /// A level or mute asked for stands until PipeWire agrees, or for this long.
@@ -95,8 +94,7 @@ pub fn step(level: f32, verb: &str) -> f32 {
 
 /// A name as it is shown: no control characters, at most [`NAME`] long.
 fn clean(text: &str) -> String {
-    let shown = text.chars().filter(|c| !c.is_control()).take(NAME);
-    shown.collect::<String>().trim().to_string()
+    sc_controls_model::tool::clean(text, NAME)
 }
 
 fn percent(level: f32) -> String {
@@ -163,13 +161,7 @@ fn verbs(sections: &[Section]) -> Vec<Verb> {
         (Drawer, _) => true,
         (Row, id) => rows().any(|r| r.verbs.iter().any(|v| v == id)),
     })
-    .map(|(id, key, label, scope)| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
-        shell: None,
-    })
+    .map(|(id, key, label, scope)| Verb::new(id, key, label, scope))
     .collect()
 }
 
@@ -180,11 +172,6 @@ enum Said {
     /// `pw-dump` isn't installed.
     Missing,
     Up(Snapshot),
-}
-
-struct Note {
-    status: Status,
-    until: u64,
 }
 
 /// A level or mute asked for and not heard back yet.
@@ -201,10 +188,7 @@ pub struct Tool {
     wanted: BTreeMap<u32, Wanted>,
     /// The default output that just went, and until when the next one is news.
     went: Option<(String, u64)>,
-    /// The model the shells have, when it was sent, and when the next is owed.
-    sent: Option<Model>,
-    sent_at: u64,
-    owed: Option<u64>,
+    sent: Sent<Model>,
 }
 
 impl Default for Tool {
@@ -214,9 +198,7 @@ impl Default for Tool {
             note: None,
             wanted: BTreeMap::new(),
             went: None,
-            sent: None,
-            sent_at: 0,
-            owed: None,
+            sent: Sent::default(),
         }
     }
 }
@@ -356,7 +338,7 @@ impl Tool {
     /// Lets time pass: a line that has been read goes, and so does a level
     /// PipeWire never took.
     pub fn tick(&mut self, now: u64) {
-        if self.note.as_ref().is_some_and(|n| now >= n.until) {
+        if self.note.as_ref().is_some_and(|n| n.lapsed(now)) {
             self.note = None;
         }
         self.wanted.retain(|_, wanted| now < wanted.until);
@@ -367,36 +349,22 @@ impl Tool {
 
     /// When [`Tool::tick`] or [`Tool::news`] next has something to do.
     pub fn deadline(&self) -> Option<u64> {
-        let note = self.note.as_ref().map(|n| n.until);
+        let note = self.note.as_ref().and_then(|n| n.until);
         let wanted = self.wanted.values().map(|w| w.until).min();
         let went = self.went.as_ref().map(|(_, until)| *until);
-        [note, wanted, went, self.owed].into_iter().flatten().min()
+        let owed = self.sent.owed();
+        [note, wanted, went, owed].into_iter().flatten().min()
     }
 
     /// The model, when the shells should be sent it: whenever it changes,
     /// but no more often than every [`APART`], and then the latest.
     pub fn news(&mut self, now: u64) -> Option<Model> {
         let model = self.model()?;
-        if self.sent.as_ref() == Some(&model) {
-            self.owed = None;
-            return None;
-        }
-        let due = self.sent_at + APART;
-        if self.sent.is_some() && now < due {
-            self.owed = Some(due);
-            return None;
-        }
-        self.sent = Some(model.clone());
-        self.sent_at = now;
-        self.owed = None;
-        Some(model)
+        self.sent.paced(model, now, APART, |_, _| false)
     }
 
     fn say(&mut self, text: String, tone: Option<Tone>, now: u64) {
-        self.note = Some(Note {
-            status: Status { text, tone },
-            until: now + LAPSE,
-        });
+        self.note = Some(Note::say(text, tone, now));
     }
 
     /// A node's level and mute: what was asked for, ahead of PipeWire.
@@ -502,11 +470,7 @@ impl Tool {
                 verbs: vec![USE.into()],
                 ..Row::default()
             });
-            sections.push(Section {
-                title: Some("output".into()),
-                count: None,
-                rows: rows.collect(),
-            });
+            sections.push(Section::titled("output", rows.collect()));
         }
 
         let recording = recording(&snapshot.recording);
@@ -540,11 +504,7 @@ impl Tool {
             }));
         }
         if !inputs.is_empty() {
-            sections.push(Section {
-                title: Some("input".into()),
-                count: None,
-                rows: inputs,
-            });
+            sections.push(Section::titled("input", inputs));
         }
 
         // An app with several streams is one row: the first stream's level,

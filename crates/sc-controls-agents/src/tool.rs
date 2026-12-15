@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use sc_controls_model::protocol::{LinkState, Session};
+use sc_controls_model::tool::Sent;
 use sc_controls_model::{Marker, Row, Scope, Section, Shape, ShellVerb, Status, Tone, Verb};
 
 use crate::{Icon, Model, APPS};
@@ -106,16 +107,11 @@ pub struct Tool {
     servers: BTreeMap<String, Server>,
     /// What a shell said it has attached; `None` without a shell.
     told: Option<Vec<Session>>,
-    sent: Option<Model>,
+    sent: Sent<Model>,
 }
 
 fn clean(text: &str) -> String {
-    let text: String = text
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(TEXT)
-        .collect();
-    text.trim().to_string()
+    sc_controls_model::tool::clean(text, TEXT)
 }
 
 fn some(text: &Option<String>) -> Option<String> {
@@ -160,20 +156,15 @@ fn sub(record: &Record) -> String {
 }
 
 fn verbs(any: bool) -> Vec<Verb> {
-    let verb = |id: &str, key: &str, label: &str, scope, shell| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
-        shell,
-    };
     let mut verbs = Vec::new();
     if any {
-        verbs.push(verb("move", "j/k", "move", Scope::Drawer, None));
-        let focus = Some(ShellVerb::Focus);
-        verbs.push(verb("focus", "↵", "go to terminal", Scope::Row, focus));
+        verbs.push(Verb::new("move", "j/k", "move", Scope::Drawer));
+        verbs.push(Verb {
+            shell: Some(ShellVerb::Focus),
+            ..Verb::new("focus", "↵", "go to terminal", Scope::Row)
+        });
     }
-    verbs.push(verb("close", "esc", "close", Scope::Drawer, None));
+    verbs.push(Verb::new("close", "esc", "close", Scope::Drawer));
     verbs
 }
 
@@ -184,7 +175,7 @@ impl Tool {
             local: plain(local).into(),
             servers: BTreeMap::new(),
             told: None,
-            sent: None,
+            sent: Sent::default(),
         }
     }
 
@@ -387,11 +378,7 @@ impl Tool {
         if self.told.is_none() && !self.servers.contains_key(&self.local) {
             return None;
         }
-        let model = self.model();
-        (self.sent.as_ref() != Some(&model)).then(|| {
-            self.sent = Some(model.clone());
-            model
-        })
+        self.sent.news(self.model())
     }
 }
 

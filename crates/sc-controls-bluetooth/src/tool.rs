@@ -249,21 +249,12 @@ fn verbs() -> Vec<Verb> {
         ("close", "esc", "close", Scope::Drawer),
     ]
     .into_iter()
-    .map(|(id, key, label, scope)| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
-        shell: None,
-    })
+    .map(|(id, key, label, scope)| Verb::new(id, key, label, scope))
     .collect()
 }
 
 fn status(text: impl Into<String>, tone: Option<Tone>) -> Option<Status> {
-    Some(Status {
-        text: text.into(),
-        tone,
-    })
+    Some(Status::new(text, tone))
 }
 
 /// Text made safe for a notification, whose body allows markup.

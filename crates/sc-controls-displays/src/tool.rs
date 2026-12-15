@@ -3,6 +3,7 @@
 //! made into a [`Model`]. Time is passed in, in milliseconds. Which screen
 //! is main follows `sc_heads`, as the compositor's does.
 
+use sc_controls_model::tool::{ids, Note, Sent};
 use sc_controls_model::{Choice, Confirm, Row, Scope, Section, Status, Tone, Verb};
 use sc_heads::{edid, Head, Mode};
 
@@ -11,8 +12,6 @@ use crate::{Icon, Model};
 const TITLE: &str = "Displays";
 /// A switch of screens goes back by itself unless kept within this.
 pub const KEEP_SECS: u64 = 15;
-/// A line about what just happened stays this long.
-const LAPSE: u64 = 10_000;
 /// The main screen's scales on offer; its own is added when none of these.
 const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 /// One step of the brightness keys, and of them with Shift.
@@ -103,11 +102,6 @@ enum Asked {
     Scale(String, f64),
 }
 
-struct Note {
-    status: Status,
-    until: u64,
-}
-
 #[derive(Default)]
 pub struct Tool {
     /// `None` until the compositor is asked, or if it has no output manager.
@@ -123,11 +117,7 @@ pub struct Tool {
     asked: Option<Asked>,
     failed: bool,
     note: Option<Note>,
-    sent: Option<Model>,
-}
-
-fn ids(verbs: &[&str]) -> Vec<String> {
-    verbs.iter().map(|v| v.to_string()).collect()
+    sent: Sent<Model>,
 }
 
 /// `3840×2160 @ 60 Hz`.
@@ -199,13 +189,7 @@ impl Tool {
     }
 
     fn say(&mut self, text: &str, tone: Option<Tone>, now: u64) {
-        self.note = Some(Note {
-            status: Status {
-                text: text.into(),
-                tone,
-            },
-            until: now + LAPSE,
-        });
+        self.note = Some(Note::say(text, tone, now));
     }
 
     /// The screens that can be on: not the built-in under a closed lid.
@@ -433,7 +417,7 @@ impl Tool {
 
     /// Time has passed: a switch not kept goes back.
     pub fn tick(&mut self, now: u64) -> Vec<Call> {
-        if self.note.as_ref().is_some_and(|n| now >= n.until) {
+        if self.note.as_ref().is_some_and(|n| n.lapsed(now)) {
             self.note = None;
         }
         match &self.keep {
@@ -449,7 +433,7 @@ impl Tool {
             let left = k.until.saturating_sub(now);
             now + (left % 1000).max(1).min(left.max(1))
         });
-        let lapse = self.note.as_ref().map(|n| n.until);
+        let lapse = self.note.as_ref().and_then(|n| n.until);
         [second, lapse].into_iter().flatten().min()
     }
 
@@ -585,11 +569,7 @@ impl Tool {
                     }
                 })
                 .collect();
-            sections.push(Section {
-                title: Some("screens".into()),
-                count: None,
-                rows,
-            });
+            sections.push(Section::titled("screens", rows));
         }
         let status = match &self.keep {
             Some(keep) => {
@@ -655,23 +635,13 @@ impl Tool {
         if !self.tried && self.backlight.is_none() {
             return None;
         }
-        let model = self.model(now);
-        (self.sent.as_ref() != Some(&model)).then(|| {
-            self.sent = Some(model.clone());
-            model
-        })
+        self.sent.news(self.model(now))
     }
 }
 
 fn verbs(slider: bool, choice: bool, keeping: bool) -> Vec<Verb> {
     use Scope::{Drawer, Row};
-    let verb = |id: &str, key: &str, label: &str, scope| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
-        shell: None,
-    };
+    let verb = Verb::new;
     let mut verbs = vec![verb("move", "j/k", "move", Drawer)];
     if slider {
         for (id, key) in [

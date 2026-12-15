@@ -3,14 +3,13 @@
 //! in, in milliseconds since 1970: staying awake ends by the clock on the
 //! wall.
 
+use sc_controls_model::tool::{ids, Note, Sent};
 use sc_controls_model::{Choice, Row, Scope, Section, Status, Tone, Verb};
 
 use crate::net::{Battery, Inhibitor, Profiles, Snapshot, CHARGING, DISCHARGING, FULL};
 use crate::{Icon, Model, State};
 
 const TITLE: &str = "Battery";
-/// A line about what just happened stays this long.
-const LAPSE: u64 = 10_000;
 /// With no drawer open, the charge alone is news at most this often.
 const APART: u64 = 10_000;
 /// How much is shown of a name or reason, which any application may set.
@@ -53,11 +52,6 @@ pub enum Event {
     Failed(Call),
 }
 
-struct Note {
-    status: Status,
-    until: u64,
-}
-
 pub struct Tool {
     /// What the bus last said: nothing, with no UPower to ask.
     said: Option<Snapshot>,
@@ -69,10 +63,7 @@ pub struct Tool {
     last: usize,
     /// When staying awake ends by itself.
     until: Option<u64>,
-    /// The model the shells have, when it was sent, and when the next is owed.
-    sent: Option<Model>,
-    sent_at: u64,
-    owed: Option<u64>,
+    sent: Sent<Model>,
 }
 
 impl Default for Tool {
@@ -84,20 +75,13 @@ impl Default for Tool {
             awake: 0,
             last: AN_HOUR,
             until: None,
-            sent: None,
-            sent_at: 0,
-            owed: None,
+            sent: Sent::default(),
         }
     }
 }
 
 fn clean(text: &str) -> String {
-    let shown = text.chars().filter(|c| !c.is_control()).take(NAME);
-    shown.collect::<String>().trim().to_string()
-}
-
-fn ids(verbs: &[&str]) -> Vec<String> {
-    verbs.iter().map(|v| v.to_string()).collect()
+    sc_controls_model::tool::clean(text, NAME)
 }
 
 /// `3 h 10 min`, and never `0 min`.
@@ -195,13 +179,7 @@ fn verbs(sections: &[Section]) -> Vec<Verb> {
         (Drawer, _) => true,
         (Row, id) => rows().any(|r| r.verbs.iter().any(|v| v == id)),
     })
-    .map(|(id, key, label, scope)| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
-        shell: None,
-    })
+    .map(|(id, key, label, scope)| Verb::new(id, key, label, scope))
     .collect()
 }
 
@@ -290,7 +268,7 @@ impl Tool {
     /// Lets time pass: a line that has been read goes, and staying awake
     /// ends when its time is up.
     pub fn tick(&mut self, now: u64) -> Vec<Call> {
-        if self.note.as_ref().is_some_and(|n| now >= n.until) {
+        if self.note.as_ref().is_some_and(|n| n.lapsed(now)) {
             self.note = None;
         }
         if self.until.is_some_and(|at| now >= at) {
@@ -303,34 +281,22 @@ impl Tool {
 
     /// When [`Tool::tick`] or [`Tool::news`] next has something to do.
     pub fn deadline(&self) -> Option<u64> {
-        let note = self.note.as_ref().map(|n| n.until);
-        [note, self.until, self.owed].into_iter().flatten().min()
+        let note = self.note.as_ref().and_then(|n| n.until);
+        let owed = self.sent.owed();
+        [note, self.until, owed].into_iter().flatten().min()
     }
 
     /// The model, when the shells should be sent it: at once when a drawer
     /// is open, or the icon's state, staying awake or the status line has
     /// changed, and otherwise, for the charge creeping, only every so often.
     pub fn news(&mut self, now: u64) -> Option<Model> {
-        let model = self.model();
         let top = |m: &Model| {
             let icon = m.icon.map(|icon| (icon.state, icon.awake));
             (m.absent.clone(), icon, m.status.clone())
         };
-        let due = self.sent_at + APART;
-        let tell = match &self.sent {
-            None => true,
-            Some(sent) if *sent == model => {
-                self.owed = None;
-                return None;
-            }
-            Some(sent) => self.visible || top(sent) != top(&model) || now >= due,
-        };
-        self.owed = (!tell).then_some(due);
-        tell.then(|| {
-            self.sent = Some(model.clone());
-            self.sent_at = now;
-            model
-        })
+        let (model, visible) = (self.model(), self.visible);
+        let urgent = |sent: &Model, model: &Model| visible || top(sent) != top(model);
+        self.sent.paced(model, now, APART, urgent)
     }
 
     pub fn model(&self) -> Model {
@@ -382,28 +348,21 @@ impl Tool {
         }];
 
         if let Some(profiles) = snapshot.profiles.as_ref().filter(|p| !p.offered.is_empty()) {
-            sections.push(Section {
-                title: Some("profile".into()),
-                count: None,
-                rows: profile_rows(profiles),
-            });
+            sections.push(Section::titled("profile", profile_rows(profiles)));
         }
         sections.push(Section {
             rows: vec![self.awake_row(snapshot)],
             ..Section::default()
         });
         if let Some(health) = battery.health.as_ref().filter(|h| h.design > 0.0) {
-            sections.push(Section {
-                title: Some("battery".into()),
-                count: None,
-                rows: vec![Row {
-                    id: "health".into(),
-                    name: "health".into(),
-                    sub: Some(format!("{:.1} of {:.1} Wh", health.full, health.design)),
-                    trailing: Some(format!("{}%", health.capacity.round())),
-                    ..Row::default()
-                }],
-            });
+            let row = Row {
+                id: "health".into(),
+                name: "health".into(),
+                sub: Some(format!("{:.1} of {:.1} Wh", health.full, health.design)),
+                trailing: Some(format!("{}%", health.capacity.round())),
+                ..Row::default()
+            };
+            sections.push(Section::titled("battery", vec![row]));
         }
 
         let nearly = state == State::Discharging && percent < CRITICAL;
@@ -504,10 +463,7 @@ impl Tool {
     }
 
     fn say(&mut self, text: String, tone: Option<Tone>, now: u64) {
-        self.note = Some(Note {
-            status: Status { text, tone },
-            until: now + LAPSE,
-        });
+        self.note = Some(Note::say(text, tone, now));
     }
 }
 
@@ -542,6 +498,7 @@ fn profile_rows(profiles: &Profiles) -> Vec<Row> {
 mod tests {
     use super::*;
     use crate::net::{Critical, Health, Hold, PENDING};
+    use sc_controls_model::tool::LAPSE;
     use sc_controls_model::Point;
 
     /// Two in the afternoon in Oslo, 12 December 2026.

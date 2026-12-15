@@ -10,6 +10,7 @@
 
 pub mod manifest;
 pub mod protocol;
+pub mod tool;
 
 use std::collections::BTreeMap;
 
@@ -123,6 +124,17 @@ pub struct Section {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<String>,
     pub rows: Vec<Row>,
+}
+
+impl Section {
+    /// `rows` under `title`, with no count.
+    pub fn titled(title: &str, rows: Vec<Row>) -> Self {
+        Section {
+            title: Some(title.into()),
+            count: None,
+            rows,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -244,6 +256,19 @@ pub struct Verb {
     pub shell: Option<ShellVerb>,
 }
 
+impl Verb {
+    /// One the tool carries out itself.
+    pub fn new(id: &str, key: &str, label: &str, scope: Scope) -> Self {
+        Verb {
+            id: id.into(),
+            key: key.into(),
+            label: label.into(),
+            scope,
+            shell: None,
+        }
+    }
+}
+
 /// What a shell does with `row.values[verb.id]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -282,6 +307,15 @@ pub struct Status {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+}
+
+impl Status {
+    pub fn new(text: impl Into<String>, tone: Option<Tone>) -> Self {
+        Status {
+            text: text.into(),
+            tone,
+        }
+    }
 }
 
 /// How serious, in the icons' colours: blue, amber, red, and green for
@@ -429,6 +463,23 @@ mod tests {
         let out = serde_json::to_value(&pixel).unwrap();
         assert_eq!(out["kind"], "show");
         assert!(out.get("error").is_none());
+    }
+
+    #[test]
+    fn a_section_a_verb_and_a_status_are_made_with_the_rest_left_out() {
+        let section = Section::titled("known", vec![Row::default()]);
+        assert_eq!(section.title.as_deref(), Some("known"));
+        assert_eq!((section.count, section.rows.len()), (None, 1));
+        let verb = Verb::new("scan", "s", "scan", Scope::Drawer);
+        assert_eq!(
+            serde_json::to_string(&verb).unwrap(),
+            r#"{"id":"scan","key":"s","label":"scan","scope":"drawer"}"#
+        );
+        let status = Status::new("scanning", Some(Tone::Progress));
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            r#"{"text":"scanning","tone":"progress"}"#
+        );
     }
 
     #[test]

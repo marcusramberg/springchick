@@ -3,10 +3,11 @@
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::Connection;
+use sc_controls_model::tool::now;
 use sc_controls_model::SecretString;
 use sc_light::Light;
 
@@ -88,12 +89,6 @@ impl Drop for Handle {
     fn drop(&mut self) {
         let _ = self.tool.send(Input::Stop);
     }
-}
-
-/// Milliseconds since 1970: the countdown runs by it.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 fn lid_closed(bus: Option<&Connection>) -> bool {

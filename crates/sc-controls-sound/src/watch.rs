@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sc_controls_model::tool::now;
 use sc_controls_model::SecretString;
 use serde_json::Value;
 
@@ -93,11 +94,6 @@ impl Drop for Handle {
     fn drop(&mut self) {
         let _ = self.tool.send(Input::Stop);
     }
-}
-
-fn now() -> u64 {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 /// Reads pw-dump, starting it again whenever PipeWire comes back.

@@ -113,21 +113,12 @@ fn verbs() -> Vec<Verb> {
         ("close", "esc", "close", Scope::Drawer),
     ]
     .into_iter()
-    .map(|(id, key, label, scope)| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
-        shell: None,
-    })
+    .map(|(id, key, label, scope)| Verb::new(id, key, label, scope))
     .collect()
 }
 
 fn status(text: impl Into<String>, tone: Option<Tone>) -> Option<Status> {
-    Some(Status {
-        text: text.into(),
-        tone,
-    })
+    Some(Status::new(text, tone))
 }
 
 impl Tool {
@@ -245,11 +236,7 @@ impl Tool {
         let nearby: Vec<Row> = nets.iter().filter(|n| !n.saved).map(row).collect();
         let mut sections = Vec::new();
         if !known.is_empty() {
-            sections.push(Section {
-                title: Some("known".into()),
-                count: None,
-                rows: known,
-            });
+            sections.push(Section::titled("known", known));
         }
         if !nearby.is_empty() {
             sections.push(Section {

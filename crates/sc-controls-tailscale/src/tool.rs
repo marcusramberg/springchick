@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use sc_controls_model::tool::{ids, Note, Sent};
 use sc_controls_model::{
     Choice, Confirm, Row, Scope, Section, ShellVerb, Status, Switch, Tone, Verb,
 };
@@ -15,8 +16,6 @@ use crate::{Alert, Icon, Model, State};
 pub const NOT_ALLOWED: &str = "not allowed. Run \"sudo tailscale set --operator=$USER\" once.";
 
 const TITLE: &str = "Tailscale";
-/// A line about what just happened stays this long.
-const LAPSE: u64 = 10_000;
 /// A login link nobody used is no good after this.
 const LINK: u64 = 10 * 60 * 1000;
 /// Names come from other people's machines: this much of one is shown.
@@ -70,12 +69,6 @@ enum Link {
     Url(String),
 }
 
-struct Note {
-    status: Status,
-    /// When it goes by itself.
-    until: Option<u64>,
-}
-
 #[derive(Default)]
 pub struct Tool {
     daemon: Daemon,
@@ -88,15 +81,11 @@ pub struct Tool {
     city: BTreeMap<String, String>,
     /// The login profile asked for, until tailscaled is on it.
     switching: Option<String>,
-    /// The model the shells have.
-    sent: Option<Model>,
+    sent: Sent<Model>,
 }
 
 fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(NAME)
-        .collect()
+    sc_controls_model::tool::clean(text, NAME)
 }
 
 fn ago(secs: u64) -> String {
@@ -113,10 +102,6 @@ fn path(peer: &Peer) -> String {
         Path::Direct => "direct".into(),
         Path::Relay(code) => format!("relay {}", clean(code)),
     }
-}
-
-fn ids(verbs: &[&str]) -> Vec<String> {
-    verbs.iter().map(|v| v.to_string()).collect()
 }
 
 /// The verbs `sections` have a use for, in the order the footer shows them.
@@ -147,11 +132,8 @@ fn verbs(sections: &[Section]) -> Vec<Verb> {
         Row => rows().any(|r| r.verbs.iter().any(|v| v == id)),
     })
     .map(|(id, key, label, scope, shell)| Verb {
-        id: id.into(),
-        key: key.into(),
-        label: label.into(),
-        scope,
         shell,
+        ..Verb::new(id, key, label, scope)
     })
     .collect()
 }
@@ -373,17 +355,10 @@ impl Tool {
     /// the switch or the status line has changed, and for the rows alone
     /// only while a drawer is open to show them.
     pub fn news(&mut self) -> Option<Model> {
-        let model = self.model();
         let top = |m: &Model| (m.absent.clone(), m.icon, m.switch.clone(), m.status.clone());
-        let tell = match &self.sent {
-            None => true,
-            Some(sent) if *sent == model => false,
-            Some(sent) => self.visible || top(sent) != top(&model),
-        };
-        tell.then(|| {
-            self.sent = Some(model.clone());
-            model
-        })
+        let (model, visible) = (self.model(), self.visible);
+        let urgent = |sent: &Model, model: &Model| visible || top(sent) != top(model);
+        self.sent.news_when(model, urgent)
     }
 
     pub fn model(&self) -> Model {
@@ -538,11 +513,7 @@ impl Tool {
                 ..Row::default()
             }
         }));
-        sections.push(Section {
-            title: Some("exit node".into()),
-            count: None,
-            rows,
-        });
+        sections.push(Section::titled("exit node", rows));
 
         // A row a country, with its cities to step through.
         let countries = countries(snapshot);
@@ -672,11 +643,7 @@ impl Tool {
                     ..Row::default()
                 }
             });
-            sections.push(Section {
-                title: Some("account".into()),
-                count: None,
-                rows: rows.collect(),
-            });
+            sections.push(Section::titled("account", rows.collect()));
         }
         sections
     }
@@ -723,10 +690,7 @@ impl Tool {
     }
 
     fn say(&mut self, text: String, tone: Option<Tone>, now: u64) {
-        self.note = Some(Note {
-            status: Status { text, tone },
-            until: Some(now + LAPSE),
-        });
+        self.note = Some(Note::say(text, tone, now));
     }
 
     fn refused(&mut self, text: String, now: u64) {
@@ -775,6 +739,7 @@ fn flowing(snapshot: &Snapshot) -> Option<Status> {
 mod tests {
     use super::*;
     use crate::net::{Account, Place};
+    use sc_controls_model::tool::LAPSE;
 
     const AT: u64 = 1_800_000_000;
 

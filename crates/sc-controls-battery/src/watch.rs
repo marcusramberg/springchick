@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use dbus::arg::PropMap;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
+use sc_controls_model::tool::now;
 use sc_controls_model::SecretString;
 
 use crate::bus::{
@@ -86,12 +87,6 @@ impl Drop for Handle {
     fn drop(&mut self) {
         let _ = self.tool.send(Input::Stop);
     }
-}
-
-/// Milliseconds since 1970.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 /// Whether a property change is worth a read. A battery says how many
