@@ -134,9 +134,7 @@ fn main() {
     let (globals, mut queue) = registry_queue_init(&conn).expect("registry");
     let qh = queue.handle();
 
-    let recent_path = std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state")))
+    let recent_path = sc_env::state_home(std::env::var_os)
         .unwrap_or_default()
         .join("springchick/osk-recent");
     let learned_path = recent_path.with_file_name("osk-learned");

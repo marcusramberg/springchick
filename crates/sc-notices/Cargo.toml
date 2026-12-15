@@ -10,6 +10,7 @@ default = ["daemon"]
 daemon = ["dep:dbus", "dep:rusqlite"]
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 dbus = { version = "0.9", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 rustix = { version = "1", features = ["event", "fs", "net"] }

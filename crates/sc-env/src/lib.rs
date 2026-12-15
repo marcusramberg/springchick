@@ -40,6 +40,11 @@ pub fn config_home<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -
     home_dir(&env, "XDG_CONFIG_HOME", ".config")
 }
 
+/// `$XDG_STATE_HOME`, else `~/.local/state`.
+pub fn state_home<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> Option<PathBuf> {
+    home_dir(&env, "XDG_STATE_HOME", ".local/state")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +94,8 @@ mod tests {
         assert_eq!(config_home(env(&home)), Some("/home/me/.config".into()));
         assert_eq!(config_home(env(&empty)), Some("/home/me/.config".into()));
         assert_eq!(config_home(env(&[])), None);
+        let state = [("HOME", "/home/me"), ("XDG_STATE_HOME", "/state")];
+        assert_eq!(state_home(env(&state)), Some("/state".into()));
+        assert_eq!(state_home(env(&home)), Some("/home/me/.local/state".into()));
     }
 }

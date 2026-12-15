@@ -57,10 +57,7 @@ pub struct Store {
 
 /// `$XDG_STATE_HOME/sc-notices/notices.db`.
 pub fn default_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
-    Some(state.join("sc-notices").join("notices.db"))
+    Some(sc_env::state_home(std::env::var_os)?.join("sc-notices/notices.db"))
 }
 
 impl Store {
