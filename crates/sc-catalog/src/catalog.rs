@@ -1,26 +1,5 @@
 use std::path::{Path, PathBuf};
 
-/// XDG data dirs, highest precedence first: `$XDG_DATA_HOME`, then
-/// `$XDG_DATA_DIRS`.
-pub fn xdg_data_dirs() -> Vec<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
-
-    let mut dirs: Vec<PathBuf> = data_home.into_iter().collect();
-    dirs.extend(
-        data_dirs
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from),
-    );
-    dirs
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppEntry {
     pub id: String, // file stem, e.g. "org.gnome.Maps"
@@ -47,7 +26,7 @@ pub fn scan_apps() -> Vec<AppEntry> {
     let env = DesktopEnv::from_env();
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for dir in xdg_data_dirs() {
+    for dir in sc_env::data_dirs(std::env::var_os) {
         let Ok(read) = std::fs::read_dir(dir.join("applications")) else {
             continue;
         };

@@ -9,6 +9,7 @@ name = "springchick"
 path = "src/main.rs"
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 sc-anim = { path = "../sc-anim" }
 sc-input = { path = "../sc-input" }
 sc-config = { path = "../sc-config" }

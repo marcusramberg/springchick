@@ -134,7 +134,7 @@ impl SearchApp {
             dirty: None,
             rx: None,
             textures: HashMap::new(),
-            icon_dirs: sc_icons::theme_dirs(&sc_catalog::xdg_data_dirs()),
+            icon_dirs: sc_icons::theme_dirs(&sc_env::data_dirs(std::env::var_os)),
             focus_requested: false,
             focused: true,
             held: None,

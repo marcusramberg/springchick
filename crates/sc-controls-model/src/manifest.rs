@@ -102,7 +102,7 @@ fn found(dirs: &[PathBuf]) -> Vec<Manifest> {
 
 /// Every tool installed, by id.
 pub fn manifests() -> Vec<Manifest> {
-    found(&sc_env::data_dirs(|key| std::env::var(key).ok()))
+    found(&sc_env::data_dirs(std::env::var_os))
 }
 
 #[cfg(test)]

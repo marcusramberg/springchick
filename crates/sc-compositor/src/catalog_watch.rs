@@ -33,7 +33,7 @@ pub fn spawn() -> Dirty {
         | inotify::WatchFlags::CLOSE_WRITE
         | inotify::WatchFlags::ONLYDIR;
     let mut watched = 0;
-    for (i, dir) in sc_catalog::xdg_data_dirs().into_iter().enumerate() {
+    for (i, dir) in sc_env::data_dirs(std::env::var_os).into_iter().enumerate() {
         let dir = dir.join("applications");
         // inotify can't watch a missing dir, and a fresh account has no
         // ~/.local/share/applications until the first user launcher lands.

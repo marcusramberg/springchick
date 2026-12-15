@@ -3089,6 +3089,7 @@ dependencies = [
  "sc-anim",
  "sc-catalog",
  "sc-config",
+ "sc-env",
  "sc-fonts",
  "sc-haptics",
  "sc-icons",
@@ -3108,6 +3109,7 @@ dependencies = [
 name = "sc-catalog"
 version = "0.1.0"
 dependencies = [
+ "sc-env",
  "sc-shell-model",
  "tempfile",
 ]
@@ -3142,6 +3144,7 @@ dependencies = [
  "sc-controls-model",
  "sc-controls-shell",
  "sc-controls-skia",
+ "sc-env",
  "sc-fonts",
  "sc-haptics",
  "sc-heads",
@@ -3428,6 +3431,7 @@ dependencies = [
  "rustix 1.1.4",
  "rustybuzz",
  "sc-config",
+ "sc-env",
  "sc-fonts",
  "sc-haptics",
  "sc-ipc",
@@ -3487,6 +3491,7 @@ dependencies = [
  "raw-window-handle",
  "sc-catalog",
  "sc-config",
+ "sc-env",
  "sc-fonts",
  "sc-icons",
  "sc-ipc",

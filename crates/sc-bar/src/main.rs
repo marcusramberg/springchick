@@ -520,7 +520,7 @@ fn buffer<'a>(
 /// Off the drawing thread: a scan or a decode can take a good part of a second.
 fn find_icons(jobs: mpsc::Receiver<Icons>, send: impl Fn(Update)) {
     let mut catalog = sc_catalog::scan_apps();
-    let dirs = sc_icons::theme_dirs(&sc_catalog::xdg_data_dirs());
+    let dirs = sc_icons::theme_dirs(&sc_env::data_dirs(std::env::var_os));
     for job in jobs {
         match job {
             Icons::Shortcuts(ids) => {

@@ -298,17 +298,10 @@ fn ipc(line: &str) -> Option<String> {
 
 /// The word list `name`, in the XDG data dirs.
 fn find_list(name: &str) -> Option<std::path::PathBuf> {
-    let dirs =
-        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    let home = std::env::var("XDG_DATA_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.local/share"))
-    });
-    home.into_iter()
-        .chain(dirs.split(':').map(str::to_string))
-        .map(|d| std::path::Path::new(&d).join(format!("springchick/predict/{name}.txt")))
-        .find(|p| p.is_file())
+    sc_env::data_dirs(std::env::var_os)
+        .into_iter()
+        .map(|dir| dir.join(format!("springchick/predict/{name}.txt")))
+        .find(|path| path.is_file())
 }
 
 impl App {

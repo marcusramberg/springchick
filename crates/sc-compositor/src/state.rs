@@ -214,7 +214,7 @@ fn scan_catalog() -> (
     let entries = sc_catalog::scan_apps();
     let app_catalog: HashMap<String, AppEntry> =
         entries.iter().map(|e| (e.id.clone(), e.clone())).collect();
-    let icon_dirs = sc_icons::theme_dirs(&sc_catalog::xdg_data_dirs());
+    let icon_dirs = sc_icons::theme_dirs(&sc_env::data_dirs(std::env::var_os));
     let icon_cache = app_catalog
         .iter()
         .map(|(id, entry)| {
