@@ -10,10 +10,8 @@ default = ["rex"]
 # only draws the icon needs none of them.
 rex = [
   "dep:sc-controls-server",
+  "dep:sc-rex",
   "dep:serde_json",
-  "dep:tungstenite",
-  "dep:rustls",
-  "dep:webpki-roots",
   "dep:chrono",
 ]
 
@@ -26,15 +24,12 @@ required-features = ["rex"]
 [dependencies]
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-server = { path = "../sc-controls-server", optional = true }
+# The servers' control connections.
+sc-rex = { path = "../sc-rex", optional = true }
 # When a report arrived, from Rex's RFC 3339.
 chrono = { version = "0.4", default-features = false, features = ["alloc"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
-# A Rex server's control connection: blocking WebSocket framing over its
-# Unix socket, or over TLS to its name on the tailnet.
-tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"], optional = true }
-webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
 serde_json = "1"

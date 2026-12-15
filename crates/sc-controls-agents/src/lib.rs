@@ -4,8 +4,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "rex")]
-mod rex;
 mod tool;
 #[cfg(feature = "rex")]
 mod watch;
@@ -13,7 +11,7 @@ mod watch;
 use sc_controls_model::Tone;
 use serde::{Deserialize, Serialize};
 
-pub use tool::{local_server, Block, Record, Snapshot, Tool};
+pub use tool::{Block, Record, Snapshot, Tool};
 #[cfg(feature = "rex")]
 pub use watch::{watch, Handle};
 

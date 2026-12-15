@@ -15,18 +15,6 @@ const TITLE: &str = "Agents";
 const TEXT: usize = 120;
 const NONE: &str = "No agents in attached sessions.";
 
-/// The local server's socket: `REX_SERVER` when a Rex terminal set it, else
-/// where a server puts it by default.
-pub fn local_server() -> String {
-    match std::env::var("REX_SERVER") {
-        Ok(server) => plain(&server).into(),
-        Err(_) => {
-            let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-            format!("{runtime}/rex/server.sock")
-        }
-    }
-}
-
 /// A server's endpoint spelled one way, to key what is known of it.
 fn plain(endpoint: &str) -> &str {
     endpoint.strip_prefix("unix://").unwrap_or(endpoint)

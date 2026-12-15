@@ -3197,13 +3197,11 @@ name = "sc-controls-agents"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "rustls",
  "sc-controls-model",
  "sc-controls-server",
+ "sc-rex",
  "serde",
  "serde_json",
- "tungstenite",
- "webpki-roots",
 ]
 
 [[package]]

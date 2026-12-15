@@ -2,6 +2,7 @@
 //! the shell says, and the model out.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,15 @@ use std::thread;
 use std::time::Duration;
 
 use sc_controls_model::{SecretString, Session};
+use sc_rex::proto::Incoming;
+use sc_rex::{Control, Error, Hangup, Link};
 use serde_json::{json, Value};
 
-use crate::rex::{Control, Error, Hangup};
-use crate::tool::{local_server, Block, Record, Snapshot, Tool};
+use crate::tool::{Block, Record, Snapshot, Tool};
 use crate::{Model, APPS};
 
+/// What a server's client list calls this program.
+const NAME: &str = "sc-controls-agents";
 const TERMINAL: &str = "com.superlogical.terminal";
 /// A read waits this long before a ping; a few such silences and it is gone.
 const WAIT: Duration = Duration::from_secs(10);
@@ -102,7 +106,8 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
     let (tool, inputs) = mpsc::channel();
     let news = tool.clone();
     thread::spawn(move || {
-        let mut tool = Tool::new(&local_server());
+        let local = sc_rex::local_socket().unwrap_or_else(|| "/tmp/rex/server.sock".into());
+        let mut tool = Tool::new(&local.to_string_lossy());
         let mut following: BTreeMap<String, Follow> = BTreeMap::new();
         loop {
             let wanted = tool.servers();
@@ -188,7 +193,12 @@ fn listen(
     stop: &AtomicBool,
     slot: &Mutex<Option<Hangup>>,
 ) -> Result<(), Error> {
-    let (mut rex, hangup) = Control::open(server, WAIT)?;
+    let link = sc_rex::connect(server).map_err(Error::Io)?;
+    link.set_timeout(Some(WAIT)).map_err(Error::Io)?;
+    let hangup = link.hangup().map_err(Error::Io)?;
+    let mut rex = Control::open(link, NAME, None)?;
+    // A call is answered, however long the wait: only `next` is timed.
+    rex.get_ref().set_timeout(None).map_err(Error::Io)?;
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(hangup);
     if stop.load(Ordering::Relaxed) {
         return Ok(());
@@ -207,14 +217,14 @@ fn listen(
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let (seq, event) = match rex.event() {
-            Ok(event) => event,
-            Err(Error::Quiet) if silences < SILENCES => {
+        let (seq, event) = match next(&mut rex)? {
+            Some(event) => event,
+            None if silences < SILENCES => {
                 silences += 1;
                 rex.ping()?;
                 continue;
             }
-            Err(e) => return Err(e),
+            None => return Err(Error::Io(io::ErrorKind::TimedOut.into())),
         };
         silences = 0;
         let kind = event["type"].as_str().unwrap_or_default();
@@ -305,16 +315,41 @@ fn listen(
     }
 }
 
-fn title(rex: &mut Control, session: &str, block: &str) -> Option<String> {
-    let (said, _) = rex
-        .block(session, block, "com.superlogical.terminal.title")
-        .ok()?;
+/// The next event and its `seq`, or `None` when [`WAIT`] passed with nothing.
+fn next(rex: &mut Control<Link>) -> Result<Option<(u64, Value)>, Error> {
+    rex.get_ref().set_timeout(Some(WAIT)).map_err(Error::Io)?;
+    let event = loop {
+        match rex.poll() {
+            Ok(Some(Incoming::Event { seq, payload })) => break Ok(Some((seq, payload))),
+            Ok(Some(_)) => {}
+            Ok(None) => break Ok(None),
+            Err(e) => break Err(e),
+        }
+    };
+    rex.get_ref().set_timeout(None).map_err(Error::Io)?;
+    event
+}
+
+/// A block's own method: `com.superlogical.terminal.title` and such.
+fn on_block(
+    rex: &mut Control<Link>,
+    session: &str,
+    block: &str,
+    method: &str,
+) -> Result<(Value, u64), Error> {
+    let payload = json!({"session_id": session, "block_id": block, "args": {}});
+    rex.call(method, payload)
+}
+
+fn title(rex: &mut Control<Link>, session: &str, block: &str) -> Option<String> {
+    let method = "com.superlogical.terminal.title";
+    let (said, _) = on_block(rex, session, block, method).ok()?;
     said["title"].as_str().map(String::from)
 }
 
 /// Every session and terminal on the server, and for each terminal the
 /// `seq` its records were read at: events up to it are already in them.
-fn read(rex: &mut Control) -> Result<(Snapshot, HashMap<String, u64>), Error> {
+fn read(rex: &mut Control<Link>) -> Result<(Snapshot, HashMap<String, u64>), Error> {
     let mut known = Snapshot::default();
     let mut read_at = HashMap::new();
     let (list, _) = rex.call("session.list", json!({}))?;
@@ -341,7 +376,7 @@ fn read(rex: &mut Control) -> Result<(Snapshot, HashMap<String, u64>), Error> {
                 continue;
             };
             let method = "com.superlogical.terminal.program_status";
-            let (status, seq) = match rex.block(id, block, method) {
+            let (status, seq) = match on_block(rex, id, block, method) {
                 Ok(said) => said,
                 Err(Error::Rpc(_)) => continue,
                 Err(e) => return Err(e),
