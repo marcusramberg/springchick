@@ -3269,6 +3269,7 @@ dependencies = [
 name = "sc-controls-server"
 version = "0.1.0"
 dependencies = [
+ "dbus",
  "listenfd",
  "sc-controls-model",
  "serde",

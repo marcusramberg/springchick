@@ -8,6 +8,7 @@ use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::{Connection, Proxy};
 use dbus::Path;
 use sc_controls_model::Point;
+use sc_controls_server::bus::{Refusal, CALL_TIMEOUT};
 
 use crate::net::{
     history, Battery, Critical, Health, Hold, Inhibitor, Profiles, Reading, Snapshot, CHARGING,
@@ -45,31 +46,6 @@ const DAY: u32 = 86_400;
 const EVERY_READING: u32 = 10_000;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// A call that changes something: polkit answers at once, the rest may not.
-const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Why a call came to nothing.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// polkit said no.
-    Denied,
-    Failed,
-}
-
-impl From<dbus::Error> for Refusal {
-    fn from(error: dbus::Error) -> Self {
-        let denied = [
-            "PermissionDenied",
-            "AccessDenied",
-            "NotAuthorized",
-            "InteractiveAuthorizationRequired",
-        ];
-        match error.name() {
-            Some(name) if denied.iter().any(|d| name.ends_with(d)) => Refusal::Denied,
-            _ => Refusal::Failed,
-        }
-    }
-}
 
 /// Seconds since 1970.
 pub(crate) fn unix() -> u64 {
@@ -299,25 +275,6 @@ mod tests {
         assert_eq!(percentage_action("[UPower]\nPercentageLow=20\n"), 2.0);
         assert_eq!(percentage_action("PercentageAction=soon\n"), 2.0);
         assert_eq!(percentage_action(""), 2.0);
-    }
-
-    #[test]
-    fn only_polkit_s_no_is_a_denial() {
-        let error = |name: &str| dbus::Error::new_custom(name, "no");
-        assert_eq!(
-            Refusal::from(error("org.freedesktop.DBus.Error.AccessDenied")),
-            Refusal::Denied
-        );
-        assert_eq!(
-            Refusal::from(error(
-                "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
-            )),
-            Refusal::Denied
-        );
-        assert_eq!(
-            Refusal::from(error("org.freedesktop.DBus.Error.ServiceUnknown")),
-            Refusal::Failed
-        );
     }
 
     /// Whether logind lists an inhibitor of this process's.

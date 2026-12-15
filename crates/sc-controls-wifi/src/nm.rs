@@ -10,6 +10,7 @@ use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::{Connection, Proxy};
 use dbus::Path;
 use sc_controls_model::ExposeSecret;
+use sc_controls_server::bus::{Refusal, CALL_TIMEOUT};
 
 use crate::net::{AccessPoint, Security, Snapshot};
 use crate::tool::Call;
@@ -32,28 +33,8 @@ const DEVICE_TYPE_WIFI: u32 = 2;
 const MODE_AP: u32 = 3;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// A call that changes something: polkit answers at once, the rest may not.
-const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Where sign-in goes when NetworkManager names no check of its own.
 const CHECK: &str = "http://nmcheck.gnome.org/";
-
-/// Why a call came to nothing.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// polkit said no.
-    Denied,
-    Failed,
-}
-
-impl From<dbus::Error> for Refusal {
-    fn from(error: dbus::Error) -> Self {
-        let denied = ["PermissionDenied", "AccessDenied", "NotAuthorized"];
-        match error.name() {
-            Some(name) if denied.iter().any(|d| name.ends_with(d)) => Refusal::Denied,
-            _ => Refusal::Failed,
-        }
-    }
-}
 
 type Settings = HashMap<String, PropMap>;
 

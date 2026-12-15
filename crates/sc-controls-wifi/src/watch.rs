@@ -7,9 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sc_controls_model::SecretString;
+use sc_controls_server::bus::Refusal;
 
 use crate::agent::{self, Reply};
-use crate::nm::{Nm, Refusal};
+use crate::nm::Nm;
 use crate::tool::{Call, Event, Tool};
 use crate::Model;
 

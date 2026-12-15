@@ -8,7 +8,12 @@ license.workspace = true
 default = ["bus"]
 # UPower, power-profiles-daemon and logind on the system bus, and the
 # tool's socket. A shell that only draws the icon needs none of them.
-bus = ["dep:dbus", "dep:chrono", "dep:sc-controls-server"]
+bus = [
+  "dep:dbus",
+  "dep:chrono",
+  "dep:sc-controls-server",
+  "sc-controls-server/dbus",
+]
 
 # The tool itself: `org.springchick.battery` on its socket.
 [[bin]]

@@ -12,10 +12,9 @@ use dbus::blocking::Connection;
 use dbus::message::MatchRule;
 use sc_controls_model::tool::now;
 use sc_controls_model::SecretString;
+use sc_controls_server::bus::Refusal;
 
-use crate::bus::{
-    self, Bus, Past, Refusal, LOGIND, LOGIND_PATH, MANAGER, PROFILES, UPOWER, UPOWER_PATH,
-};
+use crate::bus::{self, Bus, Past, LOGIND, LOGIND_PATH, MANAGER, PROFILES, UPOWER, UPOWER_PATH};
 use crate::tool::{Call, Event, Tool};
 use crate::Model;
 

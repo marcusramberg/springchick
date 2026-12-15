@@ -8,7 +8,7 @@ license.workspace = true
 default = ["nm"]
 # NetworkManager on the system bus, and the tool's socket. A shell that
 # only draws the icon needs neither.
-nm = ["dep:dbus", "dep:sc-controls-server"]
+nm = ["dep:dbus", "dep:sc-controls-server", "sc-controls-server/dbus"]
 
 # The tool itself: `org.springchick.wifi` on its socket.
 [[bin]]
