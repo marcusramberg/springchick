@@ -3174,6 +3174,7 @@ dependencies = [
 name = "sc-config"
 version = "0.1.0"
 dependencies = [
+ "sc-env",
  "serde",
  "tempfile",
  "toml 0.8.23",
@@ -3505,6 +3506,7 @@ dependencies = [
 name = "sc-shell-model"
 version = "0.1.0"
 dependencies = [
+ "sc-env",
  "serde",
  "tempfile",
  "toml 0.8.23",

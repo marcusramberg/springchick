@@ -4,12 +4,10 @@
 use crate::ShellModel;
 use std::path::{Path, PathBuf};
 
-/// `$XDG_CONFIG_HOME/springchick/state.toml`, else `~/.config/...`.
+/// `springchick/state.toml` in the XDG config home, or in `/tmp` when
+/// there is neither that nor a home.
 pub fn state_path() -> PathBuf {
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let config_home = sc_env::config_home(std::env::var_os).unwrap_or_else(|| "/tmp".into());
     config_home.join("springchick/state.toml")
 }
 

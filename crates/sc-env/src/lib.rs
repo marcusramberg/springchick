@@ -35,6 +35,11 @@ pub fn data_dirs<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> 
     home.into_iter().chain(system).collect()
 }
 
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+pub fn config_home<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> Option<PathBuf> {
+    home_dir(&env, "XDG_CONFIG_HOME", ".config")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +78,16 @@ mod tests {
         );
         let dirs = data_dirs(env(&[("HOME", ""), ("XDG_DATA_DIRS", "/a")]));
         assert_eq!(dirs, [PathBuf::from("/a")]);
+    }
+
+    #[test]
+    fn a_home_directory_is_its_variable_or_else_under_home() {
+        let home = [("HOME", "/home/me")];
+        let both = [("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/cfg")];
+        let empty = [("HOME", "/home/me"), ("XDG_CONFIG_HOME", "")];
+        assert_eq!(config_home(env(&both)), Some("/cfg".into()));
+        assert_eq!(config_home(env(&home)), Some("/home/me/.config".into()));
+        assert_eq!(config_home(env(&empty)), Some("/home/me/.config".into()));
+        assert_eq!(config_home(env(&[])), None);
     }
 }

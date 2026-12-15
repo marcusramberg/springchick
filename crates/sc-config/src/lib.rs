@@ -1630,15 +1630,9 @@ fn env_override(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("SPRINGCHICK_CONFIG").map(PathBuf::from)
 }
 
-fn config_home(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    env("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".config")))
-}
-
 /// The user's `springchick/config.toml` (XDG, else `~/.config`), then `/etc`'s.
 fn candidate_paths(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let xdg = config_home(&env).map(|base| base.join("springchick/config.toml"));
+    let xdg = sc_env::config_home(&env).map(|base| base.join("springchick/config.toml"));
 
     let mut paths = Vec::new();
     if let Some(path) = xdg {
@@ -1657,7 +1651,7 @@ fn pictures_dir(
         return Some(dir.into());
     }
     let home = env("HOME")?;
-    let from_user_dirs = config_home(&env)
+    let from_user_dirs = sc_env::config_home(&env)
         .and_then(|c| read(&c.join("user-dirs.dirs")))
         .and_then(|dirs| {
             let v = dirs
