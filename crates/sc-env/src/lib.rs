@@ -1,0 +1,77 @@
+//! The environment, read one way for every crate. Only `std`, so anything
+//! may depend on it.
+//!
+//! What reads the environment takes it as `env`: `std::env::var_os`, or a
+//! test's closure.
+
+#![forbid(unsafe_code)]
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// `key`'s value; an empty one is none, as the XDG spec has it.
+fn set<S: Into<OsString>>(
+    env: &impl Fn(&'static str) -> Option<S>,
+    key: &'static str,
+) -> Option<OsString> {
+    env(key).map(Into::into).filter(|value| !value.is_empty())
+}
+
+/// `$key`, else `rest` under `$HOME`.
+fn home_dir<S: Into<OsString>>(
+    env: &impl Fn(&'static str) -> Option<S>,
+    key: &'static str,
+    rest: &str,
+) -> Option<PathBuf> {
+    let dir = set(env, key).map(PathBuf::from);
+    dir.or_else(|| Some(PathBuf::from(set(env, "HOME")?).join(rest)))
+}
+
+/// The XDG data directories, the user's own first.
+pub fn data_dirs<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> Vec<PathBuf> {
+    let system = set(&env, "XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
+    let system = std::env::split_paths(&system).filter(|dir| !dir.as_os_str().is_empty());
+    let home = home_dir(&env, "XDG_DATA_HOME", ".local/share");
+    home.into_iter().chain(system).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<&'a str> {
+        move |key| vars.iter().find(|(name, _)| *name == key).map(|var| var.1)
+    }
+
+    #[test]
+    fn the_data_directories_are_the_user_s_then_the_system_s() {
+        let dirs = data_dirs(env(&[
+            ("HOME", "/home/me"),
+            ("XDG_DATA_DIRS", "/a/share::/b/share"),
+        ]));
+        assert_eq!(
+            dirs,
+            ["/home/me/.local/share", "/a/share", "/b/share"].map(PathBuf::from)
+        );
+        let dirs = data_dirs(env(&[("XDG_DATA_HOME", "/data"), ("HOME", "/home/me")]));
+        assert_eq!(
+            dirs,
+            ["/data", "/usr/local/share", "/usr/share"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn an_empty_variable_is_an_unset_one() {
+        let dirs = data_dirs(env(&[
+            ("XDG_DATA_HOME", ""),
+            ("XDG_DATA_DIRS", ""),
+            ("HOME", "/home/me"),
+        ]));
+        assert_eq!(
+            dirs,
+            ["/home/me/.local/share", "/usr/local/share", "/usr/share"].map(PathBuf::from)
+        );
+        let dirs = data_dirs(env(&[("HOME", ""), ("XDG_DATA_DIRS", "/a")]));
+        assert_eq!(dirs, [PathBuf::from("/a")]);
+    }
+}

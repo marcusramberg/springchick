@@ -3260,6 +3260,7 @@ dependencies = [
 name = "sc-controls-model"
 version = "0.1.0"
 dependencies = [
+ "sc-env",
  "secrecy",
  "serde",
  "serde_json",
@@ -3338,6 +3339,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "sc-env"
+version = "0.1.0"
 
 [[package]]
 name = "sc-fonts"

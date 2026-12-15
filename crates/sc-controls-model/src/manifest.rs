@@ -70,20 +70,6 @@ pub fn socket_dir() -> PathBuf {
     runtime.unwrap_or_else(std::env::temp_dir).join(DIR)
 }
 
-/// The data directories, the user's own first.
-fn data_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let set = |key: &str| env(key).filter(|value| !value.is_empty());
-    let home = set("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    let system = set("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
-    let system = system
-        .split(':')
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from);
-    home.into_iter().chain(system.collect::<Vec<_>>()).collect()
-}
-
 /// The manifests in `dirs`, by id; the first found of an id stands for it.
 fn found(dirs: &[PathBuf]) -> Vec<Manifest> {
     let mut manifests: Vec<Manifest> = Vec::new();
@@ -116,7 +102,7 @@ fn found(dirs: &[PathBuf]) -> Vec<Manifest> {
 
 /// Every tool installed, by id.
 pub fn manifests() -> Vec<Manifest> {
-    found(&data_dirs(|key| std::env::var(key).ok()))
+    found(&sc_env::data_dirs(|key| std::env::var(key).ok()))
 }
 
 #[cfg(test)]
@@ -168,25 +154,6 @@ mod tests {
         assert_eq!(
             wifi.icon_path(),
             Some(PathBuf::from("/share/springchick/controls/wifi.svg"))
-        );
-    }
-
-    #[test]
-    fn the_data_directories_are_the_user_s_then_the_system_s() {
-        let env = |key: &str| match key {
-            "HOME" => Some("/home/me".to_string()),
-            "XDG_DATA_DIRS" => Some("/a/share::/b/share".to_string()),
-            _ => None,
-        };
-        let dirs = data_dirs(env);
-        assert_eq!(
-            dirs,
-            ["/home/me/.local/share", "/a/share", "/b/share"].map(PathBuf::from)
-        );
-        let dirs = data_dirs(|key| (key == "XDG_DATA_HOME").then(|| "/data".to_string()));
-        assert_eq!(
-            dirs,
-            ["/data", "/usr/local/share", "/usr/share"].map(PathBuf::from)
         );
     }
 
