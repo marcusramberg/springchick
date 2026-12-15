@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 base64 = "0.22"
 # TLS to a server on a tailnet.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }

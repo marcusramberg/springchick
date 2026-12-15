@@ -25,8 +25,6 @@ pub use transport::{connect, https, remote, Hangup, Link, Transport};
 pub fn local_socket() -> Option<std::path::PathBuf> {
     match std::env::var("REX_SERVER") {
         Ok(server) => Some(server.strip_prefix("unix://").unwrap_or(&server).into()),
-        Err(_) => Some(
-            std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR")?).join("rex/server.sock"),
-        ),
+        Err(_) => Some(sc_env::runtime_dir(std::env::var_os)?.join("rex/server.sock")),
     }
 }

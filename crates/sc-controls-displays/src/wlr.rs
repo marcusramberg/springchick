@@ -6,7 +6,6 @@
 //! screens off.
 
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -167,7 +166,7 @@ pub fn run(outputs: Outputs, news: Sender<News>) {
 }
 
 fn connect() -> Option<Connection> {
-    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let runtime = sc_env::runtime_dir(std::env::var_os)?;
     let names: Vec<String> = std::fs::read_dir(&runtime)
         .ok()?
         .flatten()

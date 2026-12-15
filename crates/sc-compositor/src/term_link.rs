@@ -84,8 +84,7 @@ pub(crate) struct TermLink {
 }
 
 fn socket() -> Option<PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(PathBuf::from(dir).join("springchick/term.sock"))
+    Some(sc_env::runtime_dir(std::env::var_os)?.join("springchick/term.sock"))
 }
 
 impl TermLink {

@@ -188,13 +188,12 @@ pub enum Event {
     },
 }
 
-/// `SC_NOTICES_SOCK`, else `$XDG_RUNTIME_DIR/sc-notices.sock`.
+/// `SC_NOTICES_SOCK`, else `$XDG_RUNTIME_DIR/sc-notices.sock` (or `/tmp`).
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("SC_NOTICES_SOCK") {
         return p.into();
     }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
-    PathBuf::from(dir).join("sc-notices.sock")
+    sc_env::runtime_dir_or_tmp(std::env::var_os).join("sc-notices.sock")
 }
 
 /// One JSON line.

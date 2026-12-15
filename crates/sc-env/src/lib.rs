@@ -45,6 +45,17 @@ pub fn state_home<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) ->
     home_dir(&env, "XDG_STATE_HOME", ".local/state")
 }
 
+/// `$XDG_RUNTIME_DIR`.
+pub fn runtime_dir<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> Option<PathBuf> {
+    env("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir.into()))
+}
+
+/// [`runtime_dir`], else `/tmp`: a socket's two ends must agree on it,
+/// whatever `TMPDIR` each of them has.
+pub fn runtime_dir_or_tmp<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> PathBuf {
+    runtime_dir(env).unwrap_or_else(|| "/tmp".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +108,15 @@ mod tests {
         let state = [("HOME", "/home/me"), ("XDG_STATE_HOME", "/state")];
         assert_eq!(state_home(env(&state)), Some("/state".into()));
         assert_eq!(state_home(env(&home)), Some("/home/me/.local/state".into()));
+    }
+
+    #[test]
+    fn the_runtime_directory_is_tmp_only_when_asked_for() {
+        let set = env(&[("XDG_RUNTIME_DIR", "/run/me"), ("TMPDIR", "/var/tmp")]);
+        let unset = env(&[("TMPDIR", "/var/tmp")]);
+        assert_eq!(runtime_dir(&set), Some("/run/me".into()));
+        assert_eq!(runtime_dir(&unset), None);
+        assert_eq!(runtime_dir_or_tmp(&set), PathBuf::from("/run/me"));
+        assert_eq!(runtime_dir_or_tmp(&unset), PathBuf::from("/tmp"));
     }
 }

@@ -3252,6 +3252,7 @@ dependencies = [
  "dbus",
  "sc-controls-model",
  "sc-controls-server",
+ "sc-env",
  "sc-heads",
  "sc-light",
  "serde",
@@ -3382,6 +3383,9 @@ version = "0.1.0"
 [[package]]
 name = "sc-ipc"
 version = "0.1.0"
+dependencies = [
+ "sc-env",
+]
 
 [[package]]
 name = "sc-keys"
@@ -3469,6 +3473,7 @@ dependencies = [
  "base64",
  "calloop 0.14.5",
  "rustls",
+ "sc-env",
  "serde_json",
  "tungstenite",
  "webpki-roots",

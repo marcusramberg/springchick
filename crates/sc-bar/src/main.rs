@@ -145,7 +145,7 @@ enum Sensor {
 
 /// There while locked: a bar restarted under its own lock takes it up again.
 fn lock_marker() -> Option<std::path::PathBuf> {
-    Some(std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("sc-bar.locked"))
+    Some(sc_env::runtime_dir(std::env::var_os)?.join("sc-bar.locked"))
 }
 
 /// What reaches the main loop from the other threads.
