@@ -539,10 +539,7 @@ impl Shell {
             follow: self.follow,
             knob,
             flash: self.flash(),
-            now: self.now.unwrap_or_else(|| {
-                let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-                since.map_or(0, |d| d.as_secs())
-            }),
+            now: self.now.unwrap_or_else(sc_env::unix_secs),
             dragging: self.sliding(),
         };
         let layout = layout::layout(model, &view, measure, max_height);

@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use sc_notices::{Client, Event, Item, Kind, Op, CRITICAL, DEFAULT_ACTION, LOW};
 use sc_omnibar::{Mode, Notice};
-use sc_shell_model::unix_now;
 
 use smithay::reexports::wayland_server::Resource;
 
@@ -191,7 +190,9 @@ impl State {
     fn refresh_notices(&mut self) {
         let notices = self.notice_facts();
         let open = self.omnibar.open;
-        self.omnibar.model.set_notices(notices, unix_now(), open);
+        self.omnibar
+            .model
+            .set_notices(notices, sc_env::unix_secs(), open);
         self.needs_render = true;
     }
 

@@ -38,7 +38,7 @@ use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
 use sc_catalog::AppEntry;
 use sc_icons::IconPixels;
-use sc_shell_model::{persist, unix_now, ShellModel};
+use sc_shell_model::{persist, ShellModel};
 
 use tracing::{debug, info, trace, warn};
 
@@ -237,7 +237,7 @@ const RECENT_APPS: usize = 20;
 fn reconcile_catalog(model: &mut ShellModel, catalog: &HashMap<String, AppEntry>, first_run: bool) {
     let mut catalog_ids: Vec<String> = catalog.keys().cloned().collect();
     catalog_ids.sort(); // deterministic seeding
-    model.reconcile(&catalog_ids, unix_now(), first_run);
+    model.reconcile(&catalog_ids, sc_env::unix_secs(), first_run);
 }
 
 pub(crate) struct State {

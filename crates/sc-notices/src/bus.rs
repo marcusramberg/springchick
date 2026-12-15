@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::ffi::CString;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use dbus::arg::{prop_cast, PropMap};
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
@@ -245,9 +245,7 @@ fn notification(msg: &Message) -> Option<(Item, u32)> {
             .unwrap_or(false),
         pid: None,
         parents: Vec::new(),
-        at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
+        at: sc_env::unix_secs(),
         read: false,
         live: false,
         earlier: false,

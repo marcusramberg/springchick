@@ -17,6 +17,7 @@ path = "src/main.rs"
 required-features = ["local"]
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-server = { path = "../sc-controls-server", optional = true }
 serde = { version = "1", features = ["derive"] }

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use sc_omnibar::{
     App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Text, Window,
 };
-use sc_shell_model::{eff, unix_now};
+use sc_shell_model::eff;
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
 use crate::state::State;
@@ -241,7 +241,7 @@ impl State {
     }
 
     pub(crate) fn omnibar_facts(&self) -> Facts {
-        let now = unix_now();
+        let now = sc_env::unix_secs();
         let apps = self
             .app_catalog
             .values()

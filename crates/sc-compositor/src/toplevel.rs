@@ -850,7 +850,7 @@ impl State {
     fn record_launch(&mut self, app_id: &str) {
         self.model
             .frecency
-            .record_launch(app_id, sc_shell_model::unix_now());
+            .record_launch(app_id, sc_env::unix_secs());
         if let Err(e) = persist::save(&self.model, &persist::state_path()) {
             warn!(%e, "failed to save shell model after launch");
         }

@@ -22,6 +22,7 @@ path = "src/main.rs"
 required-features = ["bus"]
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-server = { path = "../sc-controls-server", optional = true }
 # The clock on the wall, for when staying awake ends.

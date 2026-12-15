@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sc-env = { path = "../sc-env" }
 sc-controls-model = { path = "../sc-controls-model" }
 # The clock on the wall, for the time under a chart's first reading.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

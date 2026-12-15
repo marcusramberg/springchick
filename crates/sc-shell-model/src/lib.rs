@@ -30,13 +30,6 @@ pub struct FrecencyStore {
     pub apps: HashMap<AppId, AppStat>,
 }
 
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Compare apps at the same `now` for a consistent ordering.
 pub fn eff(stat: &AppStat, now: u64) -> f64 {
     let elapsed = now.saturating_sub(stat.last_launch) as f64;

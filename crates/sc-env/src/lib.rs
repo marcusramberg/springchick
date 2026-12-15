@@ -1,5 +1,5 @@
-//! The environment, read one way for every crate. Only `std`, so anything
-//! may depend on it.
+//! The environment and the clock, read one way for every crate. Only `std`,
+//! so anything may depend on it.
 //!
 //! What reads the environment takes it as `env`: `std::env::var_os`, or a
 //! test's closure.
@@ -8,6 +8,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `key`'s value; an empty one is none, as the XDG spec has it.
 fn set<S: Into<OsString>>(
@@ -54,6 +55,12 @@ pub fn runtime_dir<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -
 /// whatever `TMPDIR` each of them has.
 pub fn runtime_dir_or_tmp<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> PathBuf {
     runtime_dir(env).unwrap_or_else(|| "/tmp".into())
+}
+
+/// Seconds since 1970.
+pub fn unix_secs() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
 }
 
 #[cfg(test)]
@@ -121,5 +128,11 @@ mod tests {
         let empty = env(&[("XDG_RUNTIME_DIR", "")]);
         assert_eq!(runtime_dir(&empty), None);
         assert_eq!(runtime_dir_or_tmp(&empty), PathBuf::from("/tmp"));
+    }
+
+    #[test]
+    fn the_clock_counts_from_1970() {
+        // 2023 at the least, and not milliseconds.
+        assert!((1_700_000_000..100_000_000_000).contains(&unix_secs()));
     }
 }

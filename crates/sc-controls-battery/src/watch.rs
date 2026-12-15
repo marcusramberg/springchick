@@ -14,7 +14,7 @@ use sc_controls_model::tool::now;
 use sc_controls_model::SecretString;
 use sc_controls_server::bus::Refusal;
 
-use crate::bus::{self, Bus, Past, LOGIND, LOGIND_PATH, MANAGER, PROFILES, UPOWER, UPOWER_PATH};
+use crate::bus::{Bus, Past, LOGIND, LOGIND_PATH, MANAGER, PROFILES, UPOWER, UPOWER_PATH};
 use crate::tool::{Call, Event, Tool};
 use crate::Model;
 
@@ -254,9 +254,9 @@ pub fn watch(send: impl Fn(Model) + Send + 'static) -> Handle {
                 Ok(Input::Changed) => {
                     due = soon(due, (Instant::now() + SETTLE).max(read_at + APART));
                 }
-                Ok(Input::Sleep(true)) => dozed = Some(bus::unix()),
+                Ok(Input::Sleep(true)) => dozed = Some(sc_env::unix_secs()),
                 Ok(Input::Sleep(false)) => {
-                    let woke = bus::unix();
+                    let woke = sc_env::unix_secs();
                     asleep.extend(dozed.take().map(|from| (from, woke)));
                     asleep.retain(|(_, to)| to + DAY > woke);
                     due = Some(Instant::now());

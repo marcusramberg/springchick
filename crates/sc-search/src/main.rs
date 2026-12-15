@@ -15,7 +15,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use provider::{Hit, Provider};
 use sc_catalog::AppEntry;
 use sc_config::style::{radius, search_field, wash};
-use sc_shell_model::{unix_now, FrecencyStore};
+use sc_shell_model::FrecencyStore;
 
 /// Must match `SEARCH_APP_ID` in the compositor.
 const APP_ID: &str = "chick.springchick.Search";
@@ -163,7 +163,7 @@ impl SearchApp {
         self.apps = sc_catalog::rank(
             &self.catalog,
             &self.frecency,
-            unix_now(),
+            sc_env::unix_secs(),
             &self.query,
             APP_LIMIT,
         );

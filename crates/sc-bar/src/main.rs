@@ -662,12 +662,6 @@ impl App {
         self.system = system;
     }
 
-    fn unix_now() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-    }
-
     /// Connects to sc-notices if it isn't, and takes what it sent.
     fn take_notices(&mut self) {
         if self.notices.is_none() && self.now() >= self.notices_retry {
@@ -925,7 +919,7 @@ impl App {
         let notes = draw::Notes {
             center: &self.center,
             date: &self.date,
-            now: Self::unix_now(),
+            now: sc_env::unix_secs(),
             icons: &self.note_icons,
             serving: self.notices.is_some(),
         };
@@ -1156,7 +1150,7 @@ impl App {
                 let notes = draw::Notes {
                     center: &self.center,
                     date: &self.date,
-                    now: Self::unix_now(),
+                    now: sc_env::unix_secs(),
                     icons: &self.note_icons,
                     serving: self.notices.is_some(),
                 };
@@ -1188,7 +1182,7 @@ impl App {
             let notes = draw::Notes {
                 center: &self.center,
                 date: &self.date,
-                now: Self::unix_now(),
+                now: sc_env::unix_secs(),
                 icons: &self.note_icons,
                 serving: self.notices.is_some(),
             };
@@ -1411,7 +1405,7 @@ impl App {
         let notes = draw::Notes {
             center: &self.center,
             date: &self.date,
-            now: Self::unix_now(),
+            now: sc_env::unix_secs(),
             icons: &self.note_icons,
             serving: self.notices.is_some(),
         };

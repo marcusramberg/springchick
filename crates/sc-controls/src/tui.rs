@@ -270,11 +270,6 @@ fn meter_line(row: &Row, level: f32, inner: usize) -> Line {
     boxed(left, Vec::new(), inner)
 }
 
-fn now() -> u64 {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    since.map_or(0, |d| d.as_secs())
-}
-
 /// `flash` is what was just done to the row, said where it ends.
 fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Vec<Line> {
     if !row.series.is_empty() {
@@ -297,7 +292,9 @@ fn row_lines(row: &Row, selected: bool, flash: Option<&str>, inner: usize) -> Ve
         ],
         (None, None, Some(key), _) => vec![span(format!("[{key}]"), Style::Dim)],
         (None, None, None, trailing) => {
-            let age = row.since.map(|since| sc_controls_shell::ago(now(), since));
+            let age = row
+                .since
+                .map(|since| sc_controls_shell::ago(sc_env::unix_secs(), since));
             let said: Vec<&str> = [age.as_deref(), trailing.as_deref()]
                 .into_iter()
                 .flatten()

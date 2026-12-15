@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
@@ -390,9 +390,7 @@ impl Local {
             state,
             want: prefs.want_running,
             name,
-            at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
+            at: sc_env::unix_secs(),
             peers,
             exit: Some(prefs.exit_node_id).filter(|id| !id.is_empty()),
             lan: prefs.lan,

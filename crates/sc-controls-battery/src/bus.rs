@@ -1,7 +1,7 @@
 //! The system bus: UPower, power-profiles-daemon and logind read into a
 //! [`Snapshot`], and asked to do what a [`Call`] says.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use dbus::arg::{prop_cast, OwnedFd, PropMap};
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
@@ -46,12 +46,6 @@ const DAY: u32 = 86_400;
 const EVERY_READING: u32 = 10_000;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Seconds since 1970.
-pub(crate) fn unix() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_secs())
-}
 
 /// The charge UPower acts at, from its configuration's text.
 fn percentage_action(conf: &str) -> f64 {
@@ -115,7 +109,7 @@ impl Bus {
         };
         if past != Past::Kept {
             let current = (battery.percent, battery.state == CHARGING);
-            self.series = history(&self.readings, asleep, unix(), Some(current));
+            self.series = history(&self.readings, asleep, sc_env::unix_secs(), Some(current));
         }
         Some(Snapshot {
             history: self.series.clone(),

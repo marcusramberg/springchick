@@ -3197,6 +3197,7 @@ dependencies = [
  "sc-controls-shell",
  "sc-controls-tailscale",
  "sc-controls-wifi",
+ "sc-env",
  "serde_json",
  "unicode-width 0.2.3",
 ]
@@ -3221,6 +3222,7 @@ dependencies = [
  "dbus",
  "sc-controls-model",
  "sc-controls-server",
+ "sc-env",
  "serde",
  "serde_json",
 ]
@@ -3294,6 +3296,7 @@ dependencies = [
  "chrono-tz",
  "qrcode",
  "sc-controls-model",
+ "sc-env",
  "zeroize",
 ]
 
@@ -3331,6 +3334,7 @@ version = "0.1.0"
 dependencies = [
  "sc-controls-model",
  "sc-controls-server",
+ "sc-env",
  "serde",
  "serde_json",
 ]

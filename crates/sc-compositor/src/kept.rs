@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
 use sc_notices::{Item, Kind, MAX_DATA};
-use sc_shell_model::unix_now;
 use smithay::utils::{Buffer, Size};
 use smithay::wayland::selection::data_device::{
     request_data_device_client_selection, set_data_device_selection,
@@ -227,7 +226,7 @@ pub(crate) fn kept_item(
         transient: false,
         pid: None,
         parents: Vec::new(),
-        at: unix_now(),
+        at: sc_env::unix_secs(),
         read: true,
         live: false,
         earlier: false,
