@@ -64,10 +64,10 @@ impl Manifest {
     }
 }
 
-/// `$XDG_RUNTIME_DIR/springchick/controls`, where every tool's socket is.
+/// `$XDG_RUNTIME_DIR/springchick/controls` (or `/tmp`), where every tool's
+/// socket is.
 pub fn socket_dir() -> PathBuf {
-    let runtime = sc_env::runtime_dir(std::env::var_os);
-    runtime.unwrap_or_else(std::env::temp_dir).join(DIR)
+    sc_env::runtime_dir_or_tmp(std::env::var_os).join(DIR)
 }
 
 /// The manifests in `dirs`, by id; the first found of an id stands for it.
