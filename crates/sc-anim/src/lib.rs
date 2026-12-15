@@ -38,6 +38,13 @@ impl Spring {
         self.target = target;
     }
 
+    /// Holds the spring at rest at `value`, as while a finger drives it.
+    pub fn pin(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
+    }
+
     /// Solved in closed form (unit mass), so the curve is the same at any frame
     /// rate or with dropped frames. Returns true while still moving.
     pub fn step(&mut self, dt: f32) -> bool {
@@ -99,6 +106,12 @@ pub fn lerp_point(from: (f32, f32), to: (f32, f32), t: f32) -> (f32, f32) {
 pub fn ease_out_cubic(p: f32) -> f32 {
     let p = p.clamp(0.0, 1.0);
     1.0 - (1.0 - p).powi(3)
+}
+
+/// Hermite ease from 0 at `from` to 1 at `to`, clamped outside them.
+pub fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Remaining offset of a surface sliding in from an edge at progress `p`.
@@ -196,6 +209,28 @@ mod tests {
         assert_eq!(ease_out_cubic(-1.0), 0.0);
         assert_eq!(ease_out_cubic(2.0), 1.0);
         assert!(ease_out_cubic(0.5) > 0.5);
+    }
+
+    #[test]
+    fn smoothstep_eases_between_its_edges_and_clamps() {
+        assert_eq!(smoothstep(0.0, 1.0, 0.0), 0.0);
+        assert_eq!(smoothstep(0.0, 1.0, 1.0), 1.0);
+        assert_eq!(smoothstep(0.0, 1.0, 0.5), 0.5);
+        assert_eq!(smoothstep(0.0, 1.0, 0.25), 0.15625);
+        assert_eq!(smoothstep(0.2, 1.0, 0.1), 0.0);
+        assert!((smoothstep(0.2, 1.0, 0.6) - 0.5).abs() < 1e-6);
+        assert_eq!(smoothstep(0.0, 0.6, 0.9), 1.0);
+    }
+
+    #[test]
+    fn a_pinned_spring_is_at_rest_where_it_was_put() {
+        let mut s = Spring::new(0.0);
+        s.retarget(100.0);
+        s.step(0.05);
+        s.pin(40.0);
+        assert_eq!((s.value, s.target, s.velocity), (40.0, 40.0, 0.0));
+        assert!(!s.step(0.05));
+        assert_eq!(s.value, 40.0);
     }
 
     #[test]

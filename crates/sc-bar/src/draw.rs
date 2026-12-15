@@ -13,6 +13,7 @@ use crate::panel::{
     self, Control, Grid, Look, MediaAction, Page, Panel, PowerAction, Slider, Toggle, BAR_H,
 };
 use crate::system::System;
+use sc_anim::smoothstep;
 use sc_config::style::{radius, wash};
 use sc_status::rail::{cellular, signal_bars, wifi_symbol, GAUGE};
 use sc_status::symbols::Symbol;
@@ -818,11 +819,6 @@ fn list(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, notes: &Notes) {
         }
     }
     canvas.restore();
-}
-
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// `draw` at `alpha`, in a layer only while it is part-way.

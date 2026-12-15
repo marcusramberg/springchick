@@ -8,6 +8,7 @@
 //! ([`crate::State::sync_output_transform`]), so layer surfaces live in the
 //! turned space. Only the panel cutouts stay upright-only.
 
+use sc_anim::smoothstep;
 use smithay::utils::Transform;
 use std::time::{Duration, Instant};
 
@@ -280,9 +281,9 @@ impl Fade {
         };
         match self.phase {
             Phase::Idle => 0.0,
-            Phase::Out(start) => smoothstep(t(start)),
+            Phase::Out(start) => smoothstep(0.0, 1.0, t(start)),
             Phase::Wait(_) => 1.0,
-            Phase::In(start) => smoothstep(1.0 - t(start)),
+            Phase::In(start) => smoothstep(0.0, 1.0, 1.0 - t(start)),
         }
     }
 
@@ -290,11 +291,6 @@ impl Fade {
     pub fn is_active(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
     }
-}
-
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

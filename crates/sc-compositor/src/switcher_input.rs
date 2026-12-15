@@ -41,13 +41,6 @@ impl SwitcherDrag {
     }
 }
 
-/// Holds a spring at `value` while a finger drives it.
-fn pin(spring: &mut sc_anim::Spring, value: f32) {
-    spring.value = value;
-    spring.target = value;
-    spring.velocity = 0.0;
-}
-
 fn in_overview(ui: &UiState) -> bool {
     matches!(ui, UiState::Switcher { zoom, .. } if zoom.target > 0.5)
 }
@@ -247,15 +240,12 @@ pub fn motion(state: &mut State, x: f32, y: f32) -> bool {
     match drag.axis {
         Some(DragAxis::Cards) => {
             if let Some(r) = rows.get_mut(drag.row) {
-                pin(&mut r.scroll, drag.start_scroll + dir * dx / col_pitch);
+                r.scroll.pin(drag.start_scroll + dir * dx / col_pitch);
             }
         }
         Some(DragAxis::Rows) => {
             let n = rows.len();
-            pin(
-                row_pos,
-                home::row_drag_value(drag.start_row_pos, dy, row_pitch, n),
-            );
+            row_pos.pin(home::row_drag_value(drag.start_row_pos, dy, row_pitch, n));
         }
         None => {}
     }
@@ -428,7 +418,7 @@ pub fn pinch_begin(state: &mut State, slot: smithay::backend::input::TouchSlot, 
     if let Some(c) = carry {
         c.release();
     }
-    pin(zoom, zoom.value);
+    zoom.pin(zoom.value);
     state.pinch = Some(Pinch {
         slot,
         first,
@@ -458,7 +448,7 @@ pub fn pinch_motion(
     }
     if let UiState::Switcher { zoom, .. } = &mut state.ui {
         let z = home::pinch_zoom(p.start_zoom, p.start_distance, distance(p.first, p.second));
-        pin(zoom, z);
+        zoom.pin(z);
         state.needs_render = true;
     }
     true

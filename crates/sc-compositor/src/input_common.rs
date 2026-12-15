@@ -212,9 +212,7 @@ fn motion_page_drag(state: &mut State, x: f32, y: f32) {
         // Leaves `target == value`, so the spring reads settled: whoever abandons
         // the drag must retarget it (`State::cancel_page_drag`).
         let value = home::page_drag_value(dx, w, *page, *page_count);
-        page_spring.value = value;
-        page_spring.target = value;
-        page_spring.velocity = 0.0;
+        page_spring.pin(value);
     }
 }
 
@@ -390,9 +388,7 @@ fn update_quick_switch(state: &mut State, x: f32) {
             return;
         }
         let f = home::quick_switch_offset(x - *start_x, w, prev.is_some(), next.is_some());
-        offset.value = f;
-        offset.target = f;
-        offset.velocity = 0.0;
+        offset.pin(f);
     }
 }
 

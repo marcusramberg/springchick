@@ -466,9 +466,7 @@ impl Panel {
     }
 
     fn hold(&mut self, shown: f32) {
-        self.shown.value = shown.clamp(0.0, 1.0);
-        self.shown.target = self.shown.value;
-        self.shown.velocity = 0.0;
+        self.shown.pin(shown.clamp(0.0, 1.0));
     }
 
     pub fn touch_down(&mut self, at: (f32, f32), w: f32, h: f32, c: &Controls) {
