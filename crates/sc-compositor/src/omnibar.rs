@@ -78,8 +78,8 @@ impl OmnibarState {
 pub(crate) struct OmnibarView {
     pub shown: f32,
     pub form: Form,
-    /// Where the sheet starts: right of the rail when it is shown.
-    pub left: f32,
+    /// What the sheet drops into, in physical px.
+    pub area: sc_layout::Rect,
     /// The focused workspace, counted from 1, and how many there are.
     pub session: (usize, usize),
     /// The focused workspace's name; empty when it has none.
@@ -149,6 +149,7 @@ impl State {
             self.omnibar.model.open(facts, mode, shift);
             self.omnibar.open = true;
             self.omnibar.changed = Some(Instant::now());
+            self.fit_omnibar();
         } else if self.omnibar.model.mode() == mode {
             self.close_omnibar();
         } else {
@@ -185,8 +186,9 @@ impl State {
         }
         let scale = self.dpi as f32;
         let form = self.omnibar_form();
-        let left = self.omnibar_left();
-        if x < left || y >= crate::omnibar_draw::height(form, scale) {
+        let area = self.omnibar_area();
+        let height = crate::omnibar_draw::height(form, area, scale);
+        if x < area.x || y < area.y || y >= area.y + height {
             self.close_omnibar();
             return self.rail_dot_at(x, y).is_none();
         }
@@ -194,8 +196,7 @@ impl State {
         let m = &self.omnibar.model;
         let shown = m.visible();
         let firsts = m.firsts().skip(shown.start).take(shown.len());
-        let width = self.output_size_f().0 - left;
-        let row = form.row_at(firsts, x - left, y, width, scale);
+        let row = form.row_at(firsts, x - area.x, y - area.y, area.w, scale);
         if row.is_some_and(|i| self.omnibar.model.select(shown.start + i)) {
             self.flush_seen();
             self.omnibar_nav(Key::Enter);
@@ -212,13 +213,18 @@ impl State {
         }
         let scale = self.dpi as f32;
         let form = self.omnibar_form();
-        let left = self.omnibar_left();
-        let width = self.output_size_f().0 - left;
-        let rect = |y, w, h| sc_layout::Rect { x: left, y, w, h };
+        let area = self.omnibar_area();
+        let width = area.w;
+        let rect = |y, w, h| sc_layout::Rect {
+            x: area.x,
+            y: area.y + y,
+            w,
+            h,
+        };
         let m = &self.omnibar.model;
         let shown = m.visible();
         let mut rows = vec![SheetRow {
-            rect: rect(0.0, width, crate::omnibar_draw::height(form, scale)),
+            rect: rect(0.0, width, crate::omnibar_draw::height(form, area, scale)),
             on: false,
             kind: m.mode().word(),
             name: m.field.text().to_string(),
@@ -237,8 +243,43 @@ impl State {
         Some(rows)
     }
 
+    /// Narrow where there is no rail: a phone, however it is held.
     pub(crate) fn omnibar_form(&self) -> Form {
-        Form::Wide
+        if self.columns_mode() {
+            Form::Wide
+        } else {
+            Form::Narrow
+        }
+    }
+
+    /// What the sheet drops into: beside the rail, or on a phone between
+    /// the bar's strip and the keyboard or the pill's band.
+    pub(crate) fn omnibar_area(&self) -> sc_layout::Rect {
+        let (w, h) = self.output_size_f();
+        let left = self.omnibar_left();
+        let all = sc_layout::Rect {
+            x: left,
+            y: 0.0,
+            w: w - left,
+            h,
+        };
+        let usable = self.layers.usable(self.dpi);
+        self.omnibar_form()
+            .area(all, usable, sc_layout::bar_rect(w, h).y)
+    }
+
+    /// The list holds what the sheet has height for: fewer rows above a keyboard.
+    pub(crate) fn fit_omnibar(&mut self) {
+        if !self.omnibar.open {
+            return;
+        }
+        let height = self.omnibar_area().h / self.dpi as f32;
+        let before = self.omnibar.model.visible();
+        let room = self.omnibar_form().room(height);
+        self.omnibar.model.set_room(room);
+        if self.omnibar.model.visible() != before {
+            self.needs_render = true;
+        }
     }
 
     /// Where the sheet starts: right of the rail when it is shown.
@@ -543,7 +584,7 @@ impl State {
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
             form: self.omnibar_form(),
-            left: self.omnibar_left(),
+            area: self.omnibar_area(),
             session,
             name,
             mode: m.mode().word(),

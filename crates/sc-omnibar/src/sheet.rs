@@ -2,6 +2,7 @@
 //! fits. Drawing and hit-testing both read them.
 
 use crate::{BREAKS, ROWS};
+use sc_layout::Rect;
 
 /// The ruled gap a new group opens with, and the list's padding at each end.
 const GAP: f32 = 8.0;
@@ -64,14 +65,30 @@ impl Form {
         }
     }
 
+    /// The sheet's height where it has `room`: a narrow one ends with it.
+    pub fn height_in(self, room: f32) -> f32 {
+        match self {
+            Form::Wide => self.height(),
+            Form::Narrow => self.height().min(room),
+        }
+    }
+
+    /// What the sheet drops into: all of the output beside the rail, or
+    /// on a phone the usable area above the pill's `band`.
+    pub fn area(self, all: Rect, usable: Rect, band: f32) -> Rect {
+        match self {
+            Form::Wide => all,
+            Form::Narrow => Rect {
+                h: (band.min(usable.y + usable.h) - usable.y).max(0.0),
+                ..usable
+            },
+        }
+    }
+
     /// What the list holds: all a search lists, or on a narrow sheet what
     /// `height` leaves it, a row at least.
     pub fn room(self, height: f32) -> Room {
-        let height = match self {
-            Form::Wide => self.height(),
-            Form::Narrow => height.min(self.height()),
-        };
-        let body = height - self.bar() - 1.0;
+        let body = self.height_in(height) - self.bar() - 1.0;
         Room {
             row: self.line() as u32,
             gap: GAP as u32,
@@ -159,6 +176,32 @@ mod tests {
         assert_eq!(at(10.0, body + 16.0 + 180.0), None, "the group's gap");
         assert_eq!(at(10.0, body + 16.0 + 192.0), Some(2));
         assert_eq!(at(10.0, body - 1.0), None, "the bar");
+    }
+
+    #[test]
+    fn a_narrow_sheet_keeps_off_the_strip_the_keyboard_and_the_pill() {
+        let rect = |x, y, w, h| Rect { x, y, w, h };
+        let all = rect(0.0, 0.0, 720.0, 1440.0);
+        let band = 1440.0 * 0.97;
+        // Under the bar's strip, with nothing docked below: down to the pill.
+        let usable = rect(0.0, 56.0, 720.0, 1384.0);
+        let area = Form::Narrow.area(all, usable, band);
+        assert_eq!(area, rect(0.0, 56.0, 720.0, band - 56.0));
+        assert_eq!(Form::Narrow.height_in(2000.0), Form::Narrow.height());
+        // A keyboard has the pill's band under its keys.
+        let usable = rect(0.0, 56.0, 720.0, 868.0);
+        let area = Form::Narrow.area(all, usable, band);
+        assert_eq!(area, usable);
+        assert_eq!(Form::Narrow.height_in(area.h / 2.0), 434.0);
+        assert_eq!(
+            Form::Narrow
+                .area(all, rect(0.0, 1430.0, 720.0, 10.0), band)
+                .h,
+            0.0
+        );
+        // The wide sheet has the output, whatever is docked.
+        assert_eq!(Form::Wide.area(all, usable, band), all);
+        assert_eq!(Form::Wide.height_in(100.0), Form::Wide.height());
     }
 
     #[test]
