@@ -17,7 +17,7 @@ here lets a session save a Wi-Fi network for everyone, as
 left to the distro's own NetworkManager policy.
 
 Alpine gets a second package, `postmarketos-ui-springchick`: the apk equivalent
-of `nix/module.nix` (session dependencies + the wvkbd user unit), built from
+of `nix/module.nix` (session dependencies + the keyboard's user unit), built from
 `packaging/nfpm-ui.yaml` by `package.sh`. Other distros do not have it — the
 equivalent wiring there is a differently-named package with a different
 dependency set.

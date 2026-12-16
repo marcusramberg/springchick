@@ -25,7 +25,7 @@
   sits under the glass.
 - **Rotation.** Automatic rotation for fullscreen media and games.
 - **Hardware bindings.** Full support for long/short/chorded hardware button mappings.
-- **Keyboard.** wvkbd pops up automatically, at the right scale.
+- **Keyboard.** `sc-osk`, its own on-screen keyboard, pops up automatically.
 - **Wide protocol support.** Screencopy, screenshots, clipboard, idle inhibitor,
   session lock, external display mirroring.
 - **Power efficient** uses systemd user slices for background
@@ -76,7 +76,7 @@ sudo apk update && sudo apk add postmarketos-ui-springchick
 ```
 
 `postmarketos-ui-springchick` pulls in `springchick` plus the session bits
-(wvkbd + its systemd user unit, the portal stack, gnome-keyring, tinydm). If
+(the keyboard's systemd user unit, the portal stack, gnome-keyring, tinydm). If
 you would rather wire that up yourself, `apk add springchick` alone is just the
 compositor and its `springchick-session` wrapper.
 
