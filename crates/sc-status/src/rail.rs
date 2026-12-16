@@ -6,7 +6,7 @@ use skia_safe::{Canvas, Color, Font, Rect};
 
 use sc_config::style::{rail, wash};
 use sc_config::RailIcon;
-use sc_skia::fill;
+use sc_skia::{fill, rgba};
 
 use crate::dots;
 use crate::icons::{self, Ink};
@@ -17,10 +17,6 @@ use crate::Status;
 pub const CLOCK_SIZE: f32 = 13.0;
 /// fjordxy's `gaugeHeight`.
 pub const GAUGE: f32 = 10.0;
-
-pub fn rgba(rgb: u32, alpha: f32) -> Color {
-    Color::from(((alpha.clamp(0.0, 1.0) * 255.0) as u32) << 24 | rgb)
-}
 
 /// How long a connection in progress takes to fill its icon, seconds.
 const STEP_SECS: f64 = 1.2;

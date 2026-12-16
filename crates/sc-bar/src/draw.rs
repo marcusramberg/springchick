@@ -15,7 +15,7 @@ use crate::panel::{
 use crate::system::System;
 use sc_anim::smoothstep;
 use sc_config::style::{radius, wash};
-use sc_skia::{fill, skia};
+use sc_skia::{fill, rgba, skia};
 use sc_status::rail::{cellular, signal_bars, wifi_symbol, GAUGE};
 use sc_status::symbols::Symbol;
 
@@ -25,10 +25,6 @@ const TILE_ON: f32 = 0.92;
 const PAD: f32 = 20.0;
 /// fjordxy's `fontSize`.
 const SIZE: f32 = 13.0;
-
-fn rgba(rgb: u32, alpha: f32) -> Color {
-    Color::from(((alpha.clamp(0.0, 1.0) * 255.0) as u32) << 24 | rgb)
-}
 
 /// Plex Mono everywhere, as on fjordxy.
 pub fn font() -> Font {
