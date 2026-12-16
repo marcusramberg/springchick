@@ -2,7 +2,8 @@
 # pull-down on Home opens it with the keyboard under it, the keys type into
 # its field, a tap on a row opens the app and a second pick brings the same
 # window back, the keyboard's return opens the first row, the library's
-# search bar opens it too, and a touch below it puts it away.
+# search bar opens it too, and a touch below it puts it away. A finger held
+# on an app's row lifts the app, to be dragged onto Home.
 #
 # Run:  nix build .#checks.aarch64-linux.vm-omnibar-phone -L
 { self, pkgs }:
@@ -159,7 +160,9 @@ mkTest {
         return [w for w in dbg("windows")[3:].splitlines() if f" {app} " in w]
 
     # The restart that seeds Home leaves sc-osk exited: it ends cleanly with
-    # its compositor, and its unit restarts only on failure.
+    # its compositor, and its unit restarts only on failure. Caught in its
+    # first roundtrip it panics instead, so the journal counts from here.
+    since = machine.succeed("date '+%Y-%m-%d %H:%M:%S'").strip()
     machine.succeed(f"{USER} start sc-osk.service")
     machine.wait_until_succeeds("journalctl -b | grep -F 'springchick osk'", timeout=30)
     machine.fail("journalctl -b | grep -F 'no /dev/uinput'")
@@ -195,8 +198,8 @@ mkTest {
     assert s["rows"][0]["name"] == "red" and s["rows"][0]["on"], s["rows"][0]
     assert all(r["rect"][1] + r["rect"][3] <= keys_top for r in s["rows"]), s
 
-    # A tap on a row opens the app, and the sheet goes. The keyboard is the
-    # terminal's now: the shell asks for it no more.
+    # A tap on a row opens the app as the finger lifts, and the sheet goes.
+    # The keyboard is the terminal's now: the shell asks for it no more.
     tap_row(s, "red")
     wait("windows", " red ")
     wait("workspaces", r"^ok app \*\[[0-9]+\] /")
@@ -250,8 +253,54 @@ mkTest {
 
     # Nothing above may leave the compositor drawing frames for ever.
     wait("busy", "idle")
+
+    # Held for half a second, an app's row is lifted off the sheet as its
+    # icon, under the same finger: dragged onto blue's place and let go
+    # there, it stays, before blue, and nothing opens.
+    JOURNAL = "journalctl -b _SYSTEMD_USER_UNIT=springchick.service"
+    place = re.search(r"icons=blue@(\d+),(\d+)", dbg("home"))
+    assert place is not None, dbg("home")
+    bx, by = int(place.group(1)), int(place.group(2))
+    pull_down()
+    type_keys("gre")
+    row = next(r for r in open_sheet()["rows"] if r["name"] == "green")
+    x, y, w, h = row["rect"]
+    # At rest for 0.9 s, then five seconds on the way: long enough to be
+    # caught half way.
+    machine.succeed(
+        f"({IPC} tswipe {x + w // 2} {y + h // 2} {bx} {by} 5000 900 > /tmp/drag.out 2>&1 &)"
+    )
+    machine.wait_until_succeeds(f"{JOURNAL} | grep -qF 'search drag lifted app_id=green'", timeout=15)
+    machine.screenshot("10-mid-drag")
+    assert sheet() is None, "the sheet closes as the app is lifted"
+    machine.wait_until_succeeds("grep -q '^ok' /tmp/drag.out", timeout=30)
+    machine.wait_until_succeeds(
+        f"{JOURNAL} | grep -qE 'arrange drop app_id=green action=Reorder'", timeout=15
+    )
+    # Arranging wiggles the icons for as long as it lasts: nothing settles.
+    machine.sleep(1)
+    shot("11-dropped")
+    home = dbg("home")
+    assert "page0=green blue" in home.splitlines(), home
+    assert f"green@{bx},{by}" in home, home
+    assert "arrange=true" in home, home
+    assert dbg("windows") == before, f"{before!r} -> {dbg('windows')!r}"
+    assert dbg("workspaces").startswith("ok home"), dbg("workspaces")
+    assert dbg("keyboard") == "ok down"
+
+    # A still tap on empty Home ends the arranging. The icons a reorder
+    # moved never quite settle (their springs stop a few float steps short,
+    # as after any arrange drop), so that alone may keep frames coming.
+    dbg(f"tap {W // 2} {int(H * 0.6)}")
+    wait("home", "arrange=false")
+    machine.sleep(2)
+    wait("busy", "^ok (idle|grid-springs) ")
+    assert sheet() is None
+
+    machine.succeed(f"{USER} is-active sc-osk.service")
     machine.fail(
-        "journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"
+        f"journalctl -b --since '{since}'"
+        " | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"
     )
   '';
 }

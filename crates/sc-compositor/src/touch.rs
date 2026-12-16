@@ -449,7 +449,7 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
         }
         // Only the left button drags a slider.
         let grip = (button == BTN_LEFT).then_some(DragInput::Pointer);
-        if state.drawer_press(x, y, grip) || state.omnibar_press(x, y) {
+        if state.drawer_press(x, y, grip) || state.omnibar_press(x, y, None) {
             return;
         }
         if button == BTN_LEFT && pip_press(state, x, y, DragInput::Pointer) {
@@ -683,7 +683,9 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
         }
         return;
     }
-    if state.drawer_press(x, y, Some(DragInput::Touch(slot))) || state.omnibar_press(x, y) {
+    if state.drawer_press(x, y, Some(DragInput::Touch(slot)))
+        || state.omnibar_press(x, y, Some(slot))
+    {
         return;
     }
     if pip_press(state, x, y, DragInput::Touch(slot)) {
@@ -747,7 +749,7 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
         state.pip_drag_motion(x, y);
         return;
     }
-    if state.drawer_slide(x, DragInput::Touch(slot)) {
+    if state.drawer_slide(x, DragInput::Touch(slot)) || state.omnibar_finger_moved(x, y, slot) {
         return;
     }
     if let Some((_, _, at)) = state.pip_touch.as_mut().filter(|(s, ..)| *s == slot) {
@@ -838,6 +840,7 @@ pub fn cancel(state: &mut State) {
         state.pip_drag_end();
     }
     state.drawer_touch_cancelled();
+    state.omnibar_finger_cancelled();
     state.cancel_gestures();
     state.needs_render = true;
 }
@@ -852,7 +855,7 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
     if state.bar_candidate.is_some_and(|(s, ..)| s == slot) {
         state.bar_candidate = None;
     }
-    if state.drawer_release(DragInput::Touch(slot)) {
+    if state.drawer_release(DragInput::Touch(slot)) || state.omnibar_finger_up(slot) {
         return;
     }
     if state.pip_touch.is_some_and(|(s, ..)| s == slot) {

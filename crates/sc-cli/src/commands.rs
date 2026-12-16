@@ -125,6 +125,7 @@ const SWIPE: &[Arg] = &[
     req("X2", Kind::Px, "Where it ends"),
     req("Y2", Kind::Px, ""),
     opt("MS", Kind::Int, "How long it takes (200)"),
+    opt("HOLD", Kind::Int, "How long it rests before it moves (0)"),
 ];
 const KEY: Arg = req(
     "KEY",
@@ -212,14 +213,18 @@ pub const COMMANDS: &[Command] = &[
         group: Group::Input,
         args: SWIPE,
         help: "A shell gesture (home, switcher, quick-switch); clients don't see it",
-        examples: &["swipe 10 20 30 40", "swipe 10 20 30 40 500"],
+        examples: &[
+            "swipe 10 20 30 40",
+            "swipe 10 20 30 40 500",
+            "swipe 10 20 30 40 500 600",
+        ],
     },
     Command {
         name: "tswipe",
         group: Group::Input,
         args: SWIPE,
         help: "A finger drag: scrolls the client under it",
-        examples: &["tswipe 10 20 30 40 300"],
+        examples: &["tswipe 10 20 30 40 300", "tswipe 10 20 30 40 300 600"],
     },
     Command {
         name: "down",

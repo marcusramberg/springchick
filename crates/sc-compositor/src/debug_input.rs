@@ -15,6 +15,8 @@ pub enum DebugCmd {
         from: (f32, f32),
         to: (f32, f32),
         dur_ms: u32,
+        /// It rests this long where it came down before it moves: a long press.
+        hold_ms: u32,
         /// `tswipe`: a finger through `touch::down`/`motion`/`up`, so a client
         /// under it scrolls; `swipe` only feeds the shell's gesture funnel.
         touch: bool,
@@ -270,6 +272,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             let x2 = num(&mut tok)?;
             let y2 = num(&mut tok)?;
             let dur_ms = opt_u32(&mut tok, 200)?;
+            let hold_ms = opt_u32(&mut tok, 0)?;
             done(tok)?;
             if !in_bounds(x1, y1) || !in_bounds(x2, y2) {
                 return Err("range".to_string());
@@ -278,6 +281,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
                 from: (x1, y1),
                 to: (x2, y2),
                 dur_ms,
+                hold_ms,
                 touch: verb == "tswipe",
             }
         }
@@ -396,6 +400,7 @@ pub type RecordRequest = (Option<(String, f64)>, SyncSender<Reply>);
 pub struct ActiveGesture {
     start: Instant,
     dur_ms: u32,
+    hold_ms: u32,
     from: (f32, f32),
     to: (f32, f32),
     started: bool,
@@ -611,11 +616,13 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             from,
             to,
             dur_ms,
+            hold_ms,
             touch,
         } => {
             state.active_gesture = Some(ActiveGesture {
                 start: Instant::now(),
                 dur_ms,
+                hold_ms,
                 from,
                 to,
                 started: false,
@@ -663,7 +670,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Drag { app_id, at } => {
             if state.app_catalog.contains_key(&app_id) {
-                state.lift_from_search(app_id, at);
+                state.lift_from_search(app_id, at, None);
                 let _ = reply.send("ok\n".into());
             } else {
                 let _ = reply.send("err unknown-app\n".into());
@@ -959,7 +966,12 @@ fn advance_gesture(state: &mut State) {
         return;
     }
 
-    let elapsed = g.start.elapsed().as_millis() as f32;
+    let elapsed = g.start.elapsed().as_millis() as f32 - g.hold_ms as f32;
+    // A finger at rest sends nothing.
+    if elapsed < 0.0 {
+        state.active_gesture = Some(g);
+        return;
+    }
     let t = swipe_t(elapsed, g.dur_ms);
     let (px, py) = sc_anim::lerp_point(g.from, g.to, t);
     if g.touch {
@@ -1373,6 +1385,7 @@ mod tests {
                 from: (1.0, 2.0),
                 to: (3.0, 4.0),
                 dur_ms: 500,
+                hold_ms: 0,
                 touch: false
             })
         );
@@ -1382,6 +1395,7 @@ mod tests {
                 from: (1.0, 2.0),
                 to: (3.0, 4.0),
                 dur_ms: 200,
+                hold_ms: 0,
                 touch: false
             })
         );
@@ -1395,6 +1409,17 @@ mod tests {
                 from: (1.0, 2.0),
                 to: (3.0, 4.0),
                 dur_ms: 300,
+                hold_ms: 0,
+                touch: true
+            })
+        );
+        assert_eq!(
+            p("tswipe 1 2 3 4 300 600"),
+            Ok(DebugCmd::Swipe {
+                from: (1.0, 2.0),
+                to: (3.0, 4.0),
+                dur_ms: 300,
+                hold_ms: 600,
                 touch: true
             })
         );
