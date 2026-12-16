@@ -78,14 +78,21 @@ impl State {
         }
     }
 
-    /// Raises it instead if already running. `fade` brings it in in place,
-    /// over the library's search bar; otherwise it slides up.
+    /// A phone searches in the omnibar. Elsewhere it is the search app,
+    /// raised instead if already running: `fade` brings it in in place, over
+    /// the library's search bar; otherwise it slides up.
     pub(crate) fn open_search(&mut self, fade: bool) {
-        self.search_fades = fade;
-        let open_mode = self.search_open_mode();
         self.search_arm = None;
         self.cancel_page_drag();
         self.pending_launch = None;
+        if !self.columns_mode() {
+            if !self.omnibar.open {
+                self.toggle_omnibar();
+            }
+            return;
+        }
+        self.search_fades = fade;
+        let open_mode = self.search_open_mode();
         for (idx, slot) in self.toplevels.iter().enumerate() {
             if slot.as_ref().is_some_and(|tl| tl.app_id == SEARCH_APP_ID) {
                 // Animate like the first map; `RaiseApp` would pop it in.
