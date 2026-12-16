@@ -28,6 +28,7 @@ members = [
   "crates/sc-notices",
   "crates/sc-status",
   "crates/sc-bar",
+  "crates/sc-lock",
   "crates/sc-compositor",
   "crates/sc-controls-model",
   "crates/sc-controls-shell",
