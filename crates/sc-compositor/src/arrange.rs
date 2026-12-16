@@ -284,7 +284,13 @@ impl State {
     /// Take a drag over from the search app with the finger still down. Search
     /// owns the touch, so send `wl_touch.cancel` and repoint the slot at our own
     /// gesture funnel. `at` overrides the position; a real handoff passes `None`.
-    pub(crate) fn lift_from_search(&mut self, app_id: String, at: Option<(f32, f32)>) {
+    /// The omnibar's own finger comes with its `slot`.
+    pub(crate) fn lift_from_search(
+        &mut self,
+        app_id: String,
+        at: Option<(f32, f32)>,
+        slot: Option<smithay::backend::input::TouchSlot>,
+    ) {
         let (w, h) = self.output_size_f();
         let at = at
             .or(self.last_touch_pos)
@@ -292,7 +298,7 @@ impl State {
             .unwrap_or((w * 0.5, h * 0.5));
         debug!(target: "springchick::debug", "search drag lifted app_id={app_id} at={at:?}");
         // A pointer-driven drag has no slot and already drives the funnel.
-        let slot = self.touch_targets.keys().copied().next();
+        let slot = slot.or_else(|| self.touch_targets.keys().copied().next());
         let touch = self.touch.clone();
         touch.cancel(self);
         self.touch_targets.clear();

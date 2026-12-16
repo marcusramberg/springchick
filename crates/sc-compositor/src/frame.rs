@@ -478,6 +478,7 @@ impl State {
                 self.pointer_down && self.switcher_drag.is_some_and(|d| d.awaiting_hold()),
                 "card-held",
             ),
+            (self.omnibar.finger_waits(), "row-held"),
             (
                 self.icon_menu
                     .as_ref()
@@ -524,6 +525,7 @@ impl State {
         self.maybe_engage_arrange_hold();
         self.omnibar_on_blank();
         self.fit_omnibar();
+        self.omnibar_hold();
         self.maybe_open_icon_menu();
         if let Some(menu) = &mut self.icon_menu {
             menu.open.step(dt);

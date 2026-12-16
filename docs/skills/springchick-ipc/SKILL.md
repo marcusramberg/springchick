@@ -65,8 +65,8 @@ Under the verbs its rows show.
 | Verb | Does |
 |---|---|
 | `tap X Y` (alias `touch`) | A real wl_touch contact: the client under it, else the shell |
-| `swipe X1 Y1 X2 Y2 [MS=200]` | Shell gesture funnel only (home, switcher, quick-switch); clients don't see it |
-| `tswipe X1 Y1 X2 Y2 [MS=200]` | A real finger drag: scrolls the client under it |
+| `swipe X1 Y1 X2 Y2 [MS=200] [HOLD_MS=0]` | Shell gesture funnel only (home, switcher, quick-switch); clients don't see it. It rests `HOLD_MS` where it starts before it moves |
+| `tswipe X1 Y1 X2 Y2 [MS=200] [HOLD_MS=0]` | A real finger drag: scrolls the client under it. With `HOLD_MS` a long press first: held on an app's row in a phone's omnibar, it lifts the app and drags it |
 | `down X Y` / `move X Y` / `up` | A shell gesture by hand (long press, arrange drag) |
 | `key NAME [HOLD_MS=0]` | Press and release an xkb keysym (`XF86PowerOff`, `Tab`, `a`). `err unknown-keysym` / `err unmapped-keysym` |
 | `keydown NAME` / `keyup NAME` | Leave a key held, for chords: `keydown Super_L`, `key Tab`, `keyup Super_L` |

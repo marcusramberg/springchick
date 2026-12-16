@@ -71,6 +71,12 @@ impl Form {
         self == Form::Narrow
     }
 
+    /// Whether a finger's row waits for it to lift, or to rest long enough
+    /// to lift an app: a phone's. On a wide sheet a touch acts as a click does.
+    pub fn holds(self) -> bool {
+        self == Form::Narrow
+    }
+
     /// Whether an app's row brings back the window it has, as its icon
     /// does: a phone shows one at a time, with nowhere to open another beside it.
     pub fn raises(self) -> bool {
@@ -226,6 +232,12 @@ mod tests {
     fn only_a_phone_s_sheet_leaves_the_layers_over_it_their_presses() {
         assert!(Form::Narrow.under_layers());
         assert!(!Form::Wide.under_layers());
+    }
+
+    #[test]
+    fn only_a_phone_s_rows_wait_for_the_finger() {
+        assert!(Form::Narrow.holds());
+        assert!(!Form::Wide.holds(), "a touch there acts when it lands");
     }
 
     #[test]

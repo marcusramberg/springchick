@@ -6,11 +6,13 @@
 
 mod diagram;
 mod field;
+mod finger;
 mod notices;
 mod sheet;
 
 pub use diagram::{fraction, Cell, Diagram, Look, StackRow};
 pub use field::Field;
+pub use finger::Finger;
 pub use notices::{ago, Notice, Source};
 pub use sheet::{Form, Room};
 
@@ -801,6 +803,14 @@ impl Omnibar {
         self.settle(kept.unwrap_or(self.cursor));
         if kept.is_some() {
             (self.instance, self.armed) = (instance, armed);
+        }
+    }
+
+    /// The app row `i` opens, which a finger held there lifts onto Home.
+    pub fn app_at(&self, i: usize) -> Option<&str> {
+        match &self.rows.get(i)?.target {
+            Target::App(id) => Some(id),
+            _ => None,
         }
     }
 
@@ -1860,6 +1870,18 @@ mod tests {
         assert_eq!(names("1"), ["browser", "notes"]);
         assert_eq!(names("note"), ["notes"]);
         assert_eq!(names("telegram"), ["chat"]);
+    }
+
+    #[test]
+    fn only_an_app_s_row_has_an_app_to_lift() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, false);
+        assert_eq!(o.app_at(0), Some("com.mitchellh.ghostty"));
+        o.field.insert("chat");
+        o.edited();
+        let window = o.rows().iter().position(|r| r.kind == Kind::Window);
+        assert_eq!(o.app_at(window.unwrap()), None);
+        assert_eq!(o.app_at(99), None);
     }
 
     #[test]

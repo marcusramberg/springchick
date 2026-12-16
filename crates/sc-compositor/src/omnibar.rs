@@ -4,9 +4,11 @@
 use std::time::{Duration, Instant};
 
 use sc_omnibar::{
-    App, Diagram, Facts, Form, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Text, Window,
+    App, Diagram, Facts, Finger, Form, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target,
+    Text, Window,
 };
 use sc_shell_model::eff;
+use smithay::backend::input::TouchSlot;
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
 use crate::state::State;
@@ -25,6 +27,18 @@ pub(crate) struct OmnibarState {
     unasked: bool,
     /// Names given to workspaces, the latest first.
     used: Vec<String>,
+    /// A finger down on a row of a phone's sheet.
+    finger: Option<Resting>,
+}
+
+#[derive(Debug)]
+struct Resting {
+    finger: Finger,
+    slot: TouchSlot,
+    since: Instant,
+    /// Where it came down, and where it is.
+    from: (f32, f32),
+    at: (f32, f32),
 }
 
 /// How many names given before rename suggests.
@@ -65,6 +79,11 @@ impl OmnibarState {
     /// Asked for or used: it is the user's now, wherever they go.
     pub fn claim(&mut self) {
         self.unasked = false;
+    }
+
+    /// A finger rests on an app's row: its hold is a timer, which needs frames.
+    pub fn finger_waits(&self) -> bool {
+        self.finger.as_ref().is_some_and(|r| r.finger.waits())
     }
 
     pub fn is_moving(&self, now: Instant) -> bool {
@@ -177,7 +196,8 @@ impl State {
     /// While open every press is the omnibar's: a row runs, the rest of the
     /// sheet stays, and anywhere else (the rail included) closes it without
     /// reaching beneath, but for a workspace's dot and a phone's keyboard.
-    pub(crate) fn omnibar_press(&mut self, x: f32, y: f32) -> bool {
+    /// A phone's row waits for its `finger` to lift ([`Finger`]).
+    pub(crate) fn omnibar_press(&mut self, x: f32, y: f32, finger: Option<TouchSlot>) -> bool {
         if self.banner_press(x, y) {
             return true;
         }
@@ -200,11 +220,72 @@ impl State {
         let shown = m.visible();
         let firsts = m.firsts().skip(shown.start).take(shown.len());
         let row = form.row_at(firsts, x - area.x, y - area.y, area.w, scale);
-        if row.is_some_and(|i| self.omnibar.model.select(shown.start + i)) {
+        let Some(row) = row.map(|i| shown.start + i) else {
+            return true;
+        };
+        if !self.omnibar.model.select(row) {
+            return true;
+        }
+        self.flush_seen();
+        match finger.filter(|_| form.holds()) {
+            Some(slot) => {
+                let app = self.omnibar.model.app_at(row).map(str::to_string);
+                self.omnibar.finger = Some(Resting {
+                    finger: Finger::down(row, app),
+                    slot,
+                    since: Instant::now(),
+                    from: (x, y),
+                    at: (x, y),
+                });
+                self.needs_render = true;
+            }
+            None => self.omnibar_nav(Key::Enter),
+        }
+        true
+    }
+
+    /// True for the finger that came down on a row: its moves are the sheet's.
+    pub(crate) fn omnibar_finger_moved(&mut self, x: f32, y: f32, slot: TouchSlot) -> bool {
+        let Some(r) = self.omnibar.finger.as_mut().filter(|r| r.slot == slot) else {
+            return false;
+        };
+        r.at = (x, y);
+        let far = sc_input::home::exceeds_icon_hold_slop(x - r.from.0, y - r.from.1);
+        r.finger.moved(far);
+        true
+    }
+
+    /// True for the finger that came down on a row, which runs unless it strayed.
+    pub(crate) fn omnibar_finger_up(&mut self, slot: TouchSlot) -> bool {
+        if self.omnibar.finger.as_ref().is_none_or(|r| r.slot != slot) {
+            return false;
+        }
+        let row = self.omnibar.finger.take().and_then(|r| r.finger.up());
+        if self.omnibar.open && row.is_some_and(|row| self.omnibar.model.select(row)) {
             self.flush_seen();
             self.omnibar_nav(Key::Enter);
         }
         true
+    }
+
+    pub(crate) fn omnibar_finger_cancelled(&mut self) {
+        self.omnibar.finger = None;
+    }
+
+    /// Each frame: an app's row held long enough leaves the sheet under the
+    /// finger, as an icon to drag onto Home.
+    pub(crate) fn omnibar_hold(&mut self) {
+        let hold = Duration::from_millis(crate::arrange::HOLD_MS as u64);
+        let Some(r) = &self.omnibar.finger else {
+            return;
+        };
+        let Some(app) = r.finger.held(r.since.elapsed(), hold) else {
+            return;
+        };
+        let (app, at, slot) = (app.to_string(), r.at, r.slot);
+        self.omnibar.finger = None;
+        self.close_omnibar();
+        self.lift_from_search(app, Some(at), Some(slot));
     }
 
     /// The open sheet and the rows on it, where they are drawn, for the
@@ -297,6 +378,7 @@ impl State {
 
     pub(crate) fn close_omnibar(&mut self) {
         self.omnibar.claim();
+        self.omnibar.finger = None;
         if self.omnibar.open {
             self.omnibar.open = false;
             self.omnibar.changed = Some(Instant::now());
