@@ -1,12 +1,30 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use skia_safe::{Font, FontMgr, FontStyle, Typeface};
 
 /// `s` split where `font` runs out of glyphs: Plex Mono has no emoji and no CJK,
 /// and notifications and window titles are other people's text. Each run comes with a font
 /// that can draw it, at `font`'s size.
 pub fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
+    // The emoji font by name first: matched by character alone, fontconfig
+    // hands out DejaVu's few outline emoji.
+    runs_with(font, s, &["Noto Color Emoji", "sans-serif"], |face| {
+        Font::from_typeface(face, font.size())
+    })
+}
+
+/// [`runs`] with the `families` to look in for what `font` lacks, in turn,
+/// and `other` to make the font of a face found there.
+pub fn runs_with(
+    font: &Font,
+    s: &str,
+    families: &'static [&'static str],
+    other: impl Fn(Typeface) -> Font,
+) -> Vec<(String, Font)> {
+    type Found = HashMap<(&'static [&'static str], char), Option<Typeface>>;
     thread_local! {
-        static FOUND: std::cell::RefCell<std::collections::HashMap<char, Option<Typeface>>> =
-            Default::default();
+        static FOUND: RefCell<Found> = Default::default();
     }
     let mut out: Vec<(String, Option<Typeface>)> = Vec::new();
     for c in s.chars() {
@@ -14,47 +32,71 @@ pub fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
         if matches!(c, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
             continue;
         }
-        let other = if font.unichar_to_glyph(c as i32) != 0 {
+        let face = if font.unichar_to_glyph(c as i32) != 0 {
             None
         } else {
             FOUND.with(|found| {
                 found
                     .borrow_mut()
-                    .entry(c)
+                    .entry((families, c))
                     .or_insert_with(|| {
-                        // The emoji font by name first: matched by character
-                        // alone, fontconfig hands out DejaVu's few outline
-                        // emoji. It answers for any character, so its glyph
-                        // is checked.
                         let mgr = FontMgr::default();
-                        ["Noto Color Emoji", "sans-serif"]
-                            .iter()
-                            .find_map(|family| {
-                                mgr.match_family_style_character(
-                                    family,
-                                    FontStyle::normal(),
-                                    &[],
-                                    c as i32,
-                                )
-                                .filter(|face| face.unichar_to_glyph(c as i32) != 0)
-                            })
+                        families.iter().find_map(|family| {
+                            // A family answers for any character, so its glyph is checked.
+                            mgr.match_family_style_character(
+                                family,
+                                FontStyle::normal(),
+                                &[],
+                                c as i32,
+                            )
+                            .filter(|face| face.unichar_to_glyph(c as i32) != 0)
+                        })
                     })
                     .clone()
             })
         };
         let id = |t: &Option<Typeface>| t.as_ref().map(|t| t.unique_id());
         match out.last_mut() {
-            Some((run, face)) if id(face) == id(&other) => run.push(c),
-            _ => out.push((c.to_string(), other)),
+            Some((run, last)) if id(last) == id(&face) => run.push(c),
+            _ => out.push((c.to_string(), face)),
         }
     }
     out.into_iter()
-        .map(|(run, face)| {
-            let font = match face {
-                Some(face) => Font::from_typeface(face, font.size()),
-                None => font.clone(),
-            };
-            (run, font)
-        })
+        .map(|(run, face)| (run, face.map_or_else(|| font.clone(), &other)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inter() -> Font {
+        Font::from_typeface(crate::typeface(crate::INTER, "sans-serif").unwrap(), 14.0)
+    }
+
+    #[test]
+    fn text_the_font_has_is_one_run_in_it() {
+        let font = inter();
+        let runs = runs(&font, "08:48 Tue");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, "08:48 Tue");
+        assert_eq!(runs[0].1, font);
+    }
+
+    #[test]
+    fn joiners_and_variation_selectors_are_left_out() {
+        let runs = runs(&inter(), "a\u{200d}b\u{fe0e}c\u{fe0f}");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, "abc");
+    }
+
+    #[test]
+    fn what_no_family_has_stays_in_the_run_and_the_font() {
+        let font = inter();
+        let none = |_| unreachable!("no family to find a face in");
+        let runs = runs_with(&font, "a\u{1f600}b", &[], none);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, "a\u{1f600}b");
+        assert_eq!(runs[0].1, font);
+    }
 }

@@ -1,8 +1,5 @@
 //! Text: the three faces a drawer is set in, and runs for what they lack.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
 use sc_controls_shell::Measure;
 use sc_skia::fill;
 use skia_safe::font_style::{Slant, Weight, Width};
@@ -55,47 +52,9 @@ fn font(face: &Typeface, size: f32) -> Font {
 
 /// `s` split where `face` lacks glyphs, each run with a font that can draw it.
 fn runs(face: &Typeface, size: f32, s: &str) -> Vec<(String, Font)> {
-    thread_local! {
-        static FOUND: RefCell<HashMap<char, Option<Typeface>>> = Default::default();
-    }
-    let mut out: Vec<(String, Option<Typeface>)> = Vec::new();
-    for c in s.chars() {
-        // Joiners and variation selectors draw as boxes unshaped.
-        if matches!(c, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
-            continue;
-        }
-        let other = if face.unichar_to_glyph(c as i32) != 0 {
-            None
-        } else {
-            FOUND.with(|found| {
-                found
-                    .borrow_mut()
-                    .entry(c)
-                    .or_insert_with(|| {
-                        // Plex Mono has no ↵; another mono keeps it in step.
-                        let mgr = FontMgr::default();
-                        ["monospace", "sans-serif"].iter().find_map(|family| {
-                            mgr.match_family_style_character(
-                                family,
-                                FontStyle::normal(),
-                                &[],
-                                c as i32,
-                            )
-                            .filter(|face| face.unichar_to_glyph(c as i32) != 0)
-                        })
-                    })
-                    .clone()
-            })
-        };
-        let id = |t: &Option<Typeface>| t.as_ref().map(|t| t.unique_id());
-        match out.last_mut() {
-            Some((run, last)) if id(last) == id(&other) => run.push(c),
-            _ => out.push((c.to_string(), other)),
-        }
-    }
-    out.into_iter()
-        .map(|(run, other)| (run, font(other.as_ref().unwrap_or(face), size)))
-        .collect()
+    // Plex Mono has no ↵; another mono keeps it in step.
+    let families = &["monospace", "sans-serif"];
+    sc_fonts::runs_with(&font(face, size), s, families, |other| font(&other, size))
 }
 
 pub(crate) fn width(face: &Typeface, size: f32, s: &str) -> f32 {
