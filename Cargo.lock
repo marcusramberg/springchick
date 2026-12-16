@@ -3351,6 +3351,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-enrol"
+version = "0.1.0"
+dependencies = [
+ "glutin",
+ "glutin-winit",
+ "raw-window-handle",
+ "sc-config",
+ "sc-fingerprint",
+ "sc-fonts",
+ "sc-haptics",
+ "sc-layout",
+ "sc-panel",
+ "sc-skia",
+ "skia-safe",
+ "winit 0.30.13",
+]
+
+[[package]]
 name = "sc-env"
 version = "0.1.0"
 

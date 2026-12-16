@@ -30,6 +30,7 @@ members = [
   "crates/sc-bar",
   "crates/sc-lock",
   "crates/sc-fingerprint",
+  "crates/sc-enrol",
   "crates/sc-compositor",
   "crates/sc-controls-model",
   "crates/sc-controls-shell",

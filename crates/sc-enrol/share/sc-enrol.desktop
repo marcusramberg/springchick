@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Fingerprints
+Comment=Enrol a finger on the fingerprint sensor
+Exec=sc-enrol
+Icon=sc-enrol
+Categories=Settings;
