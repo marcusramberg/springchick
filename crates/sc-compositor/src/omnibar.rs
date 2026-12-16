@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use sc_omnibar::{
-    App, Diagram, Facts, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Text, Window,
+    App, Diagram, Facts, Form, Key, Mode, Note, Omnibar, Outcome, Press, Side, Target, Text, Window,
 };
 use sc_shell_model::eff;
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
@@ -77,6 +77,7 @@ impl OmnibarState {
 #[derive(Clone, Debug)]
 pub(crate) struct OmnibarView {
     pub shown: f32,
+    pub form: Form,
     /// Where the sheet starts: right of the rail when it is shown.
     pub left: f32,
     /// The focused workspace, counted from 1, and how many there are.
@@ -183,8 +184,9 @@ impl State {
             return false;
         }
         let scale = self.dpi as f32;
+        let form = self.omnibar_form();
         let left = self.omnibar_left();
-        if x < left || y >= crate::omnibar_draw::height(scale) {
+        if x < left || y >= crate::omnibar_draw::height(form, scale) {
             self.close_omnibar();
             return self.rail_dot_at(x, y).is_none();
         }
@@ -193,12 +195,16 @@ impl State {
         let shown = m.visible();
         let firsts = m.firsts().skip(shown.start).take(shown.len());
         let width = self.output_size_f().0 - left;
-        let row = crate::omnibar_draw::row_at(firsts, x - left, y, width, scale);
+        let row = form.row_at(firsts, x - left, y, width, scale);
         if row.is_some_and(|i| self.omnibar.model.select(shown.start + i)) {
             self.flush_seen();
             self.omnibar_nav(Key::Enter);
         }
         true
+    }
+
+    pub(crate) fn omnibar_form(&self) -> Form {
+        Form::Wide
     }
 
     /// Where the sheet starts: right of the rail when it is shown.
@@ -502,6 +508,7 @@ impl State {
         });
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
+            form: self.omnibar_form(),
             left: self.omnibar_left(),
             session,
             name,
