@@ -138,7 +138,7 @@ The rest follow the same pattern: `vm-arrange` (arrange mode), `vm-icon-menu`
 (screencopy, with grim as the oracle), `vm-portal` (file chooser fit),
 `vm-pointer` (USB mouse), `vm-outputs` (wlr-output-management, with
 wlr-randr), `vm-outputs-multi` (two vkms screens: switching the main one,
-hotplug), `vm-bar-lock` (sc-bar's lock screen: blank, PIN,
+hotplug), `vm-sc-lock` (sc-lock: blank, PIN, keyboard,
 restart) and `vm-card-mask` (rounded mask on a viewported client). Each
 `nix/vm-*-test.nix` opens with a comment saying what it asserts.
 

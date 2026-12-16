@@ -15,9 +15,11 @@
 - **Status bar.** Pull down on the right for the controls (radios, sliders,
   media, power, your own app shortcuts), on the left for Notification Centre.
   New notifications drop in as banners.
-- **Lock screen.** With `lock_on_blank`, a dark screen locks: clock and
-  notifications, swipe up for the PIN pad. Or bring your own: `locker =
-  "swaylock -f"`.
+- **Lock screen.** `sc-lock`, on a phone and a desktop alike: a keyboard types
+  the password, a touch brings up the PIN pad, and an enrolled finger unlocks,
+  with the sensor marked where it sits under the glass. A phone lists its
+  notifications under the clock. With `lock_on_blank`, a dark screen locks.
+  Or bring your own: `locker = "swaylock -f"`.
 - **Rotation.** Automatic rotation for fullscreen media and games.
 - **Hardware bindings.** Full support for long/short/chorded hardware button mappings.
 - **Keyboard.** wvkbd pops up automatically, at the right scale.

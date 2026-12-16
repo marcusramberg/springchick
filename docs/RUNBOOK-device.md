@@ -109,7 +109,7 @@ command = "foot"
 | `overview` | zoom out to every workspace, or back |
 | `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace, past Rex sessions' (above them all, a new one at the top); a session's block moves into the nearest session that way on its own machine, or down past the last into a new session at the bottom; the session it leaves empty ends. Its session's only block with nowhere to go, or one whose Rex window holds other blocks, stays and shakes |
 | `logout` | end the session, as sc-bar's Log out does |
-| `lock` | lock the session: `[main] locker` if set, else sc-bar's lock screen via logind |
+| `lock` | lock the session: `[main] locker` if set, else sc-lock |
 | `sleep` / `restart` / `power-off` | suspend, reboot or power off through logind, as sc-bar's power menu does. `sleep` also works on the lock screen |
 | `clear-notices` | every notice, screenshot and copy goes |
 

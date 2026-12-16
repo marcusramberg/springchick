@@ -2,8 +2,8 @@
 
 springchick is an iOS-Springboard-style Wayland compositor for mainline Linux
 phones. It is a fused compositor: the shell UI is drawn by Skia into the same
-EGL/GLES context Smithay uses to composite clients. The bar, OSK and search
-are separate clients (`sc-bar`, `sc-osk`, `sc-search`).
+EGL/GLES context Smithay uses to composite clients. The bar, OSK, search and
+lock screen are separate clients (`sc-bar`, `sc-osk`, `sc-search`, `sc-lock`).
 
 ## Build / test
 
