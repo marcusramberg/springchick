@@ -77,7 +77,11 @@ pub enum Retry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// No fprintd, or none with a sensor.
+    /// No fprintd on the bus, and none to start.
+    NoService,
+    /// fprintd is there and does not answer.
+    Silent,
+    /// fprintd has no sensor.
     NoSensor,
     /// polkit said no, or its prompt was put away.
     Denied,
@@ -112,7 +116,9 @@ fn failure(name: Option<&str>) -> Failure {
     match name.rsplit('.').next().unwrap_or_default() {
         "PermissionDenied" => Failure::Denied,
         "AlreadyInUse" => Failure::Busy,
-        "NoSuchDevice" | "ServiceUnknown" | "NameHasNoOwner" => Failure::NoSensor,
+        "NoSuchDevice" => Failure::NoSensor,
+        "ServiceUnknown" | "NameHasNoOwner" => Failure::NoService,
+        "NoReply" | "Timeout" | "TimedOut" => Failure::Silent,
         _ => Failure::Other,
     }
 }
@@ -185,11 +191,16 @@ impl<'a> Sensor<'a> {
 }
 
 /// The sensor, with what it says while it enrols sent on to `signals`.
-fn find(bus: &Connection, signals: mpsc::Sender<Signal>) -> Option<Path<'static>> {
+fn find(bus: &Connection, signals: mpsc::Sender<Signal>) -> Result<Path<'static>, Failure> {
+    let told = |e: dbus::Error| {
+        eprintln!("fprintd: {e}");
+        failure(e.name())
+    };
     let status = signals.clone();
     let device = crate::sensor(bus, "EnrollStatus", move |result, done| {
         status.send(Signal::Status(result, done)).is_ok()
-    })?;
+    })
+    .map_err(told)?;
     let rule = MatchRule::new_signal("org.freedesktop.DBus.Properties", "PropertiesChanged")
         .with_sender(FPRINT)
         .with_path(device.clone());
@@ -203,8 +214,8 @@ fn find(bus: &Connection, signals: mpsc::Sender<Signal>) -> Option<Path<'static>
             None => true,
         },
     )
-    .ok()?;
-    Some(device)
+    .map_err(told)?;
+    Ok(device)
 }
 
 /// The thread lets go of the sensor and ends once the sender is dropped.
@@ -213,7 +224,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
     let thread = thread::spawn(move || {
         let bus = Connection::new_system().ok();
         let (signal_tx, signals) = mpsc::channel();
-        let mut device: Option<Path<'static>> = None;
+        let mut device: Result<Path<'static>, Failure> = Err(Failure::NoService);
         let mut enrolling = false;
         loop {
             // Idle, it sleeps on the channel; enrolling, it looks every 100 ms.
@@ -231,12 +242,16 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
             };
             let last = cmd.is_none() && !enrolling;
             // fprintd may have come up since the last look.
-            if device.is_none() && matches!(cmd, Some(Cmd::List | Cmd::Enrol(_) | Cmd::Delete(_))) {
-                device = bus.as_ref().and_then(|bus| find(bus, signal_tx.clone()));
+            if device.is_err() && matches!(cmd, Some(Cmd::List | Cmd::Enrol(_) | Cmd::Delete(_))) {
+                device = match &bus {
+                    Some(bus) => find(bus, signal_tx.clone()),
+                    None => Err(Failure::NoService),
+                };
             }
+            let missing = device.as_ref().err().copied().unwrap_or(Failure::NoService);
             let sensor = bus
                 .as_ref()
-                .zip(device.as_ref())
+                .zip(device.as_ref().ok())
                 .map(|(bus, device)| Sensor { bus, device });
             match (cmd, sensor) {
                 (None, _) => {}
@@ -262,7 +277,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
                         Err(failure) => send(Event::Failed(failure)),
                     }
                 }
-                (Some(Cmd::Enrol(_)), None) => send(Event::Failed(Failure::NoSensor)),
+                (Some(Cmd::Enrol(_)), None) => send(Event::Failed(missing)),
                 (Some(Cmd::List), Some(sensor)) => send(Event::Fingers(sensor.fingers())),
                 (Some(Cmd::Delete(finger)), Some(sensor)) => {
                     if let Err(failure) = sensor.delete(&finger) {
@@ -270,9 +285,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
                     }
                     send(Event::Fingers(sensor.fingers()));
                 }
-                (Some(Cmd::List | Cmd::Delete(_)), None) => {
-                    send(Event::Fingers(Err(Failure::NoSensor)))
-                }
+                (Some(Cmd::List | Cmd::Delete(_)), None) => send(Event::Fingers(Err(missing))),
             }
             if last {
                 return;
@@ -347,10 +360,10 @@ mod tests {
         assert_eq!(fprint("AlreadyInUse"), Failure::Busy);
         assert_eq!(fprint("NoSuchDevice"), Failure::NoSensor);
         assert_eq!(fprint("Internal"), Failure::Other);
-        assert_eq!(
-            failure(Some("org.freedesktop.DBus.Error.ServiceUnknown")),
-            Failure::NoSensor
-        );
+        let bus = |name: &str| failure(Some(&format!("org.freedesktop.DBus.Error.{name}")));
+        assert_eq!(bus("ServiceUnknown"), Failure::NoService);
+        assert_eq!(bus("NameHasNoOwner"), Failure::NoService);
+        assert_eq!(bus("NoReply"), Failure::Silent);
         assert_eq!(failure(None), Failure::Other);
     }
 }

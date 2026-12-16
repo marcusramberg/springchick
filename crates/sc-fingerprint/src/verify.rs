@@ -115,7 +115,8 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
                     let status = status_tx.clone();
                     device = crate::sensor(&bus, "VerifyStatus", move |result, done| {
                         status.send((result, done)).is_ok()
-                    });
+                    })
+                    .ok();
                 }
                 // Answers to an earlier read are not this one's.
                 while status.try_recv().is_ok() {}

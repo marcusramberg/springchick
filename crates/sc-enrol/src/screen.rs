@@ -103,7 +103,9 @@ fn label(finger: &str) -> String {
 
 fn why(failure: Failure) -> &'static str {
     match failure {
-        Failure::NoSensor => "No fingerprint sensor",
+        Failure::NoService => "No fingerprint service",
+        Failure::Silent => "The service does not answer",
+        Failure::NoSensor => "The service has no sensor",
         Failure::Denied => "Not allowed",
         Failure::Busy => "The sensor is in use",
         Failure::Full => "The sensor holds no more fingers",
@@ -395,7 +397,7 @@ mod tests {
         let view = screen.view(false);
         assert_eq!(
             view.hints[0],
-            ("No fingerprint sensor".to_string(), Tone::Negative)
+            ("The service has no sensor".to_string(), Tone::Negative)
         );
         assert_eq!((view.button, view.add), (Some("Again"), false));
         assert_eq!(screen.apply(Event::Tap(Target::Add)), None);

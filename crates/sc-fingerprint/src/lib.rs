@@ -22,22 +22,20 @@ fn sensor(
     bus: &Connection,
     member: &'static str,
     status: impl Fn(String, bool) -> bool + Send + 'static,
-) -> Option<Path<'static>> {
+) -> Result<Path<'static>, dbus::Error> {
     let (device,): (Path,) = bus
         .with_proxy(
             FPRINT,
             "/net/reactivated/Fprint/Manager",
             Duration::from_secs(5),
         )
-        .method_call("net.reactivated.Fprint.Manager", "GetDefaultDevice", ())
-        .ok()?;
+        .method_call("net.reactivated.Fprint.Manager", "GetDefaultDevice", ())?;
     let rule = MatchRule::new_signal(DEVICE, member)
         // Anyone on the bus may send a signal: only fprintd's count.
         .with_sender(FPRINT)
         .with_path(device.clone());
     bus.add_match(rule, move |(result, done): (String, bool), _, _| {
         status(result, done)
-    })
-    .ok()?;
-    Some(device)
+    })?;
+    Ok(device)
 }
