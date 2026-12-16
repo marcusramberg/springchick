@@ -1,0 +1,16 @@
+[Unit]
+Description=springchick on-screen keyboard
+Documentation=https://code.bas.es/marcus/springchick
+After=springchick.service
+# The compositor too: the keyboard exits with its connection, cleanly, so a
+# compositor restarted alone would come back without one.
+PartOf=graphical-session.target springchick.service
+
+[Service]
+ExecStart=/usr/bin/sc-osk
+Restart=on-failure
+RestartSec=2
+
+[Install]
+# Not graphical-session.target: see sc-bar.service.
+WantedBy=springchick.service
