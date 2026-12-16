@@ -1,6 +1,6 @@
 //! The control socket's client side: one line out, one line back. The
 //! compositor's end is `sc-compositor`'s `debug_input`. Nothing else, so the
-//! bar, the keyboard and the search can use it too.
+//! bar and the keyboard can use it too.
 
 #![forbid(unsafe_code)]
 

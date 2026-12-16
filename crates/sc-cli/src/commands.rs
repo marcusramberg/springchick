@@ -276,7 +276,7 @@ pub const COMMANDS: &[Command] = &[
             opt("X", Kind::Px, "Where the finger is, with Y"),
             opt("Y", Kind::Px, ""),
         ],
-        help: "Take over an icon drag from the search app",
+        help: "Lift an app into an arrange drag on Home, as holding its omnibar row does",
         examples: &["drag org.gnome.Maps", "drag org.gnome.Maps 10 20"],
     },
     Command {

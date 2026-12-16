@@ -2,10 +2,10 @@
 
 springchick is an iOS-Springboard-style Wayland compositor for mainline Linux
 phones. It is a fused compositor: the shell UI is drawn by Skia into the same
-EGL/GLES context Smithay uses to composite clients. The bar, OSK, search and
-lock screen are separate clients (`sc-bar`, `sc-osk`, `sc-search`, `sc-lock`),
-and `sc-enrol` is an app of its own: it enrols the fingers `sc-lock` reads,
-and the two share `sc-fingerprint`.
+EGL/GLES context Smithay uses to composite clients. The bar, the OSK and the
+lock screen are separate clients (`sc-bar`, `sc-osk`, `sc-lock`); search is the
+compositor's own omnibar. `sc-enrol` is an app of its own: it enrols the
+fingers `sc-lock` reads, and the two share `sc-fingerprint`.
 
 ## Build / test
 
@@ -59,7 +59,7 @@ Every crate is `#![forbid(unsafe_code)]` unless it already has a reason not to b
 
 ## Command line
 
-`sc-cli` is the command line: a bpaf parser, the shells' completions and the MCP tools are all built from `commands::COMMANDS`. A command's name is its verb on the control socket and its arguments go out in table order, so a new verb is a row there plus its parsing and dispatch in `debug_input.rs`. What the omnibar does is spelled with the omnibar's verbs (`open`, `focus`, `go`, `run`). The socket's client side alone is `sc-ipc`, which the bar, the keyboard and the search use.
+`sc-cli` is the command line: a bpaf parser, the shells' completions and the MCP tools are all built from `commands::COMMANDS`. A command's name is its verb on the control socket and its arguments go out in table order, so a new verb is a row there plus its parsing and dispatch in `debug_input.rs`. What the omnibar does is spelled with the omnibar's verbs (`open`, `focus`, `go`, `run`). The socket's client side alone is `sc-ipc`, which the bar and the keyboard use.
 
 ## Configuration
 

@@ -72,7 +72,7 @@ Under the verbs its rows show.
 | `keydown NAME` / `keyup NAME` | Leave a key held, for chords: `keydown Super_L`, `key Tab`, `keyup Super_L` |
 | `settle [TIMEOUT_MS=2000]` | Block until nothing animates. `err timeout: REASON` names what still is |
 | `orientation NAME` | Fake an accelerometer report, iio-sensor-proxy spelling (`normal`, `left-up`, `right-up`, `bottom-up`) |
-| `drag APP_ID [X Y]` | Take over an icon drag from the search app |
+| `drag APP_ID [X Y]` | Lift an app into an arrange drag on Home, as a finger held on its row in a phone's omnibar does |
 
 ## Queries and control
 

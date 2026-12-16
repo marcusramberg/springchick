@@ -13,7 +13,7 @@ use crate::layer_shell;
 use crate::popups;
 use crate::render;
 use crate::scene::compute_scene;
-use crate::state::{AppToplevel, FramePrep, Launching, PopupRect, State, SEARCH_APP_ID};
+use crate::state::{AppToplevel, FramePrep, Launching, PopupRect, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
 
 use std::collections::{HashMap, HashSet};
@@ -51,7 +51,7 @@ fn sync_positions(
 
 /// App ids with open windows, for the running dots. In place, as [`sync_positions`].
 fn sync_running_apps(out: &mut HashSet<String>, toplevels: &[Option<AppToplevel>]) {
-    let shown = |id: &str| !id.starts_with("unknown_") && id != SEARCH_APP_ID;
+    let shown = |id: &str| !id.starts_with("unknown_");
     out.retain(|id| toplevels.iter().flatten().any(|tl| tl.app_id == *id));
     for tl in toplevels.iter().flatten() {
         if shown(&tl.app_id) && !out.contains(tl.app_id.as_str()) {

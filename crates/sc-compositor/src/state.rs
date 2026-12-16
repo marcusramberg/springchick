@@ -182,10 +182,6 @@ pub(crate) type PopupRect = (PopupKind, (i32, i32), (i32, i32));
 /// `(render node, [(fourcc, modifiers)])`.
 pub(crate) type CaptureFormats = (DrmNode, Vec<(Fourcc, Vec<Modifier>)>);
 
-/// Gets a slide-up open and stays out of the switcher and the workspaces.
-pub(crate) const SEARCH_APP_ID: &str = "chick.springchick.Search";
-pub(crate) const SEARCH_APP_EXEC: &str = "sc-search";
-
 #[derive(Default)]
 pub(crate) struct ClientState {
     pub compositor_state: CompositorClientState,
@@ -488,7 +484,7 @@ pub(crate) struct State {
     /// A touchpad hold began on the pointer focus and hasn't ended.
     pub pointer_holding: bool,
     /// Physical, including touches routed to clients, so the compositor can
-    /// take a sequence over ([`State::lift_from_search`]).
+    /// take a sequence over ([`State::lift_from_search`], by the `drag` verb).
     pub last_touch_pos: Option<(f32, f32)>,
     pub pointer_down: bool,
     /// A client got touch events since the last libinput frame.
@@ -505,11 +501,6 @@ pub(crate) struct State {
     pub bg_press: Option<crate::arrange::BgPress>,
     /// Start of an empty-space Home press that may become the search pull-down.
     pub search_arm: Option<(f32, f32)>,
-    /// The next toplevel to map is the search app. Its `app_id` isn't readable
-    /// yet at `new_toplevel`, so the spawn intent is the signal.
-    pub expecting_search: bool,
-    /// Search fades in over the library's search bar instead of sliding up.
-    pub search_fades: bool,
     pub switcher_drag: Option<crate::switcher_input::SwitcherDrag>,
     pub pinch: Option<crate::switcher_input::Pinch>,
     /// `side = "left"`: the deck fans to the right, dots on the left.
@@ -937,8 +928,6 @@ impl State {
             icon_menu: None,
             bg_press: None,
             search_arm: None,
-            expecting_search: false,
-            search_fades: false,
             switcher_drag: None,
             pinch: None,
             deck_mirror,

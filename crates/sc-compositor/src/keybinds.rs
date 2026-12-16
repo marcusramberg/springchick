@@ -538,7 +538,7 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::MediaNext => crate::media::send(crate::media::Media::Next),
         Action::MediaPrevious => crate::media::send(crate::media::Media::Previous),
         Action::ToggleFullscreen => state.toggle_fullscreen(),
-        Action::Search => state.open_search(false),
+        Action::Search => state.open_search(),
         // Positive walks toward older apps, so Super+Tab lands on the previous app.
         Action::SwitcherNext => state.switcher_step(1),
         Action::SwitcherPrev => state.switcher_step(-1),

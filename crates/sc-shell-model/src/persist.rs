@@ -1,5 +1,4 @@
-//! `state.toml`: atomic save, tolerant load. The search app only reads
-//! frecency from it.
+//! `state.toml`: atomic save, tolerant load.
 
 use crate::ShellModel;
 use std::path::{Path, PathBuf};

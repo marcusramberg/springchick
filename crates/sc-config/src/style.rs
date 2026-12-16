@@ -20,8 +20,7 @@ pub mod wash {
     pub const STALE: f32 = 0.5;
 }
 
-/// The search field, logical px from the usable area's edges. The library's
-/// search bar is drawn where sc-search puts its own, so one fades into the other.
+/// The library's search bar, logical px from the usable area's edges.
 pub mod search_field {
     pub const MARGIN: f32 = 16.0;
     pub const TOP: f32 = 20.0;

@@ -1663,7 +1663,7 @@ fn draw_icon_slot(
     }
 }
 
-/// Mirrors sc-search's field: pill, magnifier, hint.
+/// The library's search bar: pill, magnifier, hint.
 fn draw_library_search(canvas: &skia_safe::Canvas, bar: sc_layout::Rect, assets: IconAssets<'_>) {
     let theme = assets.theme;
     let mut paint = fill(rgba(theme.foreground, wash::FILL));

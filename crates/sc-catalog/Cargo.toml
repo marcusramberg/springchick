@@ -5,7 +5,6 @@ edition.workspace = true
 
 [dependencies]
 sc-env = { path = "../sc-env" }
-sc-shell-model = { path = "../sc-shell-model" }
 
 [dev-dependencies]
 tempfile = "3"
