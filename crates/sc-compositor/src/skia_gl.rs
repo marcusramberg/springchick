@@ -958,9 +958,9 @@ impl SkiaGl {
         let Some(font) = self.mono_font() else {
             return;
         };
-        let (theme, scale, width) = (self.theme, self.scale, self.view_size.0);
+        let (theme, scale) = (self.theme, self.scale);
         self.with_overlay_canvas(|canvas| {
-            crate::omnibar_draw::draw(canvas, width as f32, view, &font, theme, scale);
+            crate::omnibar_draw::draw(canvas, view, &font, theme, scale);
         });
     }
 

@@ -16,21 +16,15 @@ const PAD: f32 = 16.0;
 const MARK: f32 = 24.0;
 const LABEL_CHARS: f32 = 9.0;
 
-pub(crate) fn draw(
-    canvas: &Canvas,
-    width: f32,
-    view: &OmnibarView,
-    font: &Font,
-    theme: Theme,
-    scale: f32,
-) {
+pub(crate) fn draw(canvas: &Canvas, view: &OmnibarView, font: &Font, theme: Theme, scale: f32) {
     let s = |v: f32| v * scale;
-    let form = view.form;
-    let (bar, line, body_h) = (form.bar(), form.line(), form.body());
+    let (form, area) = (view.form, view.area);
+    let (bar, line) = (form.bar(), form.line());
+    let body_h = form.height_in(area.h / scale) - bar - 1.0;
     canvas.save();
-    canvas.translate((view.left, 0.0));
-    canvas.clip_rect(Rect::from_wh(width - view.left, f32::MAX), None, Some(true));
-    let width = width - view.left;
+    canvas.translate((area.x, area.y));
+    canvas.clip_rect(Rect::from_wh(area.w, area.h), None, Some(true));
+    let width = area.w;
     if view.shown <= 0.0 {
         if let Some(b) = &view.banner {
             draw_banner(canvas, width, view, b, font, theme, scale);
@@ -38,7 +32,7 @@ pub(crate) fn draw(
         canvas.restore();
         return;
     }
-    let height = height(form, scale);
+    let height = height(form, area, scale);
     let top = -(height + s(1.0)) * (1.0 - view.shown);
 
     // Everything beside the rail dims: the keys are the omnibar's now.
@@ -62,8 +56,12 @@ pub(crate) fn draw(
         theme,
     );
 
-    // The bar: session │ mode › field … unread.
-    let mut x = session(canvas, font, view, top, theme, scale);
+    // The bar: session │ mode › field … unread. A phone has no room for
+    // the session, nor rows of workspaces to count.
+    let mut x = match form {
+        Form::Wide => session(canvas, font, view, top, theme, scale),
+        Form::Narrow => s(PAD),
+    };
     x = text(canvas, font, view.mode, x, top, s(bar), theme.muted);
     unread(canvas, font, view, width, top, theme, scale);
     x = text(canvas, font, " › ", x, top, s(bar), theme.dim);
@@ -73,7 +71,12 @@ pub(crate) fn draw(
         if view.selected {
             fill(
                 canvas,
-                Rect::from_xywh(x, top + s(6.0), measure(font, &view.field), s(bar - 12.0)),
+                Rect::from_xywh(
+                    x,
+                    top + s((bar - 20.0) / 2.0),
+                    measure(font, &view.field),
+                    s(20.0),
+                ),
                 theme.accent,
                 64,
             );
@@ -83,7 +86,7 @@ pub(crate) fn draw(
     let caret_x = x + measure(font, &view.field[..view.caret.min(view.field.len())]);
     fill(
         canvas,
-        Rect::from_xywh(caret_x, top + s(8.0), s(1.5), s(bar - 16.0)),
+        Rect::from_xywh(caret_x, top + s((bar - 16.0) / 2.0), s(1.5), s(16.0)),
         theme.accent,
         255,
     );
@@ -95,11 +98,13 @@ pub(crate) fn draw(
 
     let body = top + s(bar + 1.0);
     let list_w = form.list_width(width);
-    rule(
-        canvas,
-        Rect::from_xywh(list_w, body, s(1.0), s(body_h)),
-        theme,
-    );
+    if form == Form::Wide {
+        rule(
+            canvas,
+            Rect::from_xywh(list_w, body, s(1.0), s(body_h)),
+            theme,
+        );
+    }
     let ch = measure(font, "0");
     let name_x = s(MARK) + LABEL_CHARS * ch + s(8.0);
     if view.rows.is_empty() {
@@ -175,6 +180,23 @@ pub(crate) fn draw(
             theme.accent,
         );
         canvas.restore();
+    }
+
+    if form == Form::Narrow {
+        // No ledger: only what stops a tap, or asks for it twice.
+        if let Some(note) = view.ledger.as_ref().and_then(|l| l.note.as_ref()) {
+            let y = top + height - s(LINE + 8.0);
+            let ink = if note.warn { theme.warning } else { theme.dim };
+            fill(
+                canvas,
+                Rect::from_xywh(0.0, y, width, s(LINE + 8.0)),
+                theme.background,
+                255,
+            );
+            text(canvas, font, &note.text, s(MARK), y, s(LINE), ink);
+        }
+        canvas.restore();
+        return;
     }
 
     // The ledger: what Enter does.
@@ -431,9 +453,9 @@ pub(crate) fn bar_height(form: Form, scale: f32) -> f32 {
     (form.bar() + 1.0) * scale
 }
 
-/// The sheet's height in physical px, fully down.
-pub(crate) fn height(form: Form, scale: f32) -> f32 {
-    form.height() * scale
+/// The sheet's height in physical px, fully down in `area`.
+pub(crate) fn height(form: Form, area: sc_layout::Rect, scale: f32) -> f32 {
+    form.height_in(area.h / scale) * scale
 }
 
 const CAPTION: f32 = 20.0;
