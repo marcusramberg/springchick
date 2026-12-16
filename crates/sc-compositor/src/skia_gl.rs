@@ -10,7 +10,7 @@ use sc_shell_model::ShellModel;
 
 use sc_config::style::{pip, radius, wash};
 use sc_config::Theme;
-use sc_skia::{fill, skia, stroke};
+use sc_skia::{fill, rgba, skia, stroke};
 use skia_safe::gpu::gl::{Format, FramebufferInfo, Interface};
 use skia_safe::gpu::{
     backend_render_targets, direct_contexts, surfaces, DirectContext, SurfaceOrigin,
@@ -137,11 +137,6 @@ pub(crate) fn argb(alpha: u8, rgb: u32) -> Color {
     Color::from_argb(alpha, (rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// `rgb` at one of the [`wash`] steps.
-pub(crate) fn washed(rgb: u32, alpha: f32) -> Color {
-    argb((alpha * 255.0).round() as u8, rgb)
-}
-
 /// `t` of the way to white, for the paler rim and glow around `highlight`.
 fn lighten(rgb: u32, t: f32) -> u32 {
     let [_, r, g, b] = rgb.to_be_bytes();
@@ -169,7 +164,7 @@ struct IconCues {
 fn draw_card_icon_image(canvas: &skia_safe::Canvas, card: &CardDecor, image: &Image, alpha: f32) {
     let dst = card_icon_rect(card);
     let side = dst.width();
-    let mut shadow = fill(washed(0, CARD_ICON_SHADOW_ALPHA * alpha));
+    let mut shadow = fill(rgba(0, CARD_ICON_SHADOW_ALPHA * alpha));
     shadow.set_mask_filter(MaskFilter::blur(
         BlurStyle::Normal,
         (side * CARD_ICON_SHADOW_SIGMA_FRAC).max(1.0),
@@ -234,7 +229,7 @@ fn draw_card_title_text(
     canvas.save_layer_alpha_f(bounds, 1.0);
     canvas.clip_rect(bounds, None, true);
 
-    let mut shadow = fill(washed(0, CARD_ICON_SHADOW_ALPHA * alpha));
+    let mut shadow = fill(rgba(0, CARD_ICON_SHADOW_ALPHA * alpha));
     shadow.set_mask_filter(MaskFilter::blur(
         BlurStyle::Normal,
         (font.size() * 0.12).max(1.0),
@@ -294,7 +289,7 @@ fn draw_card_close(canvas: &skia_safe::Canvas, card: &CardDecor, alpha: f32, for
     let hit = card_chrome_rects(card).1;
     let (cx, cy) = (hit.center_x(), hit.center_y());
     let r = hit.width() * CARD_CLOSE_DISC_FRAC / 2.0;
-    let disc = fill(washed(foreground, wash::FILL * alpha));
+    let disc = fill(rgba(foreground, wash::FILL * alpha));
     canvas.draw_circle((cx, cy), r, &disc);
     let mut cross = stroke(argb(255, foreground), (r * 0.1).max(1.0));
     cross.set_stroke_cap(skia_safe::PaintCap::Round);
@@ -317,11 +312,11 @@ fn draw_ghost(
     if alpha <= 0.0 || rect.w <= 0.0 {
         return;
     }
-    let outline = stroke(washed(foreground, wash::HAIRLINE * alpha), 1.5 * scale);
+    let outline = stroke(rgba(foreground, wash::HAIRLINE * alpha), 1.5 * scale);
     canvas.draw_rrect(RRect::new_rect_xy(skia(rect), radius, radius), &outline);
     let (cx, cy) = (rect.center_x(), rect.center_y());
     let r = rect.w * 0.115;
-    let disc = fill(washed(foreground, wash::PRESSED * alpha));
+    let disc = fill(rgba(foreground, wash::PRESSED * alpha));
     canvas.draw_circle((cx, cy), r, &disc);
     let mut plus = stroke(argb(255, foreground), (r * 0.13).max(1.0));
     plus.set_stroke_cap(skia_safe::PaintCap::Round);
@@ -758,7 +753,7 @@ impl SkiaGl {
         // Zoomed past the edges above, so the screen rect covers everything.
         if let Some(r) = recede.filter(|r| r.amount > 0.0) {
             let mut paint = Paint::default();
-            paint.set_color(washed(0, r.amount * HOME_RECEDE_DIM));
+            paint.set_color(rgba(0, r.amount * HOME_RECEDE_DIM));
             canvas.draw_rect(
                 skia_safe::Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
                 &paint,
@@ -913,7 +908,7 @@ impl SkiaGl {
             let top = foot - track_h;
             let radius = 2.0 * s;
             let over = osd.kind == crate::osd::Level::Volume && !osd.muted && osd.level > 1.0;
-            let tint = |rgb: u32, opacity: f32| washed(rgb, opacity * osd.alpha);
+            let tint = |rgb: u32, opacity: f32| rgba(rgb, opacity * osd.alpha);
             let track = Rect::new(x, top, x + LEVEL_W * s, foot);
             canvas.draw_rrect(
                 RRect::new_rect_xy(track, radius, radius),
@@ -1012,7 +1007,7 @@ impl SkiaGl {
                 } else {
                     1.0
                 };
-                let mut paint = fill(washed(rail.dot_colour(i, &theme), breath));
+                let mut paint = fill(rgba(rail.dot_colour(i, &theme), breath));
                 // A stroke is centred on its outline: inset, it stays the
                 // dot's size.
                 let line = 1.5 * scale;
@@ -1189,7 +1184,7 @@ impl SkiaGl {
         let (width, height) = self.view_size;
         self.with_overlay_canvas(|canvas| {
             let mut paint = Paint::default();
-            paint.set_color(washed(0, alpha));
+            paint.set_color(rgba(0, alpha));
             canvas.draw_rect(
                 skia_safe::Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
                 &paint,
@@ -1324,9 +1319,9 @@ fn draw_pip_tab(canvas: &skia_safe::Canvas, tab: &crate::pip::PipTab, theme: The
     // Square against the edge: the rounding there is pushed off the view.
     let x = if tab.left { r.x - radius } else { r.x };
     let strip = RRect::new_rect_xy(Rect::from_xywh(x, r.y, r.w + radius, r.h), radius, radius);
-    canvas.draw_rrect(strip, &fill(washed(theme.surface, tab.alpha)));
+    canvas.draw_rrect(strip, &fill(rgba(theme.surface, tab.alpha)));
     let mut line = stroke(
-        washed(theme.foreground, wash::HAIRLINE * tab.alpha),
+        rgba(theme.foreground, wash::HAIRLINE * tab.alpha),
         scale.max(1.0),
     );
     canvas.draw_rrect(strip, &line);
@@ -1337,7 +1332,7 @@ fn draw_pip_tab(canvas: &skia_safe::Canvas, tab: &crate::pip::PipTab, theme: The
     let dx = if tab.left { dx } else { -dx };
     line.set_stroke_width((pip::CHEVRON_STROKE * scale).max(1.0));
     line.set_stroke_cap(skia_safe::PaintCap::Round);
-    line.set_color(washed(theme.foreground, wash::LIT * tab.alpha));
+    line.set_color(rgba(theme.foreground, wash::LIT * tab.alpha));
     canvas.draw_line((cx - dx, cy - dy), (cx + dx, cy), &line);
     canvas.draw_line((cx + dx, cy), (cx - dx, cy + dy), &line);
 }
@@ -1385,7 +1380,7 @@ fn draw_screenshot_flash(
     let pop = (1.0 - t / 0.15).max(0.0) * 0.3;
     if pop > 0.0 {
         let mut paint = Paint::default();
-        paint.set_color(washed(0xffffff, pop));
+        paint.set_color(rgba(0xffffff, pop));
         canvas.draw_rect(rect, &paint);
     }
 
@@ -1415,7 +1410,7 @@ fn draw_screenshot_flash(
     }
 
     let border = stroke(
-        washed(lighten(highlight, 0.85), (1.0 - t).powi(2) * 0.9),
+        rgba(lighten(highlight, 0.85), (1.0 - t).powi(2) * 0.9),
         (1.5 * scale).max(2.0),
     );
     canvas.draw_rect(rect, &border);
@@ -1433,13 +1428,13 @@ fn draw_touch_marks(
             ..*m
         };
         if m.filled {
-            let disc = fill(washed(highlight, m.alpha));
+            let disc = fill(rgba(highlight, m.alpha));
             canvas.draw_circle((m.x, m.y), m.radius, &disc);
 
-            let rim = stroke(washed(lighten(highlight, 0.55), m.alpha), m.radius * 0.10);
+            let rim = stroke(rgba(lighten(highlight, 0.55), m.alpha), m.radius * 0.10);
             canvas.draw_circle((m.x, m.y), m.radius, &rim);
         } else {
-            let ring = stroke(washed(highlight, m.alpha), m.radius * 0.12);
+            let ring = stroke(rgba(highlight, m.alpha), m.radius * 0.12);
             canvas.draw_circle((m.x, m.y), m.radius, &ring);
         }
     }
@@ -1473,16 +1468,16 @@ fn draw_minimap(
 
     canvas.draw_rrect(
         rounded(layout.panel, PANEL_RADIUS, 0.0),
-        &fill(washed(theme.surface, PANEL_FILL * alpha)),
+        &fill(rgba(theme.surface, PANEL_FILL * alpha)),
     );
     canvas.draw_rrect(
         rounded(layout.panel, PANEL_RADIUS, scale),
-        &stroke(washed(theme.foreground, PANEL_HAIRLINE * alpha), scale),
+        &stroke(rgba(theme.foreground, PANEL_HAIRLINE * alpha), scale),
     );
     for mark in &layout.marks {
         canvas.draw_rrect(
             rounded(mark.rect, MARK_RADIUS, 0.0),
-            &fill(washed(theme.foreground, mark.wash * alpha)),
+            &fill(rgba(theme.foreground, mark.wash * alpha)),
         );
     }
     for host in &layout.hosts {
@@ -1499,7 +1494,7 @@ fn draw_minimap(
             &host.text,
             (host.left, host.mid + metrics.cap_height / 2.0),
             &font,
-            &fill(washed(ink, host.wash * alpha)),
+            &fill(rgba(ink, host.wash * alpha)),
         );
     }
     for name in &layout.names {
@@ -1513,14 +1508,14 @@ fn draw_minimap(
             &text,
             (name.right - w, name.mid + metrics.cap_height / 2.0),
             &font,
-            &fill(washed(theme.foreground, name.wash * alpha)),
+            &fill(rgba(theme.foreground, name.wash * alpha)),
         );
     }
     if let Some(bracket) = layout.bracket {
         let width = BRACKET_STROKE * scale;
         canvas.draw_rrect(
             rounded(bracket, BRACKET_RADIUS, width),
-            &stroke(washed(theme.foreground, alpha), width),
+            &stroke(rgba(theme.foreground, alpha), width),
         );
     }
 }
@@ -1619,7 +1614,7 @@ fn draw_icon_slot(
     });
     let icon_scale = 1.0 - breath.unwrap_or(0.0) * LAUNCH_SHRINK;
     if pressed && launching.is_none() {
-        let paint = fill(washed(theme.foreground, wash::PRESSED));
+        let paint = fill(rgba(theme.foreground, wash::PRESSED));
         let pad = slot.icon_rect.w * 0.12;
         let rect = Rect::new(
             slot.icon_rect.x - pad,
@@ -1642,7 +1637,7 @@ fn draw_icon_slot(
         let mut paint = Paint::default();
         if let Some(b) = breath {
             paint.set_color_filter(skia_safe::color_filters::blend(
-                washed(0, b * LAUNCH_DIM),
+                rgba(0, b * LAUNCH_DIM),
                 skia_safe::BlendMode::SrcATop,
             ));
         }
@@ -1680,7 +1675,7 @@ fn draw_icon_slot(
 /// Mirrors sc-search's field: pill, magnifier, hint.
 fn draw_library_search(canvas: &skia_safe::Canvas, bar: sc_layout::Rect, assets: IconAssets<'_>) {
     let theme = assets.theme;
-    let mut paint = fill(washed(theme.foreground, wash::FILL));
+    let mut paint = fill(rgba(theme.foreground, wash::FILL));
     let rect = Rect::new(bar.x, bar.y, bar.x + bar.w, bar.y + bar.h);
     canvas.draw_rrect(RRect::new_rect_xy(rect, bar.h / 2.0, bar.h / 2.0), &paint);
 
@@ -1719,7 +1714,7 @@ fn draw_folder_tile(
     } = assets;
     let t = slot.tile_rect;
     let rect = Rect::new(t.x, t.y, t.x + t.w, t.y + t.h);
-    let paint = fill(washed(theme.foreground, wash::FILL));
+    let paint = fill(rgba(theme.foreground, wash::FILL));
     let r = t.w * radius::CONTAINER;
     canvas.draw_rrect(RRect::new_rect_xy(rect, r, r), &paint);
 
@@ -1883,7 +1878,7 @@ fn draw_dot_run(canvas: &skia_safe::Canvas, run: DotRun, foreground: u32, scale:
 }
 
 fn draw_pill(canvas: &skia_safe::Canvas, pill: sc_layout::Rect, alpha: f32, foreground: u32) {
-    let paint = fill(washed(foreground, wash::PILL * alpha.clamp(0.0, 1.0)));
+    let paint = fill(rgba(foreground, wash::PILL * alpha.clamp(0.0, 1.0)));
 
     let rect = Rect::new(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
     let radius = pill.h / 2.0;
@@ -1915,7 +1910,7 @@ fn draw_arrange_buttons(
     let add = &layout.add_button;
     let radius = add.h * 0.3;
     let (cx, cy) = (add.x + radius, add.center_y());
-    canvas.draw_circle((cx, cy), radius, &fill(washed(foreground, wash::PRESSED)));
+    canvas.draw_circle((cx, cy), radius, &fill(rgba(foreground, wash::PRESSED)));
 
     let mut stroke = fill(argb(255, foreground));
     stroke.set_stroke_width((radius * 0.14).max(1.5));
@@ -1940,7 +1935,7 @@ fn draw_dock_highlight(canvas: &skia_safe::Canvas, layout: &Layout, foreground: 
     let z = &layout.dock_zone;
     let rect = Rect::new(z.x, z.y, z.x + z.w, z.y + z.h);
 
-    let paint = fill(washed(foreground, wash::PRESSED));
+    let paint = fill(rgba(foreground, wash::PRESSED));
     canvas.draw_rect(rect, &paint);
 }
 
@@ -1950,7 +1945,7 @@ fn draw_dock_frame(canvas: &skia_safe::Canvas, layout: &Layout, foreground: u32)
     let inset = z.h * 0.16;
     let rect = Rect::new(z.x + inset, z.y, z.x + z.w - inset, z.y + z.h);
 
-    let paint = stroke(washed(foreground, wash::HAIRLINE), (z.h * 0.012).max(1.0));
+    let paint = stroke(rgba(foreground, wash::HAIRLINE), (z.h * 0.012).max(1.0));
     let r = z.h * radius::CONTAINER;
     canvas.draw_round_rect(rect, r, r, &paint);
 }

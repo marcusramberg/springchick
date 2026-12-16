@@ -5,7 +5,7 @@ use sc_controls_shell::metrics::*;
 use sc_controls_shell::{
     ChartBox, CodeLine, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
 };
-use sc_skia::{fill, stroke};
+use sc_skia::{fill, rgba, stroke};
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
     paint, BlendMode, BlurStyle, Canvas, Color, Color4f, MaskFilter, Paint, PathBuilder,
@@ -13,7 +13,7 @@ use skia_safe::{
 };
 
 use crate::text::{draw as text, width, Align};
-use crate::theme::{rgba, wash};
+use crate::theme::wash;
 use crate::{Fonts, Theme};
 
 const SHADOW_DY: f32 = 18.0;

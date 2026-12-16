@@ -4,12 +4,12 @@
 
 use sc_config::style::{radius, wash};
 use sc_config::Theme;
-use sc_skia::{fill, skia, stroke};
+use sc_skia::{fill, rgba, skia, stroke};
 use skia_safe::{Canvas, Font, RRect, Rect};
 
 use crate::omnibar_draw::{measure, text};
 use crate::rex::{Notice, RexView};
-use crate::skia_gl::{argb, washed};
+use crate::skia_gl::argb;
 
 const LINE: f32 = 20.0;
 /// From a notice's edge to its text.
@@ -53,7 +53,7 @@ pub(crate) fn draw(canvas: &Canvas, view: &RexView, font: &Font, theme: Theme, s
 }
 
 fn outline(canvas: &Canvas, r: Rect, corner: f32, theme: Theme, scale: f32) {
-    let paint = stroke(washed(theme.foreground, wash::HAIRLINE), scale);
+    let paint = stroke(rgba(theme.foreground, wash::HAIRLINE), scale);
     let r = r.with_inset((scale / 2.0, scale / 2.0));
     canvas.draw_rrect(RRect::new_rect_xy(r, corner, corner), &paint);
 }
@@ -80,7 +80,7 @@ fn pill(
     );
     canvas.draw_rrect(
         RRect::new_rect_xy(r, s(corner), s(corner)),
-        &fill(washed(theme.background, 1.0)),
+        &fill(rgba(theme.background, 1.0)),
     );
     outline(canvas, r, s(corner), theme, scale);
     let mut x = r.left + s(12.0);
@@ -136,7 +136,7 @@ fn card(
     let corner = s(radius::WINDOW);
     canvas.draw_rrect(
         RRect::new_rect_xy(r, corner, corner),
-        &fill(washed(theme.surface, 1.0)),
+        &fill(rgba(theme.surface, 1.0)),
     );
     outline(canvas, r, corner, theme, scale);
 
@@ -145,7 +145,7 @@ fn card(
     canvas.draw_circle(
         (left + s(SQUARE) / 2.0, y + s(LINE) / 2.0),
         s(SQUARE) / 2.0,
-        &fill(washed(theme.danger, 1.0)),
+        &fill(rgba(theme.danger, 1.0)),
     );
     let title = format!("{host} isn't answering");
     text(
@@ -167,7 +167,7 @@ fn card(
     }
     canvas.draw_rect(
         Rect::from_xywh(left, y - s(4.0), inner, s(1.0)),
-        &fill(washed(theme.foreground, wash::HAIRLINE)),
+        &fill(rgba(theme.foreground, wash::HAIRLINE)),
     );
     let x = text(
         canvas,

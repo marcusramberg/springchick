@@ -8,12 +8,9 @@ use crate::emoji::Picker;
 use crate::grid::{Clip, Key, Page, Placed};
 use crate::osk::{Latch, Osk, POPUP_CELL};
 use sc_config::style::radius;
+use sc_skia::rgba;
 
 pub use sc_config::OskColors;
-
-fn c(rgb: u32) -> Color {
-    Color::from(0xff00_0000 | rgb)
-}
 
 pub struct Fonts {
     text: Font,
@@ -114,14 +111,14 @@ pub fn draw(
     colors: &OskColors,
 ) {
     let (bg, char_key, function, pressed_fill, latched, ink, ink_on_latched, selected) = (
-        c(colors.bg),
-        c(colors.key),
-        c(colors.function_key),
-        c(colors.pressed),
-        c(colors.latched),
-        c(colors.ink),
-        c(colors.ink_on_latched),
-        c(colors.selected),
+        rgba(colors.bg, 1.0),
+        rgba(colors.key, 1.0),
+        rgba(colors.function_key, 1.0),
+        rgba(colors.pressed, 1.0),
+        rgba(colors.latched, 1.0),
+        rgba(colors.ink, 1.0),
+        rgba(colors.ink_on_latched, 1.0),
+        rgba(colors.selected, 1.0),
     );
     let info = ImageInfo::new((w, h), ColorType::BGRA8888, AlphaType::Premul, None);
     let Some(mut surface) = surfaces::wrap_pixels(&info, pixels, None, None) else {

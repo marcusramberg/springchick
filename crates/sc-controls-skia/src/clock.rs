@@ -4,12 +4,12 @@
 use sc_controls_shell::clock::metrics::*;
 use sc_controls_shell::clock::Layout;
 use sc_controls_shell::metrics::*;
-use sc_skia::fill;
+use sc_skia::{fill, rgba};
 use skia_safe::{Canvas, Rect};
 
 use crate::drawer::{enter, keys, leave, rounded, skia};
 use crate::text::{baseline, draw as text, spaced, Align};
-use crate::theme::{rgba, wash};
+use crate::theme::wash;
 use crate::{Fonts, Theme};
 
 /// Paints `layout` with its top left at the canvas's origin. `entering` is

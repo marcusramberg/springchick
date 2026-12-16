@@ -1,5 +1,6 @@
 //! The colours a drawer is drawn in, `0xRRGGBB`. Alpha stays with each use.
 
+use sc_skia::rgba;
 use skia_safe::Color;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +72,6 @@ pub(crate) mod wash {
     pub const SEAM: f32 = 0.12;
     /// Off altogether, and what lies under a chart's line.
     pub const GHOST: f32 = 0.1;
-}
-
-pub(crate) fn rgba(rgb: u32, alpha: f32) -> Color {
-    Color::from(((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | rgb)
 }
 
 /// The status icons' one language: lit, idle and off ink, a slash where the
