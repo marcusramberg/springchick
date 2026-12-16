@@ -80,6 +80,7 @@ Under the verbs its rows show.
 |---|---|
 | `layers` | `ok out=WxH dpi=N usable=… regrow=… layers=N layer-popups=N`, then one line per layer surface and layer-rooted popup: `ns`, `layer`, `geo` (logical), `draw` (physical rect composited, slide included), `buf`, `anchor`, `excl`. Nothing is filtered. Run it first when the screen shows something no client admits to |
 | `screenshot [PATH]` | With a path, the next frame as a PNG there: `ok WxH PATH` once written, `err no frame captured` after 2 s with nothing drawn. Without, `run screenshot` (the clipboard) |
+| `sheet` | The omnibar as drawn: `ok MODE X,Y+WxH FIELD`, then one line per row on it, `X,Y+WxH KIND NAME` in physical px with `*` on the selected one. `ok closed` when it is away |
 | `columns` | The columns tiled on a wide output, left to right, as `ID@X,Y+WxH` in physical px with `*` on the focused one. Empty on a phone or away from an app |
 | `pip` | The picture-in-picture panels, back to front, as `ID@X,Y+WxH REST` |
 | `busy` | `ok idle`, or what keeps the frame loop running right now. Run it before restarting a compositor that draws with nothing moving |

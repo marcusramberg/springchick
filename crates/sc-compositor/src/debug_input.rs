@@ -99,6 +99,8 @@ pub enum DebugCmd {
     Omnibar(Option<sc_omnibar::Mode>),
     /// What the omnibar lists: see [`windows_dump`].
     Windows,
+    /// The omnibar as drawn: see [`sheet_dump`].
+    Sheet,
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
     /// is written. Without a path `screenshot` is `action screenshot`.
     Screenshot(String),
@@ -151,6 +153,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "home" => DebugCmd::Home,
             "quit" => DebugCmd::Quit,
             "windows" => DebugCmd::Windows,
+            "sheet" => DebugCmd::Sheet,
             _ => return None,
         })
     }
@@ -536,6 +539,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Layers
             | DebugCmd::Home
             | DebugCmd::Windows
+            | DebugCmd::Sheet
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -857,6 +861,9 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         DebugCmd::Windows => {
             let _ = reply.send(format!("ok {}\n", windows_dump(&state.omnibar_facts())));
         }
+        DebugCmd::Sheet => {
+            let _ = reply.send(format!("ok {}\n", sheet_dump(state.sheet_rows())));
+        }
         DebugCmd::Screenshot(path) => {
             // A capture the user has coming is theirs: it serves this too.
             state
@@ -1011,6 +1018,41 @@ pub fn windows_dump(facts: &sc_omnibar::Facts) -> String {
         })
         .collect();
     windows.join(" | ")
+}
+
+/// A row on the sheet, or the sheet itself, for [`sheet_dump`].
+pub struct SheetRow {
+    pub rect: sc_layout::Rect,
+    pub on: bool,
+    /// The row's kind; the sheet's mode.
+    pub kind: &'static str,
+    /// The row's name; the field's text.
+    pub name: String,
+}
+
+/// The sheet first, as `MODE X,Y+WxH FIELD`, then a record per row on it,
+/// `X,Y+WxH KIND NAME`: physical px, `*` on the selected row. `closed`
+/// when there is no sheet.
+pub fn sheet_dump(rows: Option<Vec<SheetRow>>) -> String {
+    let Some(rows) = rows else {
+        return "closed".to_string();
+    };
+    let records: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let r = row.rect;
+            let rect = format!("{:.0},{:.0}+{:.0}x{:.0}", r.x, r.y, r.w, r.h);
+            let name = row.name.replace(['\n', '\r'], " ").replace('|', "/");
+            let star = if row.on { "*" } else { "" };
+            if i == 0 {
+                format!("{} {rect} {name}", row.kind).trim_end().to_string()
+            } else {
+                format!("{star}{rect} {} {name}", row.kind)
+            }
+        })
+        .collect();
+    records.join(" | ")
 }
 
 /// What keeps [`idle`] false, for a `settle` that timed out: a frame loop
@@ -1198,6 +1240,35 @@ mod tests {
         };
         assert_eq!(windows_dump(&facts), "0 1 foot a / b / | *4 2 foot zsh");
         assert_eq!(windows_dump(&sc_omnibar::Facts::default()), "");
+    }
+
+    #[test]
+    fn the_sheet_is_listed_with_where_each_row_is() {
+        let row = |y, on, kind, name: &str| SheetRow {
+            rect: sc_layout::Rect {
+                x: 0.0,
+                y,
+                w: 720.0,
+                h: 88.0,
+            },
+            on,
+            kind,
+            name: name.to_string(),
+        };
+        let rows = vec![
+            row(0.0, false, "launch", "re"),
+            row(106.0, true, "app", "red"),
+            row(194.0, false, "window", "a | b"),
+        ];
+        assert_eq!(
+            sheet_dump(Some(rows)),
+            "launch 0,0+720x88 re | *0,106+720x88 app red | 0,194+720x88 window a / b"
+        );
+        assert_eq!(
+            sheet_dump(Some(vec![row(0.0, false, "launch", "")])),
+            "launch 0,0+720x88"
+        );
+        assert_eq!(sheet_dump(None), "closed");
     }
 
     #[test]

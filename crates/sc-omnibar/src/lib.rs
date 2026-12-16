@@ -213,6 +213,21 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Its name in the singular, as the control socket lists a row.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::App => "app",
+            Kind::Window => "window",
+            Kind::Workspace => "workspace",
+            Kind::Mode => "mode",
+            Kind::Action => "action",
+            Kind::Name => "name",
+            Kind::Notice => "notice",
+            Kind::Header => "header",
+            Kind::Session => "session",
+        }
+    }
+
     fn group(self) -> &'static str {
         match self {
             Kind::App => "apps",

@@ -203,6 +203,40 @@ impl State {
         true
     }
 
+    /// The open sheet and the rows on it, where they are drawn, for the
+    /// control socket.
+    pub(crate) fn sheet_rows(&self) -> Option<Vec<crate::debug_input::SheetRow>> {
+        use crate::debug_input::SheetRow;
+        if !self.omnibar.open {
+            return None;
+        }
+        let scale = self.dpi as f32;
+        let form = self.omnibar_form();
+        let left = self.omnibar_left();
+        let width = self.output_size_f().0 - left;
+        let rect = |y, w, h| sc_layout::Rect { x: left, y, w, h };
+        let m = &self.omnibar.model;
+        let shown = m.visible();
+        let mut rows = vec![SheetRow {
+            rect: rect(0.0, width, crate::omnibar_draw::height(form, scale)),
+            on: false,
+            kind: m.mode().word(),
+            name: m.field.text().to_string(),
+        }];
+        let firsts = m.firsts().skip(shown.start).take(shown.len());
+        let tops = form.row_tops(firsts, scale);
+        let body = crate::omnibar_draw::bar_height(form, scale);
+        for (i, top) in shown.clone().zip(tops) {
+            rows.push(SheetRow {
+                rect: rect(body + top, form.list_width(width), form.line() * scale),
+                on: i == m.selected(),
+                kind: m.rows()[i].kind.word(),
+                name: m.rows()[i].name.clone(),
+            });
+        }
+        Some(rows)
+    }
+
     pub(crate) fn omnibar_form(&self) -> Form {
         Form::Wide
     }

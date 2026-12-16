@@ -324,6 +324,14 @@ pub const COMMANDS: &[Command] = &[
         examples: &["home"],
     },
     Command {
+        name: "sheet",
+        group: Group::Inspect,
+        args: &[],
+        help:
+            "The omnibar as drawn: MODE RECT FIELD, then RECT KIND NAME per row, * on the selected",
+        examples: &["sheet"],
+    },
+    Command {
         name: "columns",
         group: Group::Inspect,
         args: &[],
