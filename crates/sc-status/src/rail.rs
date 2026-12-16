@@ -153,7 +153,7 @@ pub fn size(icon: RailIcon, status: &Status) -> Option<(f32, f32)> {
 }
 
 /// Centred on (`x`, `y`); `fade` is the charging dot's opacity.
-fn battery_dots(
+pub fn battery_dots(
     canvas: &Canvas,
     (x, y): (f32, f32),
     percent: f32,
