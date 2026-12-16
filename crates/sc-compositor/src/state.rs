@@ -560,6 +560,8 @@ pub(crate) struct State {
     pub active_key: Option<debug_input::ActiveKey>,
     pub active_touch: Option<debug_input::ActiveTouch>,
     pub pending_settle: Option<(std::sync::mpsc::SyncSender<String>, std::time::Instant)>,
+    /// `keyboard` verbs held until the shell wants another state than theirs.
+    pub keyboard_waiters: Vec<(bool, std::sync::mpsc::SyncSender<String>)>,
     /// Variant plus front toplevel: an app swap stays in `App` and would
     /// otherwise log nothing.
     pub last_log_state: Option<(std::mem::Discriminant<UiState>, Option<ToplevelId>)>,
@@ -967,6 +969,7 @@ impl State {
             active_key: None,
             active_touch: None,
             pending_settle: None,
+            keyboard_waiters: Vec::new(),
             last_log_state: None,
             grid_anim: HashMap::new(),
             dock_anim: HashMap::new(),

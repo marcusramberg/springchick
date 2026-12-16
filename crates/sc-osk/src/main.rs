@@ -9,6 +9,7 @@ mod emoji;
 mod grid;
 mod labels;
 mod osk;
+mod shell;
 mod suggest;
 mod uinput;
 
@@ -114,6 +115,8 @@ struct App {
     haptics: Option<sc_haptics::Haptics>,
     im: Option<ZwpInputMethodV2>,
     pending_active: bool,
+    /// The shell asks for the keyboard, for a field of its own.
+    shell_wants: bool,
     pending_purpose: u32,
     /// `done` events so far; `commit` must echo it.
     im_serial: u32,
@@ -185,6 +188,7 @@ fn main() {
             .flatten(),
         im: None,
         pending_active: false,
+        shell_wants: false,
         pending_purpose: 0,
         im_serial: 0,
         toplevels: HashMap::new(),
@@ -204,6 +208,7 @@ fn main() {
     if std::env::args().any(|a| a == "--show") {
         app.show(&qh);
     }
+    let shell = shell::follow();
     // SIGRTMIN toggles, as wvkbd's did: `pkill -SIGRTMIN sc-osk`. poll() is
     // never restarted, so the handler's flag is seen on the next pass.
     unsafe {
@@ -242,25 +247,33 @@ fn main() {
                     tv_nsec: (s.fract() * 1e9) as i64,
                 }
             });
-        let ready = {
+        // The compositor has spoken, as opposed to the shell's wish or a timeout.
+        let wayland = {
+            use rustix::event::{PollFd, PollFlags};
             let fd = guard.connection_fd();
-            let mut fds = [rustix::event::PollFd::new(
-                &fd,
-                rustix::event::PollFlags::IN,
-            )];
-            rustix::event::poll(&mut fds, timeout.as_ref())
+            let mut fds = vec![PollFd::new(&fd, PollFlags::IN)];
+            if let Some(shell) = &shell {
+                fds.push(PollFd::new(&shell.woke, PollFlags::IN));
+            }
+            rustix::event::poll(&mut fds, timeout.as_ref()).is_ok() && !fds[0].revents().is_empty()
         };
-        match ready {
-            Ok(n) if n > 0 => {
-                if let Err(e) = guard.read() {
-                    if !matches!(e, wayland_client::backend::WaylandError::Io(ref io) if io.kind() == std::io::ErrorKind::WouldBlock)
-                    {
-                        eprintln!("sc-osk: wayland read: {e}");
-                        return;
-                    }
+        if wayland {
+            if let Err(e) = guard.read() {
+                if !matches!(e, wayland_client::backend::WaylandError::Io(ref io) if io.kind() == std::io::ErrorKind::WouldBlock)
+                {
+                    eprintln!("sc-osk: wayland read: {e}");
+                    return;
                 }
             }
-            _ => drop(guard),
+        } else {
+            drop(guard);
+        }
+        if let Some(wants) = shell.as_ref().and_then(shell::Shell::wish) {
+            app.shell_wants = wants;
+            if wants && app.layer.is_none() {
+                app.osk.page = Page::Letters;
+            }
+            app.follow(&qh);
         }
         if TOGGLE.swap(false, Ordering::Relaxed) {
             if app.layer.is_some() {
@@ -341,6 +354,16 @@ impl App {
         self.layer = Some(layer);
         self.width = 0;
         self.height = h;
+    }
+
+    /// Up for a focused text field or for the shell's own, down for neither.
+    fn follow(&mut self, qh: &QueueHandle<Self>) {
+        let wanted = self.pending_active || self.shell_wants;
+        if wanted && self.layer.is_none() {
+            self.show(qh);
+        } else if !wanted && self.layer.is_some() {
+            self.hide();
+        }
     }
 
     fn output_size(&self) -> (i32, i32) {
@@ -550,6 +573,8 @@ impl App {
         self.osk.page == Page::Letters
             && self.osk.bar != grid::Bar::Terminal
             && PROSE_PURPOSES.contains(&self.pending_purpose)
+            // The shell's field searches; it holds no prose.
+            && (self.pending_active || !self.shell_wants)
     }
 
     fn touch_down(&mut self, id: i32, (x, y): (f64, f64)) {
@@ -940,17 +965,14 @@ impl Dispatch2<ZwpInputMethodV2, App> for ImData {
             }
             Event::Done => {
                 app.im_serial += 1;
-                let shown = app.layer.is_some();
-                if app.pending_active && !shown {
+                if app.pending_active && app.layer.is_none() {
                     app.osk.page = if NUMERIC_PURPOSES.contains(&app.pending_purpose) {
                         Page::Numbers
                     } else {
                         Page::Letters
                     };
-                    app.show(qh);
-                } else if !app.pending_active && shown {
-                    app.hide();
                 }
+                app.follow(qh);
             }
             Event::Unavailable => {
                 eprintln!("sc-osk: another input method holds the seat; start with --show");

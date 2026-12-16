@@ -71,6 +71,12 @@ impl Form {
         self == Form::Narrow
     }
 
+    /// Whether the shell asks for the on-screen keyboard while the sheet is
+    /// open: its field has no text-input to ask with.
+    pub fn wants_keyboard(self, hardware: bool) -> bool {
+        self == Form::Narrow && !hardware
+    }
+
     /// The sheet's height where it has `room`: a narrow one ends with it.
     pub fn height_in(self, room: f32) -> f32 {
         match self {
@@ -214,6 +220,13 @@ mod tests {
     fn only_a_phone_s_sheet_leaves_the_layers_over_it_their_presses() {
         assert!(Form::Narrow.under_layers());
         assert!(!Form::Wide.under_layers());
+    }
+
+    #[test]
+    fn a_phone_with_no_keys_of_its_own_asks_for_the_keyboard() {
+        assert!(Form::Narrow.wants_keyboard(false));
+        assert!(!Form::Narrow.wants_keyboard(true), "a keyboard is attached");
+        assert!(!Form::Wide.wants_keyboard(false));
     }
 
     #[test]
