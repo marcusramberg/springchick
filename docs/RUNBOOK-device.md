@@ -98,7 +98,7 @@ command = "foot"
 | `brightness-up` / `brightness-down` | step the built-in backlight ±5% (perceptual) through logind and show the OSD |
 | `media-play-pause` / `media-next` / `media-previous` | the playing MPRIS player, else the first one on the bus |
 | `toggle-fullscreen` | flip the foreground app between immersive fullscreen (rotates with the device) and maximized |
-| `search` | open the search app — the same UI the Home pull-down opens |
+| `search` | what the Home pull-down opens: the omnibar on a phone, the search app on a wide screen |
 | `switcher-next` / `switcher-prev` | step the switcher deck one card left / right along the workspace, opening it first |
 | `workspace-up` / `workspace-down` | go to the neighbouring workspace; an empty one shows Home |
 | `workspace-1` … `workspace-9` | go to that workspace, counted from the top |
