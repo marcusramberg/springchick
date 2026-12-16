@@ -65,6 +65,12 @@ impl Form {
         }
     }
 
+    /// Whether a surface layered over the shell keeps its presses while the
+    /// sheet is open: a phone's keyboard, which types into it.
+    pub fn under_layers(self) -> bool {
+        self == Form::Narrow
+    }
+
     /// The sheet's height where it has `room`: a narrow one ends with it.
     pub fn height_in(self, room: f32) -> f32 {
         match self {
@@ -202,6 +208,12 @@ mod tests {
         // The wide sheet has the output, whatever is docked.
         assert_eq!(Form::Wide.area(all, usable, band), all);
         assert_eq!(Form::Wide.height_in(100.0), Form::Wide.height());
+    }
+
+    #[test]
+    fn only_a_phone_s_sheet_leaves_the_layers_over_it_their_presses() {
+        assert!(Form::Narrow.under_layers());
+        assert!(!Form::Wide.under_layers());
     }
 
     #[test]
