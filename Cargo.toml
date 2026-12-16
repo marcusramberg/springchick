@@ -29,6 +29,7 @@ members = [
   "crates/sc-status",
   "crates/sc-bar",
   "crates/sc-lock",
+  "crates/sc-fingerprint",
   "crates/sc-compositor",
   "crates/sc-controls-model",
   "crates/sc-controls-shell",

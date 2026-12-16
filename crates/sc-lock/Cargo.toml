@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 sc-config = { path = "../sc-config" }
 sc-env = { path = "../sc-env" }
+sc-fingerprint = { path = "../sc-fingerprint" }
 sc-fonts = { path = "../sc-fonts", features = ["skia"] }
 sc-haptics = { path = "../sc-haptics" }
 sc-layout = { path = "../sc-layout" }

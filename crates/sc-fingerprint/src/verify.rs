@@ -1,5 +1,4 @@
-//! Fingerprint unlock for the lock screen, through fprintd
-//! (`net.reactivated.Fprint`, tee-fprintd too). The sensor is claimed only
+//! Fingerprint unlock for the lock screen. The sensor is claimed only
 //! between [`Cmd::Start`] and [`Cmd::Stop`]: while the lock screen shows on a
 //! lit panel, with no PIN pad over the sensor.
 
@@ -8,11 +7,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dbus::blocking::Connection;
-use dbus::message::MatchRule;
 use dbus::Path;
 
-const FPRINT: &str = "net.reactivated.Fprint";
-const DEVICE: &str = "net.reactivated.Fprint.Device";
+use crate::{DEVICE, FPRINT};
+
 /// Wrong fingers before the sensor is left alone: from there it is the
 /// password, however often the reading is started again.
 const MAX_MISSES: u32 = 5;
@@ -114,7 +112,10 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
             }
             if let Some(Cmd::Start(read)) = cmd {
                 if device.is_none() && misses < MAX_MISSES {
-                    device = find(&bus, status_tx.clone());
+                    let status = status_tx.clone();
+                    device = crate::sensor(&bus, "VerifyStatus", move |result, done| {
+                        status.send((result, done)).is_ok()
+                    });
                 }
                 // Answers to an earlier read are not this one's.
                 while status.try_recv().is_ok() {}
@@ -160,27 +161,6 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
         }
     });
     (tx, thread)
-}
-
-/// The sensor, with its `VerifyStatus` signals sent on to `status`.
-fn find(bus: &Connection, status: mpsc::Sender<(String, bool)>) -> Option<Path<'static>> {
-    let (device,): (Path,) = bus
-        .with_proxy(
-            FPRINT,
-            "/net/reactivated/Fprint/Manager",
-            Duration::from_secs(5),
-        )
-        .method_call("net.reactivated.Fprint.Manager", "GetDefaultDevice", ())
-        .ok()?;
-    let rule = MatchRule::new_signal(DEVICE, "VerifyStatus")
-        // Anyone on the bus may send a signal: only fprintd's count.
-        .with_sender(FPRINT)
-        .with_path(device.clone());
-    bus.add_match(rule, move |answer: (String, bool), _, _| {
-        status.send(answer).is_ok()
-    })
-    .ok()?;
-    Some(device)
 }
 
 #[cfg(test)]

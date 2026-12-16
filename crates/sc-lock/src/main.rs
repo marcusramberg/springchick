@@ -7,7 +7,6 @@
 
 mod bus;
 mod draw;
-mod fprint;
 mod keys;
 mod layout;
 mod notes;
@@ -20,6 +19,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::time::Instant;
 
+use sc_fingerprint::verify;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
@@ -79,7 +79,7 @@ enum Update {
     Lock(bool),
     /// PAM's answer, with the showing its password was typed in.
     Auth(u32, bool),
-    Fprint(fprint::Event),
+    Fprint(verify::Event),
 }
 
 /// Hands the main loop an update from another thread, and wakes it.
@@ -156,7 +156,7 @@ struct App {
     repeat: keys::Repeat,
     /// The finger on the pad.
     finger: Option<i32>,
-    fprint: mpsc::Sender<fprint::Cmd>,
+    fprint: mpsc::Sender<verify::Cmd>,
     sensor: Sensor,
     /// The sensor's read in progress: what an earlier one says is dropped.
     read: u32,
@@ -188,7 +188,7 @@ fn main() {
     let tx = to_main.clone();
     bus::watch_battery(move |battery| tx.send(Update::Battery(battery)));
     let tx = to_main.clone();
-    let (fprint, reader) = fprint::watch(move |event| tx.send(Update::Fprint(event)));
+    let (fprint, reader) = verify::watch(move |event| tx.send(Update::Fprint(event)));
 
     let config = sc_config::load();
     let mut app = App {
@@ -456,7 +456,7 @@ impl App {
         match (self.lit && !covered, self.sensor) {
             (true, Sensor::Idle) => {
                 self.read += 1;
-                let _ = self.fprint.send(fprint::Cmd::Start(self.read));
+                let _ = self.fprint.send(verify::Cmd::Start(self.read));
                 self.sensor = Sensor::On;
             }
             (false, Sensor::On) => self.rest_sensor(),
@@ -466,19 +466,19 @@ impl App {
 
     fn rest_sensor(&mut self) {
         if self.sensor == Sensor::On {
-            let _ = self.fprint.send(fprint::Cmd::Stop);
+            let _ = self.fprint.send(verify::Cmd::Stop);
             self.sensor = Sensor::Idle;
             self.screen.apply(Event::Finger(Finger::Off));
         }
     }
 
-    fn fingerprint(&mut self, event: fprint::Event) {
+    fn fingerprint(&mut self, event: verify::Event) {
         let (read, finger) = match event {
-            fprint::Event::Ready(read) => (read, Finger::Reading),
-            fprint::Event::Matched(read) => (read, Finger::Matched),
-            fprint::Event::Missed(read) => (read, Finger::Missed),
-            fprint::Event::Retry(read) => (read, Finger::Unclear),
-            fprint::Event::Off(read) => (read, Finger::Off),
+            verify::Event::Ready(read) => (read, Finger::Reading),
+            verify::Event::Matched(read) => (read, Finger::Matched),
+            verify::Event::Missed(read) => (read, Finger::Missed),
+            verify::Event::Retry(read) => (read, Finger::Unclear),
+            verify::Event::Off(read) => (read, Finger::Off),
         };
         if read != self.read || self.sensor != Sensor::On {
             return;

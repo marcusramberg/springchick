@@ -3,35 +3,16 @@
 
 use sc_config::style::wash;
 use sc_config::Theme;
+use sc_fingerprint::mark;
 use sc_layout::Rect;
-use sc_skia::{centred, fill, rgba, skia, stroke};
-use skia_safe::{paint, surfaces, AlphaType, Canvas, Color, ColorType, Font, ImageInfo, Typeface};
+use sc_skia::{centred, fill, rgba, skia};
+use skia_safe::{surfaces, AlphaType, Canvas, Color, ColorType, Font, ImageInfo, Typeface};
 
 use crate::layout::{
-    Glyph, Layout, CLOCK_SIZE, DIGIT_SIZE, FIELD_BORDER, NOTE_PAD, PLACEHOLDER_SIZE, RADIUS,
-    TEXT_SIZE,
+    Layout, CLOCK_SIZE, DIGIT_SIZE, FIELD_BORDER, NOTE_PAD, PLACEHOLDER_SIZE, RADIUS, TEXT_SIZE,
 };
 use crate::notes::{ago, Note};
 use crate::screen::{Face, Field, Key, Tone, View};
-
-/// The fingerprint's ridges: radius, and the degrees each runs from and to,
-/// clockwise from three o'clock. fjord's.
-const RIDGES: [(f32, f32, f32); 8] = [
-    (4.0, 110.0, 430.0),
-    (8.0, 130.0, 300.0),
-    (8.0, 320.0, 410.0),
-    (12.0, 150.0, 390.0),
-    (16.0, 160.0, 250.0),
-    (16.0, 270.0, 380.0),
-    (20.0, 175.0, 365.0),
-    (24.0, 195.0, 345.0),
-];
-/// A finger is narrower than it is long.
-const RIDGE_SQUEEZE: f32 = 0.8;
-const RIDGE_STROKE: f32 = 1.6;
-/// The ridges reach 24 up from their middle and 6 down: this far down, they
-/// are in the middle of a sensor's ring.
-const RIDGE_DROP: f32 = 9.0;
 
 pub struct Fonts {
     light: Typeface,
@@ -151,22 +132,6 @@ fn field(canvas: &Canvas, fonts: &Fonts, scene: &Scene, field: &Field) {
     }
 }
 
-fn fingerprint(canvas: &Canvas, glyph: Glyph, s: f32, color: Color, theme: &Theme) {
-    if let Some(radius) = glyph.ring {
-        let ring = stroke(rgba(theme.dim, 1.0), s);
-        canvas.draw_circle((glyph.x, glyph.y), radius, &ring);
-    }
-    // Alone, the ridges stand on their middle as fjord's do.
-    let y = glyph.y + glyph.ring.map_or(0.0, |_| RIDGE_DROP * glyph.unit);
-    let mut ridge = stroke(color, RIDGE_STROKE * glyph.unit);
-    ridge.set_stroke_cap(paint::Cap::Round);
-    for (radius, from, to) in RIDGES {
-        let (rx, ry) = (radius * glyph.unit * RIDGE_SQUEEZE, radius * glyph.unit);
-        let oval = skia_safe::Rect::from_ltrb(glyph.x - rx, y - ry, glyph.x + rx, y + ry);
-        canvas.draw_arc(oval, from, to - from, false, &ridge);
-    }
-}
-
 fn notes(canvas: &Canvas, text: &Font, title: &Font, scene: &Scene) {
     let (l, theme) = (scene.layout, scene.theme);
     let s = l.s;
@@ -282,7 +247,8 @@ pub fn draw(canvas: &Canvas, fonts: &Fonts, scene: &Scene) {
         field(canvas, fonts, scene, shown);
     }
     if let Some(tone) = view.glyph {
-        fingerprint(canvas, l.glyph(view.face), s, ink(theme, tone), theme);
+        let ring = rgba(theme.dim, 1.0);
+        mark::draw(canvas, l.glyph(view.face), ink(theme, tone), ring, s);
     }
     let (x, top) = l.hints(view.face, view.glyph.is_some());
     for (i, (hint, tone)) in view.hints.iter().enumerate() {

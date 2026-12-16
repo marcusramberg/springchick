@@ -4,6 +4,7 @@
 //! its notifications under them. The PIN pad and a sensor under the glass are
 //! ours.
 
+use sc_fingerprint::mark::{Mark, REACH};
 use sc_layout::Rect;
 use sc_panel::Sensor;
 
@@ -43,8 +44,6 @@ const KEY_H: f32 = 56.0;
 const KEY_GAP: f32 = 8.0;
 const PAD_H: f32 = 4.0 * KEY_H + 3.0 * KEY_GAP;
 
-/// The fingerprint's widest ring, with its stroke, in its own unit.
-const GLYPH_REACH: f32 = 30.0;
 /// A phone without a sensor under the glass: from the foot of the screen up
 /// to the fingerprint's middle and the hints under it.
 const FOOT_GLYPH: f32 = 118.0;
@@ -63,16 +62,6 @@ const KEYS: [[Key; 3]; 4] = [
     [Key::Digit(7), Key::Digit(8), Key::Digit(9)],
     [Key::Back, Key::Digit(0), Key::Submit],
 ];
-
-/// The fingerprint: its middle, the unit its rings are in, and the sensor's
-/// own circle when it is under the glass.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Glyph {
-    pub x: f32,
-    pub y: f32,
-    pub unit: f32,
-    pub ring: Option<f32>,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
@@ -178,23 +167,18 @@ impl Layout {
     }
 
     /// Under the glass the fingerprint is where the sensor is, whatever shows.
-    pub fn glyph(&self, face: Face) -> Glyph {
+    pub fn glyph(&self, face: Face) -> Mark {
         let s = self.s;
         match (self.sensor, face) {
-            (Some(sensor), _) => Glyph {
-                x: sensor.x,
-                y: sensor.y,
-                unit: sensor.radius / GLYPH_REACH,
-                ring: Some(sensor.radius),
-            },
-            (None, Face::Cover) => Glyph {
+            (Some(sensor), _) => Mark::over(sensor),
+            (None, Face::Cover) => Mark {
                 x: self.w / 2.0,
                 y: self.h - FOOT_GLYPH * s,
                 unit: s,
                 ring: None,
             },
             // fjord's: in the field's place, a little under its middle.
-            (None, _) => Glyph {
+            (None, _) => Mark {
                 x: self.cx,
                 y: self.cy + (FIELD_TOP + FIELD_H / 2.0 + 4.0) * s,
                 unit: s,
@@ -237,7 +221,7 @@ impl Layout {
         let top = self.cy + FIELD_TOP * s;
         let floor = match self.sensor {
             Some(sensor) => (sensor.y - sensor.radius).min(self.hints(Face::Cover, true).1),
-            None => self.h - (FOOT_GLYPH + GLYPH_REACH) * s,
+            None => self.h - (FOOT_GLYPH + REACH) * s,
         };
         let w = (NOTES_W * s).min(self.w - 2.0 * MARGIN * s);
         Rect {
@@ -440,7 +424,7 @@ mod tests {
             let glyph = l.glyph(face);
             assert_eq!((glyph.x, glyph.y), (SENSOR.x, SENSOR.y));
             assert_eq!(glyph.ring, Some(SENSOR.radius));
-            assert!(GLYPH_REACH * glyph.unit <= SENSOR.radius);
+            assert!(REACH * glyph.unit <= SENSOR.radius);
         }
         // The hints go under it with it, and stay with the field otherwise.
         assert_eq!(l.hints(Face::Cover, true), (SENSOR.x, 743.0));
@@ -459,7 +443,7 @@ mod tests {
         let glyph = l.glyph(Face::Cover);
         assert_eq!((glyph.x, glyph.y, glyph.unit), (213.5, 834.0, 1.0));
         assert_eq!(l.hints(Face::Cover, true), (213.5, 872.0));
-        assert!(bottom(l.notes()) < glyph.y - GLYPH_REACH);
+        assert!(bottom(l.notes()) < glyph.y - REACH);
     }
 
     #[test]

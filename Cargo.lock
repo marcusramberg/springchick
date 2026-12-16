@@ -3355,6 +3355,16 @@ name = "sc-env"
 version = "0.1.0"
 
 [[package]]
+name = "sc-fingerprint"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "sc-panel",
+ "sc-skia",
+ "skia-safe",
+]
+
+[[package]]
 name = "sc-fonts"
 version = "0.1.0"
 dependencies = [
@@ -3422,6 +3432,7 @@ dependencies = [
  "rustix 1.1.4",
  "sc-config",
  "sc-env",
+ "sc-fingerprint",
  "sc-fonts",
  "sc-haptics",
  "sc-layout",
