@@ -1,11 +1,14 @@
 //! The display panel's shape: corner radius and camera cutouts, from
 //! gmobile's device database (what Phosh uses), matched by device-tree
-//! compatible.
+//! compatible. And where a fingerprint sensor sits under it, which gmobile
+//! doesn't say.
 //!
 //! `display-panels.json` is gmobile 0.7.1's `data/devices/display-panels/`
 //! (LGPL-2.1-or-later) merged into one map keyed by compatible:
 //! `jq -n 'reduce inputs as $p ({}; . + {(input_filename | rtrimstr(".json")): $p})' *.json`
 //! `google,caiman` is ours, from AOSP's `device/google/caimito` overlay.
+//! `fingerprint` is ours too: the centre and radius Android reports for the
+//! sensor (`udfpsBounds` in a bug report), in panel pixels.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -29,11 +32,20 @@ struct Entry {
     corner_radii: Option<[f32; 4]>,
     #[serde(default)]
     cutouts: Vec<Cutout>,
+    fingerprint: Option<Sensor>,
 }
 
 #[derive(Deserialize)]
 struct Cutout {
     path: String,
+}
+
+/// A fingerprint sensor under the glass: the circle a finger goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct Sensor {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
 }
 
 /// In panel pixels, unrotated.
@@ -45,6 +57,7 @@ pub struct Panel {
     /// Top-left's; 0 for square corners.
     pub corner_radius: f32,
     pub cutouts: Vec<Rect>,
+    pub fingerprint: Option<Sensor>,
 }
 
 impl Panel {
@@ -68,6 +81,11 @@ impl Panel {
             y_res: h as u32,
             corner_radius: self.corner_radius * s,
             cutouts: self.cutouts.iter().map(scale).collect(),
+            fingerprint: self.fingerprint.map(|f| Sensor {
+                x: f.x * s,
+                y: f.y * s,
+                radius: f.radius * s,
+            }),
         })
     }
 }
@@ -90,6 +108,7 @@ pub fn lookup<'a>(compatibles: impl IntoIterator<Item = &'a str>) -> Option<Pane
             .iter()
             .filter_map(|c| path_bounds(&c.path, e.x_res, e.y_res))
             .collect(),
+        fingerprint: e.fingerprint,
     })
 }
 
@@ -147,6 +166,38 @@ mod tests {
             near(c.x, 591.0) && near(c.y, 53.0) && near(c.w, 98.0) && near(c.h, 98.0),
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn pixel_9_pro_has_its_fingerprint_sensor_under_the_lower_half() {
+        let p = lookup(["google,caiman"]).unwrap();
+        let sensor = Sensor {
+            x: 640.0,
+            y: 2083.0,
+            radius: 117.0,
+        };
+        assert_eq!(p.fingerprint, Some(sensor));
+        let third = p.fit(427, 952).unwrap().fingerprint.unwrap();
+        assert!(near(third.x, 213.5) && near(third.y, 694.9) && near(third.radius, 39.0));
+        assert_eq!(lookup(["fairphone,fp5"]).unwrap().fingerprint, None);
+    }
+
+    #[test]
+    fn every_sensor_is_on_its_panel() {
+        let db: HashMap<String, serde_json::Value> = serde_json::from_str(DATA).unwrap();
+        for k in db.keys() {
+            let p = lookup([k.as_str()]).unwrap();
+            let Some(f) = p.fingerprint else { continue };
+            assert!(f.radius > 0.0, "{k}");
+            assert!(
+                f.x - f.radius >= 0.0 && f.x + f.radius <= p.x_res as f32,
+                "{k}"
+            );
+            assert!(
+                f.y - f.radius >= 0.0 && f.y + f.radius <= p.y_res as f32,
+                "{k}"
+            );
+        }
     }
 
     #[test]

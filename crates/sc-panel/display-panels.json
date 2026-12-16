@@ -139,7 +139,12 @@
         "name": "notch",
         "path": "M 689 102 a 49 49 0 0 0 -98 0 a 49 49 0 0 0 98 0 Z"
       }
-    ]
+    ],
+    "fingerprint": {
+      "x": 640,
+      "y": 2083,
+      "radius": 117
+    }
   },
   "google,gs101-bluejay": {
     "name": "Google Pixel 6a",
