@@ -3,19 +3,18 @@
 
 use sc_config::style::wash;
 use sc_config::Theme;
-use sc_omnibar::{fraction, plural, Cell, Diagram, Look};
+use sc_omnibar::{fraction, plural, Cell, Diagram, Form, Look};
 use skia_safe::{paint::Style, Canvas, Data, Font, Image, Paint, PathEffect, RRect, Rect};
 
 use crate::omnibar::OmnibarView;
 use crate::skia_gl::argb;
 
 pub(crate) const TEXT: f32 = 13.0;
+/// A line of the ledger's text.
 const LINE: f32 = 20.0;
-const BAR: f32 = 32.0;
 const PAD: f32 = 16.0;
 const MARK: f32 = 24.0;
 const LABEL_CHARS: f32 = 9.0;
-const BODY: f32 = sc_omnibar::ROWS as f32 * LINE + 2.0 * 8.0 + sc_omnibar::BREAKS as f32 * 8.0;
 
 pub(crate) fn draw(
     canvas: &Canvas,
@@ -26,6 +25,8 @@ pub(crate) fn draw(
     scale: f32,
 ) {
     let s = |v: f32| v * scale;
+    let form = view.form;
+    let (bar, line, body_h) = (form.bar(), form.line(), form.body());
     canvas.save();
     canvas.translate((view.left, 0.0));
     canvas.clip_rect(Rect::from_wh(width - view.left, f32::MAX), None, Some(true));
@@ -37,7 +38,7 @@ pub(crate) fn draw(
         canvas.restore();
         return;
     }
-    let height = height(scale);
+    let height = height(form, scale);
     let top = -(height + s(1.0)) * (1.0 - view.shown);
 
     // Everything beside the rail dims: the keys are the omnibar's now.
@@ -63,40 +64,40 @@ pub(crate) fn draw(
 
     // The bar: session │ mode › field … unread.
     let mut x = session(canvas, font, view, top, theme, scale);
-    x = text(canvas, font, view.mode, x, top, s(BAR), theme.muted);
-    unread(canvas, font, view.unread, width, top, theme, scale);
-    x = text(canvas, font, " › ", x, top, s(BAR), theme.dim);
+    x = text(canvas, font, view.mode, x, top, s(bar), theme.muted);
+    unread(canvas, font, view, width, top, theme, scale);
+    x = text(canvas, font, " › ", x, top, s(bar), theme.dim);
     if view.field.is_empty() {
-        text(canvas, font, view.placeholder, x, top, s(BAR), theme.dim);
+        text(canvas, font, view.placeholder, x, top, s(bar), theme.dim);
     } else {
         if view.selected {
             fill(
                 canvas,
-                Rect::from_xywh(x, top + s(6.0), measure(font, &view.field), s(BAR - 12.0)),
+                Rect::from_xywh(x, top + s(6.0), measure(font, &view.field), s(bar - 12.0)),
                 theme.accent,
                 64,
             );
         }
-        text(canvas, font, &view.field, x, top, s(BAR), theme.foreground);
+        text(canvas, font, &view.field, x, top, s(bar), theme.foreground);
     }
     let caret_x = x + measure(font, &view.field[..view.caret.min(view.field.len())]);
     fill(
         canvas,
-        Rect::from_xywh(caret_x, top + s(8.0), s(1.5), s(BAR - 16.0)),
+        Rect::from_xywh(caret_x, top + s(8.0), s(1.5), s(bar - 16.0)),
         theme.accent,
         255,
     );
     rule(
         canvas,
-        Rect::from_xywh(0.0, top + s(BAR), width, s(1.0)),
+        Rect::from_xywh(0.0, top + s(bar), width, s(1.0)),
         theme,
     );
 
-    let body = top + s(BAR + 1.0);
-    let list_w = list_width(width);
+    let body = top + s(bar + 1.0);
+    let list_w = form.list_width(width);
     rule(
         canvas,
-        Rect::from_xywh(list_w, body, s(1.0), s(BODY)),
+        Rect::from_xywh(list_w, body, s(1.0), s(body_h)),
         theme,
     );
     let ch = measure(font, "0");
@@ -112,7 +113,7 @@ pub(crate) fn draw(
             theme.dim,
         );
     }
-    let tops = row_tops(view.rows.iter().map(|r| r.group.is_some()), scale);
+    let tops = form.row_tops(view.rows.iter().map(|r| r.group.is_some()), scale);
     for (i, (row, top)) in view.rows.iter().zip(tops).enumerate() {
         let y = body + top;
         if i > 0 && row.group.is_some() {
@@ -125,31 +126,31 @@ pub(crate) fn draw(
         if row.on {
             fill(
                 canvas,
-                Rect::from_xywh(0.0, y, list_w, s(LINE)),
+                Rect::from_xywh(0.0, y, list_w, s(line)),
                 theme.surface,
                 255,
             );
-            text(canvas, font, "›", s(10.0), y, s(LINE), theme.accent);
+            text(canvas, font, "›", s(10.0), y, s(line), theme.accent);
         } else if row.unread {
-            text(canvas, font, "•", s(10.0), y, s(LINE), theme.accent);
+            text(canvas, font, "•", s(10.0), y, s(line), theme.accent);
         }
         if let Some(group) = &row.group {
             canvas.save();
             canvas.clip_rect(
-                Rect::from_ltrb(s(MARK), y, name_x - s(8.0), y + s(LINE)),
+                Rect::from_ltrb(s(MARK), y, name_x - s(8.0), y + s(line)),
                 None,
                 Some(true),
             );
-            text(canvas, font, group, s(MARK), y, s(LINE), theme.muted);
+            text(canvas, font, group, s(MARK), y, s(line), theme.muted);
             canvas.restore();
         }
         let meta_w = measure(font, &row.meta);
         let meta_x = list_w - s(PAD) - meta_w;
         let meta_ink = if row.on { theme.muted } else { theme.dim };
-        text(canvas, font, &row.meta, meta_x, y, s(LINE), meta_ink);
+        text(canvas, font, &row.meta, meta_x, y, s(line), meta_ink);
         canvas.save();
         canvas.clip_rect(
-            Rect::from_ltrb(name_x, y, meta_x - s(12.0), y + s(LINE)),
+            Rect::from_ltrb(name_x, y, meta_x - s(12.0), y + s(line)),
             None,
             Some(true),
         );
@@ -159,7 +160,7 @@ pub(crate) fn draw(
             &row.name,
             name_x,
             y,
-            s(LINE),
+            s(line),
             theme.foreground,
         );
         underline_hits(
@@ -169,7 +170,7 @@ pub(crate) fn draw(
             &row.hits,
             name_x,
             y,
-            s(LINE),
+            s(line),
             s(1.0),
             theme.accent,
         );
@@ -181,13 +182,13 @@ pub(crate) fn draw(
     let ly = body + s(12.0);
     canvas.save();
     canvas.clip_rect(
-        Rect::from_ltrb(lx, body, width - s(PAD), body + s(BODY)),
+        Rect::from_ltrb(lx, body, width - s(PAD), body + s(body_h)),
         None,
         Some(true),
     );
     match &view.ledger {
         Some(l) => {
-            let keys = body + s(BODY - 8.0 - LINE);
+            let keys = body + s(body_h - 8.0 - LINE);
             let below = match &l.note {
                 Some(note) => {
                     let y = keys - s(LINE + 4.0);
@@ -276,6 +277,7 @@ fn session(
     scale: f32,
 ) -> f32 {
     let s = |v: f32| v * scale;
+    let bar = view.form.bar();
     let mut x = s(12.0);
     let (here, of) = view.session;
     let place = if view.name.is_empty() {
@@ -285,27 +287,36 @@ fn session(
             &format!("{here:02}"),
             x,
             top,
-            s(BAR),
+            s(bar),
             theme.accent,
         );
         format!("/{of:02}")
     } else {
-        x = text(canvas, font, &view.name, x, top, s(BAR), theme.accent);
+        x = text(canvas, font, &view.name, x, top, s(bar), theme.accent);
         format!(" {here:02}/{of:02}")
     };
-    x = text(canvas, font, &place, x, top, s(BAR), theme.dim) + s(12.0);
-    rule(canvas, Rect::from_xywh(x, top, s(1.0), s(BAR)), theme);
+    x = text(canvas, font, &place, x, top, s(bar), theme.dim) + s(12.0);
+    rule(canvas, Rect::from_xywh(x, top, s(1.0), s(bar)), theme);
     x + s(12.0)
 }
 
 /// `● 2` at the bar's right end, while anything is unread.
-fn unread(canvas: &Canvas, font: &Font, n: usize, width: f32, top: f32, theme: Theme, scale: f32) {
-    if n == 0 {
+fn unread(
+    canvas: &Canvas,
+    font: &Font,
+    view: &OmnibarView,
+    width: f32,
+    top: f32,
+    theme: Theme,
+    scale: f32,
+) {
+    if view.unread == 0 {
         return;
     }
-    let label = format!("● {n}");
+    let label = format!("● {}", view.unread);
     let x = width - PAD * scale - measure(font, &label);
-    text(canvas, font, &label, x, top, BAR * scale, theme.accent);
+    let bar = view.form.bar() * scale;
+    text(canvas, font, &label, x, top, bar, theme.accent);
 }
 
 /// A new notice as the bar on its own, its time running out along the hairline.
@@ -319,39 +330,40 @@ fn draw_banner(
     scale: f32,
 ) {
     let s = |v: f32| v * scale;
+    let bar = view.form.bar();
     fill(
         canvas,
-        Rect::from_xywh(0.0, 0.0, width, s(BAR)),
+        Rect::from_xywh(0.0, 0.0, width, s(bar)),
         theme.background,
         255,
     );
-    rule(canvas, Rect::from_xywh(0.0, s(BAR), width, s(1.0)), theme);
+    rule(canvas, Rect::from_xywh(0.0, s(bar), width, s(1.0)), theme);
     fill(
         canvas,
-        Rect::from_xywh(0.0, s(BAR), width * b.left, s(1.0)),
+        Rect::from_xywh(0.0, s(bar), width * b.left, s(1.0)),
         theme.accent,
         255,
     );
     rule(
         canvas,
-        Rect::from_xywh(0.0, 0.0, s(1.0), s(BAR + 1.0)),
+        Rect::from_xywh(0.0, 0.0, s(1.0), s(bar + 1.0)),
         theme,
     );
     let mut x = session(canvas, font, view, 0.0, theme, scale);
-    x = text(canvas, font, "notice", x, 0.0, s(BAR), theme.muted);
-    x = text(canvas, font, " › ", x, 0.0, s(BAR), theme.dim);
+    x = text(canvas, font, "notice", x, 0.0, s(bar), theme.muted);
+    x = text(canvas, font, " › ", x, 0.0, s(bar), theme.dim);
     let keys = "super+n read · super+esc";
     let keys_x = width - s(PAD) - measure(font, keys);
-    text(canvas, font, keys, keys_x, 0.0, s(BAR), theme.dim);
+    text(canvas, font, keys, keys_x, 0.0, s(bar), theme.dim);
     canvas.save();
     canvas.clip_rect(
-        Rect::from_ltrb(x, 0.0, keys_x - s(16.0), s(BAR)),
+        Rect::from_ltrb(x, 0.0, keys_x - s(16.0), s(bar)),
         None,
         Some(true),
     );
-    x = text(canvas, font, &b.source, x, 0.0, s(BAR), theme.accent) + s(10.0);
-    x = text(canvas, font, &b.title, x, 0.0, s(BAR), theme.foreground) + s(10.0);
-    text(canvas, font, &b.body, x, 0.0, s(BAR), theme.muted);
+    x = text(canvas, font, &b.source, x, 0.0, s(bar), theme.accent) + s(10.0);
+    x = text(canvas, font, &b.title, x, 0.0, s(bar), theme.foreground) + s(10.0);
+    text(canvas, font, &b.body, x, 0.0, s(bar), theme.muted);
     canvas.restore();
 }
 
@@ -415,51 +427,13 @@ fn draw_thumb(canvas: &Canvas, png: &[u8], area: Rect, theme: &Theme, scale: f32
 }
 
 /// The bar alone, which is what a banner is, in physical px.
-pub(crate) fn bar_height(scale: f32) -> f32 {
-    (BAR + 1.0) * scale
+pub(crate) fn bar_height(form: Form, scale: f32) -> f32 {
+    (form.bar() + 1.0) * scale
 }
 
 /// The sheet's height in physical px, fully down.
-pub(crate) fn height(scale: f32) -> f32 {
-    (BAR + 1.0 + BODY) * scale
-}
-
-/// The list's share of a sheet `width` wide; the ledger has the rest.
-fn list_width(width: f32) -> f32 {
-    (width * 5.0 / 11.0).round()
-}
-
-/// Each row's top below the bar; a new group opens with a ruled gap.
-fn row_tops(first_of_group: impl Iterator<Item = bool>, scale: f32) -> Vec<f32> {
-    let mut y = 8.0;
-    first_of_group
-        .enumerate()
-        .map(|(i, first)| {
-            if i > 0 && first {
-                y += 8.0;
-            }
-            let top = y * scale;
-            y += LINE;
-            top
-        })
-        .collect()
-}
-
-/// The list row under a point on the sheet, `x` measured from its left edge.
-pub(crate) fn row_at(
-    first_of_group: impl Iterator<Item = bool>,
-    x: f32,
-    y: f32,
-    width: f32,
-    scale: f32,
-) -> Option<usize> {
-    let y = y - (BAR + 1.0) * scale;
-    if x < 0.0 || x >= list_width(width) || y < 0.0 {
-        return None;
-    }
-    row_tops(first_of_group, scale)
-        .iter()
-        .position(|&top| y >= top && y < top + LINE * scale)
+pub(crate) fn height(form: Form, scale: f32) -> f32 {
+    form.height() * scale
 }
 
 const CAPTION: f32 = 20.0;
@@ -723,25 +697,4 @@ fn fill(canvas: &Canvas, r: Rect, rgb: u32, alpha: u8) {
 /// A hairline: `dim` halfway into the ground, as fjordxy's rule colour.
 fn rule(canvas: &Canvas, r: Rect, theme: Theme) {
     fill(canvas, r, theme.dim, 128);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_click_lands_on_the_row_drawn_there() {
-        let groups = || [true, false, true].into_iter();
-        let body = BAR + 1.0;
-        assert_eq!(row_at(groups(), 10.0, body + 9.0, 1100.0, 1.0), Some(0));
-        assert_eq!(row_at(groups(), 10.0, body + 29.0, 1100.0, 1.0), Some(1));
-        assert_eq!(row_at(groups(), 10.0, body + 50.0, 1100.0, 1.0), None);
-        assert_eq!(row_at(groups(), 10.0, body + 57.0, 1100.0, 1.0), Some(2));
-        assert_eq!(
-            row_at(groups(), 2.0 * 9.0, 2.0 * (body + 57.0), 2200.0, 2.0),
-            Some(2)
-        );
-        assert_eq!(row_at(groups(), 600.0, body + 9.0, 1100.0, 1.0), None);
-        assert_eq!(row_at(groups(), 10.0, 10.0, 1100.0, 1.0), None);
-    }
 }

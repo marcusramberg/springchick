@@ -7,10 +7,12 @@
 mod diagram;
 mod field;
 mod notices;
+mod sheet;
 
 pub use diagram::{fraction, Cell, Diagram, Look, StackRow};
 pub use field::Field;
 pub use notices::{ago, Notice, Source};
+pub use sheet::{Form, Room};
 
 /// Rows an empty field lists: the most used apps.
 pub const RECENT: usize = 6;
@@ -315,6 +317,7 @@ pub struct Omnibar {
     cursor: usize,
     /// The first row on the sheet.
     top: usize,
+    room: Room,
     /// On an app row, which of its windows Tab has picked; `None` opens a new one.
     instance: Option<usize>,
     shift: Shift,
@@ -703,13 +706,21 @@ impl Omnibar {
         self.top..end
     }
 
-    /// Each row costs five units and a group break two, as 20px lines and
-    /// 8px gaps do on the sheet.
+    /// Each row and each group break costs what it is tall on the sheet.
     fn fits(&self, rows: std::ops::Range<usize>) -> bool {
         let breaks = (rows.start + 1..rows.end)
             .filter(|&i| self.rows[i - 1].group != self.rows[i].group)
             .count();
-        rows.len() * 5 + breaks * 2 <= ROWS * 5 + BREAKS * 2
+        let Room { row, gap, all } = self.room;
+        rows.len() as u32 * row + breaks as u32 * gap <= all
+    }
+
+    /// The sheet's list holds this much now; the cursor stays in view.
+    pub fn set_room(&mut self, room: Room) {
+        if self.room != room {
+            self.room = room;
+            self.frame();
+        }
     }
 
     /// The focused workspace, counted from 1, and how many there are.
@@ -818,12 +829,19 @@ impl Omnibar {
         self.cursor = at;
         self.instance = None;
         self.landed();
+        self.frame();
+    }
+
+    /// Moves the top row only as far as keeps the cursor, and a header
+    /// right above it, on the sheet.
+    fn frame(&mut self) {
+        let at = self.cursor;
         let head = match at.checked_sub(1) {
             Some(above) if !self.rests(above) => above,
             _ => at,
         };
         self.top = self.top.min(head);
-        while !self.fits(self.top..self.cursor + 1) {
+        while !self.fits(self.top..at + 1) {
             self.top += 1;
         }
     }
@@ -1827,6 +1845,26 @@ mod tests {
         assert_eq!(names("1"), ["browser", "notes"]);
         assert_eq!(names("note"), ["notes"]);
         assert_eq!(names("telegram"), ["chat"]);
+    }
+
+    #[test]
+    fn a_shorter_sheet_lists_less_and_keeps_the_cursor_in_view() {
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, false);
+        o.set_room(Form::Narrow.room(f32::MAX));
+        assert_eq!(o.visible(), 0..5, "the five apps, most used first");
+        for _ in 0..3 {
+            o.key(Key::Down);
+        }
+        // Above a keyboard: the bar and two rows.
+        o.set_room(Form::Narrow.room(45.0 + 16.0 + 2.0 * 44.0));
+        assert_eq!(o.visible(), 2..4);
+        assert_eq!(o.selected(), 3);
+        o.key(Key::Up);
+        o.key(Key::Up);
+        assert_eq!(o.visible(), 1..3);
+        o.set_room(Room::default());
+        assert_eq!(o.visible(), 1..5, "it grows from where it was");
     }
 
     #[test]

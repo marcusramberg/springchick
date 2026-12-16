@@ -361,7 +361,7 @@ impl State {
         if self.notices.banner.is_none() || self.omnibar.open || self.session_lock.is_locked() {
             return false;
         }
-        let bar = crate::omnibar_draw::bar_height(self.dpi as f32);
+        let bar = crate::omnibar_draw::bar_height(self.omnibar_form(), self.dpi as f32);
         if x < self.omnibar_left() || y >= bar {
             return false;
         }
