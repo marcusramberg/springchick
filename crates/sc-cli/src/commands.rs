@@ -96,6 +96,7 @@ pub struct Command {
 }
 
 pub const ORIENTATIONS: &[&str] = &["normal", "bottom-up", "left-up", "right-up", "undefined"];
+pub const KEYBOARD: &[&str] = &["up", "down"];
 pub const OMNIBAR_MODES: &[&str] = &["launch", "overview", "rename", "notices", "close"];
 
 /// Any keysym name works; these are the ones a phone has.
@@ -351,6 +352,17 @@ pub const COMMANDS: &[Command] = &[
         args: &[opt("N", Kind::Layout, "Lock this one")],
         help: "The active xkb layout's index, then every layout's name",
         examples: &["layout", "layout 1"],
+    },
+    Command {
+        name: "keyboard",
+        group: Group::Session,
+        args: &[opt(
+            "SEEN",
+            Kind::OneOf(KEYBOARD),
+            "Answer only once it wants another than this",
+        )],
+        help: "Whether the shell wants the on-screen keyboard up or down",
+        examples: &["keyboard", "keyboard down"],
     },
     Command {
         name: "rotation",

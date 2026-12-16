@@ -76,6 +76,10 @@ pub enum DebugCmd {
     /// Locks xkb layout `N`, if given. Answers `ok ACTIVE NAME|NAME|…`, for the
     /// on-screen keyboard's labels.
     Layout(Option<u32>),
+    /// Whether the shell wants the on-screen keyboard: `ok up` or `ok down`.
+    /// Told what the keyboard has (`Some`), it answers once that is no
+    /// longer wanted: sc-osk waits on it.
+    Keyboard(Option<bool>),
     /// `record start PATH [SCALE]` or, as `None`, `record stop`. See
     /// [`crate::record`]. Answers `ok WxH DEVICE`, then `ok frames=N dropped=M`.
     Record(Option<(String, f64)>),
@@ -233,6 +237,16 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             };
             done(tok)?;
             DebugCmd::Layout(n)
+        }
+        "keyboard" => {
+            let seen = match tok.next() {
+                None => None,
+                Some("up") => Some(true),
+                Some("down") => Some(false),
+                Some(other) => return Err(format!("parse: unknown keyboard state {other}")),
+            };
+            done(tok)?;
+            DebugCmd::Keyboard(seen)
         }
         "record" => {
             let cmd = match tok.next() {
@@ -487,13 +501,18 @@ fn serve_connection(
 fn immediate_command(cmd: &DebugCmd) -> bool {
     matches!(
         cmd,
-        DebugCmd::Busy | DebugCmd::Layout(_) | DebugCmd::Launch { .. } | DebugCmd::Shortcuts(_)
+        DebugCmd::Busy
+            | DebugCmd::Layout(_)
+            | DebugCmd::Keyboard(_)
+            | DebugCmd::Launch { .. }
+            | DebugCmd::Shortcuts(_)
     )
 }
 
 /// Call once per tick, before rendering. An in-flight swipe/key/settle holds
 /// the slot; otherwise one command is popped.
 pub fn drain(state: &mut State, chan: &DebugChannel) {
+    tell_keyboard(state);
     if let Ok((cmd, reply)) = chan.immediate.try_recv() {
         dispatch(state, cmd, reply);
     }
@@ -540,6 +559,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Home
             | DebugCmd::Windows
             | DebugCmd::Sheet
+            | DebugCmd::Keyboard(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -786,6 +806,14 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             });
             let _ = reply.send(answer.unwrap_or_else(|e| e));
         }
+        DebugCmd::Keyboard(seen) => {
+            let wanted = state.wants_keyboard();
+            if seen == Some(wanted) {
+                state.keyboard_waiters.push((wanted, reply));
+            } else {
+                let _ = reply.send(keyboard_reply(wanted));
+            }
+        }
         DebugCmd::Quit => {
             // Answer first: nothing drains the channel once the loop exits.
             let _ = reply.send("ok\n".into());
@@ -885,6 +913,24 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             }
         }
     }
+}
+
+fn keyboard_reply(wanted: bool) -> Reply {
+    format!("ok {}\n", if wanted { "up" } else { "down" })
+}
+
+/// Answers the keyboards waiting for the shell to want another state.
+fn tell_keyboard(state: &mut State) {
+    if state.keyboard_waiters.is_empty() {
+        return;
+    }
+    let wanted = state.wants_keyboard();
+    state.keyboard_waiters.retain(|(seen, reply)| {
+        if *seen != wanted {
+            let _ = reply.send(keyboard_reply(wanted));
+        }
+        *seen == wanted
+    });
 }
 
 fn advance_gesture(state: &mut State) {
@@ -1199,6 +1245,10 @@ mod tests {
             Ok(DebugCmd::Omnibar(Some(sc_omnibar::Mode::Launch)))
         );
         assert_eq!(p("omnibar close"), Ok(DebugCmd::Omnibar(None)));
+        assert_eq!(p("keyboard"), Ok(DebugCmd::Keyboard(None)));
+        assert_eq!(p("keyboard up"), Ok(DebugCmd::Keyboard(Some(true))));
+        assert_eq!(p("keyboard down"), Ok(DebugCmd::Keyboard(Some(false))));
+        assert!(p("keyboard sideways").is_err());
         assert!(p("omnibar sideways").is_err());
         assert_eq!(
             p("screenshot"),

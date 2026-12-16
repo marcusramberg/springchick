@@ -86,6 +86,7 @@ Under the verbs its rows show.
 | `busy` | `ok idle`, or what keeps the frame loop running right now. Run it before restarting a compositor that draws with nothing moving |
 | `home` | The home grid as drawn plus catalog resolution; `!` marks an id not in the catalog |
 | `layout [N]` | `ok ACTIVE NAME\|NAME\|…`; `N` locks that xkb layout |
+| `keyboard [up\|down]` | `ok up\|down`: whether the shell wants the on-screen keyboard, which it does for the omnibar on a phone with no keyboard attached. Given the state the keyboard is in, it answers only once the shell wants the other; sc-osk waits on that |
 | `rotation [enable\|disable]` | `ok enabled\|disabled ROTATION`; sets whole-UI rotation until the next `reload` |
 | `shortcuts [APP_ID]` | `ok ID ID …`, the control sheet's app tiles; an id toggles it |
 | `reload` | Re-read `config.toml` (live options only, see AGENTS.md) and rescan the app catalog. `err config: PATH: line L, column C: ...` when the file doesn't parse; the running config stays. `ok` is followed by a `skipped binding ...` line per dropped keybinding |
