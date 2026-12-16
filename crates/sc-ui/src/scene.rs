@@ -44,14 +44,6 @@ impl WindowTransform {
         }
     }
 
-    /// Fullscreen from the start, so the window lands where it will stay.
-    pub fn fade(progress: f32, width: f32, height: f32) -> Self {
-        Self {
-            alpha: sc_anim::ease_out_cubic(progress.clamp(0.0, 1.0)),
-            ..Self::fullscreen(width, height)
-        }
-    }
-
     /// `progress`: 0 = at `origin`, 1 = fullscreen.
     pub fn from_zoom_progress(
         progress: f32,
@@ -78,23 +70,10 @@ impl WindowTransform {
         }
     }
 
-    /// `progress` 0 = below the screen, 1 = centered. Held just under fullscreen
-    /// scale so the renderer keeps it on the card path until the state settles.
-    pub fn slide_up(progress: f32, width: f32, height: f32, corners: Corners) -> Self {
-        let p = progress.clamp(0.0, 1.0);
-        let ease = sc_anim::ease_out_cubic(p);
-        Self {
-            scale: 0.98,
-            center_x: width / 2.0,
-            center_y: height * 0.5 + (1.0 - ease) * height,
-            corner_radius: lerp(corners.card, corners.screen, ease),
-            alpha: 1.0,
-        }
-    }
-
     /// Slides in from the left as Home is pushed right, paired with
-    /// [`home_slide_out`] so they move as one sheet. Held under fullscreen scale
-    /// like [`Self::slide_up`].
+    /// [`home_slide_out`] so they move as one sheet. Held just under
+    /// fullscreen scale so the renderer keeps it on the card path until the
+    /// state settles.
     pub fn slide_in_from_left(progress: f32, width: f32, height: f32, corners: Corners) -> Self {
         let ease = sc_anim::ease_out_cubic(progress);
         Self {
@@ -272,11 +251,9 @@ pub fn compute_scene(
         } => {
             let p = progress.value.clamp(0.0, 1.0);
             let transform = match open_mode {
-                crate::ui_state::OpenMode::SlideUp => WindowTransform::slide_up(p, w, h, corners),
                 crate::ui_state::OpenMode::SlideFromLeft => {
                     WindowTransform::slide_in_from_left(p, w, h, corners)
                 }
-                crate::ui_state::OpenMode::Fade => WindowTransform::fade(p, w, h),
                 crate::ui_state::OpenMode::Zoom => {
                     WindowTransform::from_zoom_progress(p, *origin, w, h, corners)
                 }
@@ -541,17 +518,10 @@ mod tests {
         assert_eq!(r.pivot, (100.0, 200.0));
         assert!((r.amount - 0.4).abs() < 1e-6);
 
-        let slide = opening(0, progress, origin, OpenMode::SlideUp);
+        let slide = opening(0, progress, origin, OpenMode::SlideFromLeft);
         assert!(compute_scene(&slide, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
             .home_recede
             .is_none());
-
-        let over = opening(0, progress, origin, OpenMode::Fade);
-        let scene = compute_scene(&over, TEST_SIZE, (0.0, 0.0), TEST_RADIUS);
-        assert!(scene.home_recede.is_none());
-        assert!(scene.show_home && scene.window_covers_screen());
-        let alpha = scene.window.unwrap().1.alpha;
-        assert!(alpha > 0.0 && alpha < 1.0);
 
         let closing = closing(0, progress, origin);
         let r = compute_scene(&closing, TEST_SIZE, (0.0, 0.0), TEST_RADIUS)
@@ -823,7 +793,10 @@ mod tests {
             WindowTransform::from_zoom_progress(1.0, origin, w, h, c).corner_radius,
             100.0
         );
-        assert_eq!(WindowTransform::slide_up(1.0, w, h, c).corner_radius, 100.0);
+        assert_eq!(
+            WindowTransform::slide_in_from_left(1.0, w, h, c).corner_radius,
+            100.0
+        );
         // Square panel: unchanged curves.
         assert_eq!(
             WindowTransform::from_zoom_progress(1.0, origin, w, h, TEST_RADIUS).corner_radius,

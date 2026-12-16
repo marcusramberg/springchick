@@ -17,10 +17,8 @@ use sc_shell_model::persist;
 
 use tracing::{info, warn};
 
-use crate::launcher::{spawn_app, spawn_exec};
-use crate::state::{
-    AppToplevel, Launching, State, LAUNCH_PULSE_TIMEOUT, SEARCH_APP_EXEC, SEARCH_APP_ID,
-};
+use crate::launcher::spawn_app;
+use crate::state::{AppToplevel, Launching, State, LAUNCH_PULSE_TIMEOUT};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::{content_type, keybinds, provenance, rotation};
 
@@ -70,51 +68,15 @@ impl State {
         self.needs_render = true;
     }
 
-    fn search_open_mode(&self) -> ui_state::OpenMode {
-        if self.search_fades {
-            ui_state::OpenMode::Fade
-        } else {
-            ui_state::OpenMode::SlideUp
-        }
-    }
-
-    /// A phone searches in the omnibar. Elsewhere it is the search app,
-    /// raised instead if already running: `fade` brings it in in place, over
-    /// the library's search bar; otherwise it slides up.
-    pub(crate) fn open_search(&mut self, fade: bool) {
+    /// Search, as the Home pull-down, the library's search bar and the
+    /// `search` action ask for it: the omnibar, if it is not up already.
+    pub(crate) fn open_search(&mut self) {
         self.search_arm = None;
         self.cancel_page_drag();
         self.pending_launch = None;
-        if !self.columns_mode() {
-            if !self.omnibar.open {
-                self.toggle_omnibar();
-            }
-            return;
+        if !self.omnibar.open {
+            self.toggle_omnibar();
         }
-        self.search_fades = fade;
-        let open_mode = self.search_open_mode();
-        for (idx, slot) in self.toplevels.iter().enumerate() {
-            if slot.as_ref().is_some_and(|tl| tl.app_id == SEARCH_APP_ID) {
-                // Animate like the first map; `RaiseApp` would pop it in.
-                transition(
-                    &mut self.ui,
-                    UiEvent::AppMapped {
-                        toplevel: idx,
-                        app_id: SEARCH_APP_ID.to_string(),
-                        origin: self.last_origin,
-                        open_mode,
-                    },
-                );
-                self.needs_render = true;
-                return;
-            }
-        }
-        // No token: identified by spawn intent (`expecting_search`).
-        if let Some(child) = spawn_exec(SEARCH_APP_EXEC, &self.wayland_socket, "") {
-            self.children.push(child);
-            self.expecting_search = true;
-        }
-        self.needs_render = true;
     }
 
     /// Takes a window, not an app: with several open, the caller (the icon
@@ -150,8 +112,7 @@ impl State {
         .unwrap_or_default()
     }
 
-    /// Front window first, so "raise the app" lands there. The search app
-    /// never enters the workspaces and is absent.
+    /// Front window first, so "raise the app" lands there.
     pub(crate) fn instances(&self, app_id: &str) -> Vec<ToplevelId> {
         self.workspaces
             .windows()
@@ -313,17 +274,12 @@ impl State {
         })
         .unwrap_or_default();
 
-        // The search app: slide-up open, no frecency, not in the switcher. Its
-        // app_id isn't set yet, so spawn intent decides.
-        let is_search = self.expecting_search || wl_app_id == SEARCH_APP_ID;
-        self.expecting_search = false;
-
         // Identity comes from the launch when one claims this window (see
         // `provenance`). Unclaimed windows get `unknown_N` unless the client id
         // matches the catalog; `resolve_app_id` may still fix them.
         let coming = self.claim_coming(surface.wl_surface());
         let from_term = coming.is_some();
-        let claimed = (!is_search && !from_term)
+        let claimed = (!from_term)
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
@@ -345,9 +301,7 @@ impl State {
             claimed_app_id.or_else(|| from_term.then(|| crate::rex::REX_APP_ID.to_owned()));
         let rex = rex.flatten().or(coming.map(|c| c.block));
         let id_from_launch = claimed_app_id.is_some();
-        let app_id = if is_search {
-            SEARCH_APP_ID.to_string()
-        } else if let Some(id) = claimed_app_id {
+        let app_id = if let Some(id) = claimed_app_id {
             id
         } else if !wl_app_id.is_empty() && self.app_catalog.contains_key(&wl_app_id) {
             wl_app_id.clone()
@@ -387,35 +341,28 @@ impl State {
             left_of,
         }));
 
-        if !is_search && self.columns_mode() {
+        if self.columns_mode() {
             self.awaiting_buffer.push(id);
             return id;
         }
-        if !is_search {
-            let (rows, current) = self.workspaces.layout();
-            let was = rows[current].to_vec();
-            let quiet = self.rex_quiet(id);
-            self.go_to_opening(id);
-            self.workspaces.open(id, left_of);
-            self.place_block(id);
-            if quiet {
-                self.settle_quiet(id, &was);
-                return id;
-            }
-            self.before_map = Some((id, self.ui.clone(), was));
+        let (rows, current) = self.workspaces.layout();
+        let was = rows[current].to_vec();
+        let quiet = self.rex_quiet(id);
+        self.go_to_opening(id);
+        self.workspaces.open(id, left_of);
+        self.place_block(id);
+        if quiet {
+            self.settle_quiet(id, &was);
+            return id;
         }
-        let open_mode = if is_search {
-            self.search_open_mode()
-        } else {
-            ui_state::OpenMode::Zoom
-        };
+        self.before_map = Some((id, self.ui.clone(), was));
         transition(
             &mut self.ui,
             UiEvent::AppMapped {
                 toplevel: id,
                 app_id,
                 origin: self.last_origin,
-                open_mode,
+                open_mode: ui_state::OpenMode::Zoom,
             },
         );
 

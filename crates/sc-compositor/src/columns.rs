@@ -550,7 +550,7 @@ impl State {
             _ => None,
         };
         let (cols, scroll) = self.workspaces.columns(self.center_focused_column);
-        // Not for a window outside the workspaces (search): it has no column.
+        // Not for a window outside the workspaces: it has no column.
         let rects = match front.filter(|t| cols.iter().any(|(c, ..)| c == t)) {
             Some(_) => {
                 let (_, (row, _)) = self.workspaces.marks();

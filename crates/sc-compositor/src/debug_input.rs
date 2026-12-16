@@ -37,8 +37,9 @@ pub enum DebugCmd {
     /// A real tap through `touch::down`/`up`: routed to the client surface
     /// under it, falling back to the gesture funnel. Spelled `tap` too.
     Touch(f32, f32),
-    /// Take over a drag from the search app with the finger still down. `at`
-    /// (output pixels) drives it by hand; a real handoff uses the live touch.
+    /// Lifts an app into an arrange drag on Home, as a finger held on its
+    /// row in a phone's omnibar does. `at` (output pixels) drives it by hand;
+    /// without it the drag is the live touch's.
     Drag {
         app_id: String,
         at: Option<(f32, f32)>,
@@ -87,7 +88,7 @@ pub enum DebugCmd {
     Record(Option<(String, f64)>),
     Home,
     /// Open an app as an icon tap would (raise, else launch); `new_window`
-    /// forces a new instance. The search app launches through this.
+    /// forces a new instance.
     Launch {
         app_id: String,
         new_window: bool,

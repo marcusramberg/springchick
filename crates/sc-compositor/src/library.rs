@@ -87,7 +87,7 @@ impl State {
         (self.library_page() as f32 - self.home_page_scroll()) * w
     }
 
-    /// Page-local, where sc-search draws its own field.
+    /// Page-local: the pill that opens the omnibar.
     pub(crate) fn library_search_bar(&self) -> sc_layout::Rect {
         let u = self.layers.usable(self.dpi);
         let s = self.dpi as f32;

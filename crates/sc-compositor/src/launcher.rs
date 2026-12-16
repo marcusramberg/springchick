@@ -16,15 +16,6 @@ pub(crate) fn beside(name: &str) -> String {
         .map_or(name.to_owned(), |p| p.to_string_lossy().into_owned())
 }
 
-/// Spawn a bare Exec line (our own bundled helpers).
-pub fn spawn_exec(exec: &str, wayland_display: &str, token: &str) -> Option<Child> {
-    let entry = AppEntry {
-        exec: exec.to_string(),
-        ..Default::default()
-    };
-    spawn_app(&entry, wayland_display, token, None)
-}
-
 /// Needs a systemd user manager; absent nested on non-systemd hosts, where
 /// launches still go unscoped.
 fn scopes_available() -> bool {

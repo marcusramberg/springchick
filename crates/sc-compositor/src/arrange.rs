@@ -281,10 +281,10 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Take a drag over from the search app with the finger still down. Search
-    /// owns the touch, so send `wl_touch.cancel` and repoint the slot at our own
-    /// gesture funnel. `at` overrides the position; a real handoff passes `None`.
-    /// The omnibar's own finger comes with its `slot`.
+    /// Lifts an app found in the omnibar into an arrange drag on Home, the
+    /// finger still down: a client under it gets `wl_touch.cancel`, and the
+    /// slot is pointed at our own gesture funnel. The omnibar's finger comes
+    /// with its `slot`; the `drag` verb takes the live touch's, at `at`.
     pub(crate) fn lift_from_search(
         &mut self,
         app_id: String,

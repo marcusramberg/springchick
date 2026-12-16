@@ -22,11 +22,11 @@ crates/
   sc-ui/           Pure UI state, scene and switcher geometry
   sc-layout/       Pure geometry: (size, page, model) → icon rects + hit-testing
   sc-icons/        Icon resolution (filesystem IO + resvg). Returns raw RGBA pixels.
-  sc-search/       Standalone pull-down search app (eframe client, not the compositor)
   sc-compositor/   The binary. Smithay + Skia + calloop + all wiring.
 ```
 
-Every crate except `sc-compositor` and `sc-search` is `#![forbid(unsafe_code)]`.
+Every crate is `#![forbid(unsafe_code)]` except the binaries with a reason
+not to be: `sc-compositor`, `sc-bar`, `sc-osk` and `sc-notices`.
 
 Push logic into pure crates (no GPU, no Wayland deps) and test it heavily there.
 The compositor crate does integration and wiring only.

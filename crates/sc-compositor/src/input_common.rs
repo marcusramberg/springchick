@@ -189,7 +189,7 @@ fn motion_pull_down_search(state: &mut State, x: f32, y: f32) -> Stage {
     };
     let (_, h) = state.output_size_f();
     if home::is_pull_down_search(x - sx, y - sy, h) {
-        state.open_search(false);
+        state.open_search();
         return Stage::Done;
     }
     Stage::Fallthrough
@@ -740,7 +740,7 @@ fn release_folder_tap(state: &mut State) -> Stage {
     let index = match target {
         LibraryTarget::Folder(index) => index,
         LibraryTarget::Search => {
-            state.open_search(true);
+            state.open_search();
             return Stage::Done;
         }
     };

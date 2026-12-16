@@ -172,8 +172,6 @@ rustPlatform.buildRustPackage {
     "-p"
     "sc-compositor"
     "-p"
-    "sc-search"
-    "-p"
     "sc-osk"
     "-p"
     "sc-rex-attach"
@@ -208,14 +206,11 @@ rustPlatform.buildRustPackage {
   cargoTestFlags = [ "--workspace" ];
 
   postInstall = ''
-    # `$out/bin` on PATH so the compositor can spawn `sc-search`; gsettings
-    # for `wallpaper_light`.
+    # `$out/bin` on PATH so the compositor can spawn `sc-rex-attach`;
+    # gsettings for `wallpaper_light`.
     wrapProgram $out/bin/springchick \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --prefix PATH : "${lib.makeBinPath [ xwayland glib ]}:$out/bin"
-
-    wrapProgram $out/bin/sc-search \
-      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
 
     wrapProgram $out/bin/sc-osk \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \

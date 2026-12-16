@@ -1175,7 +1175,7 @@ fn whole_view(v: Size<i32, Physical>) -> BlurRect {
     }
 }
 
-/// `Some` while the deck, or a settled translucent app (search), sits on a
+/// `Some` while the deck, or a settled translucent app, sits on a
 /// frosted, static Home: the frames the cached backdrop can serve.
 fn backdrop_key(
     size: Size<i32, Physical>,
@@ -1189,8 +1189,8 @@ fn backdrop_key(
     ((deck || app) && home_static(ctx)).then(|| frost_key(size, ctx, deck))
 }
 
-/// `Some` while a translucent app's card moves over a static Home (search
-/// sliding up): its frost can come from the cache too. Home is still drawn.
+/// `Some` while a translucent app's card moves over a static Home: its
+/// frost can come from the cache too. Home is still drawn.
 fn card_frost_key(
     size: Size<i32, Physical>,
     ctx: &DrawCtx<'_>,

@@ -15,7 +15,6 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 
-use crate::state::SEARCH_APP_ID;
 use crate::ui_state::{self, ToplevelId};
 use crate::State;
 
@@ -72,7 +71,7 @@ impl State {
             .enumerate()
             .filter_map(|(id, slot)| {
                 let tl = slot.as_ref()?;
-                (tl.app_id != SEARCH_APP_ID && !self.pip(id)).then(|| {
+                (!self.pip(id)).then(|| {
                     (
                         id,
                         self.toplevel_title(id),

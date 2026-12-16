@@ -244,13 +244,13 @@ bluetooth = "foot bluetui"
 hotspot = "foot sh -c 'nmcli device wifi show-password; read _'"
 
 # Shell colours, "#rrggbb". Fixed: shadows, dims, the pointer, and the
-# camera-flash pop and stars. The search app rereads these each time it opens.
-# The keyboard uses [osk] instead, read only when it starts.
+# camera-flash pop and stars. The keyboard uses [osk] instead, read only
+# when it starts.
 [theme]
-background = "#141210" # behind Home and windows, tints the search backdrop
+background = "#141210" # behind Home and windows, the omnibar's sheet
 surface = "#1a1815"    # icon menu, folders, volume indicator
 foreground = "#ede8de" # labels, dots, pill, and faint highlights and tiles
-muted = "#857e75"      # secondary search text, muted volume, missing icons, the rail's minutes and busy workspaces
+muted = "#857e75"      # the omnibar's labels, muted volume, missing icons, the rail's minutes and busy workspaces
 dim = "#4a4640"        # the rail's empty workspaces
 danger = "#d95050"     # destructive menu rows, the mute slash
 badge = "#d95050"      # the remove badge, Power Off, a low battery, rotation lock and silent
