@@ -16,7 +16,7 @@ use sc_controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, 
 use sc_controls_skia::Fonts;
 use sc_layout::Rect;
 use sc_skia::{fill, rgba, skia};
-use skia_safe::{Canvas, FontMgr, RRect};
+use skia_safe::{Canvas, RRect};
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 use smithay::wayland::selection::data_device::set_data_device_selection;
 use tracing::{info, warn};
@@ -526,11 +526,10 @@ impl DrawerState {
     /// Sans, which springchick does not carry.
     fn fonts(&mut self) -> Option<Fonts> {
         if self.fonts.is_none() {
-            let mgr = FontMgr::default();
             self.fonts = Some(Fonts {
-                mono: mgr.new_from_bytes(sc_fonts::PLEX_MONO, None)?,
-                sans: mgr.new_from_bytes(sc_fonts::INTER, None)?,
-                sans_semibold: mgr.new_from_bytes(sc_fonts::INTER_SEMIBOLD, None)?,
+                mono: sc_fonts::typeface(sc_fonts::PLEX_MONO, "monospace")?,
+                sans: sc_fonts::typeface(sc_fonts::INTER, "sans-serif")?,
+                sans_semibold: sc_fonts::typeface(sc_fonts::INTER_SEMIBOLD, "sans-serif")?,
             });
         }
         self.fonts.clone()

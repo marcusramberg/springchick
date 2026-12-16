@@ -1,8 +1,8 @@
 //! The bar and the sheet, drawn with Skia straight into the shm buffer.
 
 use skia_safe::{
-    images, surfaces, AlphaType, Canvas, ClipOp, Color, ColorType, Data, FilterMode, Font, FontMgr,
-    FontStyle, Image, ImageInfo, MipmapMode, Paint, RRect, Rect, SamplingOptions,
+    images, surfaces, AlphaType, Canvas, ClipOp, Color, ColorType, Data, FilterMode, Font, Image,
+    ImageInfo, MipmapMode, Paint, RRect, Rect, SamplingOptions,
 };
 
 use sc_fonts::runs;
@@ -28,12 +28,7 @@ const SIZE: f32 = 13.0;
 
 /// Plex Mono everywhere, as on fjordxy.
 pub fn font() -> Font {
-    let mgr = FontMgr::default();
-    let typeface = mgr
-        .new_from_bytes(sc_fonts::PLEX_MONO, None)
-        .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
-        .or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()))
-        .expect("a font");
+    let typeface = sc_fonts::typeface(sc_fonts::PLEX_MONO, "sans-serif").expect("a font");
     let mut font = Font::from_typeface(typeface, 14.0);
     font.set_subpixel(true);
     font

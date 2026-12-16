@@ -16,8 +16,8 @@ use skia_safe::gpu::{
     backend_render_targets, direct_contexts, surfaces, DirectContext, SurfaceOrigin,
 };
 use skia_safe::{
-    images, BlurStyle, ClipOp, Color, ColorType, Font, FontMgr, FontStyle, Image, ImageInfo,
-    MaskFilter, Matrix, Paint, RRect, Rect, Surface, TextBlob, TileMode,
+    images, BlurStyle, ClipOp, Color, ColorType, Font, Image, ImageInfo, MaskFilter, Matrix, Paint,
+    RRect, Rect, Surface, TextBlob, TileMode,
 };
 use smithay::utils::{Physical, Size};
 
@@ -474,20 +474,14 @@ impl SkiaGl {
 
     fn ensure_font(&mut self) {
         if self.font.is_none() {
-            let mgr = FontMgr::default();
-            let typeface = mgr
-                .new_from_bytes(sc_fonts::INTER, None)
-                .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
-                .unwrap_or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()).unwrap());
+            let typeface = sc_fonts::typeface(sc_fonts::INTER, "sans-serif").expect("a font");
             let mut font = Font::from_typeface(typeface, TEXT_SIZE * self.scale);
             font.set_subpixel(true);
-            self.bold = mgr
-                .new_from_bytes(sc_fonts::INTER_SEMIBOLD, None)
-                .map(|face| {
-                    let mut bold = font.clone();
-                    bold.set_typeface(face);
-                    bold
-                });
+            self.bold = sc_fonts::typeface(sc_fonts::INTER_SEMIBOLD, "sans-serif").map(|face| {
+                let mut bold = font.clone();
+                bold.set_typeface(face);
+                bold
+            });
             self.font = Some(font);
         }
     }
@@ -947,10 +941,7 @@ impl SkiaGl {
     /// IBM Plex Mono at the omnibar's size, loaded once.
     fn mono_font(&mut self) -> Option<Font> {
         if self.mono.is_none() {
-            let mgr = FontMgr::default();
-            let face = mgr
-                .new_from_bytes(sc_fonts::PLEX_MONO, None)
-                .or_else(|| mgr.match_family_style("monospace", FontStyle::normal()));
+            let face = sc_fonts::typeface(sc_fonts::PLEX_MONO, "monospace");
             self.mono = face.map(|face| {
                 let mut font = Font::from_typeface(face, crate::omnibar_draw::TEXT * self.scale);
                 font.set_subpixel(true);

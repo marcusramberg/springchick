@@ -10,7 +10,7 @@ sc-ipc = { path = "../sc-ipc" }
 sc-layout = { path = "../sc-layout" }
 sc-skia = { path = "../sc-skia" }
 sc-predict = { path = "../sc-predict" }
-sc-fonts = { path = "../sc-fonts" }
+sc-fonts = { path = "../sc-fonts", features = ["skia"] }
 libc = "0.2"
 rustybuzz = "0.18"
 rustix = { version = "1", features = ["event"] }

@@ -9,7 +9,11 @@
 #[cfg(feature = "skia")]
 mod runs;
 #[cfg(feature = "skia")]
+mod typeface;
+#[cfg(feature = "skia")]
 pub use runs::runs;
+#[cfg(feature = "skia")]
+pub use typeface::typeface;
 
 pub const INTER: &[u8] = include_bytes!("../Inter-Regular.ttf");
 pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../Inter-SemiBold.ttf");

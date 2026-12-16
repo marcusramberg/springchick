@@ -40,11 +40,7 @@ impl Fonts {
 
 pub fn fonts() -> Fonts {
     let mgr = FontMgr::default();
-    let typeface = mgr
-        .new_from_bytes(sc_fonts::INTER, None)
-        .or_else(|| mgr.match_family_style("sans-serif", FontStyle::normal()))
-        .or_else(|| mgr.legacy_make_typeface(None, FontStyle::normal()))
-        .expect("a font");
+    let typeface = sc_fonts::typeface(sc_fonts::INTER, "sans-serif").expect("a font");
     let mut text = Font::from_typeface(typeface, 16.0);
     text.set_subpixel(true);
     // By name first: skia's bundled fontconfig rejects newer configs' `emoji`
