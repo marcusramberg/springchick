@@ -84,20 +84,7 @@ fn text(
 ) -> f32 {
     font.set_size(size);
     let paint = fill(color);
-    let measure = |parts: &[(String, Font)]| -> f32 {
-        parts.iter().map(|(t, f)| f.measure_str(t, None).0).sum()
-    };
-    // ponytail: one pass per character cut; fine for a line, not for a page.
-    let mut s: String = s.chars().take(256).collect();
-    let mut parts = runs(font, &s);
-    let mut width = measure(&parts);
-    while width > max && s.chars().count() > 1 {
-        s = s.trim_end_matches('…').to_string();
-        s.pop();
-        s.push('…');
-        parts = runs(font, &s);
-        width = measure(&parts);
-    }
+    let (parts, width) = sc_fonts::fitted(font, s, max);
     let cap = font.metrics().1.cap_height;
     let mut at = if end { x - width } else { x };
     for (part, font) in &parts {

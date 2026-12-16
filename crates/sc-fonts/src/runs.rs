@@ -14,6 +14,26 @@ pub fn runs(font: &Font, s: &str) -> Vec<(String, Font)> {
     })
 }
 
+/// [`runs`] of `s` cut short with an ellipsis until they are no wider than
+/// `max`, and their width.
+// ponytail: one pass per character cut; fine for a line, not for a page.
+pub fn fitted(font: &Font, s: &str, max: f32) -> (Vec<(String, Font)>, f32) {
+    let measure = |parts: &[(String, Font)]| -> f32 {
+        parts.iter().map(|(t, f)| f.measure_str(t, None).0).sum()
+    };
+    let mut s: String = s.chars().take(256).collect();
+    let mut parts = runs(font, &s);
+    let mut width = measure(&parts);
+    while width > max && s.chars().count() > 1 {
+        s = s.trim_end_matches('…').to_string();
+        s.pop();
+        s.push('…');
+        parts = runs(font, &s);
+        width = measure(&parts);
+    }
+    (parts, width)
+}
+
 /// [`runs`] with the `families` to look in for what `font` lacks, in turn,
 /// and `other` to make the font of a face found there.
 pub fn runs_with(
@@ -81,6 +101,16 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].0, "08:48 Tue");
         assert_eq!(runs[0].1, font);
+    }
+
+    #[test]
+    fn a_line_too_wide_ends_in_an_ellipsis_and_fits() {
+        let font = inter();
+        let (whole, width) = fitted(&font, "Checking", 1000.0);
+        assert_eq!(whole[0].0, "Checking");
+        let (cut, narrower) = fitted(&font, "Checking", width / 2.0);
+        assert!(cut[0].0.ends_with('…') && cut[0].0.starts_with("Ch"));
+        assert!(narrower <= width / 2.0);
     }
 
     #[test]

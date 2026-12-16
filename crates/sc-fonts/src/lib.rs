@@ -12,7 +12,7 @@ mod runs;
 #[cfg(feature = "skia")]
 mod typeface;
 #[cfg(feature = "skia")]
-pub use runs::{runs, runs_with};
+pub use runs::{fitted, runs, runs_with};
 #[cfg(feature = "skia")]
 pub use typeface::typeface;
 
