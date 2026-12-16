@@ -1,8 +1,9 @@
 //! What every crate that draws with Skia wants of it: the paints, a colour
-//! at an alpha and the conversion from the layout's rects. Faces and glyph runs are `sc-fonts`'.
+//! at an alpha, the conversion from the layout's rects and a centred label.
+//! Faces and glyph runs are `sc-fonts`'.
 #![forbid(unsafe_code)]
 
-use skia_safe::{paint, Color, Paint, Rect};
+use skia_safe::{paint, Canvas, Color, Font, Paint, Rect};
 
 /// An anti-aliased fill.
 pub fn fill(color: Color) -> Paint {
@@ -29,6 +30,18 @@ pub fn rgba(rgb: u32, alpha: f32) -> Color {
 /// `r` as Skia has rects.
 pub fn skia(r: sc_layout::Rect) -> Rect {
     Rect::from_xywh(r.x, r.y, r.w, r.h)
+}
+
+/// `s` with its middle on `centre`: by its width across, by the font's cap height down.
+pub fn centred(canvas: &Canvas, s: &str, centre: (f32, f32), font: &Font, paint: &Paint) {
+    let width = font.measure_str(s, Some(paint)).0;
+    let cap = font.metrics().1.cap_height;
+    canvas.draw_str(
+        s,
+        (centre.0 - width / 2.0, centre.1 + cap / 2.0),
+        font,
+        paint,
+    );
 }
 
 #[cfg(test)]
@@ -71,6 +84,27 @@ mod tests {
         assert_eq!(rgba(0xffffff, -1.0).a(), 0);
         assert_eq!(rgba(0xffffff, f32::NAN).a(), 0);
         assert_eq!(rgba(0xff00_0000, 0.0), Color::from(0));
+    }
+
+    #[test]
+    fn a_centred_capital_has_its_middle_on_the_point() {
+        let face = sc_fonts::typeface(sc_fonts::INTER, "sans-serif").unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((64, 64)).unwrap();
+        let font = Font::from_typeface(face, 32.0);
+        centred(
+            surface.canvas(),
+            "H",
+            (32.0, 32.0),
+            &font,
+            &fill(Color::WHITE),
+        );
+        let pixels = surface.peek_pixels().unwrap();
+        let inked = |x: i32, y: i32| pixels.get_color((x, y)).a() > 127;
+        let across: Vec<i32> = (0..64).filter(|&x| (0..64).any(|y| inked(x, y))).collect();
+        let down: Vec<i32> = (0..64).filter(|&y| (0..64).any(|x| inked(x, y))).collect();
+        let middle = |inked: &[i32]| (inked[0] + inked[inked.len() - 1] + 1) as f32 / 2.0;
+        assert!((middle(&across) - 32.0).abs() <= 1.0, "{across:?}");
+        assert!((middle(&down) - 32.0).abs() <= 1.0, "{down:?}");
     }
 
     #[test]

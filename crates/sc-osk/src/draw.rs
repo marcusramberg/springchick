@@ -8,7 +8,7 @@ use crate::emoji::Picker;
 use crate::grid::{Clip, Key, Page, Placed};
 use crate::osk::{Latch, Osk, POPUP_CELL};
 use sc_config::style::radius;
-use sc_skia::rgba;
+use sc_skia::{centred, rgba};
 
 pub use sc_config::OskColors;
 
@@ -177,14 +177,7 @@ pub fn draw(
         paint.set_color(if latch.on() { ink_on_latched } else { ink });
         // A variation selector (❤️) measures as width but draws nothing.
         let label = p.label.trim_end_matches('\u{fe0f}');
-        let (width, _) = font.measure_str(label, Some(&paint));
-        let cap = font.metrics().1.cap_height;
-        canvas.draw_str(
-            label,
-            (r.center_x() - width / 2.0, r.center_y() + cap / 2.0),
-            font,
-            &paint,
-        );
+        centred(canvas, label, (r.center_x(), r.center_y()), font, &paint);
         if latch == Latch::Locked {
             let bar = Rect::from_xywh(r.center_x() - 6.0, r.bottom() - 6.0, 12.0, 2.0);
             canvas.draw_rect(bar, &paint);
@@ -203,14 +196,8 @@ pub fn draw(
         }
         fonts.text.set_size(r.height() * 0.42);
         paint.set_color(ink);
-        let (width, _) = fonts.text.measure_str(word, Some(&paint));
-        let cap = fonts.text.metrics().1.cap_height;
-        canvas.draw_str(
-            word,
-            (r.center_x() - width / 2.0, r.center_y() + cap / 2.0),
-            &fonts.text,
-            &paint,
-        );
+        let centre = (r.center_x(), r.center_y());
+        centred(canvas, word, centre, &fonts.text, &paint);
     }
 
     if picker.is_some() {
@@ -228,14 +215,7 @@ pub fn draw(
                 continue;
             }
             let e = e.trim_end_matches('\u{fe0f}');
-            let (width, _) = emoji.measure_str(e, Some(&paint));
-            let cap = emoji.metrics().1.cap_height;
-            canvas.draw_str(
-                e,
-                (cell.center_x() - width / 2.0, cell.center_y() + cap / 2.0),
-                emoji,
-                &paint,
-            );
+            centred(canvas, e, (cell.center_x(), cell.center_y()), emoji, &paint);
         }
         canvas.restore();
     }
@@ -260,7 +240,6 @@ pub fn draw(
     );
     let font = &mut fonts.text;
     font.set_size(h * 0.5);
-    let cap = font.metrics().1.cap_height;
     for (i, option) in popup.options.iter().enumerate() {
         let cell = Rect::from_xywh(popup.x0 + i as f32 * POPUP_CELL, y, POPUP_CELL, h);
         if i == popup.selected {
@@ -271,10 +250,10 @@ pub fn draw(
             );
         }
         paint.set_color(ink);
-        let (width, _) = font.measure_str(option, Some(&paint));
-        canvas.draw_str(
+        centred(
+            canvas,
             option,
-            (cell.center_x() - width / 2.0, cell.center_y() + cap / 2.0),
+            (cell.center_x(), cell.center_y()),
             font,
             &paint,
         );

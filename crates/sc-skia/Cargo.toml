@@ -8,3 +8,6 @@ license.workspace = true
 sc-layout = { path = "../sc-layout" }
 # sc-compositor's, feature for feature: one skia in a shell that links both.
 skia-safe = { version = "0.158", features = ["gl"] }
+
+[dev-dependencies]
+sc-fonts = { path = "../sc-fonts", features = ["skia"] }

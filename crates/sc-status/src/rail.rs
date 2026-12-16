@@ -6,7 +6,7 @@ use skia_safe::{Canvas, Color, Font, Rect};
 
 use sc_config::style::{rail, wash};
 use sc_config::RailIcon;
-use sc_skia::{fill, rgba};
+use sc_skia::{centred, fill, rgba};
 
 use crate::dots;
 use crate::icons::{self, Ink};
@@ -42,11 +42,8 @@ pub fn column(
     // The minutes in `muted` at half, as fjordxy's rail has them.
     let inks = [rgba(theme.foreground, 1.0), rgba(theme.muted, 0.5)];
     font.set_size(CLOCK_SIZE);
-    let cap = font.metrics().1.cap_height;
     for (i, part) in clock.split(':').take(2).enumerate() {
-        let width = font.measure_str(part, None).0;
-        let at = (x - width / 2.0, rail::clock_y(i) + cap / 2.0);
-        canvas.draw_str(part, at, font, &fill(inks[i]));
+        centred(canvas, part, (x, rail::clock_y(i)), font, &fill(inks[i]));
     }
     let ink = Ink::new(theme);
     let fade = secs.map_or(1.0, dots::fade);
