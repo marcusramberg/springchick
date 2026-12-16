@@ -475,18 +475,25 @@ impl State {
             }
             Some(Outcome::Run(target)) => {
                 let side = self.omnibar.model.side();
+                let raises = self.omnibar_form().raises();
                 self.close_omnibar();
-                self.run_omnibar(target, side);
+                self.run_omnibar(target, side, raises);
             }
         }
     }
 
-    /// `side` is where a new window opens.
-    fn run_omnibar(&mut self, target: Target, side: Side) {
+    /// `side` is where a new window opens; `raises` brings an app's own
+    /// window back instead.
+    fn run_omnibar(&mut self, target: Target, side: Side, raises: bool) {
         match target {
             Target::App(id) => {
                 let (w, h) = self.output_size_f();
-                self.spawn_instance(&id, ZoomOrigin::icon((w / 2.0, h / 2.0)), side);
+                let origin = ZoomOrigin::icon((w / 2.0, h / 2.0));
+                if raises {
+                    self.launch_or_raise(&id, origin);
+                } else {
+                    self.spawn_instance(&id, origin, side);
+                }
             }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),

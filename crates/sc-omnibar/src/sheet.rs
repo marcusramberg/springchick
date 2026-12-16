@@ -71,6 +71,12 @@ impl Form {
         self == Form::Narrow
     }
 
+    /// Whether an app's row brings back the window it has, as its icon
+    /// does: a phone shows one at a time, with nowhere to open another beside it.
+    pub fn raises(self) -> bool {
+        self == Form::Narrow
+    }
+
     /// Whether the shell asks for the on-screen keyboard while the sheet is
     /// open: its field has no text-input to ask with.
     pub fn wants_keyboard(self, hardware: bool) -> bool {
@@ -220,6 +226,12 @@ mod tests {
     fn only_a_phone_s_sheet_leaves_the_layers_over_it_their_presses() {
         assert!(Form::Narrow.under_layers());
         assert!(!Form::Wide.under_layers());
+    }
+
+    #[test]
+    fn a_phone_s_app_row_raises_the_window_the_app_has() {
+        assert!(Form::Narrow.raises());
+        assert!(!Form::Wide.raises(), "a new one, beside yours");
     }
 
     #[test]
