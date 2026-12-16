@@ -182,6 +182,8 @@ rustPlatform.buildRustPackage {
     "-p"
     "sc-lock"
     "-p"
+    "sc-enrol"
+    "-p"
     "sc-notices"
     # The drawers' tools, each a service of its own, and the command that is
     # a client of any of them.
@@ -221,6 +223,11 @@ rustPlatform.buildRustPackage {
 
     wrapProgram $out/bin/sc-lock \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+
+    wrapProgram $out/bin/sc-enrol \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+    install -Dm444 -t $out/share/applications crates/sc-enrol/share/sc-enrol.desktop
+    install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
 
     # wpctl for the volume, gsettings for dark mode.
     wrapProgram $out/bin/sc-bar \

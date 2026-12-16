@@ -20,6 +20,9 @@
   with the sensor marked where it sits under the glass. A phone lists its
   notifications under the clock. With `lock_on_blank`, a dark screen locks.
   Or bring your own: `locker = "swaylock -f"`.
+- **Fingerprints.** `sc-enrol` lists the fingers fprintd has enrolled, removes
+  one and enrols another, with a ring to rest the finger on where the sensor
+  sits under the glass.
 - **Rotation.** Automatic rotation for fullscreen media and games.
 - **Hardware bindings.** Full support for long/short/chorded hardware button mappings.
 - **Keyboard.** wvkbd pops up automatically, at the right scale.

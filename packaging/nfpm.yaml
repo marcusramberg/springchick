@@ -102,6 +102,12 @@ contents:
     dst: /usr/bin/sc-bar
   - src: ${PKG_BIN}/sc-lock
     dst: /usr/bin/sc-lock
+  - src: ${PKG_BIN}/sc-enrol
+    dst: /usr/bin/sc-enrol
+  - src: crates/sc-enrol/share/sc-enrol.desktop
+    dst: /usr/share/applications/sc-enrol.desktop
+  - src: crates/sc-enrol/share/sc-enrol.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/sc-enrol.svg
   - src: ${PKG_BIN}/sc-rex-attach
     dst: /usr/bin/sc-rex-attach
   - src: ${PKG_BIN}/springchick-session
