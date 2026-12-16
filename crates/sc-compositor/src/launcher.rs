@@ -6,6 +6,16 @@ use tracing::{error, info, warn};
 
 pub(crate) const APP_SLICE: &str = "app.slice";
 
+/// One of our own programs: beside our binary when it is there (a build
+/// tree, a package), else from PATH.
+pub(crate) fn beside(name: &str) -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(name)))
+        .filter(|beside| beside.exists())
+        .map_or(name.to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Spawn a bare Exec line (our own bundled helpers).
 pub fn spawn_exec(exec: &str, wayland_display: &str, token: &str) -> Option<Child> {
     let entry = AppEntry {

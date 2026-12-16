@@ -511,6 +511,7 @@ impl State {
     pub(crate) fn advance_frame(&mut self, dt: f32) -> FramePrep {
         // First, so the snapshot matches the lock state being confirmed.
         self.session_lock.tick();
+        self.revive_locker();
 
         // Never over (or under) the lock.
         if self.session_lock.is_locked() {

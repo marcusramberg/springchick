@@ -154,7 +154,7 @@ rustPlatform.buildRustPackage {
     seatd
     # iio-sensor-proxy client.
     dbus
-    # sc-bar's lock screen.
+    # sc-lock checks the password.
     pam
     fontconfig
     freetype
@@ -179,6 +179,8 @@ rustPlatform.buildRustPackage {
     "sc-rex-attach"
     "-p"
     "sc-bar"
+    "-p"
+    "sc-lock"
     "-p"
     "sc-notices"
     # The drawers' tools, each a service of its own, and the command that is
@@ -216,6 +218,9 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/sc-osk \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --prefix XDG_DATA_DIRS : "$out/share"
+
+    wrapProgram $out/bin/sc-lock \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
 
     # wpctl for the volume, gsettings for dark mode.
     wrapProgram $out/bin/sc-bar \

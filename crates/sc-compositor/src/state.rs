@@ -413,7 +413,7 @@ pub(crate) struct State {
     pub pointers: sc_config::Pointers,
     pub swipe: sc_config::Swipe,
     pub lock_on_blank: bool,
-    /// `[main] locker`; empty leaves locking to sc-bar via logind.
+    /// `[main] locker`; empty is sc-lock.
     pub locker: String,
     /// Startup only.
     pub uclamp_min: sc_config::UclampMin,

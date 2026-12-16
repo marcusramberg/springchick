@@ -57,7 +57,7 @@ pub fn spawn() -> Option<Sleep> {
 }
 
 /// Sends on each logind `Lock` signal for this session (`loginctl
-/// lock-session`, `lock_on_blank`), for `[main] locker` to answer. The
+/// lock-session`, `lock_on_blank`), for the locker to be started. The
 /// signals come from the session's own path, not `auto`.
 pub fn watch_lock() -> calloop::channel::Channel<()> {
     let (tx, rx) = calloop::channel::channel();
@@ -94,8 +94,9 @@ pub fn watch_lock() -> calloop::channel::Channel<()> {
     rx
 }
 
-/// `loginctl lock-session`: whichever locker listens (sc-bar, swayidle) locks.
-/// On its own thread: the bus may be slow, and the caller is drawing.
+/// `loginctl lock-session`, for whatever follows the session's lock: sc-lock
+/// goes back to its first screen. On its own thread: the bus may be slow, and
+/// the caller is drawing.
 pub fn lock_session() {
     std::thread::spawn(|| {
         let call = Connection::new_system().and_then(|conn| {

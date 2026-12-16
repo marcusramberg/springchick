@@ -1810,7 +1810,7 @@ fn draw_locked(
     let mut frame = renderer.render(framebuffer, size, ctx.transform)?;
     // Black without a surface: an idle-looking backdrop would hide a dead
     // lock client. Under one, what Home has, for a locker that leaves it
-    // showing (`sc-bar`).
+    // showing.
     let ground = match ctx.prep.lock_surface {
         Some(_) => ctx.skia.theme.background,
         None => 0,

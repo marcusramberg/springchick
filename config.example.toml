@@ -120,17 +120,18 @@ center_focused_column = false
 # fainter marks while its link is down.
 minimap_names = true
 
-# Lock the session whenever the screen goes dark (power key, idle, suspend),
-# via logind, as `loginctl lock-session` does. sc-bar answers with its lock
-# screen (`[bar] lock`), whose pad types digits only, so leave this off unless
-# your password is a PIN, or set `locker`. Recover with `loginctl
-# unlock-session` over ssh.
+# Lock the session whenever the screen goes dark (power key, idle, suspend).
+# The lock screen is sc-lock: a keyboard types any password into it, its pad
+# on a touchscreen only digits, and a finger enrolled with fprintd unlocks
+# too. So on a phone without a keyboard leave this off unless your password
+# is a PIN or a finger is enrolled. Recover with `loginctl unlock-session`
+# over ssh.
 lock_on_blank = false
 
-# A lock screen of your own: an ext-session-lock-v1 client run via `sh -c`
-# whenever logind asks the session to lock (`loginctl lock-session`,
-# lock_on_blank) and for the `lock` action. Set, sc-bar's lock screen stands
-# down. e.g. "swaylock -f". Empty: sc-bar's.
+# A lock screen of your own, in sc-lock's place: an ext-session-lock-v1
+# client run via `sh -c` whenever logind asks the session to lock (`loginctl
+# lock-session`), for lock_on_blank and for the `lock` action. e.g.
+# "swaylock -f".
 locker = ""
 
 # Ask toplevels to drop their titlebars. Dialogs keep theirs, so GTK file
@@ -219,9 +220,6 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 
 # sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
 # set here: a long press on a Home icon adds or removes one.
-#   lock           answer logind's lock requests (`loginctl lock-session`,
-#                  lock_on_blank) with the bar's lock screen; false leaves
-#                  them to another locker. Off while `[main] locker` is set
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading, and the other rail icons hold still
 #   rail           the icons at the rail's foot, top to bottom: assistant,
@@ -232,7 +230,6 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 #                  agents' robot without an agent listed); agents listed
 #                  here shows the robot as a ghost when there are none
 [bar]
-lock = true
 reduce_motion = false
 # rail = ["tailscale", "displays", "sound", "bluetooth"]
 
@@ -361,8 +358,8 @@ long_press_ms = 800
 # move-window-up, move-window-down,
 # screenshot (PNG to the clipboard), screenshot-region (drag out a
 # rectangle; a PNG of it to the clipboard; Escape cancels),
-# logout (end the session), lock (`[main] locker`, else sc-bar's lock
-# screen via logind), sleep, restart, power-off (through logind),
+# logout (end the session), lock (sc-lock, or `[main] locker`), sleep,
+# restart, power-off (through logind),
 # clear-notices (every notice, screenshot and copy goes),
 # wifi (the Wi-Fi drawer by the rail, or away again),
 # drawer:NAME (the drawer of any tool installed, the same

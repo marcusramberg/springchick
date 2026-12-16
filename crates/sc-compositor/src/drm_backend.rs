@@ -800,7 +800,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("insert sleep source: {e}"))?;
     }
 
-    // logind's lock requests, for `[main] locker`; sc-bar answers them without one.
+    // logind's lock requests: `loginctl lock-session`, and other programs'.
     event_loop
         .handle()
         .insert_source(crate::sleep::watch_lock(), |event, _, app| {
@@ -908,9 +908,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let blanked = app.state.blank.is_blanked();
         app.state.output_power.sync(blanked);
         app.apply_blanking();
-        // A lock engaged while dark gets no frame to confirm from.
+        // A lock engaged while dark gets no frame to confirm from, and a
+        // locker that died in the dark none to be missed in.
         if blanked && !app.drm.mirroring() {
             app.state.session_lock.confirm_dark();
+            app.state.revive_locker();
         }
         app.apply_gamma();
         app.give_up_lost_flips();
@@ -1279,8 +1281,10 @@ impl App {
             }
         }
         if blanked {
-            // Already locked too: the locker goes back to its first screen.
             if self.state.lock_on_blank {
+                self.state.run_locker();
+                // logind too: a locker that is up goes back to its first
+                // screen, and whatever else follows the session hears of it.
                 crate::sleep::lock_session();
             }
             self.stop_recording();

@@ -77,7 +77,7 @@
           vm-icon-menu = import ./nix/vm-icon-menu-test.nix { inherit self pkgs; };
           vm-library = import ./nix/vm-library-test.nix { inherit self pkgs; };
           vm-lock = import ./nix/vm-lock-test.nix { inherit self pkgs; };
-          vm-bar-lock = import ./nix/vm-bar-lock-test.nix { inherit self pkgs; };
+          vm-sc-lock = import ./nix/vm-sc-lock-test.nix { inherit self pkgs; };
           vm-capture = import ./nix/vm-capture-test.nix { inherit self pkgs; };
           vm-outputs = import ./nix/vm-outputs-test.nix { inherit self pkgs; };
           vm-outputs-multi = import ./nix/vm-outputs-multi-test.nix { inherit self pkgs; };
@@ -102,7 +102,7 @@
             pkgs.seatd
             # iio-sensor-proxy client.
             pkgs.dbus
-            # sc-bar's lock screen.
+            # sc-lock checks the password.
             pkgs.pam
             pkgs.libgbm
             pkgs.libx11

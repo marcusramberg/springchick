@@ -20,15 +20,6 @@ mkTest {
 
   packages = [ pkgs.foot ];
 
-  # sc-bar's lock screen answers `lock`.
-  extraMachineConfig =
-    { lib, ... }:
-    {
-      programs.springchick.bar.enable = lib.mkForce true;
-      security.soteria.enable = lib.mkForce true;
-      users.users.tester.password = "2580";
-    };
-
   testScript = ''
     machine.wait_for_unit("multi-user.target")
     machine.wait_until_succeeds(
@@ -37,7 +28,6 @@ mkTest {
     IPC_SOCK = "/run/user/1000/springchick-ipc.sock"
     machine.wait_until_succeeds(f"ls {IPC_SOCK}", timeout=30)
     IPC = f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc"
-    machine.wait_until_succeeds(f"{IPC} layers | grep -q 'ns=bar '", timeout=30)
 
     JOURNAL = "journalctl -b _SYSTEMD_USER_UNIT=springchick.service"
 

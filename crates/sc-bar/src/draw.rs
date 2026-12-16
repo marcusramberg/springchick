@@ -8,12 +8,10 @@ use skia_safe::{
 use sc_fonts::runs;
 
 use crate::center::{self, Center, Notification, Row, View};
-use crate::lock::{self, Key, Lock};
 use crate::panel::{
     self, Control, Grid, Look, MediaAction, Page, Panel, PowerAction, Slider, Toggle, BAR_H,
 };
 use crate::system::System;
-use sc_anim::smoothstep;
 use sc_config::style::{radius, wash};
 use sc_skia::{fill, rgba, skia};
 use sc_status::rail::{cellular, signal_bars, wifi_symbol, GAUGE};
@@ -787,126 +785,6 @@ fn list(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, notes: &Notes) {
         }
     }
     canvas.restore();
-}
-
-/// `draw` at `alpha`, in a layer only while it is part-way.
-fn faded(canvas: &Canvas, alpha: f32, draw: impl FnOnce(&Canvas)) {
-    if alpha <= 0.0 {
-        return;
-    }
-    match alpha < 1.0 {
-        true => canvas.save_layer_alpha_f(None, alpha),
-        false => canvas.save(),
-    };
-    draw(canvas);
-    canvas.restore();
-}
-
-/// The lock screen over the compositor's wallpaper: the passcode pad fading
-/// in as the cover (the date, the clock and the notifications) is pushed up
-/// and fades out. `shown` fades all but the status row, which Home has
-/// too, once unlocked.
-#[allow(clippy::too_many_arguments)]
-pub fn lock(
-    pixels: &mut [u8],
-    w: i32,
-    h: i32,
-    scale: f32,
-    look: &mut Scene,
-    notes: &Notes,
-    lock: &Lock,
-    hint: &str,
-    shown: f32,
-) {
-    canvas_for(pixels, w, h, scale, |canvas| {
-        let (w, h) = (w as f32 / scale, h as f32 / scale);
-        let k = list_view(w, h).k();
-        let up = lock.reveal();
-        let gone = (up / h).clamp(0.0, 1.0);
-        faded(canvas, shown, |canvas| {
-            // No fill: the compositor's wallpaper shows through.
-            canvas.draw_color(rgba(look.theme.background, wash::SCRIM), None);
-            faded(canvas, smoothstep(0.2, 1.0, gone), |canvas| {
-                pad(canvas, w, h, look, lock)
-            });
-            faded(canvas, 1.0 - smoothstep(0.0, 0.6, gone), |canvas| {
-                canvas.translate((0.0, -up));
-                canvas.clip_rect(Rect::from_xywh(0.0, 0.0, w, h), None, false);
-                let pill = skia(sc_layout::pill_rect(w, h));
-                // Once as a shadow a pixel down, then in ink.
-                for (ink, dy) in [
-                    (rgba(look.theme.background, wash::SHADOW), k),
-                    (rgba(look.theme.foreground, 1.0), 0.0),
-                ] {
-                    let ink_a = |a: f32| ink.with_a((ink.a() as f32 * a) as u8);
-                    canvas.save();
-                    canvas.translate((0.0, dy));
-                    heading(canvas, w, h, look, notes.date, ink);
-                    centred(
-                        canvas,
-                        look.font,
-                        hint,
-                        (w / 2.0 + lock.shake() * k, h - 40.0 * k),
-                        SIZE * k,
-                        ink_a(0.6),
-                    );
-                    let r = pill.height() / 2.0;
-                    canvas.draw_rrect(RRect::new_rect_xy(pill, r, r), &fill(ink_a(wash::PILL)));
-                    canvas.restore();
-                }
-                list(canvas, w, h, look, notes);
-            });
-        });
-        status_row(canvas, w, BAR_H / 2.0, PAD, look);
-    });
-}
-
-fn pad(canvas: &Canvas, w: f32, h: f32, look: &mut Scene, lock: &Lock) {
-    let k = list_view(w, h).k();
-    let ink = |a: f32| rgba(look.theme.foreground, a);
-    let top = lock::pad_top(w, h);
-    centred(
-        canvas,
-        look.font,
-        "Enter Passcode",
-        (w / 2.0, top),
-        20.0 * k,
-        ink(1.0),
-    );
-    let n = lock.digits() as f32;
-    let dot = fill(ink(if lock.checking() { 0.5 } else { 1.0 }));
-    for i in 0..lock.digits() {
-        let x = w / 2.0 + (i as f32 - (n - 1.0) / 2.0) * 22.0 * k + lock.shake() * k;
-        canvas.draw_circle((x, top + lock::DOTS * k), 6.0 * k, &dot);
-    }
-    for (row, column) in (0..4).flat_map(|row| (0..3).map(move |column| (row, column))) {
-        let c = lock::key_center(row, column, w, h);
-        let key = lock::key_for(row, column);
-        let pressed = lock.pressed() == Some(key);
-        match key {
-            Key::Digit(d) => {
-                let glass = rgba(0xffffff, if pressed { wash::HELD } else { wash::FILL });
-                let side = lock::KEY_DIAMETER * k;
-                let key = Rect::from_xywh(c.0 - side / 2.0, c.1 - side / 2.0, side, side);
-                let shape = RRect::new_rect_xy(key, radius::PANEL * k, radius::PANEL * k);
-                canvas.draw_rrect(shape, &fill(glass));
-                centred(canvas, look.font, &d.to_string(), c, 34.0 * k, ink(1.0));
-            }
-            Key::Back | Key::Submit => {
-                let (label, enabled) = match key {
-                    Key::Back if lock.digits() == 0 => ("Cancel", true),
-                    Key::Back => ("Delete", true),
-                    _ => ("OK", lock.digits() > 0),
-                };
-                let alpha = match (pressed, enabled) {
-                    (true, _) => 0.5,
-                    (false, true) => 1.0,
-                    (false, false) => 0.4,
-                };
-                centred(canvas, look.font, label, c, SIZE * k, ink(alpha));
-            }
-        }
-    }
 }
 
 /// The banner's surface: clear but for the card at `rect`.

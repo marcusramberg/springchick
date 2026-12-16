@@ -100,8 +100,7 @@ pub enum Action {
     ScreenshotRegion,
     /// End the session, as `ipc quit`.
     Logout,
-    /// Lock the session: `[main] locker` if set, else via logind, which
-    /// sc-bar's lock screen answers.
+    /// Lock the session: sc-lock, or `[main] locker`.
     Lock,
     /// Suspend, restart and power off, through logind.
     Sleep,
@@ -372,11 +371,11 @@ pub struct Config {
     pub center_focused_column: bool,
     /// Workspace names beside the minimap's strips.
     pub minimap_names: bool,
-    /// Ask logind to lock the session whenever the panel goes dark.
+    /// Lock the session whenever the panel goes dark.
     pub lock_on_blank: bool,
     /// A `sh -c` command that locks the session (an `ext-session-lock-v1`
     /// client such as swaylock), run when logind asks the session to lock and
-    /// for the `lock` action. Empty: sc-bar's lock screen (`[bar] lock`).
+    /// for the `lock` action. Empty: sc-lock.
     pub locker: String,
     /// Tell top-level windows to drop client-side titlebars. Dialogs keep CSD
     /// so GTK file choosers still get their Open/Cancel header bar.
@@ -547,8 +546,6 @@ pub struct Bar {
     /// A `sh -c` command per toggle (`"wifi"`, `"bluetooth"`, ...) for a long
     /// press on it. The file's entries go over the defaults; `""` clears one.
     pub long_press: BTreeMap<String, String>,
-    /// Answer logind's lock requests with the bar's own lock screen.
-    pub lock: bool,
     /// Hold still what would otherwise fade: the charging battery dot.
     pub reduce_motion: bool,
     /// `[bar] rail`: the icons at the rail's foot, top to bottom. `None`
@@ -614,7 +611,6 @@ impl Default for Bar {
         ];
         Bar {
             long_press: long_press.map(|(k, v)| (k.into(), v.into())).into(),
-            lock: true,
             reduce_motion: false,
             rail: None,
         }
@@ -1214,7 +1210,6 @@ struct RawClock {
 #[derive(Deserialize, Default)]
 struct RawBar {
     long_press: Option<BTreeMap<String, String>>,
-    lock: Option<bool>,
     reduce_motion: Option<bool>,
     rail: Option<Vec<String>>,
     #[serde(flatten)]
@@ -1350,12 +1345,6 @@ impl Config {
         Config::parse(DEFAULT_TOML)
     }
 
-    /// Whether sc-bar answers logind's lock requests: `[bar] lock`, unless a
-    /// `[main] locker` takes them.
-    pub fn bar_locks(&self) -> bool {
-        self.bar.lock && self.locker.is_empty()
-    }
-
     /// A whole-file parse error yields an empty config, unlike a file on disk:
     /// see [`try_read`]. `include` is only honoured there.
     pub fn parse(text: &str) -> Config {
@@ -1462,7 +1451,6 @@ impl Config {
         if let Some(raw) = file.bar {
             bar.long_press.extend(raw.long_press.unwrap_or_default());
             bar.long_press.retain(|_, command| !command.is_empty());
-            bar.lock = raw.lock.unwrap_or(true);
             bar.reduce_motion = raw.reduce_motion.unwrap_or(false);
             bar.rail = raw.rail.map(|names| parse_rail(&names));
         }
@@ -1845,9 +1833,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bars_lock_screen_can_be_turned_off() {
-        assert!(Config::parse("").bar.lock);
-        assert!(!Config::parse("[bar]\nlock = false").bar.lock);
+    fn the_bars_motion_can_be_reduced() {
         assert!(!Config::parse("").bar.reduce_motion);
         assert!(
             Config::parse("[bar]\nreduce_motion = true")
@@ -1872,15 +1858,12 @@ mod tests {
     }
 
     #[test]
-    fn locker_defaults_to_the_bar_and_is_trimmed() {
+    fn locker_defaults_to_our_own_and_is_trimmed() {
         assert_eq!(Config::parse("").locker, "");
         assert_eq!(
             Config::parse("[main]\nlocker = \" swaylock -f \"").locker,
             "swaylock -f"
         );
-        assert!(Config::parse("").bar_locks());
-        assert!(!Config::parse("[main]\nlocker = \"swaylock\"").bar_locks());
-        assert!(!Config::parse("[bar]\nlock = false").bar_locks());
     }
 
     #[test]

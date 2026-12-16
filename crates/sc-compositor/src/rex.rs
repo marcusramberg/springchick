@@ -612,16 +612,6 @@ fn search(hosts: Vec<Server>, memory: &Arc<Mutex<Memory>>, out: &Sender<Vec<Foun
     let _ = out.send(merge(&answers));
 }
 
-/// Beside our own binary when it is there (a build tree, a package), else
-/// from PATH.
-fn attach_program() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join(ATTACH)))
-        .filter(|beside| beside.exists())
-        .map_or(ATTACH.to_owned(), |p| p.to_string_lossy().into_owned())
-}
-
 /// A connection that can ask about every session, and how the server knows
 /// us. `token` continues the client of a connection that dropped, which is
 /// who can bring back what it ended.
@@ -2373,7 +2363,7 @@ impl State {
         label: &str,
         beside: bool,
     ) {
-        let program = attach_program();
+        let program = crate::launcher::beside(ATTACH);
         // Quoted: the entry's exec is parsed again, and none of these is
         // ours to vouch for.
         let argv = [program.as_str(), "--server", endpoint, session, block];

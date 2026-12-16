@@ -8,12 +8,17 @@
 //! we confirm as the owner, so a second `lock` is refused and lock surfaces
 //! are only adopted from the owner. Otherwise any client could take over a
 //! locked session. A lock whose owner died goes only to a program of the same
-//! name, so a restarted locker can let the user back in.
+//! name, so a restarted locker can let the user back in, and one that held
+//! the lock a while is started again when it dies.
+//!
+//! The locker is `sc-lock`, or `[main] locker`: the `lock` action, logind and
+//! `lock_on_blank` start one, and it leaves when it has unlocked.
 //!
 //! `locked` may only be sent after a frame drawn under the lock is presented,
 //! so [`SessionLock::tick`] holds the confirmation one frame.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
@@ -27,6 +32,12 @@ use smithay::wayland::session_lock::{
 use tracing::{info, warn};
 
 use crate::state::State;
+
+/// The locker without a `[main] locker`.
+const LOCKER: &str = "sc-lock";
+/// A locker that has not locked this long after it was started is not going
+/// to, and one that dies sooner after locking would only do it again.
+const SETTLE: Duration = Duration::from_secs(2);
 
 const ARRIVE: Duration = Duration::from_millis(450);
 const ARRIVE_ZOOM: f32 = 0.12;
@@ -65,10 +76,17 @@ pub fn may_lock(
     !locked || (!owner_alive && owner.is_some() && owner == asker)
 }
 
-/// The `[main] locker` command to run for a lock request, if any: none when
-/// unset (sc-bar answers logind) or when a lock is already up.
-pub fn locker_to_run(locker: &str, locked: bool) -> Option<&str> {
-    (!locker.is_empty() && !locked).then_some(locker)
+/// Whether a lock request starts a locker: not while one holds the lock, nor
+/// while one started `starting` ago is still on its way to it. The lock of a
+/// dead one is there to take over.
+pub fn wants_locker(locked: bool, owner_alive: bool, starting: Option<Duration>) -> bool {
+    !(locked && owner_alive) && starting.is_none_or(|since| since >= SETTLE)
+}
+
+/// Whether the locker is started again: when it died having held the lock
+/// for `held`. One that dies at once would be started for ever.
+pub fn revives(locked: bool, owner_alive: bool, held: Duration) -> bool {
+    locked && !owner_alive && held >= SETTLE
 }
 
 /// What to draw: black while locked without a surface.
@@ -92,6 +110,10 @@ pub struct SessionLock {
     owner: Option<ExtSessionLockV1>,
     /// What the owner runs, read while it lives.
     owner_exe: Option<PathBuf>,
+    /// When a locker was started, until one has the lock.
+    started: Option<Instant>,
+    /// When the owner took the lock, until its death has been looked at.
+    engaged: Option<Instant>,
     /// Starts [`arrival`].
     pub unlocked_at: Option<Instant>,
 }
@@ -106,6 +128,8 @@ impl SessionLock {
             surface: None,
             owner: None,
             owner_exe: None,
+            started: None,
+            engaged: None,
             unlocked_at: None,
         }
     }
@@ -144,6 +168,8 @@ impl SessionLock {
         self.locked = true;
         self.owner = Some(confirmation.ext_session_lock().clone());
         self.owner_exe = exe;
+        self.started = None;
+        self.engaged = Some(Instant::now());
         self.pending = Some(confirmation);
         self.frames = 0;
         self.unlocked_at = None;
@@ -156,6 +182,7 @@ impl SessionLock {
         self.surface = None;
         self.owner = None;
         self.owner_exe = None;
+        self.engaged = None;
         self.unlocked_at = Some(Instant::now());
     }
 
@@ -195,26 +222,46 @@ impl SessionLock {
 }
 
 impl State {
-    /// The `lock` action and logind's lock requests: run `[main] locker`, or
-    /// without one ask logind, which sc-bar's lock screen answers.
-    pub fn lock_session(&mut self) {
-        if self.locker.is_empty() {
-            crate::sleep::lock_session();
+    /// The `lock` action, logind's lock requests and `lock_on_blank`: starts
+    /// the locker, unless one has the lock or is about to.
+    pub fn run_locker(&mut self) {
+        let now = Instant::now();
+        let lock = &mut self.session_lock;
+        let starting = lock.started.map(|at| now.saturating_duration_since(at));
+        if !wants_locker(lock.locked, lock.owner_alive(), starting) {
             return;
         }
-        self.run_locker();
+        lock.started = Some(now);
+        let spawned = if self.locker.is_empty() {
+            Command::new(crate::launcher::beside(LOCKER)).spawn()
+        } else {
+            Command::new("sh").arg("-c").arg(&self.locker).spawn()
+        };
+        match spawned {
+            Ok(child) => {
+                info!(locker = self.locker, "locking the session");
+                self.keys.children.push(child);
+            }
+            Err(e) => warn!(%e, locker = self.locker, "could not start the locker"),
+        }
     }
 
-    /// Runs `[main] locker` unless the session is already locked.
-    pub fn run_locker(&mut self) {
-        let Some(command) = locker_to_run(&self.locker, self.session_lock.is_locked()) else {
+    /// Starts the locker again when it died with the lock, which nothing else
+    /// would: the screen stays black for as long as nothing takes the lock over.
+    pub fn revive_locker(&mut self) {
+        let lock = &mut self.session_lock;
+        let (locked, alive) = (lock.locked, lock.owner_alive());
+        if !locked || alive {
+            return;
+        }
+        // Taken: each death is looked at once.
+        let Some(engaged) = lock.engaged.take() else {
             return;
         };
-        let command = command.to_owned();
-        info!(command, "locking the session");
-        let mut children = std::mem::take(&mut self.keys.children);
-        crate::keybinds::spawn_command(&command, &mut children);
-        self.keys.children = children;
+        if revives(locked, alive, engaged.elapsed()) {
+            warn!("the locker died with the session locked; starting it again");
+            self.run_locker();
+        }
     }
 }
 
@@ -311,10 +358,23 @@ mod tests {
     }
 
     #[test]
-    fn locker_runs_only_when_set_and_unlocked() {
-        assert_eq!(locker_to_run("swaylock -f", false), Some("swaylock -f"));
-        assert_eq!(locker_to_run("swaylock -f", true), None);
-        assert_eq!(locker_to_run("", false), None);
+    fn a_locker_starts_unless_one_has_the_lock_or_is_on_its_way() {
+        assert!(wants_locker(false, false, None));
+        assert!(!wants_locker(true, true, None));
+        // A dead locker's lock is taken over.
+        assert!(wants_locker(true, false, None));
+        // Asked twice, as by the blanking and by logind after it.
+        assert!(!wants_locker(false, false, Some(Duration::from_millis(50))));
+        assert!(!wants_locker(true, false, Some(Duration::from_millis(50))));
+        assert!(wants_locker(false, false, Some(SETTLE)));
+    }
+
+    #[test]
+    fn a_locker_that_died_is_started_again_unless_it_died_at_once() {
+        assert!(revives(true, false, SETTLE));
+        assert!(!revives(true, false, Duration::from_millis(300)));
+        assert!(!revives(true, true, SETTLE));
+        assert!(!revives(false, false, SETTLE));
     }
 
     #[test]
@@ -324,14 +384,14 @@ mod tests {
 
     #[test]
     fn only_the_dead_owners_program_takes_a_lock_over() {
-        let (bar, other) = (Path::new("/bin/sc-bar"), Path::new("/bin/other"));
+        let (lock, other) = (Path::new("/bin/sc-lock"), Path::new("/bin/other"));
         assert!(may_lock(false, false, None, Some(other)));
-        assert!(!may_lock(true, true, Some(bar), Some(bar)));
-        assert!(may_lock(true, false, Some(bar), Some(bar)));
-        assert!(!may_lock(true, false, Some(bar), Some(other)));
+        assert!(!may_lock(true, true, Some(lock), Some(lock)));
+        assert!(may_lock(true, false, Some(lock), Some(lock)));
+        assert!(!may_lock(true, false, Some(lock), Some(other)));
         assert!(!may_lock(true, false, None, None));
-        let upgraded = Path::new("/nix/store/new/bin/sc-bar");
-        assert!(may_lock(true, false, Some(bar), Some(upgraded)));
+        let upgraded = Path::new("/nix/store/new/bin/sc-lock");
+        assert!(may_lock(true, false, Some(lock), Some(upgraded)));
     }
 
     #[test]

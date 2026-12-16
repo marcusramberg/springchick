@@ -12,14 +12,12 @@ pub mod wash {
     pub const PRESSED: f32 = 0.25;
     /// A glass key or disc under a finger, over `FILL`.
     pub const HELD: f32 = 0.45;
-    /// The home pill, on Home and on the lock screen.
+    /// The home pill.
     pub const PILL: f32 = 0.7;
-    /// `background` over the wallpaper, under the lock screen.
+    /// `background` over what the omnibar covers.
     pub const SCRIM: f32 = 0.3;
     /// `background` over a screen that is kept but no longer live.
     pub const STALE: f32 = 0.5;
-    /// `background` as the hard shadow of text straight on the wallpaper.
-    pub const SHADOW: f32 = 0.43;
 }
 
 /// The search field, logical px from the usable area's edges. The library's

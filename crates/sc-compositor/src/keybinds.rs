@@ -426,7 +426,9 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::MediaNext
         | Action::MediaPrevious
         | Action::ToggleDisplay
-        | Action::Sleep => true,
+        | Action::Sleep
+        // A dead locker's lock is there to take over.
+        | Action::Lock => true,
         Action::Command(_)
         | Action::CloseApp
         | Action::Home
@@ -456,7 +458,6 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Screenshot
         | Action::ScreenshotRegion
         | Action::Logout
-        | Action::Lock
         | Action::Restart
         | Action::PowerOff
         | Action::ClearNotices
@@ -566,7 +567,7 @@ pub fn run_action(state: &mut State, action: Action) {
         }
         Action::ScreenshotRegion => state.region_toggle(),
         Action::Logout => state.running = false,
-        Action::Lock => state.lock_session(),
+        Action::Lock => state.run_locker(),
         Action::Sleep => crate::sleep::power("Suspend"),
         Action::Restart => crate::sleep::power("Reboot"),
         Action::PowerOff => crate::sleep::power("PowerOff"),
@@ -747,6 +748,7 @@ mod tests {
         assert!(allowed_while_locked(&Action::BrightnessUp));
         assert!(allowed_while_locked(&Action::MediaPlayPause));
         assert!(allowed_while_locked(&Action::ToggleDisplay));
+        assert!(allowed_while_locked(&Action::Lock));
     }
 
     #[test]

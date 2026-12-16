@@ -100,6 +100,8 @@ contents:
     dst: /usr/bin/sc-osk
   - src: ${PKG_BIN}/sc-bar
     dst: /usr/bin/sc-bar
+  - src: ${PKG_BIN}/sc-lock
+    dst: /usr/bin/sc-lock
   - src: ${PKG_BIN}/sc-rex-attach
     dst: /usr/bin/sc-rex-attach
   - src: ${PKG_BIN}/springchick-session
@@ -236,8 +238,8 @@ contents:
     type: symlink
     src: ../sc-controls-displays.socket
 
-  # sc-bar's lock screen checks the PIN against the login password, by each
-  # distro's own stack.
+  # sc-lock checks what is typed against the login password, by each distro's
+  # own stack.
   - src: packaging/files/pam-debian
     dst: /etc/pam.d/springchick
     type: config|noreplace

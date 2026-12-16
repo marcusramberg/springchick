@@ -2,14 +2,10 @@
 //! on the right half, Notification Centre on the left. Layer surfaces: the
 //! bar holds its strip at the top, the sheet covers the screen only while it
 //! is pulled or open, and a banner's strip is there while one shows. Its
-//! notifications are sc-notices', and it is the lock screen when logind asks
-//! for one. Standalone: any other bar can replace it.
+//! notifications are sc-notices'. Standalone: any other bar can replace it.
 
 mod center;
 mod draw;
-mod fprint;
-mod lock;
-mod pam;
 mod panel;
 mod system;
 
@@ -31,10 +27,6 @@ use smithay_client_toolkit::{
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
         touch::TouchHandler,
         Capability, SeatHandler, SeatState,
-    },
-    session_lock::{
-        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
-        SessionLockSurfaceConfigure,
     },
     shell::{
         wlr_layer::{
@@ -110,52 +102,9 @@ struct BannerSurface {
     dirty: bool,
 }
 
-/// How long the lock screen takes to fade off the wallpaper, seconds.
-const LEAVE: f64 = 0.2;
-
-/// The lock screen, there from the request until the PIN is right.
-struct Locked {
-    hidpi: Option<Hidpi>,
-    surface: SessionLockSurface,
-    session: SessionLock,
-    /// Logical px; 0 until configured.
-    w: u32,
-    h: u32,
-    frame_pending: bool,
-    dirty: bool,
-    pad: lock::Lock,
-    /// Unlocked, and fading out until then. It goes after that, once the
-    /// compositor has said `locked`.
-    leaving: Option<f64>,
-    sensor: Sensor,
-}
-
-/// The fingerprint sensor, for one showing of the lock screen.
-#[derive(Clone, Copy, PartialEq)]
-enum Sensor {
-    /// Not asked yet: the panel may be dark.
-    Idle,
-    Asked,
-    Reading,
-    /// A finger it did not know, or could not read.
-    Missed,
-    /// None to read, or too many misses.
-    Off,
-}
-
-/// There while locked: a bar restarted under its own lock takes it up again.
-fn lock_marker() -> Option<std::path::PathBuf> {
-    Some(sc_env::runtime_dir(std::env::var_os)?.join("sc-bar.locked"))
-}
-
 /// What reaches the main loop from the other threads.
 enum Update {
     System(System),
-    /// logind asks the session to lock, or unlock.
-    Lock(bool),
-    /// What PAM made of the PIN, and which showing of the lock screen took it.
-    Auth(u32, bool),
-    Fprint(fprint::Event),
     /// The icons of these shortcuts, in their order.
     Shortcuts(Vec<String>, Vec<sc_icons::IconPixels>),
     NoteIcon(String, sc_icons::IconPixels),
@@ -178,7 +127,6 @@ enum Target {
     Bar,
     Sheet,
     Banner,
-    Lock,
 }
 
 /// The one finger followed. `at` is when it last moved; `vx`, `vy` are px/s.
@@ -256,17 +204,6 @@ struct App {
     /// Notification icons by [`draw::icon_key`]; `None` while the thread looks.
     note_icons: HashMap<String, Option<skia_safe::Image>>,
     icon_jobs: mpsc::Sender<Icons>,
-    session_lock: SessionLockState,
-    locked: Option<Locked>,
-    /// Counts the lock screen's showings: a PIN answers for its own only.
-    showing: u32,
-    /// The main loop's own ends, for the thread that asks PAM.
-    updates: mpsc::Sender<Update>,
-    wake: std::sync::Arc<UnixStream>,
-    /// `[bar] lock`.
-    lock_screen: bool,
-    /// The thread that reads fingers, once the lock screen has shown.
-    fprint: Option<mpsc::Sender<fprint::Cmd>>,
 }
 
 fn main() {
@@ -279,8 +216,6 @@ fn main() {
     wake_rx.set_nonblocking(true).expect("nonblocking");
     // With the worker gone its end would read as hung up, forever.
     let (icons_tx, wake_open) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
-    let (lock_tx, lock_wake) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
-    let (auth_tx, auth_wake) = (updates_tx.clone(), wake_tx.try_clone().expect("dup"));
     let worker = system::watch(move |system| {
         let _ = updates_tx.send(Update::System(system));
         let _ = (&wake_tx).write(&[0]);
@@ -310,12 +245,6 @@ fn main() {
     bar.set_keyboard_interactivity(KeyboardInteractivity::None);
 
     let config = sc_config::load();
-    if config.bar_locks() {
-        system::watch_lock(move |lock| {
-            let _ = lock_tx.send(Update::Lock(lock));
-            let _ = (&lock_wake).write(&[0]);
-        });
-    }
     let long_press = config
         .bar
         .long_press
@@ -329,7 +258,6 @@ fn main() {
         })
         .collect();
 
-    let session_lock = SessionLockState::new(&globals, &qh);
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -381,13 +309,6 @@ fn main() {
         banner_tick: 0.0,
         note_icons: HashMap::new(),
         icon_jobs,
-        session_lock,
-        locked: None,
-        showing: 0,
-        lock_screen: config.bar_locks(),
-        fprint: None,
-        updates: auth_tx,
-        wake: auth_wake.into(),
     };
     app.bar_hidpi = app.hidpi(app.bar.wl_surface());
     app.bar.commit();
@@ -407,18 +328,6 @@ fn main() {
                     app.update(system);
                     changed = true;
                 }
-                Update::Lock(true) => app.lock(),
-                Update::Lock(false) => app.unlock(),
-                // The screen went dark since: that PIN was for another showing.
-                Update::Auth(showing, _) if showing != app.showing => {}
-                Update::Auth(_, true) => app.unlock(),
-                Update::Fprint(event) => app.fingerprint(event),
-                Update::Auth(_, false) => {
-                    if let Some(locked) = &mut app.locked {
-                        locked.pad.failed();
-                    }
-                    app.refused();
-                }
                 Update::Shortcuts(ids, pixels) => {
                     if ids == app.system.shortcuts {
                         app.icons = pixels.iter().filter_map(draw::icon).collect();
@@ -429,7 +338,6 @@ fn main() {
                     app.note_icons.insert(key, draw::icon(&pixels));
                     app.draw_banner();
                     app.redraw_list();
-                    app.redraw_lock(true);
                 }
             }
         }
@@ -438,7 +346,6 @@ fn main() {
             (app.clock, app.date) = (clock, date);
             app.draw_bar();
             app.redraw(true);
-            app.redraw_lock(true);
         }
         if app.fade_at.is_some_and(|at| app.now() >= at) {
             app.draw_bar();
@@ -449,7 +356,6 @@ fn main() {
             app.banner_tick = app.now();
             app.draw_banner();
         }
-        app.leave();
         if app.hold.is_some_and(|at| app.now() >= at) {
             app.hold = None;
             app.long_press();
@@ -461,14 +367,11 @@ fn main() {
         let Some(guard) = queue.prepare_read() else {
             continue;
         };
-        let leaving = app.locked.as_ref().and_then(|l| l.leaving);
-        // Past it, the compositor's `locked` is what is waited for.
         let wait = [
             app.hold,
             app.banner_hide_at,
             app.notices.is_none().then_some(app.notices_retry),
             app.fade_at,
-            leaving.filter(|&at| at > app.now()),
         ]
         .into_iter()
         .flatten()
@@ -603,11 +506,10 @@ impl App {
         self.epoch.elapsed().as_secs_f64()
     }
 
-    /// The lock screen's or sheet's size; the output's until one is configured.
+    /// The sheet's size; the output's until one is configured.
     fn screen(&self) -> (f32, f32) {
-        match (&self.locked, &self.sheet) {
-            (Some(l), _) if l.w > 0 => (l.w as f32, l.h as f32),
-            (_, Some(s)) if s.w > 0 => (s.w as f32, s.h as f32),
+        match &self.sheet {
+            Some(s) if s.w > 0 => (s.w as f32, s.h as f32),
             _ => {
                 let (w, h) = self
                     .output_state
@@ -699,7 +601,6 @@ impl App {
         self.banner_tick = self.now();
         self.draw_banner();
         self.redraw_list();
-        self.redraw_lock(true);
     }
 
     fn note(&mut self, item: sc_notices::Item) -> center::Notification {
@@ -737,9 +638,8 @@ impl App {
                 // Silent mode still collects them.
                 let silent = panel::Toggle::Silent.get(&self.system.controls) == Some(true);
                 let alert = self.sheet.is_none() && !silent && !quiet;
-                // The lock screen has it in its list, and where columns are
-                // tiled the banner is the compositor's.
-                let banner = alert && self.locked.is_none() && !self.columns;
+                // Where columns are tiled the banner is the compositor's.
+                let banner = alert && !self.columns;
                 self.center.add(n, banner);
                 if alert {
                     if let Some(haptics) = &self.haptics {
@@ -1234,227 +1134,7 @@ impl App {
             self.scale = scale;
             self.draw_bar();
             self.redraw(true);
-            self.redraw_lock(true);
         }
-    }
-
-    /// Asks the compositor for the lock; asked while locked, back to the cover.
-    fn lock(&mut self) {
-        self.showing += 1;
-        self.sensor_off();
-        if let Some(locked) = &mut self.locked {
-            locked.pad = lock::Lock::default();
-            locked.leaving = None;
-            locked.sensor = Sensor::Idle;
-            return self.redraw_lock(true);
-        }
-        let Some(output) = self.output_state.outputs().next() else {
-            return;
-        };
-        let session = match self.session_lock.lock(&self.qh) {
-            Ok(session) => session,
-            Err(e) => return eprintln!("sc-bar: the compositor has no session lock: {e}"),
-        };
-        self.close_sheet();
-        self.center.dismiss_banner();
-        self.drop_banner();
-        self.banner_hide_at = None;
-        let surface = self.compositor.create_surface(&self.qh);
-        let hidpi = self.hidpi(&surface);
-        let surface = session.create_lock_surface(surface, &output, &self.qh);
-        self.locked = Some(Locked {
-            hidpi,
-            surface,
-            session,
-            w: 0,
-            h: 0,
-            frame_pending: false,
-            dirty: true,
-            pad: lock::Lock::default(),
-            leaving: None,
-            sensor: Sensor::Idle,
-        });
-        if let Some(marker) = lock_marker() {
-            let _ = std::fs::write(marker, "");
-        }
-    }
-
-    /// Fades the lock screen off the wallpaper; [`Self::leave`] then unlocks.
-    fn unlock(&mut self) {
-        let now = self.now();
-        if let Some(locked) = self.locked.as_mut().filter(|l| l.leaving.is_none()) {
-            locked.leaving = Some(now + LEAVE);
-            self.redraw_lock(true);
-        }
-    }
-
-    /// By the clock, not by frames: a dark panel shows none.
-    fn leave(&mut self) {
-        let now = self.now();
-        // Dropped before `locked`, the compositor would stay locked alone.
-        let gone = |l: &mut Locked| l.session.is_locked() && l.leaving.is_some_and(|at| now >= at);
-        if let Some(locked) = self.locked.take_if(gone) {
-            locked.session.unlock();
-            self.unlocked();
-        }
-    }
-
-    fn sensor_off(&self) {
-        if let Some(fprint) = &self.fprint {
-            let _ = fprint.send(fprint::Cmd::Stop);
-        }
-    }
-
-    /// Asks for fingers once per showing, from its first frame: none is shown
-    /// on a dark panel, so the sensor sleeps with it.
-    fn sensor_on(&mut self) {
-        let Some(locked) = self.locked.as_mut().filter(|l| l.sensor == Sensor::Idle) else {
-            return;
-        };
-        locked.sensor = Sensor::Asked;
-        let (updates, wake) = (self.updates.clone(), self.wake.clone());
-        let fprint = self.fprint.get_or_insert_with(|| {
-            fprint::watch(move |event| {
-                let _ = updates.send(Update::Fprint(event));
-                let _ = (&*wake).write(&[0]);
-            })
-        });
-        let _ = fprint.send(fprint::Cmd::Start(self.showing));
-    }
-
-    fn fingerprint(&mut self, event: fprint::Event) {
-        use fprint::Event::*;
-        let (Ready(showing) | Matched(showing) | Retry(showing) | Off(showing)) = event;
-        let Some(locked) = self.locked.as_mut().filter(|_| showing == self.showing) else {
-            return;
-        };
-        locked.sensor = match event {
-            Matched(_) => return self.unlock(),
-            Ready(_) => Sensor::Reading,
-            Retry(_) => {
-                locked.pad.refuse();
-                locked.sensor = Sensor::Missed;
-                return self.refused();
-            }
-            Off(_) => Sensor::Off,
-        };
-        self.redraw_lock(true);
-    }
-
-    /// A wrong PIN or finger: a buzz, and the shake starts from now.
-    fn refused(&mut self) {
-        if let Some(haptics) = &self.haptics {
-            haptics.trigger("bell-terminal");
-        }
-        self.last_tick = self.now();
-        self.redraw_lock(true);
-    }
-
-    /// The lock is gone, by the PIN or the compositor's word.
-    fn unlocked(&mut self) {
-        self.sensor_off();
-        if let Some(marker) = lock_marker() {
-            let _ = std::fs::remove_file(marker);
-        }
-        self.finger = None;
-        self.center.rest();
-    }
-
-    /// PAM takes seconds over a wrong PIN: asked on a thread of its own.
-    fn authenticate(&self, pin: String) {
-        let (updates, wake, showing) = (self.updates.clone(), self.wake.clone(), self.showing);
-        std::thread::spawn(move || {
-            let _ = updates.send(Update::Auth(showing, pam::authenticate(&pin)));
-            let _ = (&*wake).write(&[0]);
-        });
-    }
-
-    /// Draws the lock screen once the frame in flight is shown, or `now`: a
-    /// dark panel shows no frame, and must wake to the right one.
-    fn redraw_lock(&mut self, now: bool) {
-        let Some(locked) = &mut self.locked else {
-            return;
-        };
-        locked.dirty = true;
-        if now || !locked.frame_pending {
-            self.draw_lock();
-        }
-    }
-
-    // ponytail: the whole buffer for every frame the cover or a key moves;
-    // cache the cover as the sheet does if a phone drops frames here.
-    fn draw_lock(&mut self) {
-        let Some(locked) = &self.locked else { return };
-        if locked.w == 0 {
-            return;
-        }
-        let (scale, now) = (self.scale, self.now());
-        let surface = locked.surface.wl_surface();
-        let (w, h) = self.sized(surface, &locked.hidpi, locked.w, locked.h);
-        let Some((buffer, pixels)) = buffer(&mut self.pool, &self.shm, w, h) else {
-            return;
-        };
-        let mut scene = draw::Scene {
-            font: &mut self.font,
-            theme: &self.theme,
-            system: &self.system,
-            clock: &self.clock,
-            icons: &self.icons,
-            rail: self.rail.as_deref(),
-        };
-        let notes = draw::Notes {
-            center: &self.center,
-            date: &self.date,
-            now: sc_env::unix_secs(),
-            icons: &self.note_icons,
-            serving: self.notices.is_some(),
-        };
-        let locked = self.locked.as_mut().unwrap();
-        let hint = match locked.sensor {
-            Sensor::Reading => "Touch the sensor or swipe up",
-            Sensor::Missed => "Not recognised, try again",
-            _ => "Swipe up to unlock",
-        };
-        let shown = locked
-            .leaving
-            .map_or(1.0, |at| ((at - now) / LEAVE).clamp(0.0, 1.0) as f32);
-        draw::lock(
-            pixels,
-            w,
-            h,
-            scale,
-            &mut scene,
-            &notes,
-            &locked.pad,
-            hint,
-            shown,
-        );
-        let surface = locked.surface.wl_surface();
-        surface.damage_buffer(0, 0, w, h);
-        locked.dirty = false;
-        locked.frame_pending = true;
-        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
-        let _ = buffer.attach_to(surface);
-        surface.commit();
-    }
-
-    fn lock_frame(&mut self) {
-        self.sensor_on();
-        let view = self.view();
-        let now = self.now();
-        let dt = (now - self.last_tick).min(0.05) as f32;
-        self.last_tick = now;
-        let Some(locked) = &mut self.locked else {
-            return;
-        };
-        locked.frame_pending = false;
-        locked.pad.step(dt);
-        self.center.step(dt, Some(view));
-        let moving = locked.pad.is_animating() || locked.leaving.is_some();
-        if locked.dirty || moving || self.center.is_animating() {
-            self.draw_lock();
-        }
-        self.flush_outcomes();
     }
 
     fn carry_out(&mut self, change: Change) {
@@ -1507,12 +1187,6 @@ impl App {
             .is_some_and(|b| b.layer.wl_surface() == surface)
         {
             Target::Banner
-        } else if self
-            .locked
-            .as_ref()
-            .is_some_and(|l| l.surface.wl_surface() == surface)
-        {
-            Target::Lock
         } else {
             Target::Sheet
         };
@@ -1551,17 +1225,6 @@ impl App {
                     self.banner_hide_at = None;
                 }
             }
-            Target::Lock => {
-                let Some(locked) = self.locked.as_mut().filter(|l| l.leaving.is_none()) else {
-                    return;
-                };
-                // The bottom of the screen moves the cover, whatever is there.
-                let list = locked.pad.covered() && at.1 < h * 0.88;
-                if !(list && self.center.touch_list(at, draw::list_view(w, h))) {
-                    locked.pad.touch_down(at, w, h);
-                }
-                self.redraw_lock(false);
-            }
             Target::Sheet => {
                 let Some(panel) = &mut self.panel else { return };
                 // The bottom of the screen is the way out, whatever is there.
@@ -1595,18 +1258,11 @@ impl App {
             self.center.touch_move(at, self.view());
             match target {
                 Target::Banner => self.draw_banner(),
-                Target::Lock => self.redraw_lock(false),
                 _ => self.redraw_list(),
             }
             return;
         }
         let (w, h) = self.screen();
-        if target == Target::Lock {
-            if let Some(locked) = &mut self.locked {
-                locked.pad.touch_move(at, w, h);
-            }
-            return self.redraw_lock(false);
-        }
         let Some(panel) = &mut self.panel else { return };
         let change = panel.touch_move(at, w, h, &self.system.controls);
         if let Some(change) = change {
@@ -1655,12 +1311,6 @@ impl App {
         let (_, h) = self.screen();
         if self.center.is_touched() {
             match self.center.touch_up((vx, vy), self.view()) {
-                // Opening one takes the PIN first.
-                Some(_) if finger.target == Target::Lock => {
-                    if let Some(locked) = &mut self.locked {
-                        locked.pad.show_pad(h);
-                    }
-                }
                 Some((id, action)) => self.open_notification(id, action),
                 // Put back, it stays its time again.
                 None if finger.target == Target::Banner && !self.center.banner_animating() => {
@@ -1671,15 +1321,7 @@ impl App {
             self.flush_outcomes();
             self.draw_banner();
             self.redraw_list();
-            self.redraw_lock(false);
             return;
-        }
-        if finger.target == Target::Lock {
-            let pin = self.locked.as_mut().and_then(|l| l.pad.touch_up(vy, h));
-            if let Some(pin) = pin {
-                self.authenticate(pin);
-            }
-            return self.redraw_lock(false);
         }
         let Some(panel) = &mut self.panel else { return };
         let change = panel.touch_up(vy, h, &self.system.controls);
@@ -1723,13 +1365,6 @@ impl CompositorHandler for App {
             .is_some_and(|b| b.layer.wl_surface() == surface)
         {
             return self.banner_frame();
-        }
-        if self
-            .locked
-            .as_ref()
-            .is_some_and(|l| l.surface.wl_surface() == surface)
-        {
-            return self.lock_frame();
         }
         // A surface already put away can still have one in flight.
         if !self
@@ -1790,9 +1425,6 @@ impl OutputHandler for App {
         &mut self.output_state
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-        if self.lock_screen && self.locked.is_none() && lock_marker().is_some_and(|m| m.exists()) {
-            self.lock();
-        }
         self.dock();
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
@@ -1834,32 +1466,6 @@ impl LayerShellHandler for App {
             (sheet.w, sheet.h) = configure.new_size;
             sheet.frame_pending = false;
             self.redraw(true);
-        }
-    }
-}
-
-impl SessionLockHandler for App {
-    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        self.leave();
-    }
-
-    /// Refused: another locker has the session.
-    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        self.locked = None;
-        self.unlocked();
-    }
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: SessionLockSurface,
-        configure: SessionLockSurfaceConfigure,
-        _: u32,
-    ) {
-        if let Some(locked) = &mut self.locked {
-            (locked.w, locked.h) = configure.new_size;
-            self.redraw_lock(true);
         }
     }
 }
@@ -1955,10 +1561,6 @@ impl TouchHandler for App {
     fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
         self.finger = None;
         self.center.cancel_touch();
-        if let Some(locked) = &mut self.locked {
-            locked.pad.cancel_touch();
-            self.redraw_lock(false);
-        }
         if let Some(panel) = &mut self.panel {
             panel.close();
             self.last_tick = self.now();
