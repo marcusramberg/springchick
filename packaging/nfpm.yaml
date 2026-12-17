@@ -45,8 +45,7 @@ overrides:
     recommends:
       - xwayland
       - xdg-desktop-portal-gnome
-      # sc-bar: wpctl for the volume, gsettings for dark mode, and its
-      # long-press defaults (foot sh -c nmtui). Debian has no bluetui.
+      # wpctl for the volume keys.
       - wireplumber
       - libglib2.0-bin
       - foot
@@ -79,12 +78,11 @@ overrides:
     recommends:
       - xorg-xwayland
       - xdg-desktop-portal-gnome
-      # sc-bar: see the deb list.
+      # wpctl for the volume keys.
       - wireplumber
+      # The Switches drawer: gsettings for dark mode, nmcli for the hotspot.
       - glib2
-      - foot
       - networkmanager
-      - bluetui
       # The Battery drawer: see the deb list.
       - upower
       - power-profiles-daemon
@@ -96,8 +94,6 @@ contents:
     dst: /usr/bin/springchick
   - src: ${PKG_BIN}/sc-osk
     dst: /usr/bin/sc-osk
-  - src: ${PKG_BIN}/sc-bar
-    dst: /usr/bin/sc-bar
   - src: ${PKG_BIN}/sc-lock
     dst: /usr/bin/sc-lock
   - src: ${PKG_BIN}/sc-enrol
@@ -121,9 +117,6 @@ contents:
   # Inter is built into the binaries; the OFL travels with it.
   - src: crates/sc-fonts/Inter-LICENSE.txt
     dst: /usr/share/licenses/springchick/Inter-LICENSE.txt
-  # sc-bar's symbols are Lucide's.
-  - src: crates/sc-bar/LICENSE-lucide
-    dst: /usr/share/licenses/springchick/LICENSE-lucide
   - src: packaging/files/springchick-portals.conf
     dst: /usr/share/xdg-desktop-portal/springchick-portals.conf
 
@@ -134,14 +127,6 @@ contents:
     dst: /usr/lib/systemd/user/springchick.service
   - src: packaging/files/springchick-shutdown.target
     dst: /usr/lib/systemd/user/springchick-shutdown.target
-  # The status bar, on with the session on every distro. A .wants symlink: no
-  # user manager runs at install time to enable it. `systemctl --user mask
-  # sc-bar.service` makes room for another bar.
-  - src: packaging/files/sc-bar.service
-    dst: /usr/lib/systemd/user/sc-bar.service
-  - dst: /usr/lib/systemd/user/springchick.service.wants/sc-bar.service
-    type: symlink
-    src: ../sc-bar.service
 
   # The drawers by the rail: `sc-controls`, the client of any tool from a
   # terminal, and the tools, each a service of its own. A tool is found by its
@@ -241,6 +226,19 @@ contents:
   - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-displays.socket
     type: symlink
     src: ../sc-controls-displays.socket
+  - src: ${PKG_BIN}/sc-controls-switches
+    dst: /usr/bin/sc-controls-switches
+  - src: crates/sc-controls-switches/share/switches.toml
+    dst: /usr/share/springchick/controls/switches.toml
+  - src: crates/sc-controls-switches/share/switches.svg
+    dst: /usr/share/springchick/controls/switches.svg
+  - src: crates/sc-controls-switches/systemd/sc-controls-switches.socket
+    dst: /usr/lib/systemd/user/sc-controls-switches.socket
+  - src: ${PKG_BIN}/sc-controls-switches.service
+    dst: /usr/lib/systemd/user/sc-controls-switches.service
+  - dst: /usr/lib/systemd/user/sockets.target.wants/sc-controls-switches.socket
+    type: symlink
+    src: ../sc-controls-switches.socket
 
   # sc-lock checks what is typed against the login password, by each distro's
   # own stack.

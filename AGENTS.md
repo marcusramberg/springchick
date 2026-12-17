@@ -2,9 +2,9 @@
 
 springchick is an iOS-Springboard-style Wayland compositor for mainline Linux
 phones. It is a fused compositor: the shell UI is drawn by Skia into the same
-EGL/GLES context Smithay uses to composite clients. The bar, the OSK and the
-lock screen are separate clients (`sc-bar`, `sc-osk`, `sc-lock`); search is the
-compositor's own omnibar. `sc-enrol` is an app of its own: it enrols the
+EGL/GLES context Smithay uses to composite clients. The OSK and the lock
+screen are separate clients (`sc-osk`, `sc-lock`); the status is the
+compositor's own rail and search its omnibar. `sc-enrol` is an app of its own: it enrols the
 fingers `sc-lock` reads, and the two share `sc-fingerprint`.
 
 ## Build / test
@@ -20,7 +20,7 @@ nix develop --command bash -c 'cargo check --tests'              # fast compile 
 
 A cold skia build is long, so build in the background or with a large timeout.
 
-The rail's drawers are the `crates/sc-controls*` crates; `docs/controls.md` says what each holds and how a tool and its clients talk. `sc-compositor` links the model, the client of a tool's socket, the layout and the Skia drawing. The tools themselves (`sc-controls-wifi`, `sc-controls-tailscale`, `sc-controls-battery`, `sc-controls-agents`, `sc-controls-bluetooth`, `sc-controls-sound`, `sc-controls-displays`) are services of their own, which the compositor reaches over their sockets, and `sc-controls` is their client in a terminal. They ship in the same package, with a manifest and a systemd socket unit each (`nix/package.nix`, `packaging/nfpm.yaml`), and `programs.springchick.controls` turns them on.
+The rail's drawers are the `crates/sc-controls*` crates; `docs/controls.md` says what each holds and how a tool and its clients talk. `sc-compositor` links the model, the client of a tool's socket, the layout and the Skia drawing. The tools themselves (`sc-controls-wifi`, `sc-controls-tailscale`, `sc-controls-battery`, `sc-controls-agents`, `sc-controls-bluetooth`, `sc-controls-sound`, `sc-controls-displays`, `sc-controls-switches`) are services of their own, which the compositor reaches over their sockets, and `sc-controls` is their client in a terminal. They ship in the same package, with a manifest and a systemd socket unit each (`nix/package.nix`, `packaging/nfpm.yaml`), and `programs.springchick.controls` turns them on.
 
 VM checks exercise the real DRM path headless. They are listed in `flake.nix`:
 
@@ -59,7 +59,7 @@ Every crate is `#![forbid(unsafe_code)]` unless it already has a reason not to b
 
 ## Command line
 
-`sc-cli` is the command line: a bpaf parser, the shells' completions and the MCP tools are all built from `commands::COMMANDS`. A command's name is its verb on the control socket and its arguments go out in table order, so a new verb is a row there plus its parsing and dispatch in `debug_input.rs`. What the omnibar does is spelled with the omnibar's verbs (`open`, `focus`, `go`, `run`). The socket's client side alone is `sc-ipc`, which the bar and the keyboard use.
+`sc-cli` is the command line: a bpaf parser, the shells' completions and the MCP tools are all built from `commands::COMMANDS`. A command's name is its verb on the control socket and its arguments go out in table order, so a new verb is a row there plus its parsing and dispatch in `debug_input.rs`. What the omnibar does is spelled with the omnibar's verbs (`open`, `focus`, `go`, `run`). The socket's client side alone is `sc-ipc`, which the keyboard and the Switches tool use.
 
 ## Configuration
 

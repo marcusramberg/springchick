@@ -1,5 +1,5 @@
 //! A backlight or LED in sysfs: read there, set through logind, which lets
-//! the session's user. Shared by sc-bar's slider and the compositor's
+//! the session's user. Shared by the controls' tools and the compositor's
 //! brightness keys.
 #![forbid(unsafe_code)]
 

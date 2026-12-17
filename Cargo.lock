@@ -2466,32 +2466,6 @@ name = "sc-anim"
 version = "0.1.0"
 
 [[package]]
-name = "sc-bar"
-version = "0.1.0"
-dependencies = [
- "dbus",
- "libc",
- "rustix 1.1.4",
- "sc-anim",
- "sc-catalog",
- "sc-config",
- "sc-env",
- "sc-fonts",
- "sc-haptics",
- "sc-icons",
- "sc-ipc",
- "sc-layout",
- "sc-light",
- "sc-notices",
- "sc-skia",
- "sc-status",
- "skia-safe",
- "smithay-client-toolkit 0.21.1",
- "wayland-client",
- "wayland-protocols",
-]
-
-[[package]]
 name = "sc-catalog"
 version = "0.1.0"
 dependencies = [
@@ -2696,6 +2670,7 @@ dependencies = [
  "sc-controls-model",
  "sc-controls-shell",
  "sc-controls-sound",
+ "sc-controls-switches",
  "sc-controls-tailscale",
  "sc-controls-wifi",
  "sc-fonts",
@@ -2709,6 +2684,20 @@ version = "0.1.0"
 dependencies = [
  "sc-controls-model",
  "sc-controls-server",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-controls-switches"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "sc-controls-model",
+ "sc-controls-server",
+ "sc-ipc",
+ "sc-light",
+ "sc-status",
  "serde",
  "serde_json",
 ]

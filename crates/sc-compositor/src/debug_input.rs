@@ -62,9 +62,6 @@ pub enum DebugCmd {
     /// Blink the home pill once, through a layer covering it: for a shell
     /// sheet that has just come down over the screen.
     Pill,
-    /// The control sheet's app shortcuts: `Some` adds the app or takes it off.
-    /// Answers `ok ID ID …`, for `sc-bar`.
-    Shortcuts(Option<String>),
     /// Why the frame loop is running, sampled now: `ok idle` or the first
     /// term of [`State::animating_reason`], with `settle`'s detail.
     Busy,
@@ -241,11 +238,6 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             let event = tok.next().unwrap_or("button-pressed").to_string();
             done(tok)?;
             DebugCmd::Haptic(event)
-        }
-        "shortcuts" => {
-            let app_id = tok.next().map(str::to_string);
-            done(tok)?;
-            DebugCmd::Shortcuts(app_id)
         }
         "layout" => {
             let n = match tok.next() {
@@ -545,7 +537,6 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
             | DebugCmd::Layout(_)
             | DebugCmd::Keyboard(_)
             | DebugCmd::Launch { .. }
-            | DebugCmd::Shortcuts(_)
             | DebugCmd::Token(_)
     )
 }
@@ -595,7 +586,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Workspaces
             | DebugCmd::Columns
             | DebugCmd::Pip
-            | DebugCmd::Shortcuts(_)
             | DebugCmd::Layers
             | DebugCmd::Home
             | DebugCmd::Windows
@@ -781,17 +771,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Layers => {
             let _ = reply.send(format!("ok {}\n", state.layers_dump()));
-        }
-        DebugCmd::Shortcuts(app_id) => {
-            if let Some(app_id) = app_id {
-                if !state.app_catalog.contains_key(&app_id) {
-                    let _ = reply.send(format!("err unknown app {app_id}\n"));
-                    return;
-                }
-                state.model.toggle_shortcut(&app_id);
-                state.save_model();
-            }
-            let _ = reply.send(format!("ok {}\n", state.model.shortcuts.join(" ")));
         }
         DebugCmd::Busy => {
             let reason = state.animating_reason(Instant::now()).unwrap_or("idle");
@@ -1614,10 +1593,6 @@ mod tests {
     fn parses_layers() {
         assert_eq!(p("layers"), Ok(DebugCmd::Layers));
         assert_eq!(p("pill"), Ok(DebugCmd::Pill));
-        assert_eq!(
-            p("shortcuts foot"),
-            Ok(DebugCmd::Shortcuts(Some("foot".into())))
-        );
         assert_eq!(p("layout"), Ok(DebugCmd::Layout(None)));
         assert_eq!(p("layout 1"), Ok(DebugCmd::Layout(Some(1))));
         assert_eq!(

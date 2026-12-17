@@ -87,8 +87,6 @@ let
           ];
 
           programs.springchick.enable = true;
-          # The checks' coordinates predate the bar's strip.
-          programs.springchick.bar.enable = false;
           # Its GTK start takes a toplevel id mid-test, and it panics when a
           # seeding restart drops the socket under it.
           security.soteria.enable = false;

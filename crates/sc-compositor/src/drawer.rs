@@ -46,6 +46,12 @@ pub(crate) const BLUETOOTH: &str = "org.springchick.bluetooth";
 pub(crate) const SOUND: &str = "org.springchick.sound";
 /// The screen on its stand, there while there is something to change.
 pub(crate) const DISPLAYS: &str = "org.springchick.displays";
+/// What turns on and off with no drawer of its own: airplane mode, the torch.
+pub(crate) const SWITCHES: &str = "org.springchick.switches";
+/// The tools with an icon on the rail.
+const ON_THE_RAIL: [&str; 8] = [
+    WIFI, TAILSCALE, BATTERY, AGENTS, BLUETOOTH, SOUND, DISPLAYS, SWITCHES,
+];
 /// The Displays drawer's slider, which the brightness keys move.
 const BRIGHTNESS: &str = "brightness";
 /// How soon the tool must answer a brightness key for the OSD to show it.
@@ -61,13 +67,14 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
         BLUETOOTH => Some(RailIcon::Bluetooth),
         SOUND => Some(RailIcon::Sound),
         DISPLAYS => Some(RailIcon::Displays),
+        SWITCHES => Some(RailIcon::Switches),
         _ => None,
     }
 }
 
 /// The tool behind a rail icon, for those that have one.
 pub(crate) fn tool_of(icon: RailIcon) -> Option<&'static str> {
-    [WIFI, TAILSCALE, BATTERY, AGENTS, BLUETOOTH, SOUND, DISPLAYS]
+    ON_THE_RAIL
         .into_iter()
         .find(|id| rail_icon(id) == Some(icon))
 }
@@ -154,6 +161,7 @@ fn not_installed(name: &str) -> Model {
         BLUETOOTH => ("Bluetooth", BLUETOOTH),
         SOUND => ("Sound", SOUND),
         DISPLAYS => ("Displays", DISPLAYS),
+        SWITCHES => ("Switches", SWITCHES),
         other => (other, other),
     };
     notice(
@@ -379,6 +387,12 @@ impl Tool {
         };
         let external = icon.get("external").and_then(|e| e.as_bool()) == Some(true);
         Some(Some(sc_status::Displays { external, alert }))
+    }
+
+    /// Whether the Switches tool has anything to switch.
+    fn switches(&self) -> bool {
+        let icon = self.model.as_ref().map(|model| &model.icon);
+        icon.is_some_and(|icon| icon.is_object())
     }
 
     /// The brightness slider's level, while the drawer has one.
@@ -748,6 +762,10 @@ impl State {
         let screens = displays.and_then(Tool::screens);
         let level = displays.and_then(Tool::brightness);
         if self.rail_status.tell_displays(screens) {
+            self.needs_render = true;
+        }
+        let switches = self.drawer.tool(SWITCHES).is_some_and(Tool::switches);
+        if self.rail_status.set_switches(switches) {
             self.needs_render = true;
         }
         if let Some((at, before)) = self.drawer.brightness_osd {
@@ -1217,9 +1235,7 @@ impl State {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
         };
-        [WIFI, TAILSCALE, BATTERY, AGENTS, BLUETOOTH, SOUND, DISPLAYS]
-            .into_iter()
-            .find(under)
+        ON_THE_RAIL.into_iter().find(under)
     }
 
     /// Whether a press here is on the rail's clock, which opens its drawer
@@ -1533,6 +1549,8 @@ mod tests {
         assert_eq!(rail_icon(BLUETOOTH), Some(RailIcon::Bluetooth));
         assert_eq!(rail_icon(DISPLAYS), Some(RailIcon::Displays));
         assert_eq!(not_installed(DISPLAYS).title, "Displays");
+        assert_eq!(tool_of(RailIcon::Switches), Some(SWITCHES));
+        assert_eq!(not_installed(SWITCHES).title, "Switches");
         assert_eq!(rail_icon("org.example.mpd"), None);
         assert_eq!(not_installed(BLUETOOTH).title, "Bluetooth");
         assert_eq!(not_installed(TAILSCALE).title, "Tailscale");

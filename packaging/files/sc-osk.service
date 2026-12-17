@@ -12,5 +12,7 @@ Restart=on-failure
 RestartSec=2
 
 [Install]
-# Not graphical-session.target: see sc-bar.service.
+# Not graphical-session.target: the compositor is what pulls that target up,
+# and only after it has imported WAYLAND_DISPLAY. Pulling off the compositor
+# unit is how the FP5 image does it.
 WantedBy=springchick.service

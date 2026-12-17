@@ -46,6 +46,7 @@ mkTest {
     machine.succeed("test -e /run/current-system/sw/share/springchick/controls/sound.toml")
     machine.succeed("test -e /run/current-system/sw/share/springchick/controls/wifi.toml")
     machine.succeed("systemctl --user -M tester@.host is-active sc-controls-bluetooth.socket")
+    machine.succeed("systemctl --user -M tester@.host is-active sc-controls-switches.socket")
     machine.succeed("test -e /run/current-system/sw/share/springchick/controls/bluetooth.toml")
     described = machine.succeed(
         f"su - tester -c 'XDG_RUNTIME_DIR=/run/user/{uid} sc-controls tailscale describe'"

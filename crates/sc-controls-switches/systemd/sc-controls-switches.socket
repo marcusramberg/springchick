@@ -1,0 +1,10 @@
+[Unit]
+Description=springchick controls: Switches (org.springchick.switches)
+
+[Socket]
+ListenStream=%t/springchick/controls/switches.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

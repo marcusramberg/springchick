@@ -1,0 +1,4 @@
+id = "org.springchick.switches"
+name = "Switches"
+socket = "switches.sock"
+icon = "switches.svg"

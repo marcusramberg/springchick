@@ -4,13 +4,18 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["draw"]
+# The icons and the rail. A tool that only asks the buses needs none of it.
+draw = ["dep:sc-config", "dep:sc-skia", "dep:skia-safe"]
+
 [dependencies]
-sc-config = { path = "../sc-config" }
-sc-skia = { path = "../sc-skia" }
+sc-config = { path = "../sc-config", optional = true }
+sc-skia = { path = "../sc-skia", optional = true }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"
 serde_json = "1"
-skia-safe = { version = "0.158", features = ["gl"] }
+skia-safe = { version = "0.158", features = ["gl"], optional = true }
 
 [dev-dependencies]
 sc-fonts = { path = "../sc-fonts", features = ["skia"] }

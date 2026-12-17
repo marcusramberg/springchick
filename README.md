@@ -12,9 +12,11 @@
   screenshots.
 - **Home grid.** Pages, drag-to-reorder, hide apps, dock. Long press for menu.
   Pull down to search.
-- **Status bar.** Pull down on the right for the controls (radios, sliders,
-  media, power, your own app shortcuts), on the left for Notification Centre.
-  New notifications drop in as banners.
+- **Status and controls.** The clock, the signal and the battery along the
+  top. Under the recents, a toolbar of the controls: sound, Bluetooth, Wi-Fi,
+  the battery, the screens, and the switches (airplane mode, the torch,
+  rotation lock, dark mode). New notifications drop in as banners, and the
+  omnibar lists them.
 - **Lock screen.** `sc-lock`, on a phone and a desktop alike: a keyboard types
   the password, a touch brings up the PIN pad, and an enrolled finger unlocks,
   with the sensor marked where it sits under the glass. A phone lists its
@@ -47,8 +49,9 @@
 ![Editing the home screen](./assets/arrange.png)
 ![App library](./assets/library.png)
 ![Volume OSD over an app](./assets/volume.png)
-![Control centre](./assets/control-centre.png)
-![Notification Centre](./assets/notifications.png)
+![The recents' toolbar](./assets/toolbar.png)
+![The Switches drawer](./assets/switches.png)
+![Notices in the omnibar](./assets/notifications.png)
 ![A notification banner](./assets/banner.png)
 
 ## Install

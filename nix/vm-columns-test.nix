@@ -35,7 +35,6 @@ mkTest {
 
   # A null sink gives wpctl something to turn up for the rail's meter.
   extraMachineConfig = {
-    programs.springchick.bar.enable = pkgs.lib.mkForce true;
     services.pipewire = {
       enable = true;
       wireplumber.enable = true;
@@ -168,7 +167,6 @@ mkTest {
     # The rail's dots: this workspace and the empty one.
     lit = [yy for yy in range(56, 100) if max(at(RAIL // 2, yy)) > 100]
     assert lit, "no workspace dots on the rail"
-    machine.wait_until_succeeds("systemctl --user -M tester@.host is-active sc-bar.service", timeout=30)
     clock = [yy for yy in range(8, 48) if any(min(at(xx, yy)) > 100 for xx in range(4, RAIL - 4))]
     assert clock, "no clock on the rail"
 

@@ -17,6 +17,7 @@ use sc_controls_shell::clock::{Clock, Face, Moment, Setup, Weekday, Zone};
 use sc_controls_shell::{metrics, Key, Shell, DESK_DIM};
 use sc_controls_skia::{drawer, icons, Fonts, Ink, Theme};
 use sc_controls_sound as snd;
+use sc_controls_switches as sw;
 use sc_controls_tailscale as ts;
 use sc_controls_wifi::{AccessPoint, Event, Icon, Snapshot, Tool};
 use skia_safe::{surfaces, Canvas, Color, EncodedImageFormat, Font, Paint, RRect, Rect};
@@ -1004,6 +1005,59 @@ fn display_scenes() -> Vec<Scene> {
     scenes
 }
 
+fn switch_scenes() -> Vec<Scene> {
+    use sw::Switch;
+    let said = |on: &[Switch], missing: &[Switch]| {
+        let mut said = sw::Snapshot([Some(false); 7]);
+        on.iter().for_each(|s| said.set(*s, Some(true)));
+        missing.iter().for_each(|s| said.set(*s, None));
+        said
+    };
+    let tool = |said: sw::Snapshot| {
+        let mut tool = sw::Tool::default();
+        tool.snapshot(said);
+        tool
+    };
+    let scene = |name: &str, tool: &sw::Tool, keys: Vec<Key>| {
+        let model = tool.model();
+        Scene {
+            name: format!("sw-{name}"),
+            rail: None,
+            model: Some(model.map_icon(|_| ())).filter(|m| m.absent.is_none()),
+            keys,
+            now: None,
+            slide: None,
+        }
+    };
+    let phone = || tool(said(&[Switch::RotationLock, Switch::Dark], &[]));
+    let mut scenes = vec![scene("phone", &phone(), Vec::new())];
+
+    let flying = tool(said(&[Switch::Airplane, Switch::Torch], &[]));
+    scenes.push(scene("airplane", &flying, vec![Key::Down, Key::Down]));
+
+    let mut starting = phone();
+    starting.act(Some("hotspot"), "toggle", 0);
+    scenes.push(scene("hotspot", &starting, vec![Key::Down, Key::Down]));
+
+    let mut failed = phone();
+    let calls = failed.act(Some("torch"), "toggle", 0);
+    failed.event(sw::Event::Failed(calls[0]), 0);
+    scenes.push(scene("failed", &failed, Vec::new()));
+
+    // A desk: one radio, and nothing that turns or shines.
+    let desk = said(
+        &[Switch::Dark],
+        &[
+            Switch::Mobile,
+            Switch::Torch,
+            Switch::RotationLock,
+            Switch::Silent,
+        ],
+    );
+    scenes.push(scene("desktop", &tool(desk), Vec::new()));
+    scenes
+}
+
 fn scenes() -> Vec<Scene> {
     let wifi = wifi_scenes().into_iter().map(Scene::from);
     wifi.chain(tailscale_scenes())
@@ -1012,6 +1066,7 @@ fn scenes() -> Vec<Scene> {
         .chain(bluetooth_scenes())
         .chain(sound_scenes())
         .chain(display_scenes())
+        .chain(switch_scenes())
         .collect()
 }
 

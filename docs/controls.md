@@ -9,7 +9,7 @@ change anything themselves.
 
 Arne designed this. One document, "controls as services", covers how the
 parts talk. Each tool has a spec of its own (Wi-Fi, Tailscale, Power,
-Agents, Bluetooth, Sound, Displays). The clock's drawer has a spec too, but
+Agents, Bluetooth, Sound, Displays), but for Switches, which has none. The clock's drawer has a spec too, but
 no tool: the shell draws it with these crates. The generic model is at
 <https://fjordxy.azf.no/controls/model/>.
 
@@ -27,6 +27,7 @@ no tool: the shell draws it with these crates. The generic model is at
 | `sc-controls-bluetooth` | The Bluetooth tool, `org.springchick.bluetooth`: a state machine with no D-Bus code in it, the BlueZ backend with its pairing agent, desktop notifications for low batteries, and the service binary. |
 | `sc-controls-sound` | The Sound tool, `org.springchick.sound`: a state machine with no PipeWire in it, the backend that follows PipeWire with `pw-dump` and changes it with `wpctl`, and the service binary. |
 | `sc-controls-displays` | The Displays tool, `org.springchick.displays`: a state machine with no Wayland or D-Bus code in it, the backend for the compositor's wlr-output-management and logind's backlight, and the service binary. |
+| `sc-controls-switches` | The Switches tool, `org.springchick.switches`: a state machine with no bus in it, the backend for NetworkManager, BlueZ, logind, feedbackd, gsettings and springchick's own socket, and the service binary. |
 | `sc-controls` | The command line, a client for any installed tool. `sc-controls wifi` opens the Wi-Fi drawer in the terminal, and `sc-controls wifi connect fjordnett` runs one of its verbs. It has no tool names built in. |
 | `sc-controls-shell` | The shell's half of a drawer, without any drawing: selection by row id, keys, the prompt's text, scrolling and layout. It also holds everything about the clock's drawer except the painting. |
 | `sc-controls-skia` | Paints the drawer, the clock's drawer and the rail icons with Skia, from that layout. |
@@ -51,8 +52,8 @@ The preview writes the scenarios from the specs to `target/preview` as PNGs,
 in both themes and with every icon state. The Wi-Fi drawer's files are named
 after their scenarios, the Tailscale drawer's are `ts-*`, the Battery drawer's
 `bat-*`, the Agents drawer's `ag-*`, the Bluetooth drawer's `bt-*`, the
-Sound drawer's `snd-*`, the Displays drawer's `dsp-*` and the clock's
-`clock-*`.
+Sound drawer's `snd-*`, the Displays drawer's `dsp-*`, the Switches
+drawer's `sw-*` and the clock's `clock-*`.
 
 ## A tool
 
@@ -478,8 +479,7 @@ The tool reads and sets the screens over the compositor's
 and switched with Enter. A switch that leaves the built-in off then waits
 15 seconds to be kept, and goes back by itself, or at once with Escape or
 by closing the drawer. One that lights the built-in doesn't: it is main,
-the person switching is looking at it, and on a phone the rail (and with
-it the drawer) can't exist once a narrow panel is main. A
+and the person switching is looking at it. A
 scale is applied with no countdown, since a wrong one is still readable.
 The brightness is logind's `Session.SetBrightness` on `sc-light`'s scale,
 whose least is the panel's minimum, so holding `h` never blanks the panel.
@@ -516,6 +516,39 @@ root (or a root that can't be looked in), never sees it. The client's
 process is held by a pidfd while it is looked at, so a reused pid can't
 pass for it. Trust is "not sandboxed", which is weaker than the spec's
 "springchick's own process and the tools it starts".
+
+## Switches
+
+What a phone turns on and off that has no drawer of its own. It took the
+place of the sheet `sc-bar` pulled down from the top, and has no spec. Each
+row is one switch, marked while it is on, and Enter or a tap flips it:
+
+| row | on means | how |
+|---|---|---|
+| `airplane` | the Wi-Fi, mobile and Bluetooth radios are all off | NetworkManager's `WirelessEnabled` and `WwanEnabled`, BlueZ's `Powered`. Turning it off brings Wi-Fi and mobile back, and leaves Bluetooth off |
+| `mobile` | mobile data | NetworkManager's `WwanEnabled` |
+| `hotspot` | Wi-Fi shares the connection as an access point | `nmcli device wifi hotspot`, which keeps one `Hotspot` connection and makes its password the first time; off deactivates it |
+| `torch` | the flash LED is lit | the LED in `/sys/class/leds` whose name has `torch` or `flash`, through logind's `SetBrightness` |
+| `rotation` | the shell stays upright | `springchick rotation disable`, until the shell reloads its configuration. Only where iio-sensor-proxy has an accelerometer |
+| `silent` | no sound or buzz for a key or a notice | feedbackd's `Profile`, `silent` or `full` |
+| `dark` | apps are asked for their dark looks | `gsettings`, `org.gnome.desktop.interface color-scheme`: `prefer-dark` or `default` |
+
+A switch the machine has nothing behind is left out, and with none left
+the model is `absent` and `unlisted`. A flip shows at once, and goes back
+with a line saying so when it fails, or after 20 seconds if the system
+never says the same. Nothing here signals a change, so the tool asks again
+every second while a drawer is open or a flip is on its way, and not at all
+otherwise. Its rail icon has no states.
+
+```bash
+sc-controls switches                   # the drawer, in the terminal
+sc-controls switches list
+sc-controls switches toggle torch
+```
+
+The power menu and the media keys that were on the same sheet are the
+omnibar's (`sleep`, `restart`, `power off`, `log out`, `play or pause`),
+and its volume and brightness sliders are the Sound and Displays drawers'.
 
 ## On NixOS
 
@@ -642,9 +675,8 @@ symlink in `sockets.target.wants` turns each socket unit on.
   rune shows whenever there is an adapter.
 - The tool is the default agent from the moment it starts, which is when
   something first connects to its socket: springchick does so when the rail
-  first shows. On a phone, where the rail never shows, nothing starts it
-  until something else connects, such as `sc-controls bluetooth`. sc-bar's
-  phone panel still sets `Powered` itself, as the spec leaves it for now.
+  first shows. Airplane mode in the Switches tool sets `Powered` itself, as
+  the spec leaves it for now.
 - The prompt's rule is blue in every drawer, where the Bluetooth spec's
   prototype has it amber.
 - Bluetooth has been run in its unit tests and drawn in the preview. It has
@@ -663,9 +695,8 @@ symlink in `sockets.target.wants` turns each socket unit on.
   verbs, so the commands are `list`, `more volume`, `set volume 58%`,
   `mute volume` and `use NAME`.
 - The volume keys go through the Sound tool once the rail has connected to
-  it. A phone with no rail never does, and its keys still call
-  `wpctl set-volume -l 1.0` themselves: the same cap, but a step doesn't
-  unmute.
+  it. Until then, and without the tool, they call `wpctl set-volume -l 1.0`
+  themselves: the same cap, but a step doesn't unmute.
 - springchick's rail has a speaker only while the Sound tool runs:
   `sc-status` no longer asks `wpctl`, so without the tool installed, or with
   PipeWire stopped, there is no speaker on the rail. It is drawn by

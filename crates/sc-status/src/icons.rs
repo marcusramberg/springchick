@@ -200,6 +200,17 @@ pub fn displays(canvas: &Canvas, displays: Displays, ink: &Ink) {
     canvas.draw_rect(Rect::from_xywh(4.0, 12.0, 7.0, 1.5), &fill(color));
 }
 
+pub const SWITCHES: (f32, f32) = (15.0, 13.0);
+
+/// Two sliders, their knobs at opposite ends. It has no states.
+pub fn switches(canvas: &Canvas, ink: &Ink) {
+    for (y, knob) in [(3.0, 9.0), (10.0, 2.0)] {
+        line(canvas, (0.0, y), (15.0, y), ink.lit, 1.5);
+        let knob = Rect::from_xywh(knob, y - 2.5, 4.0, 5.0);
+        canvas.draw_round_rect(knob, 1.0, 1.0, &fill(ink.lit));
+    }
+}
+
 pub const TAILSCALE: (f32, f32) = (13.0, 13.0);
 
 pub const AGENTS: (f32, f32) = (16.0, 17.0);
