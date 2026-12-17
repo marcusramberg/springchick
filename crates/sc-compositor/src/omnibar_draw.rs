@@ -59,11 +59,31 @@ pub(crate) fn draw(canvas: &Canvas, view: &OmnibarView, font: &Font, theme: Them
     // The bar: session │ mode › field … unread. A phone has no room for
     // the session, nor rows of workspaces to count.
     let mut x = match form {
-        Form::Wide => session(canvas, font, view, top, theme, scale),
+        Form::Wide => {
+            let cell = (top, bar);
+            session(
+                canvas,
+                font,
+                view.session,
+                &view.name,
+                s(12.0),
+                cell,
+                theme,
+                scale,
+            )
+        }
         Form::Narrow => s(PAD),
     };
     x = text(canvas, font, view.mode, x, top, s(bar), theme.muted);
-    unread(canvas, font, view, width, top, theme, scale);
+    unread(
+        canvas,
+        font,
+        view.unread,
+        (width, PAD),
+        (top, bar),
+        theme,
+        scale,
+    );
     x = text(canvas, font, " › ", x, top, s(bar), theme.dim);
     if view.field.is_empty() {
         text(canvas, font, view.placeholder, x, top, s(bar), theme.dim);
@@ -290,19 +310,22 @@ pub(crate) fn draw(canvas: &Canvas, view: &OmnibarView, font: &Font, theme: Them
 }
 
 /// The session, a rule, and the pen after them.
+/// The workspace's cell from `x`, ruled off: its name if it has one, its
+/// number of how many. Returns where the mode goes.
+#[allow(clippy::too_many_arguments)]
 fn session(
     canvas: &Canvas,
     font: &Font,
-    view: &OmnibarView,
-    top: f32,
+    (here, of): (usize, usize),
+    name: &str,
+    x: f32,
+    (top, bar): (f32, f32),
     theme: Theme,
     scale: f32,
 ) -> f32 {
     let s = |v: f32| v * scale;
-    let bar = view.form.bar();
-    let mut x = s(12.0);
-    let (here, of) = view.session;
-    let place = if view.name.is_empty() {
+    let mut x = x;
+    let place = if name.is_empty() {
         x = text(
             canvas,
             font,
@@ -314,7 +337,7 @@ fn session(
         );
         format!("/{of:02}")
     } else {
-        x = text(canvas, font, &view.name, x, top, s(bar), theme.accent);
+        x = text(canvas, font, name, x, top, s(bar), theme.accent);
         format!(" {here:02}/{of:02}")
     };
     x = text(canvas, font, &place, x, top, s(bar), theme.dim) + s(12.0);
@@ -323,22 +346,24 @@ fn session(
 }
 
 /// `● 2` at the bar's right end, while anything is unread.
+/// The unread count at the bar's right end, `pad` in; returns its left edge.
+#[allow(clippy::too_many_arguments)]
 fn unread(
     canvas: &Canvas,
     font: &Font,
-    view: &OmnibarView,
-    width: f32,
-    top: f32,
+    count: usize,
+    (width, pad): (f32, f32),
+    (top, bar): (f32, f32),
     theme: Theme,
     scale: f32,
-) {
-    if view.unread == 0 {
-        return;
+) -> f32 {
+    if count == 0 {
+        return width - pad * scale;
     }
-    let label = format!("● {}", view.unread);
-    let x = width - PAD * scale - measure(font, &label);
-    let bar = view.form.bar() * scale;
-    text(canvas, font, &label, x, top, bar, theme.accent);
+    let label = format!("● {count}");
+    let x = width - pad * scale - measure(font, &label);
+    text(canvas, font, &label, x, top, bar * scale, theme.accent);
+    x
 }
 
 /// A new notice as the bar on its own, its time running out along the hairline.
@@ -371,7 +396,17 @@ fn draw_banner(
         Rect::from_xywh(0.0, 0.0, s(1.0), s(bar + 1.0)),
         theme,
     );
-    let mut x = session(canvas, font, view, 0.0, theme, scale);
+    let cell = (0.0, bar);
+    let mut x = session(
+        canvas,
+        font,
+        view.session,
+        &view.name,
+        s(12.0),
+        cell,
+        theme,
+        scale,
+    );
     x = text(canvas, font, "notice", x, 0.0, s(bar), theme.muted);
     x = text(canvas, font, " › ", x, 0.0, s(bar), theme.dim);
     let keys = "super+n read · super+esc";
@@ -445,6 +480,78 @@ fn draw_thumb(canvas: &Canvas, png: &[u8], area: Rect, theme: &Theme, scale: f32
             3.0 * scale,
         ),
         &paint,
+    );
+}
+
+/// The omnibar at rest along a phone's foot on Home: its bar with no field,
+/// over the handle. `rect` is in physical px.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RestView {
+    pub rect: sc_layout::Rect,
+    /// The focused workspace, counted from 1, and how many there are.
+    pub session: (usize, usize),
+    pub mode: &'static str,
+    pub placeholder: &'static str,
+    pub unread: usize,
+}
+
+pub(crate) fn draw_rest(canvas: &Canvas, view: &RestView, font: &Font, theme: Theme, scale: f32) {
+    use sc_config::style::foot;
+    let s = |v: f32| v * scale;
+    let r = view.rect;
+    canvas.save();
+    canvas.translate((r.x, r.y));
+    canvas.clip_rect(Rect::from_wh(r.w, r.h), None, Some(true));
+    fill(canvas, Rect::from_wh(r.w, r.h), theme.background, 255);
+    rule(canvas, Rect::from_wh(r.w, s(foot::RULE)), theme);
+    let cell = (s(foot::RULE), foot::BAR);
+    let (top, bar) = (cell.0, s(cell.1));
+    let end = unread(
+        canvas,
+        font,
+        view.unread,
+        (r.w, foot::PAD),
+        cell,
+        theme,
+        scale,
+    );
+    let mut x = session(
+        canvas,
+        font,
+        view.session,
+        "",
+        s(foot::PAD),
+        cell,
+        theme,
+        scale,
+    );
+    x = text(canvas, font, view.mode, x, top, bar, theme.muted);
+    x = text(canvas, font, " › ", x, top, bar, theme.dim);
+    canvas.save();
+    canvas.clip_rect(
+        Rect::from_ltrb(x, top, end - s(12.0), top + bar),
+        None,
+        None,
+    );
+    text(canvas, font, view.placeholder, x, top, bar, theme.dim);
+    canvas.restore();
+    handle(canvas, r.w, top + bar, theme, scale);
+    canvas.restore();
+}
+
+/// The handle in its strip, whose top is `top`, across a foot `width` wide.
+pub(crate) fn handle(canvas: &Canvas, width: f32, top: f32, theme: Theme, scale: f32) {
+    use sc_config::style::foot::{GRIP, HANDLE};
+    let (w, h) = (GRIP.0 * scale, GRIP.1 * scale);
+    let grip = Rect::from_xywh(
+        ((width - w) / 2.0).round(),
+        (top + (HANDLE * scale - h) / 2.0).round(),
+        w,
+        h,
+    );
+    canvas.draw_rect(
+        grip,
+        &sc_skia::fill(sc_skia::rgba(theme.foreground, wash::IDLE)),
     );
 }
 

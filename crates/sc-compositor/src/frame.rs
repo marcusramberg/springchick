@@ -291,7 +291,7 @@ impl State {
         ));
         // View px, so a test can map a tap back through the rotation.
         let (vw, vh) = self.output_size_f();
-        let layout = sc_layout::compute(vw, vh, page, &self.model);
+        let layout = sc_layout::compute(vw, vh, self.chrome(), page, &self.model);
         parts.push(format!(
             "icons={}",
             layout
@@ -779,6 +779,7 @@ impl State {
             }
         });
 
+        let rest = scene.show_home.then(|| self.rest_view()).flatten();
         let library = scene.show_home.then(|| {
             let tiles = self.library_tiles();
             let previews = self
@@ -789,7 +790,6 @@ impl State {
             render::LibraryView {
                 tiles,
                 previews,
-                search: self.library_search_bar(),
                 x_offset: self.library_x_offset(),
             }
         });
@@ -816,6 +816,8 @@ impl State {
             omnibar_view: self.omnibar_view(osd_now),
             drawer_view,
             bare_home: self.columns_mode(),
+            chrome: self.chrome(),
+            rest,
             rail: self.rail(),
             rex_view: self.rex_view(osd_now),
             // Only under an app: the switcher shows the workspaces itself.
@@ -888,7 +890,8 @@ impl State {
         let rotation = self.view_rotation();
         let dock_zone = self.arrange.as_ref().map(|_| {
             let (w, h) = self.output_size_f();
-            sc_layout::compute(w, h, self.current_home_page(), &self.model).dock_zone
+            let page = self.current_home_page();
+            sc_layout::compute(w, h, self.chrome(), page, &self.model).dock_zone
         });
         // Only arrange mode reads them, and `skia` borrows `self` mutably below.
         let cutouts = match self.arrange {

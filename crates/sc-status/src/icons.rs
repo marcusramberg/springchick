@@ -28,7 +28,7 @@ impl Ink {
         let fg = |alpha| rgba(theme.foreground, alpha);
         Ink {
             lit: fg(wash::LIT),
-            idle: fg(0.35),
+            idle: fg(wash::IDLE),
             ghost: fg(0.1),
             off: fg(wash::FILL),
             slash: rgba(theme.muted, 1.0),

@@ -2,19 +2,12 @@
 //! the panel a tile opens. Derived, never stored; the page sits past the end
 //! of `model.pages`.
 
-use sc_config::style::search_field;
 use sc_layout::library::{PanelHit, PanelLayout};
 
 use crate::arrange::{ArrangeState, DragItem, IconPress};
 use crate::input_dispatch::IconSource;
 use crate::state::State;
 use crate::ui_state::{UiState, ZoomOrigin};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum LibraryTarget {
-    Folder(usize),
-    Search,
-}
 
 pub(crate) struct OpenFolder {
     pub index: usize,
@@ -87,28 +80,14 @@ impl State {
         (self.library_page() as f32 - self.home_page_scroll()) * w
     }
 
-    /// Page-local: the pill that opens the omnibar.
-    pub(crate) fn library_search_bar(&self) -> sc_layout::Rect {
-        let u = self.layers.usable(self.dpi);
-        let s = self.dpi as f32;
-        sc_layout::Rect {
-            x: u.x + search_field::MARGIN * s,
-            y: u.y + search_field::TOP * s,
-            w: u.w - 2.0 * search_field::MARGIN * s,
-            h: search_field::HEIGHT * s,
-        }
-    }
-
     pub(crate) fn library_tiles(&self) -> Vec<sc_layout::library::FolderSlot> {
         let (w, h) = self.output_size_f();
-        let bar = self.library_search_bar();
-        let top = bar.y + bar.h + TILES_GAP * self.dpi as f32;
         let names: Vec<(String, usize)> = self
             .folders
             .iter()
             .map(|f| (f.name.to_string(), f.apps.len()))
             .collect();
-        sc_layout::library::folders(w, h, top, &names)
+        sc_layout::library::folders(w, h, self.chrome(), &names)
     }
 
     /// Stays in `State::folder`, inert, until the spring settles.
@@ -144,7 +123,8 @@ impl State {
         let open = self.folder.as_ref()?;
         let folder = self.folders.get(open.index)?;
         let (w, h) = self.output_size_f();
-        Some(sc_layout::library::panel(w, h, &folder.apps, open.scroll))
+        let panel = sc_layout::library::panel(w, h, self.chrome(), &folder.apps, open.scroll);
+        Some(panel)
     }
 
     /// The panel owns every press; outside closes without falling through.
@@ -282,15 +262,9 @@ impl State {
         }
         let tiles = self.library_tiles();
         let dx = self.library_x_offset();
-        let target = if self.library_search_bar().contains(x - dx, y) {
-            Some(LibraryTarget::Search)
-        } else {
-            sc_layout::library::hit_test(&tiles, x - dx, y).map(LibraryTarget::Folder)
-        };
-        self.pending_folder = target.map(|t| (t, (x, y)));
+        let folder = sc_layout::library::hit_test(&tiles, x - dx, y);
+        self.pending_folder = folder.map(|index| (index, (x, y)));
     }
 }
 
 const SCROLL_SLOP: f32 = 12.0;
-/// Logical px between the search bar and the first row of tiles.
-const TILES_GAP: f32 = 8.0;

@@ -49,6 +49,25 @@ impl Mode {
         }
     }
 
+    /// The modes a phone's bar steps through at rest, a swipe apart.
+    pub const AT_REST: [Mode; 3] = [Mode::Launch, Mode::Overview, Mode::Notices];
+
+    /// The mode `by` steps along [`Self::AT_REST`], stopping at its ends.
+    /// One not at rest counts as the first.
+    pub fn step(self, by: i32) -> Mode {
+        let at = Self::AT_REST.iter().position(|m| *m == self).unwrap_or(0) as i32;
+        Self::AT_REST[(at + by).clamp(0, Self::AT_REST.len() as i32 - 1) as usize]
+    }
+
+    /// The placeholder beside the workspace count, where there is less room.
+    pub fn brief(self) -> &'static str {
+        match self {
+            Mode::Launch => "apps, windows, modes",
+            Mode::Overview => "windows, workspaces",
+            _ => self.placeholder(),
+        }
+    }
+
     pub fn placeholder(self) -> &'static str {
         match self {
             Mode::Launch => "apps, windows, workspaces, modes",
@@ -1423,6 +1442,16 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_at_rest_steps_through_three_modes_and_stops_at_the_ends() {
+        assert_eq!(Mode::Launch.step(1), Mode::Overview);
+        assert_eq!(Mode::Overview.step(1), Mode::Notices);
+        assert_eq!(Mode::Notices.step(1), Mode::Notices);
+        assert_eq!(Mode::Notices.step(-1), Mode::Overview);
+        assert_eq!(Mode::Launch.step(-1), Mode::Launch);
+        assert_eq!(Mode::Rename.step(1), Mode::Overview);
+    }
 
     #[test]
     fn an_installed_tool_s_drawer_is_a_row_that_runs_its_action() {

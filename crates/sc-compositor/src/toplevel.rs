@@ -44,7 +44,7 @@ impl State {
             None => return self.last_origin,
         };
         let (w, h) = self.output_size_f();
-        let layout = sc_layout::compute(w, h, 0, &self.model);
+        let layout = sc_layout::compute(w, h, self.chrome(), 0, &self.model);
         layout
             .grid
             .iter()
@@ -68,8 +68,8 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Search, as the Home pull-down, the library's search bar and the
-    /// `search` action ask for it: the omnibar, if it is not up already.
+    /// Search, as the Home pull-down and the `search` action ask for it:
+    /// the omnibar, if it is not up already.
     pub(crate) fn open_search(&mut self) {
         self.search_arm = None;
         self.cancel_page_drag();

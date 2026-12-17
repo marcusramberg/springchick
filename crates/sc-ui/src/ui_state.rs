@@ -410,6 +410,12 @@ pub enum UiEvent {
         decks: Decks,
         row: usize,
     },
+    /// From a phone's foot on Home: the recents rise even with nothing
+    /// running, for the toolbar they stand on.
+    OpenRecents {
+        decks: Decks,
+        row: usize,
+    },
     /// The workspaces changed under the switcher (a window closed or moved).
     SwitcherSync {
         decks: Decks,
@@ -774,6 +780,12 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
             }
             Effect::None
         }
+        UiEvent::OpenRecents { decks, row } => {
+            if matches!(state, UiState::Home { .. }) {
+                *state = UiState::switcher(decks, row, Spring::zoom(0.0, 1.0));
+            }
+            Effect::None
+        }
         UiEvent::SwitcherSync { decks, row } => {
             if let UiState::Switcher {
                 rows,
@@ -784,7 +796,9 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                 ..
             } = state
             {
-                if decks.iter().all(|(c, _)| c.is_empty()) {
+                // Recents opened with nothing running stay up for their toolbar.
+                let emptied = rows.iter().any(|r| !r.cards.is_empty());
+                if emptied && decks.iter().all(|(c, _)| c.is_empty()) {
                     *state = UiState::home(0, 1);
                     return Effect::None;
                 }
@@ -1356,6 +1370,22 @@ mod tests {
             },
         );
         assert!(matches!(state, UiState::Home { .. }));
+    }
+
+    #[test]
+    fn the_recents_open_from_the_foot_with_nothing_running_and_stay() {
+        let mut state = UiState::home(0, 1);
+        let decks = vec![(vec![], 0)];
+        transition(
+            &mut state,
+            UiEvent::OpenRecents {
+                decks: decks.clone(),
+                row: 0,
+            },
+        );
+        assert!(matches!(state, UiState::Switcher { .. }));
+        transition(&mut state, UiEvent::SwitcherSync { decks, row: 0 });
+        assert!(matches!(state, UiState::Switcher { .. }));
     }
 
     #[test]

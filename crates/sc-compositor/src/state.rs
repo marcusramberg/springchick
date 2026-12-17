@@ -134,6 +134,10 @@ pub(crate) struct FramePrep {
     /// A wide output has no Home: an empty workspace is the wallpaper,
     /// and the omnibar opens on it.
     pub bare_home: bool,
+    /// The shell's own strips over Home.
+    pub chrome: sc_layout::Chrome,
+    /// The omnibar at rest along a phone's foot, while Home is drawn.
+    pub rest: Option<crate::omnibar_draw::RestView>,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     pub rex_view: Option<crate::rex::RexView>,
@@ -364,7 +368,7 @@ pub(crate) struct State {
     pub folders: Vec<sc_catalog::Folder>,
     pub folder: Option<crate::library::OpenFolder>,
     /// `(target, start pos)`; opens on a release within the tap slop.
-    pub pending_folder: Option<(crate::library::LibraryTarget, (f32, f32))>,
+    pub pending_folder: Option<(usize, (f32, f32))>,
     /// Icon textures are keyed by app id alone; a new generation drops them.
     pub catalog_gen: u64,
     pub toplevels: Vec<Option<AppToplevel>>,

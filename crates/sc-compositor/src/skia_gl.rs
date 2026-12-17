@@ -649,8 +649,11 @@ impl SkiaGl {
             shift,
             recede,
             arrival,
+            chrome,
+            rest,
         } = view;
         self.ensure_font();
+        let mono = self.mono_font();
         self.upload_missing_icons(icon_cache);
 
         if !self.ensure_surface() {
@@ -684,7 +687,8 @@ impl SkiaGl {
 
         // Deterministic model order (see `visible_grid_slots`); reused for the
         // arrange badges so they track the sliding icons.
-        let anim_slots = visible_grid_slots(model, grid_positions, width as f32, height as f32);
+        let size = (width as f32, height as f32);
+        let anim_slots = visible_grid_slots(model, grid_positions, size, chrome);
         let assets = IconAssets {
             icon_images: &self.icon_images,
             font: &self.font,
@@ -704,14 +708,13 @@ impl SkiaGl {
         if let Some(lib) = library {
             canvas.save();
             canvas.translate((lib.x_offset, 0.0));
-            draw_library_search(canvas, lib.search, assets);
             for (tile, preview) in lib.tiles.iter().zip(lib.previews.iter()) {
                 draw_folder_tile(canvas, tile, preview, assets);
             }
             canvas.restore();
         }
 
-        let mut current_layout = sc_layout::compute(width as f32, height as f32, page, model);
+        let mut current_layout = sc_layout::compute(size.0, size.1, chrome, page, model);
 
         draw_dock_frame(canvas, &current_layout, self.theme.foreground);
         let dock_slots = visible_dock_slots(&current_layout, dock_positions);
@@ -742,6 +745,10 @@ impl SkiaGl {
             if let (Some(app_id), Some(pos)) = (view.drag_app, view.drag_pos) {
                 draw_drag_ghost(canvas, app_id, pos, &current_layout, &self.icon_images);
             }
+        }
+
+        if let (Some(rest), Some(mono)) = (rest, &mono) {
+            crate::omnibar_draw::draw_rest(canvas, rest, mono, self.theme, self.scale);
         }
 
         // Zoomed past the edges above, so the screen rect covers everything.
@@ -1680,34 +1687,6 @@ fn draw_icon_slot(
     }
 }
 
-/// The library's search bar: pill, magnifier, hint.
-fn draw_library_search(canvas: &skia_safe::Canvas, bar: sc_layout::Rect, assets: IconAssets<'_>) {
-    let theme = assets.theme;
-    let mut paint = fill(rgba(theme.foreground, wash::FILL));
-    let rect = Rect::new(bar.x, bar.y, bar.x + bar.w, bar.y + bar.h);
-    canvas.draw_rrect(RRect::new_rect_xy(rect, bar.h / 2.0, bar.h / 2.0), &paint);
-
-    paint.set_color(argb(255, theme.muted));
-    let u = bar.h / sc_config::style::search_field::HEIGHT;
-    let c = (bar.x + 26.0 * u, bar.center_y() - u);
-    if let Some(f) = assets.font.as_ref().and_then(|f| f.with_size(17.0 * u)) {
-        canvas.draw_str(
-            "Search",
-            (bar.x + 46.0 * u, bar.center_y() + 6.0 * u),
-            &f,
-            &paint,
-        );
-    }
-    paint.set_stroke(true);
-    paint.set_stroke_width(2.0 * u);
-    canvas.draw_circle(c, 7.0 * u, &paint);
-    canvas.draw_line(
-        (c.0 + 5.0 * u, c.1 + 5.0 * u),
-        (c.0 + 10.5 * u, c.1 + 10.5 * u),
-        &paint,
-    );
-}
-
 fn draw_folder_tile(
     canvas: &skia_safe::Canvas,
     slot: &sc_layout::library::FolderSlot,
@@ -1992,8 +1971,8 @@ fn draw_drag_ghost(
 pub(crate) fn visible_grid_slots(
     model: &ShellModel,
     grid_positions: &HashMap<String, (f32, f32)>,
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
+    chrome: sc_layout::Chrome,
 ) -> Vec<IconSlot> {
     let mut out = Vec::new();
     for page in &model.pages {
@@ -2008,6 +1987,7 @@ pub(crate) fn visible_grid_slots(
                     *sy,
                     width,
                     height,
+                    chrome,
                 ));
             }
         }
@@ -2069,10 +2049,11 @@ mod tests {
         };
         for _ in 0..25 {
             let gp = on_screen_positions(&["a", "b", "c"]);
-            let order: Vec<String> = visible_grid_slots(&m, &gp, 1224.0, 2700.0)
-                .iter()
-                .map(|s| s.app_id.clone())
-                .collect();
+            let order: Vec<String> =
+                visible_grid_slots(&m, &gp, (1224.0, 2700.0), sc_layout::Chrome::default())
+                    .iter()
+                    .map(|s| s.app_id.clone())
+                    .collect();
             assert_eq!(order, vec!["a", "b", "c"]);
         }
     }
@@ -2086,7 +2067,7 @@ mod tests {
         let mut gp = HashMap::new();
         gp.insert("on".to_string(), (600.0, 400.0));
         gp.insert("off".to_string(), (1224.0 * 2.0, 400.0));
-        let slots = visible_grid_slots(&m, &gp, 1224.0, 2700.0);
+        let slots = visible_grid_slots(&m, &gp, (1224.0, 2700.0), sc_layout::Chrome::default());
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].app_id, "on");
     }
