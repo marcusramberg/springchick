@@ -21,8 +21,8 @@ use zeroize::Zeroize;
 pub use chart::{ninths, Chart, Grade};
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    ago, metrics, ChartBox, CodeLine, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox, QrBox,
-    Rect, RowBox, StatusBlock, SwitchRow,
+    ago, metrics, ChartBox, CodeLine, Fit, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox,
+    QrBox, Rect, RowBox, StatusBlock, SwitchRow,
 };
 pub use qr::Qr;
 
@@ -101,6 +101,8 @@ pub struct Shell {
     slide: Option<Slide>,
     /// When, by `age`, a slider's level was last sent.
     set_at: Option<f32>,
+    /// How the drawer is cut where it is shown.
+    pub fit: Fit,
 }
 
 impl Default for Shell {
@@ -120,6 +122,7 @@ impl Default for Shell {
             now: None,
             slide: None,
             set_at: None,
+            fit: Fit::RAIL,
         }
     }
 }
@@ -532,6 +535,7 @@ impl Shell {
         self.sync(model);
         let knob = ease(self.knob.unwrap_or(0.0));
         let view = layout::View {
+            fit: self.fit,
             selected: self.selected.as_deref(),
             hover: self.hover.as_ref(),
             typed: self.typed(),
