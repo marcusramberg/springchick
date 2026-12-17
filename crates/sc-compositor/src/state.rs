@@ -140,6 +140,8 @@ pub(crate) struct FramePrep {
     pub rest: Option<crate::omnibar_draw::RestView>,
     /// The toolbar along a phone's foot, while the recents are up.
     pub toolbar: Option<crate::foot::ToolbarView>,
+    /// What a phone's recents say of the workspace in front.
+    pub recents: Option<crate::recents::RecentsView>,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     pub rex_view: Option<crate::rex::RexView>,

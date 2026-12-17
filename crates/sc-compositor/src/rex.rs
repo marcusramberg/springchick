@@ -1764,6 +1764,31 @@ impl State {
         marks
     }
 
+    /// What a phone's recents say of workspace `row` when it is a session's:
+    /// its name, then where it runs and how its link is.
+    pub(crate) fn rex_heading(
+        &self,
+        row: usize,
+        now: Instant,
+    ) -> Option<(String, String, Option<link::Tone>)> {
+        let places = self.rex_rows();
+        let at = |id: &String| places.get(id.as_str()) == Some(&row);
+        let (id, session) = self.rex.attached.iter().find(|(id, _)| at(id))?;
+        let state = self.rex_state(id, session, now);
+        let remote = session.host != HERE;
+        let host = if remote {
+            session.host.as_str()
+        } else {
+            "here"
+        };
+        let says = state.says(remote, self.rex_heard(session));
+        let meta: Vec<&str> = ["rex", host, &says]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        Some((session.name.clone(), meta.join(" · "), state.tone()))
+    }
+
     /// The machine of each workspace that is a remote session.
     pub(crate) fn rex_remote_hosts(&self) -> Vec<Option<String>> {
         let (rows, _) = self.workspaces.layout();

@@ -156,6 +156,13 @@ impl State {
         }
     }
 
+    /// A phone's recents list the sessions to attach: looks for them anew.
+    pub(crate) fn search_for_recents(&mut self) {
+        if self.foot_rect().is_some() {
+            self.rex_search();
+        }
+    }
+
     /// The recents go, and Home is under them.
     pub(crate) fn leave_recents(&mut self) {
         self.close_drawer();
@@ -207,6 +214,7 @@ impl State {
             }
             FootRelease::Mode(by) => self.omnibar.rest = self.omnibar.rest.step(by),
             FootRelease::Recents => {
+                self.search_for_recents();
                 let (decks, row) = self.workspaces.decks();
                 transition(&mut self.ui, UiEvent::OpenRecents { decks, row });
             }

@@ -971,6 +971,17 @@ impl SkiaGl {
         });
     }
 
+    /// What a phone's recents say: the workspace in front, the sessions to attach.
+    pub fn draw_recents_overlay(&mut self, view: &crate::recents::RecentsView) {
+        let Some(font) = self.mono_font() else {
+            return;
+        };
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(|canvas| {
+            crate::recents::draw(canvas, view, &font, theme, scale);
+        });
+    }
+
     /// The toolbar and the handle along a phone's foot, under its recents.
     pub fn draw_toolbar_overlay(&mut self, view: &crate::foot::ToolbarView) {
         let (theme, scale) = (self.theme, self.scale);
