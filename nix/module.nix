@@ -399,6 +399,13 @@ in
         # gnome's Access impl proxies to org.gnome.Shell, absent here: camera
         # permission requests fail as "not activatable".
         "org.freedesktop.impl.portal.Access" = "gtk";
+        # gnome's ScreenCast needs org.gnome.Mutter.ScreenCast; wlr uses screencopy.
+        "org.freedesktop.impl.portal.ScreenCast" = "wlr";
+        "org.freedesktop.impl.portal.Screenshot" = "wlr";
+      };
+      wlr = {
+        enable = true;
+        settings.screencast.chooser_type = lib.mkDefault "none";
       };
     };
 
