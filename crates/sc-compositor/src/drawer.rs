@@ -796,7 +796,7 @@ impl State {
         self.drawer.wanted = None;
         let was = self.drawer.clock.open.is_some();
         self.close_drawer();
-        if was || self.rail_rect().is_none() || self.session_lock.is_locked() {
+        if was || self.rail_column().is_none() || self.session_lock.is_locked() {
             return;
         }
         self.close_omnibar();
@@ -816,7 +816,7 @@ impl State {
         self.drawer.wanted = None;
         let was = self.drawer.open.as_ref().map(|(id, _)| id.clone());
         self.close_drawer();
-        if self.rail_rect().is_none() || self.session_lock.is_locked() {
+        if self.rail_column().is_none() || self.session_lock.is_locked() {
             return;
         }
         // A tool installed since the last look is looked for once more.
@@ -1082,7 +1082,7 @@ impl State {
     /// The rail icon the tool `id`'s drawer opens from, physical px.
     fn drawer_icon(&self, id: &str) -> Option<Rect> {
         let icon = rail_icon(id)?;
-        let rail = self.rail_rect()?;
+        let rail = self.rail_column()?;
         let scale = self.dpi as f32;
         let size = (rail.w / scale, rail.h / scale);
         let status = &self.rail_status.status;
@@ -1101,7 +1101,7 @@ impl State {
     /// across the rail's width. Without the tool the drawer says so.
     pub(crate) fn drawer_icon_at(&self, x: f32, y: f32) -> Option<&'static str> {
         let reach = REACH * self.dpi as f32;
-        self.rail_rect().filter(|r| r.contains(x, y))?;
+        self.rail_column().filter(|r| r.contains(x, y))?;
         let under = |id: &&str| {
             let icon = self.drawer_icon(id);
             icon.is_some_and(|i| y >= i.y - reach && y < i.y + i.h + reach)
@@ -1115,13 +1115,13 @@ impl State {
     /// or closes it: across the rail's width, down to half way to the dots.
     pub(crate) fn clock_at(&self, x: f32, y: f32) -> bool {
         let reach = clock::REACH * self.dpi as f32;
-        self.rail_rect()
+        self.rail_column()
             .is_some_and(|r| r.contains(x, y) && y < reach)
     }
 
     /// The clock's drawer this frame, hanging from the clock, tops level.
     fn clock_view(&mut self, now: Instant) -> Option<DrawerView> {
-        let rail = self.rail_rect()?;
+        let rail = self.rail_column()?;
         let fonts = self.drawer.fonts()?;
         let scale = self.dpi as f32;
         let margin = metrics::MARGIN * scale;
@@ -1149,7 +1149,7 @@ impl State {
             return self.clock_view(now);
         }
         let (id, _) = self.drawer.open.as_ref()?;
-        let rail = self.rail_rect()?;
+        let rail = self.rail_column()?;
         let icon = self.drawer_icon(id);
         let fonts = self.drawer.fonts()?;
         let scale = self.dpi as f32;

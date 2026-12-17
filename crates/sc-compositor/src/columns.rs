@@ -50,10 +50,20 @@ impl Swiping {
     }
 }
 
-/// The rail as drawn. `width` is in physical px.
+/// How the rail lies: down the left of a wide output with the workspace
+/// dots, or along the top of a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailForm {
+    Column,
+    Bar,
+}
+
+/// The rail as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rail {
-    pub width: f32,
+    pub form: RailForm,
+    /// Across its strip in physical px: a column's width, a bar's height.
+    pub breadth: f32,
     pub occupied: Vec<bool>,
     pub current: usize,
     pub marks: Vec<Option<Mark>>,
@@ -417,6 +427,29 @@ impl State {
         sc_config::style::RAIL * self.dpi as f32
     }
 
+    /// A wide output's rail is a column beside its columns; a phone's is a
+    /// bar, however it is held.
+    pub(crate) fn rail_form(&self) -> RailForm {
+        if self.columns_mode() {
+            RailForm::Column
+        } else {
+            RailForm::Bar
+        }
+    }
+
+    /// Keeps the bar's strip clear of windows, and gives it back on a wide
+    /// output, whose rail is beside them.
+    pub(crate) fn sync_rail_bar(&mut self) {
+        let bar = match self.rail_form() {
+            RailForm::Column => 0,
+            RailForm::Bar => sc_config::style::RAIL_BAR as i32,
+        };
+        if self.layers.set_rail_bar(bar, self.dpi) {
+            self.reconfigure_toplevels(self.layers.settled_usable(), true);
+            self.reconstrain_popups();
+        }
+    }
+
     /// Where a press is the rail's: anywhere on it, or on the dots when a
     /// bar docked there has the rest.
     pub(crate) fn on_rail(&self, x: f32, y: f32) -> bool {
@@ -424,14 +457,14 @@ impl State {
         let shell = |s: &Self| {
             s.rail_dot_at(x, y).is_some() || s.drawer_icon_at(x, y).is_some() || s.clock_at(x, y)
         };
-        self.rail_rect()
+        self.rail_column()
             .is_some_and(|r| r.contains(x, y) && (!docked || shell(self)))
     }
 
     /// The workspace whose dot's line is under (`x`, `y`).
     pub(crate) fn rail_dot_at(&self, x: f32, y: f32) -> Option<usize> {
         use sc_config::style::rail::{DOTS_TOP, LINE};
-        self.rail_rect().filter(|r| r.contains(x, y))?;
+        self.rail_column().filter(|r| r.contains(x, y))?;
         let line = (y / self.dpi as f32 - DOTS_TOP) / LINE;
         let rows = self.workspaces.marks().0.len();
         (line >= 0.0 && (line as usize) < rows).then_some(line as usize)
@@ -457,12 +490,17 @@ impl State {
     /// The rail to draw this frame, while it is shown.
     pub(crate) fn rail(&self) -> Option<Rail> {
         let r = self.rail_rect()?;
+        let form = self.rail_form();
         let (rows, (current, _)) = self.workspaces.marks();
         let now = std::time::Instant::now();
         let marks = self.rex_marks(now);
-        let breathing = marks.iter().flatten().any(Mark::breathes);
+        let breathing = form == RailForm::Column && marks.iter().flatten().any(Mark::breathes);
         Some(Rail {
-            width: r.w,
+            form,
+            breadth: match form {
+                RailForm::Column => r.w,
+                RailForm::Bar => r.h,
+            },
             occupied: rows.iter().map(|&n| n > 0).collect(),
             current,
             breath: if breathing { self.rex_breath(now) } else { 1.0 },
@@ -476,6 +514,7 @@ impl State {
 
     /// The clock and the status, redrawn when they change while shown.
     pub(crate) fn poll_rail_status(&mut self) {
+        self.sync_rail_bar();
         let shown = self.rail_rect().is_some();
         if self.rail_status.poll(std::time::Instant::now(), shown) {
             self.needs_render = true;
@@ -483,17 +522,28 @@ impl State {
         self.poll_drawer(shown);
     }
 
-    /// The rail, while it is shown: beside columns, over the overview, and
-    /// on Home, which is what an empty workspace shows.
+    /// The rail's strip, while it is shown: everywhere but over a
+    /// fullscreen window.
     pub(crate) fn rail_rect(&self) -> Option<Rect> {
-        let shown = self.columns_mode() && !self.foreground_is_fullscreen();
-        let (_, h) = self.output_size_f();
-        shown.then(|| Rect {
+        let (w, h) = self.output_size_f();
+        let (w, h) = match self.rail_form() {
+            RailForm::Column => (self.rail_width(), h),
+            RailForm::Bar => (w, sc_config::style::RAIL_BAR * self.dpi as f32),
+        };
+        let at = |w, h| Rect {
             x: 0.0,
             y: 0.0,
-            w: self.rail_width(),
+            w,
             h,
-        })
+        };
+        (!self.foreground_is_fullscreen()).then(|| at(w, h))
+    }
+
+    /// The rail as a column, which has the workspace dots, the clock's
+    /// drawer and the icons' drawers beside it.
+    pub(crate) fn rail_column(&self) -> Option<Rect> {
+        self.rail_rect()
+            .filter(|_| self.rail_form() == RailForm::Column)
     }
 
     /// What is left of the usable area beside the rail. A bar docked down
@@ -979,7 +1029,8 @@ mod tests {
     fn rail_dots_are_accent_then_muted_or_dim_by_windows() {
         let theme = sc_config::Theme::default();
         let rail = Rail {
-            width: 64.0,
+            form: RailForm::Column,
+            breadth: 64.0,
             occupied: vec![true, true, false],
             current: 1,
             marks: Vec::new(),
@@ -1007,7 +1058,8 @@ mod tests {
             })
         };
         let rail = Rail {
-            width: 64.0,
+            form: RailForm::Column,
+            breadth: 64.0,
             occupied: vec![true; 5],
             current: 2,
             marks: vec![

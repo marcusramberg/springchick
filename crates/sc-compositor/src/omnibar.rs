@@ -373,7 +373,7 @@ impl State {
 
     /// Where the sheet starts: right of the rail when it is shown.
     pub(crate) fn omnibar_left(&self) -> f32 {
-        self.rail_rect().map_or(0.0, |r| r.w)
+        self.rail_column().map_or(0.0, |r| r.w)
     }
 
     pub(crate) fn close_omnibar(&mut self) {

@@ -1,8 +1,7 @@
 //! What the rail shows besides the workspaces: the clock, the displays as
 //! the compositor drives them, the robot, the rune and the speaker as their
 //! tools have them, and the rest from `sc_status`'s thread, drained once a
-//! tick. The thread starts when the rail first shows, so a phone never runs
-//! it.
+//! tick. The thread starts when the rail first shows.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
