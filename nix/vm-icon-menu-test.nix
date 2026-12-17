@@ -65,19 +65,23 @@ mkTest {
     W = ${toString phone.width}
     H = ${toString phone.height}
     H_MARGIN, TOP_PAD = 0.04, 0.04
-    BAR_H, DOCK_H, DOTS_H = 0.03, 0.10, 0.02
+    DOCK_H, DOTS_H = 0.10, 0.02
+    # The rail's bar along the top and the foot along the bottom, logical px
+    # (sc_config::style).
+    TOP = max(H * TOP_PAD, 36 * ${toString phone.dpi})
+    FOOT = 77 * ${toString phone.dpi}
     COLS, ROWS = 4, 6
     ICON_FRAC, LABEL_FRAC = 0.62, 0.18
 
     CELL_W = W * (1 - 2 * H_MARGIN) / COLS
-    CELL_H = H * (1 - BAR_H - DOCK_H - DOTS_H - TOP_PAD) / ROWS
+    CELL_H = (H * (1 - DOCK_H - DOTS_H) - FOOT - TOP) / ROWS
     ICON = CELL_W * ICON_FRAC
 
     def col(i):
         return int(W * H_MARGIN + i * CELL_W + CELL_W / 2)
 
     def row(r):
-        cell_y = H * TOP_PAD + r * CELL_H
+        cell_y = TOP + r * CELL_H
         return int(cell_y + (CELL_H - ICON - CELL_H * LABEL_FRAC) / 2 + ICON / 2)
 
     ROW0 = row(0)
