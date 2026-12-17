@@ -32,6 +32,9 @@ pub mod metrics {
     pub const SECTION_BOTTOM: f32 = 4.0;
 
     pub const ROW_MIN: f32 = 30.0;
+    /// A row a finger picks, and from a phone's edges to its drawer.
+    pub const FINGER: f32 = 44.0;
+    pub const PHONE_MARGIN: f32 = 18.0;
     pub const ROW_PAD_X: f32 = 6.0;
     pub const ROW_PAD_Y: f32 = 5.0;
     pub const ROW_GAP: f32 = 10.0;
@@ -393,8 +396,33 @@ impl Layout {
     }
 }
 
+/// How a drawer is cut: this wide, and its rows and its switch at least
+/// `row` tall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub width: f32,
+    pub row: f32,
+}
+
+impl Fit {
+    /// Beside a rail, for a cursor.
+    pub const RAIL: Fit = Fit {
+        width: WIDTH,
+        row: ROW_MIN,
+    };
+
+    /// Across a phone `width` wide, for a finger.
+    pub fn phone(width: f32) -> Fit {
+        Fit {
+            width: (width - 2.0 * PHONE_MARGIN).max(WIDTH),
+            row: FINGER,
+        }
+    }
+}
+
 /// What the shell knows that the model doesn't.
 pub(crate) struct View<'a> {
+    pub fit: Fit,
     pub selected: Option<&'a str>,
     pub hover: Option<&'a Hit>,
     pub typed: usize,
@@ -426,17 +454,18 @@ pub(crate) fn layout<I>(
     measure: &dyn Measure,
     max_height: f32,
 ) -> Layout {
-    let inner = WIDTH - 2.0 * PAD;
+    let inner = view.fit.width - 2.0 * PAD;
     let mut y = PAD + TITLE_TOP + TITLE_LINE + TITLE_BOTTOM;
 
     let switch = model.switch.as_ref().map(|s| {
+        let tall = SWITCH_ROW.max(view.fit.row);
         let rect = Rect {
             x: PAD,
             y,
             w: inner,
-            h: SWITCH_ROW,
+            h: tall,
         };
-        y += SWITCH_ROW;
+        y += tall;
         SwitchRow {
             rect,
             label: s.label.clone(),
@@ -444,7 +473,7 @@ pub(crate) fn layout<I>(
             blocked_x: PAD + ROW_PAD_X + measure.mono(&s.label, TEXT) + BLOCKED_GAP,
             track: Rect {
                 x: rect.right() - ROW_PAD_X - SWITCH_W,
-                y: rect.y + (SWITCH_ROW - SWITCH_H) / 2.0,
+                y: rect.y + (tall - SWITCH_H) / 2.0,
                 w: SWITCH_W,
                 h: SWITCH_H,
             },
@@ -481,7 +510,7 @@ pub(crate) fn layout<I>(
             let selected = !info && view.selected == Some(row.id.as_str()) && !asked;
             // A series is a chart, a level a meter, whatever else the row has.
             let item = if !row.series.is_empty() {
-                Item::Chart(chart_box(row, content))
+                Item::Chart(chart_box(row, content, view.fit.width))
             } else if let Some(level) = row.level {
                 Item::Meter(meter_box(row, level, content, view, measure))
             } else {
@@ -513,7 +542,7 @@ pub(crate) fn layout<I>(
                 quiet_from = content;
             }
             if let Some(prompt) = model.prompt.as_ref().filter(|p| p.row == row.id) {
-                let boxed = prompt_box(prompt, content, view.typed, measure);
+                let boxed = prompt_box(prompt, content, view, measure);
                 focus = Some((boxed.rect.y, boxed.rect.bottom()));
                 asked = true;
                 content = boxed.rect.bottom() + PROMPT_BOTTOM;
@@ -523,7 +552,7 @@ pub(crate) fn layout<I>(
     }
     // A question about a row that is not listed still has to be seen.
     if let Some(prompt) = model.prompt.as_ref().filter(|_| !asked) {
-        let boxed = prompt_box(prompt, content, view.typed, measure);
+        let boxed = prompt_box(prompt, content, view, measure);
         focus = Some((boxed.rect.y, boxed.rect.bottom()));
         content = boxed.rect.bottom() + PROMPT_BOTTOM;
         items.push(Item::Prompt(boxed));
@@ -572,7 +601,7 @@ pub(crate) fn layout<I>(
     let rule = status_y + status_h + KEYS_TOP;
     let keys_y = rule + 1.0 + KEYS_PAD;
     Layout {
-        width: WIDTH,
+        width: view.fit.width,
         height: keys_y + keys_h + PAD,
         title: model.title.clone(),
         switch,
@@ -604,7 +633,7 @@ pub(crate) fn layout<I>(
 }
 
 fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
-    let inner = WIDTH - 2.0 * PAD;
+    let inner = view.fit.width - 2.0 * PAD;
     let lines = LINE + if row.sub.is_some() { SMALL_LINE } else { 0.0 };
     let flash = view
         .flash
@@ -615,7 +644,7 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
         x: PAD,
         y,
         w: inner,
-        h: (lines + 2.0 * ROW_PAD_Y).max(ROW_MIN),
+        h: (lines + 2.0 * ROW_PAD_Y).max(view.fit.row),
     };
     // The key's box: no narrower than tall, near enough, in a hairline.
     let key = row.key.as_ref().filter(|_| choice.is_none()).map(|key| {
@@ -672,14 +701,15 @@ fn row_box(row: &Row, y: f32, view: &View, measure: &dyn Measure) -> RowBox {
     }
 }
 
-/// Where a row's text starts, and its width with nothing at the row's end.
-fn text_span() -> (f32, f32) {
+/// Where a row's text starts in a drawer `width` wide, and its width with
+/// nothing at the row's end.
+fn text_span(width: f32) -> (f32, f32) {
     let x = PAD + ROW_PAD_X + MARK + ROW_GAP;
-    (x, WIDTH - PAD - ROW_PAD_X - x)
+    (x, width - PAD - ROW_PAD_X - x)
 }
 
 fn meter_box(row: &Row, level: f32, y: f32, view: &View, measure: &dyn Measure) -> MeterBox {
-    let (x, w) = text_span();
+    let (x, w) = text_span(view.fit.width);
     let slider = row.is_slider();
     let info = row.verbs.is_empty();
     // Under a finger it is where the finger has it, and heard.
@@ -710,7 +740,7 @@ fn meter_box(row: &Row, level: f32, y: f32, view: &View, measure: &dyn Measure) 
         rect: Rect {
             x: PAD,
             y,
-            w: WIDTH - 2.0 * PAD,
+            w: view.fit.width - 2.0 * PAD,
             h: bar.bottom() + METER_BOTTOM + sub + ROW_PAD_Y - y,
         },
         id: row.id.clone(),
@@ -730,8 +760,8 @@ fn meter_box(row: &Row, level: f32, y: f32, view: &View, measure: &dyn Measure) 
     }
 }
 
-fn chart_box(row: &Row, y: f32) -> ChartBox {
-    let (x, w) = text_span();
+fn chart_box(row: &Row, y: f32, width: f32) -> ChartBox {
+    let (x, w) = text_span(width);
     let plot = Rect {
         x,
         y: y + CHART_PAD_TOP,
@@ -743,7 +773,7 @@ fn chart_box(row: &Row, y: f32) -> ChartBox {
         rect: Rect {
             x: PAD,
             y,
-            w: WIDTH - 2.0 * PAD,
+            w: width - 2.0 * PAD,
             h: axis + AXIS_LINE + CHART_PAD_BOTTOM - y,
         },
         id: row.id.clone(),
@@ -772,11 +802,12 @@ fn qr_box(code: crate::Qr, y: f32, measure: &dyn Measure) -> QrBox {
 fn prompt_box(
     prompt: &sc_controls_model::Prompt,
     y: f32,
-    typed: usize,
+    view: &View,
     measure: &dyn Measure,
 ) -> PromptBox {
+    let typed = view.typed;
     let x = PAD + PROMPT_LEFT;
-    let w = WIDTH - PAD - x;
+    let w = view.fit.width - PAD - x;
     let text_w = w - PROMPT_RULE - 2.0 * PROMPT_PAD_X;
     let label = wrap(measure, &prompt.label, SMALL, text_w);
     let error = match &prompt.error {
@@ -918,6 +949,22 @@ mod tests {
         let below = 6.0 + 16.0 + 8.0 + 1.0 + 8.0 + (15.4 + 2.0 + 15.4) + 10.0;
         assert!((layout.height - (layout.list.bottom() + below)).abs() < 0.01);
         assert!(rows(&layout)[0].selected && rows(&layout)[0].mark);
+    }
+
+    #[test]
+    fn a_phone_s_drawer_is_as_wide_as_its_screen_allows_with_rows_a_finger_picks() {
+        let mut shell = Shell::default();
+        shell.fit = Fit::phone(390.0);
+        let layout = shell.layout(&model(1), &Mono, TALL);
+        assert_eq!(layout.width, 354.0);
+        let switch = layout.switch.as_ref().unwrap();
+        assert_eq!((switch.rect.w, switch.rect.h), (334.0, 44.0));
+        assert_eq!(switch.track.right(), 344.0 - 6.0);
+        assert!(rows(&layout)
+            .iter()
+            .all(|r| r.rect.h >= 44.0 && r.rect.w == 334.0));
+        // No narrower than beside a rail, on a screen that is.
+        assert_eq!(Fit::phone(320.0).width, Fit::RAIL.width);
     }
 
     #[test]
