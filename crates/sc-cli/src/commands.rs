@@ -370,6 +370,14 @@ pub const COMMANDS: &[Command] = &[
         examples: &["sheet"],
     },
     Command {
+        name: "foot",
+        group: Group::Inspect,
+        args: &[],
+        help: "A phone's foot as drawn: `rest MODE RECT N/M unread=N` on Home, `toolbar RECT` \
+               then RECT ICON per pad under the recents, * on the open one; the handle's RECT last",
+        examples: &["foot"],
+    },
+    Command {
         name: "columns",
         group: Group::Inspect,
         args: &[],

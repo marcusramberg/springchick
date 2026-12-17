@@ -117,6 +117,8 @@ pub enum DebugCmd {
     HostAdd(String),
     /// Stops asking a Rex server added here.
     HostForget(String),
+    /// A phone's foot as drawn ([`State::foot_dump`]).
+    Foot,
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
     /// is written. Without a path `screenshot` is `action screenshot`.
     Screenshot(String),
@@ -172,6 +174,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "sheet" => DebugCmd::Sheet,
             "token" => DebugCmd::Token(None),
             "hosts" => DebugCmd::Hosts,
+            "foot" => DebugCmd::Foot,
             _ => return None,
         })
     }
@@ -597,6 +600,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Home
             | DebugCmd::Windows
             | DebugCmd::Sheet
+            | DebugCmd::Foot
             | DebugCmd::Keyboard(_)
             | DebugCmd::Token(_)
             | DebugCmd::Hosts
@@ -959,6 +963,9 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 Ok(()) => reply.send("ok\n".into()),
                 Err(why) => reply.send(format!("err {why}\n")),
             };
+        }
+        DebugCmd::Foot => {
+            let _ = reply.send(format!("ok {}\n", state.foot_dump()));
         }
         DebugCmd::Screenshot(path) => {
             // A capture the user has coming is theirs: it serves this too.
