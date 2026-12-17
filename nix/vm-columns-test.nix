@@ -226,9 +226,14 @@ mkTest {
         assert isinstance(px, tuple)
         return px
 
-    # The meter's lit fill, low in the rail's middle (rail 32 px at dpi 1).
-    fill = rgb(16, h - 206 - 10)
-    assert min(fill) > 120, f"no rail meter: {fill}"
+    # The meter's lit fill, down the rail's middle (rail 32 px at dpi 1). It
+    # stands on the topmost icon, wherever this machine's stack ends, and is
+    # taller than any icon or digit.
+    lit = longest = 0
+    for y in range(h):
+        lit = lit + 1 if min(rgb(16, y)) > 120 else 0
+        longest = max(longest, lit)
+    assert longest > 40, f"no rail meter: the longest lit run is {longest} px"
     edge = rgb(w - 30, int(h * 0.30))
     assert min(edge) < 200, f"the edge bar showed too: {edge}"
     machine.sleep(3)  # let it fade
