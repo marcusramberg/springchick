@@ -123,5 +123,5 @@ site-build:
 shell:
 	nix develop --command true
 
-vm-bar:
-	nix build .#checks.{{NIX_SYSTEM}}.vm-bar -L
+vm-switches:
+	nix build .#checks.{{NIX_SYSTEM}}.vm-switches -L

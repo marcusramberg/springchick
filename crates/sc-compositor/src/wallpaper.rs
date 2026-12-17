@@ -1,6 +1,6 @@
 //! `[main] wallpaper`: one image behind Home, decoded by Skia and drawn as a
 //! GLES texture in the background pass. `wallpaper_light` replaces it while
-//! the GNOME colour scheme (what `sc-bar`'s dark-mode toggle sets) is light,
+//! the GNOME colour scheme (what the Switches drawer's dark mode sets) is light,
 //! and `wallpaper_behind_windows` shows it in the gaps between columns too.
 
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ fn expand_home(p: PathBuf) -> PathBuf {
     }
 }
 
-/// Anything but `prefer-dark` is light, as `sc-bar`'s toggle has it. Dark
+/// Anything but `prefer-dark` is light, as the Switches tool has it. Dark
 /// where gsettings can't say.
 fn read_scheme(is_light: &AtomicBool) {
     let out = Command::new("gsettings")

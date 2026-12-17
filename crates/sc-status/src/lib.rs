@@ -1,13 +1,14 @@
-//! The status marks shared by sc-bar and the compositor's rail: the battery,
+//! The status marks shared by the lock screen and the compositor's rail: the battery,
 //! the radios and the clock, read over D-Bus and drawn with Skia.
 #![forbid(unsafe_code)]
 
 pub mod bus;
 pub mod dots;
+#[cfg(feature = "draw")]
 pub mod icons;
+#[cfg(feature = "draw")]
 pub mod rail;
 pub mod sound;
-pub mod symbols;
 pub mod tailscale;
 
 /// What the rail shows besides the clock and the workspaces. `None` for
@@ -28,6 +29,8 @@ pub struct Status {
     pub tailscale: Option<Tailscale>,
     /// Agents are listed, or the rail lists the robot regardless.
     pub agents: Option<Agents>,
+    /// The Switches tool has something to switch.
+    pub switches: bool,
 }
 
 /// The robot: lit while any agent is listed, its antenna the most serious

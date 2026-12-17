@@ -1,0 +1,6 @@
+[Unit]
+Description=springchick controls: Switches (org.springchick.switches)
+Requires=sc-controls-switches.socket
+
+[Service]
+ExecStart=@bin@/sc-controls-switches

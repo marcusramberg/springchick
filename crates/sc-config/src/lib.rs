@@ -540,12 +540,9 @@ pub struct Clock {
     pub zones: Vec<(String, Option<String>)>,
 }
 
-/// `sc-bar`'s control sheet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `[bar]`: the rail.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bar {
-    /// A `sh -c` command per toggle (`"wifi"`, `"bluetooth"`, ...) for a long
-    /// press on it. The file's entries go over the defaults; `""` clears one.
-    pub long_press: BTreeMap<String, String>,
     /// Hold still what would otherwise fade: the charging battery dot.
     pub reduce_motion: bool,
     /// `[bar] rail`: the icons at the rail's foot, top to bottom. `None`
@@ -561,6 +558,8 @@ pub enum RailIcon {
     /// Agents tool.
     Agents,
     Tailscale,
+    /// The controls' Switches tool: airplane mode, the torch and the like.
+    Switches,
     Displays,
     Sound,
     Bluetooth,
@@ -571,10 +570,11 @@ pub enum RailIcon {
 
 impl RailIcon {
     /// Top to bottom, as the rail shows them unconfigured.
-    pub const ALL: [RailIcon; 9] = [
+    pub const ALL: [RailIcon; 10] = [
         RailIcon::Assistant,
         RailIcon::Agents,
         RailIcon::Tailscale,
+        RailIcon::Switches,
         RailIcon::Displays,
         RailIcon::Sound,
         RailIcon::Bluetooth,
@@ -588,31 +588,13 @@ impl RailIcon {
             RailIcon::Assistant => "assistant",
             RailIcon::Agents => "agents",
             RailIcon::Tailscale => "tailscale",
+            RailIcon::Switches => "switches",
             RailIcon::Displays => "displays",
             RailIcon::Sound => "sound",
             RailIcon::Bluetooth => "bluetooth",
             RailIcon::Cellular => "cellular",
             RailIcon::Wifi => "wifi",
             RailIcon::Battery => "battery",
-        }
-    }
-}
-
-impl Default for Bar {
-    fn default() -> Self {
-        let long_press = [
-            ("wifi", "foot sh -c nmtui"),
-            ("bluetooth", "foot bluetui"),
-            // The network's name, password and a QR code of both.
-            (
-                "hotspot",
-                "foot sh -c 'nmcli device wifi show-password; read _'",
-            ),
-        ];
-        Bar {
-            long_press: long_press.map(|(k, v)| (k.into(), v.into())).into(),
-            reduce_motion: false,
-            rail: None,
         }
     }
 }
@@ -1209,7 +1191,6 @@ struct RawClock {
 
 #[derive(Deserialize, Default)]
 struct RawBar {
-    long_press: Option<BTreeMap<String, String>>,
     reduce_motion: Option<bool>,
     rail: Option<Vec<String>>,
     #[serde(flatten)]
@@ -1449,8 +1430,6 @@ impl Config {
         });
         let mut bar = Bar::default();
         if let Some(raw) = file.bar {
-            bar.long_press.extend(raw.long_press.unwrap_or_default());
-            bar.long_press.retain(|_, command| !command.is_empty());
             bar.reduce_motion = raw.reduce_motion.unwrap_or(false);
             bar.rail = raw.rail.map(|names| parse_rail(&names));
         }
@@ -2490,14 +2469,6 @@ mod tests {
         assert_eq!(cfg.rotation_settle_ms, 250);
         assert_eq!(cfg.rotation_fade_ms, 0);
         assert!(Config::parse("[main]\nrotate_ui = true\n").rotate_ui);
-    }
-
-    #[test]
-    fn bar_long_press_goes_over_the_defaults() {
-        let bar = Config::parse("[bar.long_press]\nbluetooth = \"\"\ntorch = \"true\"\n").bar;
-        let keys: Vec<&str> = bar.long_press.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["hotspot", "torch", "wifi"]);
-        assert_eq!(Config::parse("").bar.long_press["wifi"], "foot sh -c nmtui");
     }
 
     #[test]

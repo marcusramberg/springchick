@@ -56,7 +56,7 @@ rotate_ui = false
 # wallpaper = "~/Pictures/wallpaper.jpg"
 
 # Replaces `wallpaper` in light mode: whenever the GNOME colour scheme
-# (sc-bar's dark-mode toggle, `gsettings`) is not prefer-dark.
+# (the Switches drawer's dark mode, `gsettings`) is not prefer-dark.
 # wallpaper_light = "~/Pictures/wallpaper-light.jpg"
 
 # Wide outputs: draw the wallpaper in the gaps around and between the window
@@ -219,16 +219,16 @@ terminal = "ghostty"
 zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 # names = { "America/New_York" = "the office" }
 
-# The rail, and sc-bar, the sheet pulled down from a phone's. The sheet's app
-# shortcuts are not set here: a long press on a Home icon adds or removes one.
+# The rail.
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading, and the other rail icons hold still
 #   rail           the icons at the rail's foot, top to bottom: assistant,
-#                  agents, tailscale, displays, sound, bluetooth, cellular,
-#                  wifi, battery. Leave one out to hide it. Unset shows every
-#                  one this machine has (no battery icon without a battery,
-#                  no displays icon with one screen and no backlight, no
-#                  agents' robot without an agent listed); agents listed
+#                  agents, tailscale, switches, displays, sound, bluetooth,
+#                  cellular, wifi, battery. Leave one out to hide it. Unset
+#                  shows every one this machine has (no battery icon without
+#                  a battery, no displays icon with one screen and no
+#                  backlight, no agents' robot without an agent listed, no
+#                  switches without anything to switch); agents listed
 #                  here shows the robot as a ghost when there are none. A
 #                  phone has those of cellular, wifi and battery on its bar,
 #                  and the others, with wifi and battery, on the recents'
@@ -236,16 +236,6 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 [bar]
 reduce_motion = false
 # rail = ["tailscale", "displays", "sound", "bluetooth"]
-
-# A long press ([keybinds] long_press_ms) on a toggle runs its command via
-# `sh -c` and closes the sheet. Toggles: airplane, cellular, wifi, bluetooth,
-# rotation_lock, silent, dark_mode, low_power, torch, hotspot. "" clears one.
-[bar.long_press]
-# Via sh: started by foot itself, NixOS's nmtui only prints its usage.
-wifi = "foot sh -c nmtui"
-bluetooth = "foot bluetui"
-# Shows the shared network's name, password and a QR code of both.
-hotspot = "foot sh -c 'nmcli device wifi show-password; read _'"
 
 # Shell colours, "#rrggbb". Fixed: shadows, dims, the pointer, and the
 # camera-flash pop and stars. The keyboard uses [osk] instead, read only

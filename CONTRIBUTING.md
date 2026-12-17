@@ -26,7 +26,7 @@ crates/
 ```
 
 Every crate is `#![forbid(unsafe_code)]` except the binaries with a reason
-not to be: `sc-compositor`, `sc-bar`, `sc-osk` and `sc-notices`.
+not to be: `sc-compositor`, `sc-osk` and `sc-notices`.
 
 Push logic into pure crates (no GPU, no Wayland deps) and test it heavily there.
 The compositor crate does integration and wiring only.

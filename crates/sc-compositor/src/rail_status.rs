@@ -32,6 +32,7 @@ pub struct RailStatus {
     agents: Option<Agents>,
     bluetooth: Option<Bluetooth>,
     sound: Option<Sound>,
+    switches: bool,
 }
 
 impl RailStatus {
@@ -52,6 +53,7 @@ impl RailStatus {
             agents: None,
             bluetooth: None,
             sound: None,
+            switches: false,
         }
     }
 
@@ -99,6 +101,14 @@ impl RailStatus {
         changed
     }
 
+    /// Whether the Switches tool has anything to switch.
+    pub fn set_switches(&mut self, switches: bool) -> bool {
+        self.switches = switches;
+        let changed = self.status.switches != switches;
+        self.status.switches = switches;
+        changed
+    }
+
     /// Takes what changed since the last tick; `true` when the rail, if
     /// `shown`, looks different now.
     pub fn poll(&mut self, now: Instant, shown: bool) -> bool {
@@ -120,6 +130,7 @@ impl RailStatus {
                 agents: self.agents,
                 bluetooth: self.bluetooth,
                 sound: self.sound,
+                switches: self.switches,
                 ..status
             };
             changed |= status != self.status;
@@ -210,6 +221,7 @@ mod tests {
             agents: None,
             bluetooth: None,
             sound: None,
+            switches: false,
         };
         (rail, tx)
     }

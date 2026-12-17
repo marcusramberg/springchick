@@ -60,23 +60,24 @@ case "$DISTRO" in
     ;;
 esac
 
-cargo build --release --locked -p sc-compositor -p sc-osk -p sc-bar -p sc-lock -p sc-enrol \
+cargo build --release --locked -p sc-compositor -p sc-osk -p sc-lock -p sc-enrol \
   -p sc-rex-attach \
   -p sc-controls -p sc-controls-wifi -p sc-controls-tailscale -p sc-controls-battery \
   -p sc-controls-agents -p sc-controls-bluetooth -p sc-controls-sound \
-  -p sc-controls-displays
+  -p sc-controls-displays -p sc-controls-switches
 
 mkdir -p "$OUT"
 bin=${CARGO_TARGET_DIR:-target}/release
-install -m755 "$bin/springchick" "$bin/sc-osk" "$bin/sc-bar" \
+install -m755 "$bin/springchick" "$bin/sc-osk" \
   "$bin/sc-lock" "$bin/sc-enrol" "$bin/sc-rex-attach" "$bin/sc-controls" "$bin/sc-controls-wifi" \
   "$bin/sc-controls-tailscale" "$bin/sc-controls-battery" "$bin/sc-controls-agents" \
   "$bin/sc-controls-bluetooth" "$bin/sc-controls-sound" "$bin/sc-controls-displays" \
+  "$bin/sc-controls-switches" \
   "$OUT/"
 sed 's|@springchick@|/usr/bin/springchick|' nix/springchick-session > "$OUT/springchick-session"
 chmod 755 "$OUT/springchick-session"
 # The drawers' tools: each unit names its binary by where a package puts it.
-for tool in wifi tailscale battery agents bluetooth sound displays; do
+for tool in wifi tailscale battery agents bluetooth sound displays switches; do
   sed 's|@bin@|/usr/bin|' "crates/sc-controls-$tool/systemd/sc-controls-$tool.service" \
     > "$OUT/sc-controls-$tool.service"
 done

@@ -18,3 +18,7 @@ sc-controls-sound = { path = "../sc-controls-sound", default-features = false }
 sc-controls-displays = { path = "../sc-controls-displays", default-features = false }
 # sc-compositor's, feature for feature: one skia in a shell that links both.
 skia-safe = { version = "0.158", features = ["gl"] }
+
+[dev-dependencies]
+# The preview's: its rail icon is sc-status's, so nothing here draws it.
+sc-controls-switches = { path = "../sc-controls-switches", default-features = false }

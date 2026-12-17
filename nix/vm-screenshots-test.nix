@@ -94,8 +94,7 @@ mkTest {
   ];
 
   extraMachineConfig = { lib, ... }: {
-    programs.springchick.bar.enable = lib.mkForce true;
-    # A phone's worth of system state for the bar, which only ever asks D-Bus.
+    # A phone's worth of system state for the rail, which only ever asks D-Bus.
     systemd.services = lib.genAttrs' mocked (
       template:
       lib.nameValuePair "mock-${template}" {
@@ -136,7 +135,10 @@ mkTest {
   ];
 
   testScript = ''
+    import re
+
     IPC_SOCK = "/run/user/1000/springchick-ipc.sock"
+    IPC = f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc"
     JOURNAL = "journalctl -b _SYSTEMD_USER_UNIT=springchick.service"
     W, H = 1224, 2700
 
@@ -144,9 +146,6 @@ mkTest {
         return machine.succeed(
             f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc {line}"
         ).strip()
-
-    def layers(pattern):
-        return f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc layers | grep -q '{pattern}'"
 
     def notify(app, summary, body, flags=""):
         machine.succeed(
@@ -156,7 +155,7 @@ mkTest {
         )
 
     def fresh():
-        """Restart the compositor (dropping its clients); bring back wallpaper and bar."""
+        """Restart the compositor (dropping its clients); bring back the wallpaper."""
         machine.succeed(f"rm -f {IPC_SOCK}")
         machine.succeed("systemctl --user -M tester@.host restart springchick.service")
         machine.wait_until_succeeds(f"ls {IPC_SOCK}", timeout=30)
@@ -166,9 +165,7 @@ mkTest {
             f"--setenv=WAYLAND_DISPLAY={sock} "
             "${pkgs.swaybg}/bin/swaybg -m fill -i ${wallpaper}"
         )
-        # sc-bar restarts with the compositor.
-        machine.wait_until_succeeds(layers("ns=bar layer=bottom"), timeout=30)
-        machine.sleep(4)  # the wallpaper maps, the bar hears from the system
+        machine.sleep(4)  # the wallpaper maps, the rail hears from the system
 
     def shot(name):
         # Best effort: the deck takes seconds to settle under llvmpipe.
@@ -234,21 +231,25 @@ mkTest {
     machine.wait_until_succeeds(f"{WPCTL} get-volume @DEFAULT_SINK@ | grep -q Volume", timeout=30)
     machine.succeed(f"{WPCTL} set-volume @DEFAULT_SINK@ 0.6")
 
-    SHORTCUTS = ["org.gnome.Snapshot", "org.gnome.Calculator", "org.gnome.clocks"]
-    for app in SHORTCUTS:
-        dbg(f"shortcuts {app}")
+    def foot(name):
+        """The middle of what the foot calls `name`."""
+        m = re.search(rf"(\d+),(\d+)\+(\d+)x(\d+) {name}$", dbg("foot"), re.M)
+        assert m is not None, dbg("foot")
+        x, y, w, h = (int(g) for g in m.groups())
+        return f"{x + w // 2} {y + h // 2}"
+
+    # The recents' toolbar, and the drawer of what turns on and off.
     fresh()
-    dbg(f"tap {int(W * 0.8)} 40")
-    machine.wait_until_succeeds(layers("ns=bar-sheet"), timeout=30)
+    dbg(f"tap {foot('handle')}")
+    machine.wait_until_succeeds(f"{IPC} foot | grep -q ' switches$'", timeout=30)
+    shot("toolbar")
+    dbg(f"tap {foot('switches')}")
     machine.sleep(4)
-    shot("control-centre")
-    # The icon menu below offers to add one, not to remove it.
-    for app in SHORTCUTS:
-        dbg(f"shortcuts {app}")
+    shot("switches")
 
     fresh()
-    dbg(f"tap {int(W * 0.2)} 40")
-    machine.wait_until_succeeds(layers("ns=bar-sheet"), timeout=30)
+    dbg("omnibar notices")
+    machine.wait_until_succeeds(f"{IPC} sheet | grep -q '^ok notices '", timeout=30)
     # Sent to the open sheet, they arrive without banners.
     notify("org.gnome.Weather", "Rain from 16:00", "Light rain until the evening, 9°.")
     notify("org.gnome.Calendar", "Design review", "Tomorrow at 10:00 in the workshop.")
@@ -259,7 +260,7 @@ mkTest {
 
     fresh()
     notify("org.gnome.Calendar", "Lunch with Ada", "In 30 minutes at the engine house.")
-    machine.wait_until_succeeds(layers("ns=bar-banner"), timeout=30)
+    machine.wait_until_succeeds(f"{JOURNAL} | grep -qF 'notice banner'", timeout=30)
     machine.sleep(2)
     machine.screenshot("banner")
 

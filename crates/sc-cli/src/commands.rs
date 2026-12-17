@@ -400,13 +400,6 @@ pub const COMMANDS: &[Command] = &[
         examples: &["render-scale", "render-scale 1.2", "render-scale auto"],
     },
     Command {
-        name: "shortcuts",
-        group: Group::Session,
-        args: &[opt("APP", Kind::App, "Add it, or take it off")],
-        help: "The control sheet's apps",
-        examples: &["shortcuts", "shortcuts org.gnome.Maps"],
-    },
-    Command {
         name: "haptic",
         group: Group::Session,
         args: &[opt(

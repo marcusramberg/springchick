@@ -43,7 +43,7 @@ pub mod foot {
 pub const GAP: f32 = 4.0;
 
 /// Width of the rail down the left of a wide output, logical px: the
-/// compositor's workspace dots, and sc-bar's status around them.
+/// compositor's workspace dots, and the status around them.
 pub const RAIL: f32 = 32.0;
 
 /// Height of the rail along the top of a phone, logical px: the compositor's

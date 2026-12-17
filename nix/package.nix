@@ -176,8 +176,6 @@ rustPlatform.buildRustPackage {
     "-p"
     "sc-rex-attach"
     "-p"
-    "sc-bar"
-    "-p"
     "sc-lock"
     "-p"
     "sc-enrol"
@@ -201,6 +199,8 @@ rustPlatform.buildRustPackage {
     "sc-controls-sound"
     "-p"
     "sc-controls-displays"
+    "-p"
+    "sc-controls-switches"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -224,15 +224,15 @@ rustPlatform.buildRustPackage {
     install -Dm444 -t $out/share/applications crates/sc-enrol/share/sc-enrol.desktop
     install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
 
-    # wpctl for the volume, gsettings for dark mode.
-    wrapProgram $out/bin/sc-bar \
-      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
-      --prefix PATH : "${lib.makeBinPath [ wireplumber glib ]}"
-
     # The Sound tool follows PipeWire with pw-dump and changes it with
     # wpctl. Suffixed, so a system's own PipeWire is the one asked.
     wrapProgram $out/bin/sc-controls-sound \
       --suffix PATH : "${lib.makeBinPath [ pipewire wireplumber ]}"
+
+    # The Switches tool sets dark mode with gsettings. Its hotspot is
+    # nmcli's, which a system with NetworkManager has on its PATH.
+    wrapProgram $out/bin/sc-controls-switches \
+      --suffix PATH : "${lib.makeBinPath [ glib ]}"
 
     # How a drawer's tool is found: its manifest, and its icon beside it.
     install -Dm444 -t $out/share/springchick/controls \
@@ -249,7 +249,9 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-sound/share/sound.toml \
       crates/sc-controls-sound/share/sound.svg \
       crates/sc-controls-displays/share/displays.toml \
-      crates/sc-controls-displays/share/displays.svg
+      crates/sc-controls-displays/share/displays.svg \
+      crates/sc-controls-switches/share/switches.toml \
+      crates/sc-controls-switches/share/switches.svg
 
     # systemd starts a tool the first time something connects to its socket.
     install -Dm444 -t $out/lib/systemd/user \
@@ -266,7 +268,9 @@ rustPlatform.buildRustPackage {
       crates/sc-controls-sound/systemd/sc-controls-sound.socket \
       crates/sc-controls-sound/systemd/sc-controls-sound.service \
       crates/sc-controls-displays/systemd/sc-controls-displays.socket \
-      crates/sc-controls-displays/systemd/sc-controls-displays.service
+      crates/sc-controls-displays/systemd/sc-controls-displays.service \
+      crates/sc-controls-switches/systemd/sc-controls-switches.socket \
+      crates/sc-controls-switches/systemd/sc-controls-switches.service
     substituteInPlace \
       $out/lib/systemd/user/sc-controls-wifi.service \
       $out/lib/systemd/user/sc-controls-tailscale.service \
@@ -275,6 +279,7 @@ rustPlatform.buildRustPackage {
       $out/lib/systemd/user/sc-controls-bluetooth.service \
       $out/lib/systemd/user/sc-controls-sound.service \
       $out/lib/systemd/user/sc-controls-displays.service \
+      $out/lib/systemd/user/sc-controls-switches.service \
       --replace-fail '@bin@' "$out/bin"
 
     mkdir -p $out/share/springchick/predict

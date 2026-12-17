@@ -65,18 +65,10 @@ in
 
     waybar.enable = lib.mkEnableOption "waybar with springchick's example config (extras/waybar)";
 
-    bar.enable =
-      lib.mkEnableOption ''
-        sc-bar, the sheet of controls and notifications pulled down from a
-        phone's rail. Turn it off to run another bar''
-      // {
-        default = true;
-      };
-
     notices.enable =
       lib.mkEnableOption ''
         sc-notices, the notification daemon. It keeps notices in
-        $XDG_STATE_HOME/sc-notices, and sc-bar and the omnibar draw them.
+        $XDG_STATE_HOME/sc-notices, and the omnibar draws them.
         Turn it off to run another notification daemon''
       // {
         default = true;
@@ -140,11 +132,9 @@ in
   config = lib.mkIf cfg.enable {
     environment = {
 
-      # bluetui: the bar's default long press on Bluetooth (`foot bluetui`).
       systemPackages = [
         cfg.package
       ]
-      ++ lib.optional cfg.bar.enable pkgs.bluetui
       ++ lib.optionals cfg.whitesur.enable [
         pkgs.whitesur-gtk-theme
         pkgs.whitesur-kde
@@ -278,27 +268,8 @@ in
       description = "springchick notices";
       wantedBy = [ "springchick.service" ];
       partOf = [ "graphical-session.target" ];
-      before = [ "sc-bar.service" ];
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/sc-notices";
-        Restart = "on-failure";
-      };
-    };
-
-    systemd.user.services.sc-bar = lib.mkIf cfg.bar.enable {
-      description = "springchick control sheet";
-      # Long-press commands (foot, nmtui) need the login PATH.
-      enableDefaultPath = false;
-      wantedBy = [ "springchick.service" ];
-      # The compositor too: restarted alone, it would find the bar still
-      # running, start nothing, and the bar then exits with its connection.
-      partOf = [
-        "graphical-session.target"
-        "springchick.service"
-      ];
-      after = [ "springchick.service" ];
-      serviceConfig = {
-        ExecStart = "${cfg.package}/bin/sc-bar";
         Restart = "on-failure";
       };
     };
@@ -315,6 +286,7 @@ in
       sc-controls-bluetooth.wantedBy = [ "sockets.target" ];
       sc-controls-sound.wantedBy = [ "sockets.target" ];
       sc-controls-displays.wantedBy = [ "sockets.target" ];
+      sc-controls-switches.wantedBy = [ "sockets.target" ];
     };
 
     # The Bluetooth tool pairs keyboards, and a keyboard can type into the

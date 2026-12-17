@@ -12,7 +12,6 @@ use sc_skia::{centred, fill, rgba};
 
 use crate::dots;
 use crate::icons::{self, Ink};
-use crate::symbols::Symbol;
 use crate::Status;
 
 pub use crate::icons::signal_bars;
@@ -36,9 +35,10 @@ pub const BAR_ICONS: [RailIcon; 3] = [RailIcon::Cellular, RailIcon::Wifi, RailIc
 
 /// The icons with a drawer, which a phone has along its recents' toolbar:
 /// all but the modem's and the assistant's.
-pub const TOOLBAR_ICONS: [RailIcon; 7] = [
+pub const TOOLBAR_ICONS: [RailIcon; 8] = [
     RailIcon::Agents,
     RailIcon::Tailscale,
+    RailIcon::Switches,
     RailIcon::Displays,
     RailIcon::Sound,
     RailIcon::Bluetooth,
@@ -181,6 +181,11 @@ fn icon(
             .displays
             .into_iter()
             .for_each(|s| icons::displays(canvas, s, ink)),
+        RailIcon::Switches => {
+            if status.switches {
+                icons::switches(canvas, ink);
+            }
+        }
         RailIcon::Tailscale => status
             .tailscale
             .into_iter()
@@ -286,6 +291,7 @@ pub fn size(icon: RailIcon, status: &Status) -> Option<(f32, f32)> {
         RailIcon::Cellular => status.cellular.map(|_| icons::CELLULAR),
         RailIcon::Bluetooth => status.bluetooth.map(|_| icons::BLUETOOTH),
         RailIcon::Sound => status.sound.map(|_| icons::SOUND),
+        RailIcon::Switches => status.switches.then_some(icons::SWITCHES),
         RailIcon::Displays => status.displays.map(|_| icons::DISPLAYS),
         RailIcon::Tailscale => status.tailscale.map(|_| icons::TAILSCALE),
         RailIcon::Agents => status.agents.map(|_| icons::AGENTS),
@@ -338,38 +344,9 @@ pub fn battery_dots(
     }
 }
 
-/// sc-bar's four signal bars from `x`, centred on `y`, the first `lit` in `mark`.
-pub fn cellular(canvas: &Canvas, (x, y): (f32, f32), lit: usize, mark: Color, faint: Color) {
-    for i in 0..4 {
-        let h = GAUGE - 2.0 * (3 - i) as f32;
-        let bar = Rect::from_xywh(x + 4.0 * i as f32, y + GAUGE / 2.0 - h, 2.0, h);
-        canvas.draw_rect(bar, &fill(if i < lit { mark } else { faint }));
-    }
-}
-
-/// The bands lit at a strength of 0..100.
-pub fn wifi_symbol(strength: u8) -> Symbol {
-    match strength {
-        67.. => Symbol::Wifi,
-        34.. => Symbol::WifiHigh,
-        _ => Symbol::WifiLow,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wifi_lights_one_to_three_bands() {
-        let bands = |s| match wifi_symbol(s) {
-            Symbol::WifiLow => 1,
-            Symbol::WifiHigh => 2,
-            Symbol::Wifi => 3,
-            _ => 0,
-        };
-        assert_eq!([0, 33, 34, 66, 67, 100].map(bands), [1, 1, 2, 2, 3, 3]);
-    }
 
     fn phone() -> Status {
         Status {

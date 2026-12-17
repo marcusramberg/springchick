@@ -1,0 +1,40 @@
+[package]
+name = "sc-controls-switches"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["service"]
+# NetworkManager, BlueZ, logind and feedbackd on the buses, the shell's
+# socket, and the tool's own. A shell that only draws the icon needs none
+# of them.
+service = [
+  "dep:sc-controls-server",
+  "dep:sc-ipc",
+  "dep:sc-light",
+  "dep:sc-status",
+  "dep:dbus",
+]
+
+# The tool itself: `org.springchick.switches` on its socket.
+[[bin]]
+name = "sc-controls-switches"
+path = "src/main.rs"
+required-features = ["service"]
+
+[dependencies]
+sc-controls-model = { path = "../sc-controls-model" }
+sc-controls-server = { path = "../sc-controls-server", optional = true }
+# Rotation lock is the shell's to keep.
+sc-ipc = { path = "../sc-ipc", optional = true }
+# The torch.
+sc-light = { path = "../sc-light", optional = true }
+# The radios, as the rail reads them.
+sc-status = { path = "../sc-status", default-features = false, optional = true }
+# libdbus bindings, as sc-compositor uses.
+dbus = { version = "0.9", optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

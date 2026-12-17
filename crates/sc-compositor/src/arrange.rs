@@ -355,9 +355,7 @@ impl State {
             "icon menu opened app_id={app_id} source={source:?} running={running}"
         );
         let in_library = source == input_dispatch::IconSource::Library;
-        let shortcut = self.model.shortcuts.contains(&app_id);
-        let items =
-            crate::icon_menu::items_for(&windows, self.is_flatpak(&app_id), in_library, shortcut);
+        let items = crate::icon_menu::items_for(&windows, self.is_flatpak(&app_id), in_library);
         self.icon_menu = Some(crate::icon_menu::IconMenu::new(app_id, anchor, items));
         self.icon_press = None;
         self.pending_launch = None;
