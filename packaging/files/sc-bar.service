@@ -1,5 +1,5 @@
 [Unit]
-Description=springchick status bar
+Description=springchick control sheet
 Documentation=https://code.bas.es/marcus/springchick
 After=springchick.service
 # The compositor too: restarted alone, it would find the bar still running,

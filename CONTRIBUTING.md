@@ -54,7 +54,8 @@ backend from `SPRINGCHICK_BACKEND`.
 | `session.rs`, `mirror.rs` | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM |
 | `debug_input.rs` | The control socket: synthetic input, queries, the omnibar's verbs. Its client is `sc-ipc`, and `sc-cli` the command line over it |
 | `clock.rs` | The drawer under the rail's clock, which has no tool: the day the locale's week starts on, `[clock] zones`, and what systemd-timedated says of the time zone and of whether the clock is synced |
-| `drawer.rs` | The drawers by the rail: finds the tools installed by their manifests, connects to each one's socket as a client, draws the model it is sent and sends back what was picked |
+| `drawer.rs` | The drawers by the rail, which on a phone are sheets over its foot: finds the tools installed by their manifests, connects to each one's socket as a client, draws the model it is sent and sends back what was picked |
+| `foot.rs`, `recents.rs` | A phone's own strips besides the rail's bar: the foot where the omnibar rests on Home and the recents' toolbar stands, and what the recents say of the workspace in front and of the sessions to attach |
 | `workspaces.rs`, `sc-ui/src/switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
 | `launcher.rs`, `provenance.rs`, `resources.rs` | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers |
 | `catalog_watch.rs` | inotify watch on the XDG `applications/` dirs |
