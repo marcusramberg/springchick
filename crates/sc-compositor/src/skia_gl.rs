@@ -886,7 +886,7 @@ impl SkiaGl {
         let osd = *osd;
         let label = osd.label();
         let dots_end = dot_y(rail.occupied.len().max(1) - 1) + DOT / 2.0;
-        let size = (rail.width / s, height as f32 / s);
+        let size = (rail.breadth / s, height as f32 / s);
         let icons_top = sc_status::rail::slots(size, &rail.status, rail.order.as_deref())
             .iter()
             .map(|slot| slot.y)
@@ -898,7 +898,7 @@ impl SkiaGl {
             if track_h < LINE * s {
                 return;
             }
-            let x = (rail.width - LEVEL_W * s) / 2.0;
+            let x = (rail.breadth - LEVEL_W * s) / 2.0;
             let top = foot - track_h;
             let radius = 2.0 * s;
             let over = osd.kind == crate::osd::Level::Volume && !osd.muted && osd.level > 1.0;
@@ -931,7 +931,7 @@ impl SkiaGl {
             let baseline = top - (LEVEL_LABEL_GAP + 3.0) * s;
             canvas.draw_str(
                 &label,
-                ((rail.width - text_w) / 2.0, baseline),
+                ((rail.breadth - text_w) / 2.0, baseline),
                 &font,
                 &fill(ink),
             );
@@ -972,24 +972,41 @@ impl SkiaGl {
 
     /// The rail down the left of a wide output: the clock, one dot per
     /// workspace under it, and the status at the foot. A Rex session on
-    /// another machine is a square, hollow while its link is down.
+    /// another machine is a square, hollow while its link is down. Along the
+    /// top of a phone: the clock and the status over a hairline.
     pub fn draw_rail_overlay(&mut self, rail: &crate::columns::Rail) {
+        use crate::columns::RailForm;
         use sc_config::style::rail::{dot_y, DOT};
-        let (theme, scale, height) = (self.theme, self.scale, self.view_size.1);
+        let (theme, scale, (width, height)) = (self.theme, self.scale, self.view_size);
         let mut font = self.mono_font();
         self.with_overlay_canvas(|canvas| {
             if let Some(font) = &mut font {
                 canvas.save();
                 canvas.scale((scale, scale));
-                let size = (rail.width / scale, height as f32 / scale);
                 let (clock, status) = (&rail.clock, &rail.status);
                 let order = rail.order.as_deref();
-                sc_status::rail::column(
-                    canvas, size, clock, status, &theme, font, rail.secs, order,
-                );
+                match rail.form {
+                    RailForm::Column => {
+                        let size = (rail.breadth / scale, height as f32 / scale);
+                        sc_status::rail::column(
+                            canvas, size, clock, status, &theme, font, rail.secs, order,
+                        );
+                    }
+                    RailForm::Bar => {
+                        let size = (width as f32 / scale, rail.breadth / scale);
+                        sc_status::rail::bar(
+                            canvas, size, clock, status, &theme, font, rail.secs, order,
+                        );
+                    }
+                }
                 canvas.restore();
             }
-            let x = rail.width / 2.0;
+            if rail.form == RailForm::Bar {
+                let rule = Rect::from_xywh(0.0, rail.breadth - scale, width as f32, scale);
+                canvas.draw_rect(rule, &fill(rgba(theme.foreground, wash::HAIRLINE)));
+                return;
+            }
+            let x = rail.breadth / 2.0;
             for i in 0..rail.occupied.len() {
                 let mark = rail.mark(i);
                 let (square, hollow) = mark.map_or((false, false), |m| (m.remote, m.cut));

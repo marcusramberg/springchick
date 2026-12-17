@@ -53,6 +53,15 @@ fn to_physical(r: Rectangle<i32, Logical>, dpi: f64) -> Rect {
     }
 }
 
+/// `zone` without the `bar` px along the output's top. A client's bar docked
+/// there already keeps some or all of them clear.
+fn below_bar(mut zone: Rectangle<i32, Logical>, bar: i32) -> Rectangle<i32, Logical> {
+    let own = (bar - zone.loc.y).clamp(0, zone.size.h);
+    zone.loc.y += own;
+    zone.size.h -= own;
+    zone
+}
+
 /// One layer surface, for the `layers` IPC dump.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerInfo {
@@ -143,6 +152,8 @@ pub struct LayerShell {
     focus_tap: Option<WlSurface>,
     /// One at a time; a second unmap replaces the first.
     closing: Option<ClosingLayer>,
+    /// The compositor's own strip along the top, logical px: a phone's rail.
+    rail_bar: i32,
 }
 
 /// Rate limit on growing the app area back. Resizing an app can make it drop
@@ -231,7 +242,21 @@ impl LayerShell {
             map_events: HashMap::new(),
             focus_tap: None,
             closing: None,
+            rail_bar: 0,
         }
+    }
+
+    /// Keeps `logical` px along the top clear of windows, for the rail as a
+    /// bar. Returns true if it changed; the caller must reconfigure toplevels.
+    pub fn set_rail_bar(&mut self, logical: i32, dpi: f64) -> bool {
+        if self.rail_bar == logical {
+            return false;
+        }
+        self.rail_bar = logical;
+        // Past the regrow guard: the shell's own strip is not a flapping client.
+        self.regrow.resolved();
+        self.last_usable = self.usable(dpi);
+        true
     }
 
     /// Follows a view rotation. The layer map arranges against the output's
@@ -500,7 +525,7 @@ impl LayerShell {
     /// reserved: apps and docked panels run edge to edge under the pill.
     pub fn usable(&self, dpi: f64) -> Rect {
         let zone = layer_map_for_output(&self.output).non_exclusive_zone();
-        to_physical(zone, dpi)
+        to_physical(below_bar(zone, self.rail_bar), dpi)
     }
 
     /// A surface reserves its zone at the configure, a commit before it maps
@@ -767,6 +792,16 @@ mod tests {
             exclusive: 250,
             slide: None,
         }
+    }
+
+    #[test]
+    fn the_rail_s_bar_takes_what_no_docked_bar_already_keeps_clear() {
+        let zone = |y, h| Rectangle::<i32, Logical>::new((0, y).into(), (390, h).into());
+        assert_eq!(below_bar(zone(0, 844), 0), zone(0, 844));
+        assert_eq!(below_bar(zone(0, 844), 36), zone(36, 808));
+        assert_eq!(below_bar(zone(28, 816), 36), zone(36, 808));
+        assert_eq!(below_bar(zone(40, 804), 36), zone(40, 804));
+        assert_eq!(below_bar(zone(0, 20), 36), zone(20, 0));
     }
 
     #[test]

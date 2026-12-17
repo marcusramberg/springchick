@@ -892,8 +892,12 @@ fn pass_background(
     frame.clear(opaque(ctx.skia.theme.background), &[damage])?;
     // Columns cover the view only up to their gaps: with the rail shown,
     // `wallpaper_behind_windows` fills those with the wallpaper.
-    let wallpaper_shows =
-        !app_covers || (ctx.prep.rail.is_some() && ctx.wallpaper.behind_windows());
+    let beside_columns = ctx
+        .prep
+        .rail
+        .as_ref()
+        .is_some_and(|r| r.form == crate::columns::RailForm::Column);
+    let wallpaper_shows = !app_covers || (beside_columns && ctx.wallpaper.behind_windows());
     if let Some(tex) = ctx.wallpaper.texture().filter(|_| wallpaper_shows) {
         draw_wallpaper(&mut frame, tex, damage)?;
     }
@@ -1597,14 +1601,19 @@ fn pass_rail(
     let Some(rail) = &ctx.prep.rail else {
         return Ok(());
     };
-    let width = rail.width;
     let view = ctx.view(size);
-    let strip: Rectangle<i32, Physical> =
-        Rectangle::new((0, 0).into(), (width.ceil() as i32, view.h).into());
+    let across = rail.breadth.ceil() as i32;
+    let column = rail.form == crate::columns::RailForm::Column;
+    let strip: Rectangle<i32, Physical> = if column {
+        Rectangle::new((0, 0).into(), (across, view.h).into())
+    } else {
+        Rectangle::new((0, 0).into(), (view.w, across).into())
+    };
     let mut frame = renderer.render(framebuffer, size, ctx.base())?;
     frame.clear(opaque(ctx.skia.theme.background), &[strip])?;
     let scale = Scale::from(ctx.app_scale);
-    for elements in &plan.below_elements {
+    // A bar has nothing docked in it.
+    for elements in plan.below_elements.iter().filter(|_| column) {
         // Only what is docked in the strip: a wallpaper client stays under the ground.
         if elements
             .iter()
@@ -1659,7 +1668,12 @@ fn pass_chrome(ctx: &mut DrawCtx<'_>) {
     }
 
     // Beside the rail's sound and displays icons where there is a rail.
-    match (ctx.prep.osd_view, &ctx.prep.rail) {
+    let column = ctx
+        .prep
+        .rail
+        .as_ref()
+        .filter(|r| r.form == crate::columns::RailForm::Column);
+    match (ctx.prep.osd_view, column) {
         (Some(osd), Some(rail)) => ctx.skia.draw_rail_level(rail, &osd),
         (Some(osd), None) => ctx.skia.draw_osd_overlay(&osd),
         (None, _) => {}
