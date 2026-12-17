@@ -14,7 +14,7 @@ use dbus::blocking::{Connection, Proxy};
 use dbus::message::MatchRule;
 use dbus::Path;
 
-use crate::{Status, Wifi};
+use crate::{Cellular, Status, Wifi};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// Read anyway this often, for services that started or stopped meanwhile.
@@ -235,27 +235,51 @@ pub fn wifi_state(bus: &Connection, on: bool) -> Result<Wifi, dbus::Error> {
     Ok(state)
 }
 
-pub fn cellular(bus: &Connection) -> Result<Option<u8>, dbus::Error> {
+/// The modem to show of several: a registered one by its signal, then one
+/// searching, then one with no service. A second, failed modem (the unused
+/// SIM slot) reads as off, and the map's order changes from read to read.
+fn modem_rank(cellular: &Cellular) -> (u8, u8) {
+    match *cellular {
+        Cellular::Off => (0, 0),
+        Cellular::NoService => (1, 0),
+        Cellular::Searching => (2, 0),
+        Cellular::Registered { quality } => (3, quality),
+    }
+}
+
+/// A modem by ModemManager's `State` and its signal quality.
+fn modem_state(state: i32, quality: u8) -> Cellular {
+    /// MM_MODEM_STATE_ENABLED: on, and registered nowhere.
+    const ENABLED: i32 = 6;
+    const SEARCHING: i32 = 7;
+    match state {
+        ..ENABLED => Cellular::Off,
+        ENABLED => Cellular::NoService,
+        SEARCHING => Cellular::Searching,
+        _ => Cellular::Registered { quality },
+    }
+}
+
+pub fn cellular(bus: &Connection) -> Result<Option<Cellular>, dbus::Error> {
     const MODEM: &str = "org.freedesktop.ModemManager1.Modem";
     /// MM_MODEM_LOCK_NONE; higher values ask for a PIN or PUK.
     const LOCK_NONE: u32 = 1;
     let (objects,): (Objects,) =
         proxy(bus, MM, MM_PATH).method_call(OBJECT_MANAGER, "GetManagedObjects", ())?;
-    // The strongest: a second, failed modem (the unused SIM slot) reports 0,
-    // and the map's order changes from read to read.
-    let quality = |path: &Path| -> Result<Option<u8>, dbus::Error> {
+    let read = |path: &Path| -> Result<Option<Cellular>, dbus::Error> {
         let modem = proxy(bus, MM, path);
         let sim: Path = modem.get(MODEM, "Sim")?;
         if &*sim == "/" || modem.get::<u32>(MODEM, "UnlockRequired")? > LOCK_NONE {
             return Ok(None);
         }
         let (quality, _recent): (u32, bool) = modem.get(MODEM, "SignalQuality")?;
-        Ok(Some(quality.min(100) as u8))
+        let state: i32 = modem.get(MODEM, "State")?;
+        Ok(Some(modem_state(state, quality.min(100) as u8)))
     };
     Ok(objects
         .keys()
-        .filter_map(|path| quality(path).ok().flatten())
-        .max())
+        .filter_map(|path| read(path).ok().flatten())
+        .max_by_key(modem_rank))
 }
 
 /// BlueZ's first adapter, and whether it's powered.
@@ -271,6 +295,28 @@ pub fn bluetooth(bus: &Connection) -> Result<Option<(Path<'static>, bool)>, dbus
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_modem_is_off_until_enabled_and_registered_from_there_on() {
+        let states = [-1, 3, 5, 6, 7, 8, 11].map(|s| modem_state(s, 40));
+        let registered = Cellular::Registered { quality: 40 };
+        assert_eq!(states[..3], [Cellular::Off; 3]);
+        assert_eq!(states[3..5], [Cellular::NoService, Cellular::Searching]);
+        assert_eq!(states[5..], [registered; 2]);
+    }
+
+    #[test]
+    fn the_strongest_registered_modem_is_the_one_shown() {
+        let weak = Cellular::Registered { quality: 10 };
+        let strong = Cellular::Registered { quality: 70 };
+        let best = |modems: &[Cellular]| modems.iter().copied().max_by_key(modem_rank);
+        assert_eq!(best(&[Cellular::Off, weak, strong]), Some(strong));
+        assert_eq!(best(&[Cellular::Searching, weak]), Some(weak));
+        assert_eq!(
+            best(&[Cellular::Off, Cellular::NoService, Cellular::Searching]),
+            Some(Cellular::Searching)
+        );
+    }
 
     #[test]
     fn airplane_is_every_radio_off_and_needs_one_to_turn_off() {

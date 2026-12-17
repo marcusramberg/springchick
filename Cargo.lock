@@ -2956,6 +2956,7 @@ version = "0.1.0"
 dependencies = [
  "dbus",
  "sc-config",
+ "sc-fonts",
  "sc-skia",
  "serde_json",
  "skia-safe",

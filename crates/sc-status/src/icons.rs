@@ -8,7 +8,7 @@ use skia_safe::{paint, Canvas, Color, Paint, Path, Rect};
 use sc_config::style::wash;
 use sc_skia::{fill, rgba, stroke};
 
-use crate::{Agents, Alert, Antenna, Bluetooth, Displays, Radio, Sound, Tailscale, Wifi};
+use crate::{Agents, Alert, Antenna, Bluetooth, Cellular, Displays, Radio, Sound, Tailscale, Wifi};
 
 pub struct Ink {
     pub lit: Color,
@@ -94,6 +94,36 @@ pub fn wifi(canvas: &Canvas, wifi: Wifi, ink: &Ink, t: Option<f32>) {
     match status {
         Some(color) => square(canvas, (6.0, 10.0), 3.0, color),
         None => line(canvas, (3.0, 1.5), (12.0, 12.0), ink.slash, 1.5),
+    }
+}
+
+pub const CELLULAR: (f32, f32) = (15.0, 13.0);
+
+/// Bars lit at a modem quality of 0..100, by Phosh's thresholds.
+pub fn signal_bars(quality: u8) -> usize {
+    [5, 30, 55, 80].iter().filter(|&&t| quality > t).count()
+}
+
+/// Four bars stepping up to the right, slashed with no network or when off.
+pub fn cellular(canvas: &Canvas, cellular: Cellular, ink: &Ink, t: Option<f32>) {
+    const BAR: f32 = 3.0;
+    let (lit, color) = match cellular {
+        Cellular::Off | Cellular::NoService => (0, ink.lit),
+        Cellular::Searching => (steps(t, 4), ink.blue),
+        Cellular::Registered { quality } => (signal_bars(quality), ink.lit),
+    };
+    let unlit = if cellular == Cellular::Off {
+        ink.ghost
+    } else {
+        ink.off
+    };
+    for i in 0..4 {
+        let h = 4.0 + BAR * i as f32;
+        let bar = Rect::from_xywh((BAR + 1.0) * i as f32, CELLULAR.1 - h, BAR, h);
+        canvas.draw_rect(bar, &fill(if i < lit { color } else { unlit }));
+    }
+    if matches!(cellular, Cellular::Off | Cellular::NoService) {
+        line(canvas, (1.5, 1.5), (13.5, 12.0), ink.slash, 1.5);
     }
 }
 
@@ -211,5 +241,18 @@ pub fn tailscale(canvas: &Canvas, state: Tailscale, ink: &Ink, t: Option<f32>) {
             _ => faint,
         };
         canvas.draw_circle(at, 1.75, &fill(dot));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_modem_s_quality_lights_none_to_four_bars() {
+        assert_eq!(
+            [0, 5, 6, 30, 31, 56, 81, 100].map(signal_bars),
+            [0, 0, 1, 1, 2, 3, 4, 4]
+        );
     }
 }

@@ -35,10 +35,16 @@ pub const GAP: f32 = 4.0;
 /// compositor's workspace dots, and sc-bar's status around them.
 pub const RAIL: f32 = 32.0;
 
+/// Height of the rail along the top of a phone, logical px: the compositor's
+/// clock and status.
+pub const RAIL_BAR: f32 = 36.0;
+
 /// The rail's column, logical px from its top: two clock lines, a `GAP`,
 /// a line per workspace. Top-anchored, so adding one moves no other dot.
 pub mod rail {
     pub const PAD: f32 = 8.0;
+    /// From a bar's ends to its clock and its last icon.
+    pub const BAR_PAD: f32 = 18.0;
     pub const LINE: f32 = 20.0;
     pub const GAP: f32 = 8.0;
     /// A workspace dot's diameter.
