@@ -25,6 +25,7 @@ use crate::clock::{self, ClockState, CLOCK};
 use crate::columns::RailForm;
 use crate::pip::DragInput;
 use crate::state::State;
+use crate::ui_state::UiState;
 
 /// The lit patch behind the icon of an open drawer, logical px.
 const LIT: (f32, f32) = (22.0, 19.0);
@@ -1322,7 +1323,10 @@ impl State {
         let scale = self.dpi as f32;
         let (width, height) = self.output_size_f();
         let margin = metrics::MARGIN * scale;
-        let foot = self.foot_rect().map_or(height, |foot| foot.y);
+        // Over an app there is no foot, only the pill's band.
+        let stood_on = matches!(self.ui, UiState::Home { .. } | UiState::Switcher { .. });
+        let band = sc_layout::bar_rect(width, height).y;
+        let foot = self.foot_rect().filter(|_| stood_on).map_or(band, |f| f.y);
         let usable = self.layers.usable(self.dpi);
         let floor = foot.min(usable.y + usable.h) - margin;
         let ceiling = bar.h + margin;
