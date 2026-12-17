@@ -643,7 +643,6 @@ impl SkiaGl {
             running_apps,
             arrange,
             grid_positions,
-            dock_positions,
             library,
             lift,
             shift,
@@ -716,12 +715,6 @@ impl SkiaGl {
 
         let mut current_layout = sc_layout::compute(size.0, size.1, chrome, page, model);
 
-        draw_dock_frame(canvas, &current_layout, self.theme.foreground);
-        let dock_slots = visible_dock_slots(&current_layout, dock_positions);
-        for slot in &dock_slots {
-            draw_icon_slot(canvas, slot, assets, cues(slot));
-        }
-
         draw_dots(
             canvas,
             &current_layout,
@@ -731,16 +724,12 @@ impl SkiaGl {
         );
 
         if let Some(view) = arrange {
-            for slot in anim_slots.iter().chain(dock_slots.iter()) {
+            for slot in &anim_slots {
                 draw_remove_badge(canvas, slot, self.theme);
             }
             current_layout.avoid_cutouts(&view.cutouts);
             let done = self.bold.as_ref().or(self.font.as_ref());
             draw_arrange_buttons(canvas, &current_layout, done, self.theme.foreground);
-
-            if view.over_dock {
-                draw_dock_highlight(canvas, &current_layout, self.theme.foreground);
-            }
 
             if let (Some(app_id), Some(pos)) = (view.drag_app, view.drag_pos) {
                 draw_drag_ghost(canvas, app_id, pos, &current_layout, &self.icon_images);
@@ -1936,25 +1925,6 @@ fn draw_arrange_buttons(
     canvas.draw_str("Done", (done.x + done.w - width, y), f, &text);
 }
 
-fn draw_dock_highlight(canvas: &skia_safe::Canvas, layout: &Layout, foreground: u32) {
-    let z = &layout.dock_zone;
-    let rect = Rect::new(z.x, z.y, z.x + z.w, z.y + z.h);
-
-    let paint = fill(rgba(foreground, wash::PRESSED));
-    canvas.draw_rect(rect, &paint);
-}
-
-fn draw_dock_frame(canvas: &skia_safe::Canvas, layout: &Layout, foreground: u32) {
-    let z = &layout.dock_zone;
-    // Full band height: dock icons already sit tight to its top.
-    let inset = z.h * 0.16;
-    let rect = Rect::new(z.x + inset, z.y, z.x + z.w - inset, z.y + z.h);
-
-    let paint = stroke(rgba(foreground, wash::HAIRLINE), (z.h * 0.012).max(1.0));
-    let r = z.h * radius::CONTAINER;
-    canvas.draw_round_rect(rect, r, r, &paint);
-}
-
 /// Skipped if the icon isn't uploaded yet.
 fn draw_drag_ghost(
     canvas: &skia_safe::Canvas,
@@ -1969,7 +1939,6 @@ fn draw_drag_ghost(
     let base_size = layout
         .grid
         .iter()
-        .chain(layout.dock.iter())
         .find(|s| s.app_id == app_id)
         .map(|s| s.icon_rect.w)
         .unwrap_or(64.0);
@@ -2011,23 +1980,6 @@ pub(crate) fn visible_grid_slots(
         }
     }
     out
-}
-
-pub(crate) fn visible_dock_slots(
-    layout: &Layout,
-    dock_positions: &HashMap<String, (f32, f32)>,
-) -> Vec<IconSlot> {
-    // A dragged dock icon is absent from `dock_positions`; it renders only as
-    // the ghost.
-    layout
-        .dock
-        .iter()
-        .filter_map(|slot| {
-            dock_positions
-                .get(&slot.app_id)
-                .map(|&(cx, cy)| slot.centered_at(cx, cy))
-        })
-        .collect()
 }
 
 #[cfg(test)]

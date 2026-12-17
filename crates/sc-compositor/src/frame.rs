@@ -32,7 +32,7 @@ fn bar_mode(ui: &UiState, foot: bool) -> crate::bar_hint::BarMode {
     }
 }
 
-/// Shifted left by `scroll` (zero for the dock). In place, so a steady grid
+/// Shifted left by `scroll`. In place, so a steady grid
 /// allocates nothing per frame.
 fn sync_positions(
     out: &mut HashMap<String, (f32, f32)>,
@@ -282,15 +282,6 @@ impl State {
             self.arrange.is_some(),
             self.catalog_gen,
         )];
-        parts.push(format!(
-            "dock={}",
-            self.model
-                .dock
-                .iter()
-                .map(|id| slot(id, &self.dock_anim))
-                .collect::<Vec<_>>()
-                .join(" ")
-        ));
         // View px, so a test can map a tap back through the rotation.
         let (vw, vh) = self.output_size_f();
         let layout = sc_layout::compute(vw, vh, self.chrome(), page, &self.model);
@@ -504,7 +495,6 @@ impl State {
             (self.orientation_settle.is_pending(), "orientation"),
             (self.rotation_fade.is_active(), "rotation-fade"),
             (springs(&self.grid_anim), "grid-springs"),
-            (springs(&self.dock_anim), "dock-springs"),
             (self.needs_render, "needs-render"),
         ];
         terms.iter().find(|t| t.0).map(|t| t.1)
@@ -544,14 +534,10 @@ impl State {
         if self.grid_anim.is_empty() {
             self.reflow_grid();
         }
-        if self.dock_anim.is_empty() {
-            self.reflow_dock();
-        }
         // Gated on the drag, not `hover`, so the dragged app leaves `grid_anim`
         // at once instead of double-drawing.
         if self.arrange.as_ref().is_some_and(|a| a.drag.is_some()) {
             self.reflow_grid();
-            self.reflow_dock();
         }
 
         self.tick_edge_page_flip();
@@ -570,10 +556,6 @@ impl State {
         }
 
         for (sx, sy) in self.grid_anim.values_mut() {
-            sx.step(dt);
-            sy.step(dt);
-        }
-        for (sx, sy) in self.dock_anim.values_mut() {
             sx.step(dt);
             sy.step(dt);
         }
@@ -736,7 +718,6 @@ impl State {
             &self.grid_anim,
             page_scroll * out_w,
         );
-        sync_positions(&mut self.icon_overlays.dock_positions, &self.dock_anim, 0.0);
         sync_running_apps(&mut self.icon_overlays.running_apps, &self.toplevels);
         sync_launch_pulses(&mut self.icon_overlays.launch_pulses, &self.launching);
 
@@ -894,11 +875,6 @@ impl State {
                 (rect, sc_config::style::radius::WINDOW * self.dpi as f32)
             });
         let rotation = self.view_rotation();
-        let dock_zone = self.arrange.as_ref().map(|_| {
-            let (w, h) = self.output_size_f();
-            let page = self.current_home_page();
-            sc_layout::compute(w, h, self.chrome(), page, &self.model).dock_zone
-        });
         // Only arrange mode reads them, and `skia` borrows `self` mutably below.
         let cutouts = match self.arrange {
             Some(_) => self.shell_cutouts(),
@@ -906,15 +882,9 @@ impl State {
         };
         let arrange = self.arrange.as_ref().map(move |a| {
             let drag = a.drag.as_ref();
-            // Dock→dock is a no-op; only highlight drags that can pin.
-            let over_dock = drag.is_some_and(|d| {
-                d.source != crate::input_dispatch::IconSource::Dock
-                    && dock_zone.is_some_and(|z| z.contains(d.cur.0, d.cur.1))
-            });
             render::ArrangeView {
                 drag_app: drag.map(|d| d.app_id.as_str()),
                 drag_pos: drag.map(|d| d.cur),
-                over_dock,
                 cutouts,
             }
         });
@@ -952,7 +922,6 @@ impl State {
             report_partial_damage,
             last_present: &mut self.last_present,
             grid_positions: &self.icon_overlays.grid_positions,
-            dock_positions: &self.icon_overlays.dock_positions,
             rounded_tex_shader,
         }
     }

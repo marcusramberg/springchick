@@ -124,14 +124,13 @@ pub struct ArrangeView<'a> {
     pub drag_app: Option<&'a str>,
     /// Output pixels.
     pub drag_pos: Option<(f32, f32)>,
-    pub over_dock: bool,
     /// Upright panel px.
     pub cutouts: Vec<sc_layout::Rect>,
 }
 
 /// Everything the Skia home pass draws from, assembled by [`pass_home`].
 pub struct HomeView<'a> {
-    /// Dock/dots page. Grid icons come from `grid_positions`.
+    /// The dots' page. Grid icons come from `grid_positions`.
     pub page: usize,
     pub model: &'a ShellModel,
     pub icon_cache: &'a HashMap<String, IconPixels>,
@@ -142,7 +141,6 @@ pub struct HomeView<'a> {
     pub running_apps: &'a HashSet<String>,
     pub arrange: Option<&'a ArrangeView<'a>>,
     pub grid_positions: &'a HashMap<String, (f32, f32)>,
-    pub dock_positions: &'a HashMap<String, (f32, f32)>,
     /// Drawn with the grid so it pages with it.
     pub library: Option<&'a LibraryView>,
     /// Home bounce (up) and drag-out (sideways).
@@ -151,8 +149,7 @@ pub struct HomeView<'a> {
     pub recede: Option<crate::scene::HomeRecede>,
     /// Scale and alpha while Home comes in after an unlock.
     pub arrival: Option<(f32, f32)>,
-    /// The shell's own strips over Home, which the grid and the dock keep
-    /// clear of.
+    /// The shell's own strips over Home, which the grid keeps clear of.
     pub chrome: sc_layout::Chrome,
     /// The omnibar at rest along a phone's foot.
     pub rest: Option<&'a crate::omnibar_draw::RestView>,
@@ -250,8 +247,6 @@ pub struct DrawCtx<'a> {
     pub deck_mirror: bool,
     /// Screen-space centers from `State.grid_anim`.
     pub grid_positions: &'a HashMap<String, (f32, f32)>,
-    /// Screen-space centers from `State.dock_anim`.
-    pub dock_positions: &'a HashMap<String, (f32, f32)>,
     /// The backend can use a narrowed damage hint; `draw_scene` decides
     /// whether this frame qualifies.
     pub report_partial_damage: bool,
@@ -950,7 +945,6 @@ fn pass_home(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan)
         running_apps: ctx.running_apps,
         arrange: ctx.arrange.as_ref(),
         grid_positions: ctx.grid_positions,
-        dock_positions: ctx.dock_positions,
         library: ctx.prep.library.as_ref(),
         lift: scene.home_lift,
         shift: scene.home_shift,

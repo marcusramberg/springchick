@@ -108,8 +108,6 @@ pub(crate) const LAUNCH_PULSE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) struct IconOverlays {
     /// Screen space: spring position minus the page scroll.
     pub grid_positions: HashMap<String, (f32, f32)>,
-    /// Dock icons don't page, so these are the springs as-is.
-    pub dock_positions: HashMap<String, (f32, f32)>,
     /// `(app_id, seconds since spawn)`.
     pub launch_pulses: Vec<(String, f32)>,
     pub running_apps: HashSet<String>,
@@ -566,7 +564,6 @@ pub(crate) struct State {
     pub last_log_state: Option<(std::mem::Discriminant<UiState>, Option<ToplevelId>)>,
     /// Seeded lazily, kept in sync with `model.pages` by `reflow_grid`.
     pub grid_anim: HashMap<String, (sc_anim::Spring, sc_anim::Spring)>,
-    pub dock_anim: HashMap<String, (sc_anim::Spring, sc_anim::Spring)>,
     pub icon_overlays: IconOverlays,
 
     /// CLOCK_MONOTONIC for every client timestamp: frame callbacks, input times
@@ -969,7 +966,6 @@ impl State {
             keyboard_waiters: Vec::new(),
             last_log_state: None,
             grid_anim: HashMap::new(),
-            dock_anim: HashMap::new(),
             icon_overlays: IconOverlays::default(),
             clock: Clock::new(),
             stats: frame_stats::FrameStats::new(Duration::from_micros(11_111)),
@@ -1255,7 +1251,6 @@ impl State {
         }
         // The grid draws from the springs, not the model.
         self.reflow_grid();
-        self.reflow_dock();
         // A pruned page can leave the shell past the end.
         let page_count = self.home_page_count();
         if let UiState::Home {

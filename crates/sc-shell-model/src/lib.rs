@@ -11,7 +11,6 @@ pub type AppId = String;
 pub const COLS: usize = 4;
 pub const ROWS: usize = 6;
 pub const PAGE_CAP: usize = COLS * ROWS;
-pub const DOCK_CAP: usize = 4;
 
 pub const HALF_LIFE_SECS: f64 = 30.0 * 24.0 * 60.0 * 60.0;
 
@@ -86,12 +85,11 @@ impl FrecencyStore {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ShellModel {
     /// Only what the user placed. Everything else lives in the library, which
-    /// is derived and never stored. Positional cells like the dock; a page
-    /// with no apps survives only while arranging.
+    /// is derived and never stored. Fixed cells; `""` is an empty one and
+    /// trailing empties are trimmed. A page with no apps survives only while
+    /// arranging.
     #[serde(default)]
     pub pages: Vec<Vec<AppId>>,
-    /// Fixed cells; `""` is an empty one. Trailing empties are trimmed.
-    pub dock: Vec<AppId>,
     #[serde(default)]
     pub frecency: FrecencyStore,
     /// Each screen's scale, by what its EDID says it is (`sc_heads::Head::key`):
@@ -153,7 +151,7 @@ impl ShellModel {
     /// placed on a page; they reach Home only by drag from the library.
     pub fn reconcile(&mut self, catalog_ids: &[AppId], now: u64, first_run: bool) {
         let installed: HashSet<&AppId> = catalog_ids.iter().collect();
-        for cells in self.pages.iter_mut().chain([&mut self.dock]) {
+        for cells in self.pages.iter_mut() {
             for cell in cells.iter_mut() {
                 if !installed.contains(cell) {
                     cell.clear();
@@ -169,7 +167,7 @@ impl ShellModel {
         self.repack();
     }
 
-    /// No app on any page; the dock doesn't count.
+    /// No app on any page.
     pub fn grid_is_empty(&self) -> bool {
         self.pages.iter().flatten().all(|a| a.is_empty())
     }
@@ -194,7 +192,6 @@ impl ShellModel {
         for page in &mut self.pages {
             vacate(page, app);
         }
-        vacate(&mut self.dock, app);
     }
 
     /// Into `cell` of `page`. A full page pushes its last icon onto the next.
@@ -223,28 +220,6 @@ impl ShellModel {
             self.pages.push(Vec::new());
         }
         self.pages.len() - 1
-    }
-
-    /// Into dock `cell`, shifting occupants toward the nearest gap. False if
-    /// the dock is full of other apps.
-    pub fn pin(&mut self, app: &str, cell: usize) -> bool {
-        let from = vacate(&mut self.dock, app);
-        if self.dock.iter().filter(|a| !a.is_empty()).count() >= DOCK_CAP {
-            return false;
-        }
-        put(&mut self.dock, DOCK_CAP, app.to_owned(), cell, from);
-        if from.is_none() {
-            for page in &mut self.pages {
-                vacate(page, app);
-            }
-        }
-        true
-    }
-
-    pub fn unpin(&mut self, app: &str) {
-        if vacate(&mut self.dock, app).is_some() {
-            self.place(app.to_owned());
-        }
     }
 
     /// Caps every page and drops empty ones. Always keeps at least one page.
@@ -402,16 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn move_to_from_dock_removes_from_dock() {
-        let mut m = ShellModel::default();
-        m.place("a".into());
-        m.dock.push("d".into());
-        m.move_to("d", 0, 0);
-        assert!(m.dock.is_empty());
-        assert_eq!(m.pages[0], vec!["d", "a"]);
-    }
-
-    #[test]
     fn eff_halves_after_one_half_life() {
         let stat = AppStat {
             score: 8.0,
@@ -512,71 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn pin_adds_to_dock_cell_leaving_gaps() {
-        let mut m = ShellModel::default();
-        assert!(m.pin("a", 2));
-        assert_eq!(m.dock, vec!["", "", "a"]);
-    }
-
-    #[test]
-    fn pin_fails_when_full() {
-        let mut m = ShellModel::default();
-        for i in 0..DOCK_CAP {
-            assert!(m.pin(&format!("d{i}"), i));
-        }
-        assert!(!m.pin("overflow", 0));
-        assert_eq!(m.dock, vec!["d0", "d1", "d2", "d3"]);
-    }
-
-    #[test]
-    fn pin_reorders_within_a_full_dock() {
-        let mut m = ShellModel::default();
-        for i in 0..DOCK_CAP {
-            m.pin(&format!("d{i}"), i);
-        }
-        assert!(m.pin("d3", 0));
-        assert_eq!(m.dock, vec!["d3", "d0", "d1", "d2"]);
-        assert!(m.pin("d3", 3));
-        assert_eq!(m.dock, vec!["d0", "d1", "d2", "d3"]);
-    }
-
-    #[test]
-    fn pin_onto_occupied_cell_shifts_toward_nearest_gap() {
-        let mut m = ShellModel {
-            dock: vec!["a".into(), "".into(), "b".into(), "c".into()],
-            ..Default::default()
-        };
-        assert!(m.pin("x", 3));
-        assert_eq!(m.dock, vec!["a", "b", "c", "x"]);
-        let mut m = ShellModel {
-            dock: vec!["a".into(), "b".into()],
-            ..Default::default()
-        };
-        assert!(m.pin("x", 0));
-        assert_eq!(m.dock, vec!["x", "a", "b"]);
-    }
-
-    #[test]
-    fn unpin_removes_from_dock() {
-        let mut m = ShellModel::default();
-        m.pin("a", 0);
-        m.unpin("a");
-        assert!(m.dock.is_empty());
-    }
-
-    #[test]
-    fn pin_removes_from_pages_unpin_restores() {
-        let mut m = ShellModel::default();
-        m.place("a".into());
-        assert!(m.pin("a", 0));
-        assert!(!m.pages.iter().any(|p| p.contains(&"a".to_string())));
-        assert!(m.dock.contains(&"a".to_string()));
-        m.unpin("a");
-        assert!(!m.dock.contains(&"a".to_string()));
-        assert!(m.pages.iter().any(|p| p.contains(&"a".to_string())));
-    }
-
-    #[test]
     fn legacy_hidden_key_is_ignored() {
         // `hidden` predates the library; those apps are simply not on a page.
         let m: ShellModel = toml::from_str("dock = []\nhidden = [\"a\"]\n").unwrap();
@@ -596,7 +496,6 @@ mod tests {
         let mut m = ShellModel::default();
         m.reconcile(&["a".into(), "b".into()], 0, true);
         assert_eq!(m.pages, vec![Vec::<AppId>::new()]);
-        assert!(m.dock.is_empty());
         assert_eq!(m.frecency.apps.len(), 2);
     }
 
@@ -612,14 +511,12 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_prunes_uninstalled_from_pages_and_dock() {
+    fn reconcile_prunes_uninstalled_from_pages() {
         let mut m = ShellModel::default();
         m.place("gone".into());
         m.place("keep".into());
-        m.dock.push("dgone".into());
         m.reconcile(&["keep".into()], 0, false);
         assert_eq!(m.pages, vec![vec!["", "keep"]]);
-        assert!(m.dock.is_empty());
     }
 
     #[test]
@@ -659,21 +556,6 @@ mod tests {
         };
         m.repack();
         assert_eq!(m.pages, vec![vec!["a"], vec!["b"]]);
-    }
-
-    #[test]
-    fn pin_leaves_a_gap_on_the_page() {
-        let mut m = ShellModel {
-            pages: vec![
-                (0..PAGE_CAP).map(|i| format!("a{i:02}")).collect(),
-                vec!["tail".into()],
-            ],
-            ..Default::default()
-        };
-        assert!(m.pin("a05", 0));
-        assert_eq!(m.dock, vec!["a05"]);
-        assert_eq!(m.pages[0][5], "");
-        assert_eq!(m.pages[1], vec!["tail"]);
     }
 
     #[test]

@@ -15,37 +15,8 @@ fn normalize(x: f32, y: f32, width: f32, height: f32) -> Pt {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum IconSource {
     Grid,
-    Dock,
     /// Out of a library folder: a drop places it rather than reordering.
     Library,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DropAction {
-    Pin { cell: usize },
-    Reorder { page: usize, index: usize },
-}
-
-/// A `Pin` may still fail in the model (full dock); the caller snaps back.
-pub fn resolve_drop(
-    pos: (f32, f32),
-    layout: &sc_layout::Layout,
-    page: usize,
-    size: (f32, f32),
-    chrome: Chrome,
-) -> DropAction {
-    let (x, y) = pos;
-    let (w, h) = size;
-    if layout.dock_zone.contains(x, y) {
-        DropAction::Pin {
-            cell: sc_layout::nearest_dock_cell(w, x),
-        }
-    } else {
-        DropAction::Reorder {
-            page,
-            index: sc_layout::nearest_grid_index(w, h, chrome, x, y),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -88,18 +59,6 @@ fn home_press(
                 start_x: x,
                 start_y: y,
                 source: IconSource::Grid,
-            }
-        }
-        Hit::DockIcon { app_id, index } => {
-            let slot = &layout.dock[index];
-            let cx = slot.icon_rect.center_x();
-            let cy = slot.icon_rect.center_y();
-            DownAction::PressIcon {
-                app_id,
-                origin: ZoomOrigin::icon((cx, cy)),
-                start_x: x,
-                start_y: y,
-                source: IconSource::Dock,
             }
         }
         Hit::Bar => DownAction::StartBarDrag {
@@ -290,49 +249,6 @@ mod tests {
             on_press(&settling, cx, cy, &m, out, BARE),
             DownAction::Event(UiEvent::Interrupt { .. })
         ));
-    }
-
-    #[test]
-    fn resolve_drop_over_dock_pins_to_nearest_cell() {
-        let (w, h) = (1224.0, 2700.0);
-        let mut m = ShellModel::default();
-        for i in 0..3 {
-            m.place(format!("app{i}"));
-        }
-        let l = sc_layout::compute(w, h, BARE, 0, &m);
-        let (x, y) = (l.dock_zone.center_x(), l.dock_zone.center_y());
-        assert_eq!(
-            resolve_drop((x, y), &l, 0, (w, h), BARE),
-            DropAction::Pin {
-                cell: sc_layout::nearest_dock_cell(w, x)
-            }
-        );
-        assert_eq!(
-            resolve_drop((l.dock_zone.x, y), &l, 0, (w, h), BARE),
-            DropAction::Pin { cell: 0 }
-        );
-    }
-
-    #[test]
-    fn resolve_drop_grid_over_grid_is_reorder() {
-        let (w, h) = (1224.0, 2700.0);
-        let l = sc_layout::compute(w, h, BARE, 0, &ShellModel::default());
-        let p = sc_layout::global_slot_pos(0, 2, w, h, BARE);
-        assert_eq!(
-            resolve_drop(p, &l, 0, (w, h), BARE),
-            DropAction::Reorder { page: 0, index: 2 },
-        );
-    }
-
-    #[test]
-    fn resolve_drop_reorder_lands_past_the_last_icon() {
-        let (w, h) = (1224.0, 2700.0);
-        let l = sc_layout::compute(w, h, BARE, 0, &ShellModel::default());
-        let p = sc_layout::global_slot_pos(0, 10, w, h, BARE);
-        assert_eq!(
-            resolve_drop(p, &l, 0, (w, h), BARE),
-            DropAction::Reorder { page: 0, index: 10 },
-        );
     }
 
     #[test]

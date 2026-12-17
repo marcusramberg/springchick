@@ -85,12 +85,10 @@ mkTest {
       "org.gnome.font-viewer"
       "org.gnome.baobab"
       "org.gnome.SystemMonitor"
+      "org.gnome.Nautilus"
+      "org.gnome.TextEditor"
+      "org.gnome.Console"
     ]
-  ];
-  dock = [
-    "org.gnome.Nautilus"
-    "org.gnome.TextEditor"
-    "org.gnome.Console"
   ];
 
   extraMachineConfig = { lib, ... }: {
@@ -174,7 +172,7 @@ mkTest {
 
     # Mirrored from crates/sc-layout/src/lib.rs; see vm-arrange.
     H_MARGIN, TOP_PAD = 0.04, 0.04
-    DOCK_H, DOTS_H = 0.10, 0.02
+    DOTS_H = 0.02
     # The rail's bar along the top and the foot along the bottom, logical px
     # (sc_config::style).
     TOP = max(H * TOP_PAD, 36 * 3)
@@ -182,7 +180,7 @@ mkTest {
     COLS, ROWS = 4, 6
     ICON_FRAC, LABEL_FRAC = 0.62, 0.18
     CELL_W = W * (1 - 2 * H_MARGIN) / COLS
-    CELL_H = (H * (1 - DOCK_H - DOTS_H) - FOOT - TOP) / ROWS
+    CELL_H = (H * (1 - DOTS_H) - FOOT - TOP) / ROWS
     ICON = CELL_W * ICON_FRAC
 
     def col(i):

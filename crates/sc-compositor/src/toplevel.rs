@@ -48,7 +48,6 @@ impl State {
         layout
             .grid
             .iter()
-            .chain(layout.dock.iter())
             .find(|s| s.app_id == app_id)
             .map(|s| ZoomOrigin::icon((s.icon_rect.center_x(), s.icon_rect.center_y())))
             .unwrap_or_else(|| ZoomOrigin::icon((w / 2.0, h / 2.0)))
@@ -1213,7 +1212,6 @@ impl State {
         // The grid springs hold targets for the old view. Clearing makes
         // `advance_frame` re-seed them snapped, not fly across the screen.
         self.grid_anim.clear();
-        self.dock_anim.clear();
         let (_, vh) = self.output_size();
         // False for a LeftUp->RightUp swap: same height, so the layer map and
         // every window size are already right.

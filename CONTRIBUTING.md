@@ -4,7 +4,7 @@
 
 springchick is an iOS Springboard-style Wayland compositor for mainline Linux
 phones (the development device is a Fairphone 5). It is a fused compositor: the
-shell UI (home grid, dock, gestures, animations, task switcher) is drawn by Skia
+shell UI (home grid, gestures, animations, task switcher) is drawn by Skia
 into the same GLES context Smithay uses for client compositing. There is no
 separate shell process.
 
@@ -15,7 +15,7 @@ crates/
   sc-env/          XDG and runtime directories, the clock, PATH, a process's parents (std only)
   sc-anim/         Pure spring physics engine
   sc-input/        Pure gesture recognizer + nav state machine
-  sc-shell-model/  Pure grid/dock data model (4x6 pages, dock, frecency) + persist
+  sc-shell-model/  Pure grid data model (4x6 pages, frecency) + persist
   sc-config/       config.toml parsing (sections, include, [theme])
   sc-catalog/      .desktop scan/parse, field-code stripping, search ranking
   sc-keys/         Short/long key-press timing rules (pure; types live in sc-config)
@@ -45,7 +45,7 @@ backend from `SPRINGCHICK_BACKEND`.
 | `sc-ui/src/ui_state.rs` | Pure state machine: `transition(&mut state, event) -> Effect` |
 | `sc-ui/src/scene.rs` | Pure `compute_scene(state, output_size) -> Scene` (window transforms) |
 | `input_dispatch.rs`, `input_common.rs`, `touch.rs`, `keybinds.rs`, `kbd_switch.rs` | Input normalization and routing by `UiState`; held-modifier (Super+Tab) switching |
-| `arrange.rs`, `icon_menu.rs` | Home-grid reflow springs; arrange mode (long-press wiggle, drag to reorder/pin/unpin); the long-press icon menu |
+| `arrange.rs`, `icon_menu.rs` | Home-grid reflow springs; arrange mode (long-press wiggle, drag to reorder); the long-press icon menu |
 | `library.rs` | The app library: a derived last home page of category folders |
 | `frame.rs` | Per-frame shell advance, popups, animation gating |
 | `render.rs` | Shared render path for both backends |
@@ -95,7 +95,7 @@ nix develop --command bash -c 'cargo test -p sc-compositor ui_state::' # one mod
 ```
 
 Pure crates run without a display, GPU, or Wayland. They cover layout geometry
-and hit-testing, icon resolution and placeholder fallback, grid/dock model
+and hit-testing, icon resolution and placeholder fallback, grid model
 operations, spring convergence and interruptibility, gesture classification and
 nav targets, .desktop parsing and search ranking, and key-press timing.
 
@@ -353,7 +353,7 @@ entry is dropped with a warning and the rest still applies. On a phone, refusing
 to start over a config typo means a recovery session, while a skipped binding is
 just a dead button.
 
-Persisted state (dock, pages, frecency) is separate: `sc_shell_model::persist`
+Persisted state (pages, frecency) is separate: `sc_shell_model::persist`
 writes `state.toml`.
 
 Environment: `SPRINGCHICK_BACKEND` (`drm`, else winit), `SPRINGCHICK_CONFIG`,
@@ -433,5 +433,5 @@ around it is per-backend (`capture_region_shm` in each of `drm_backend.rs` and
   and M5 were swapped on 2026-06-27 to de-risk the animation-perf unknown on
   real hardware first.
 - M5 (in progress): Shell features. Arrange mode (long-press wiggle, drag to
-  reorder / pin / unpin) and pull-down search have shipped; folders and
+  reorder) and pull-down search have shipped; folders and
   page-reorder are still open.

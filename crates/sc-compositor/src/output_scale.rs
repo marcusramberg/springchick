@@ -80,7 +80,6 @@ impl State {
         // A finger mid-gesture holds positions from the old space.
         self.cancel_gestures();
         self.grid_anim.clear();
-        self.dock_anim.clear();
         self.last_pointer_pos = self.last_pointer_pos.map(scale);
         self.last_touch_pos = self.last_touch_pos.map(scale);
         self.last_origin = self.last_origin.scaled(k);

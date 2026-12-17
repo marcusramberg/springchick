@@ -2,7 +2,7 @@
 
 /// Release below this upward progress returns to the app.
 pub const BACK_TO_APP_MAX_PROGRESS: f32 = 0.10;
-/// Switcher fan starts fading in at this progress, just past the dock.
+/// Switcher fan starts fading in at this progress.
 pub const SWITCHER_REVEAL_PROGRESS: f32 = 0.12;
 /// At/above this progress a release goes home; between SWITCHER_REVEAL and
 /// here it settles in the switcher.

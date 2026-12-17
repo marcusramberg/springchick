@@ -91,7 +91,7 @@ pub fn panel(
     let margin = width.min(height) * PANEL_MARGIN_FRAC;
     let title_h = height * TITLE_H_FRAC;
 
-    // Spans the grid band, leaving the dock visible so a drag can reach it.
+    // Spans the grid band.
     let panel = Rect {
         x: margin,
         y: gm.grid_top,

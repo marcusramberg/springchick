@@ -120,7 +120,7 @@ pub mod radius {
     pub const KEY: f32 = 6.0;
     /// Menus, popups, cards, small icons and highlights.
     pub const PANEL: f32 = 10.0;
-    /// Folders, the dock and control modules: of their own size.
+    /// Folders and control modules: of their own size.
     pub const CONTAINER: f32 = 0.24;
 }
 
