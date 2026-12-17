@@ -17,8 +17,8 @@ pub struct Status {
     /// Percent, and whether it is plugged in.
     pub battery: Option<(f32, bool)>,
     pub wifi: Option<Wifi>,
-    /// Signal quality 0..100 of a modem with an unlocked SIM.
-    pub cellular: Option<u8>,
+    /// A modem with an unlocked SIM.
+    pub cellular: Option<Cellular>,
     /// Every radio there is turned off.
     pub airplane: bool,
     /// The rune as the Bluetooth tool has it; `None` with no adapter.
@@ -56,6 +56,20 @@ pub enum Wifi {
     Connected {
         strength: u8,
         online: bool,
+    },
+}
+
+/// The mobile radio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cellular {
+    Off,
+    /// On, and looking for a network.
+    Searching,
+    /// On, with no network to register with.
+    NoService,
+    /// Registered, at a signal quality of 0..100.
+    Registered {
+        quality: u8,
     },
 }
 
@@ -135,6 +149,7 @@ impl Status {
     pub fn moving(&self) -> bool {
         self.charging()
             || self.wifi == Some(Wifi::Connecting)
+            || self.cellular == Some(Cellular::Searching)
             || self.tailscale == Some(Tailscale::Starting)
     }
 }

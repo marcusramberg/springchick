@@ -68,7 +68,9 @@ impl System {
                 (None, Some(false)) => Some(sc_status::Wifi::Off),
                 (None, None) => None,
             },
-            cellular: self.cellular,
+            cellular: self
+                .cellular
+                .map(|quality| sc_status::Cellular::Registered { quality }),
             airplane: Toggle::Airplane.get(&self.controls) == Some(true),
             ..sc_status::Status::default()
         }
@@ -310,7 +312,10 @@ fn read(buses: &Buses, tools: &Tools) -> System {
     System {
         battery: bus::battery(sys).ok().flatten(),
         wifi: bus::wifi(sys).ok().flatten(),
-        cellular: bus::cellular(sys).ok().flatten(),
+        cellular: bus::cellular(sys).ok().flatten().map(|modem| match modem {
+            sc_status::Cellular::Registered { quality } => quality,
+            _ => 0,
+        }),
         shortcuts: tools.shortcuts.clone(),
         controls,
     }
