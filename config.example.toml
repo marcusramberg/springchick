@@ -107,8 +107,9 @@ side = "right"
 #              all of the width, beside a rail with the workspace dots
 #   "auto"     columns on a panel whose height is at most 70% of its width as
 #              mounted, so not on a phone turned on its side
-# Whenever the view is that wide, sc-bar docks down the left edge instead of
-# along the top.
+# Without columns the rail is a bar along the top, with the clock and the
+# status. Home then stands on a foot where the omnibar rests, a tap away, and
+# the recents on a toolbar of the rail's icons, whose drawers open over it.
 layout = "auto"
 
 # Columns: keep the focused column centred in the view. Off: scroll only far
@@ -218,8 +219,8 @@ terminal = "ghostty"
 zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 # names = { "America/New_York" = "the office" }
 
-# sc-bar. Read when the bar starts. The control sheet's app shortcuts are not
-# set here: a long press on a Home icon adds or removes one.
+# The rail, and sc-bar, the sheet pulled down from a phone's. The sheet's app
+# shortcuts are not set here: a long press on a Home icon adds or removes one.
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading, and the other rail icons hold still
 #   rail           the icons at the rail's foot, top to bottom: assistant,
@@ -228,7 +229,10 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 #                  one this machine has (no battery icon without a battery,
 #                  no displays icon with one screen and no backlight, no
 #                  agents' robot without an agent listed); agents listed
-#                  here shows the robot as a ghost when there are none
+#                  here shows the robot as a ghost when there are none. A
+#                  phone has those of cellular, wifi and battery on its bar,
+#                  and the others, with wifi and battery, on the recents'
+#                  toolbar
 [bar]
 reduce_motion = false
 # rail = ["tailscale", "displays", "sound", "bluetooth"]

@@ -98,7 +98,7 @@ command = "foot"
 | `brightness-up` / `brightness-down` | step the built-in backlight ±5% (perceptual) through logind and show the OSD |
 | `media-play-pause` / `media-next` / `media-previous` | the playing MPRIS player, else the first one on the bus |
 | `toggle-fullscreen` | flip the foreground app between immersive fullscreen (rotates with the device) and maximized |
-| `search` | open the omnibar to search, as the Home pull-down and the library's search bar do. Unlike `omnibar` it never closes one: an open one starts afresh, in launch mode |
+| `search` | open the omnibar to search, as the Home pull-down does. Unlike `omnibar` it never closes one: an open one starts afresh, in launch mode |
 | `switcher-next` / `switcher-prev` | step the switcher deck one card left / right along the workspace, opening it first |
 | `workspace-up` / `workspace-down` | go to the neighbouring workspace; an empty one shows Home |
 | `workspace-1` … `workspace-9` | go to that workspace, counted from the top |

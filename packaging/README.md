@@ -4,9 +4,9 @@ Binary packages for postmarketOS/Alpine (`.apk`), Mobian/Debian (`.deb`) and
 Arch (`.pkg.tar.zst`), hosted in the Forgejo package registries on
 code.bas.es. NixOS is not packaged here — it has the flake.
 
-Every package ships `sc-bar`, the status bar and control sheet, with a user
-unit that starts with the compositor; `systemctl --user mask sc-bar.service`
-turns it off for another bar.
+Every package ships `sc-bar`, the sheet of controls and notifications pulled
+down from a phone's rail, with a user unit that starts with the compositor;
+`systemctl --user mask sc-bar.service` turns it off for another bar.
 
 Every package ships the tools behind the drawers by the rail too (Wi-Fi,
 Tailscale, Power, Agents, Sound), with `sc-controls`, their client in a terminal: a manifest

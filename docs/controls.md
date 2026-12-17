@@ -32,7 +32,10 @@ no tool: the shell draws it with these crates. The generic model is at
 | `sc-controls-skia` | Paints the drawer, the clock's drawer and the rail icons with Skia, from that layout. |
 
 `sc-compositor` links the model, the client, the layout and the drawing. It
-reaches the tools over their sockets, like any other client.
+reaches the tools over their sockets, like any other client. Beside a wide
+output's rail a drawer hangs by its icon. On a phone the icons are a toolbar
+under the recents, and a drawer is a sheet over it, as wide as the screen
+allows with rows a finger picks (`sc_controls_shell::Fit`).
 
 ## Build, test, look
 

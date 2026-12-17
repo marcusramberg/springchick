@@ -67,8 +67,8 @@ in
 
     bar.enable =
       lib.mkEnableOption ''
-        sc-bar, springchick's status bar and the sheet of controls pulled
-        down from it. Turn it off to run another bar''
+        sc-bar, the sheet of controls and notifications pulled down from a
+        phone's rail. Turn it off to run another bar''
       // {
         default = true;
       };
@@ -286,7 +286,7 @@ in
     };
 
     systemd.user.services.sc-bar = lib.mkIf cfg.bar.enable {
-      description = "springchick status bar";
+      description = "springchick control sheet";
       # Long-press commands (foot, nmtui) need the login PATH.
       enableDefaultPath = false;
       wantedBy = [ "springchick.service" ];
