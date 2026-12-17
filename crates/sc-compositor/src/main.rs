@@ -50,6 +50,7 @@ mod popups;
 mod presentation;
 mod provenance;
 mod rail_status;
+mod recents;
 mod record;
 mod region_select;
 mod render;

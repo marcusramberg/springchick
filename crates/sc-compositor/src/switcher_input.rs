@@ -17,6 +17,8 @@ enum Target {
     Dots,
     /// A phone's foot under the recents: the toolbar and the handle.
     Foot,
+    /// A session listed in the empty workspace's outline, to attach.
+    Attach,
     Empty,
 }
 
@@ -173,6 +175,8 @@ pub fn press(state: &mut State, x: f32, y: f32) -> bool {
     };
     let target = if state.on_toolbar(x, y) {
         Target::Foot
+    } else if state.recents_session_at(x, y).is_some() {
+        Target::Attach
     } else if let Some(t) = state.close_button_hit(x, y) {
         Target::Close(t)
     } else if !overview && switcher::dots_rect(size, state.deck_mirror).contains(x, y) {
@@ -329,6 +333,11 @@ fn tap(state: &mut State, target: Target, x: f32, y: f32) {
         }
         // Handled where it lifts.
         Target::Foot => {}
+        Target::Attach => {
+            if let Some(id) = state.recents_session_at(x, y) {
+                state.attach_session(&id);
+            }
+        }
         Target::Card(toplevel) => {
             let row = state.card_rect(toplevel).map_or(current, |c| c.row);
             // A card peeking in from another workspace brings that one in front.

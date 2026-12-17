@@ -589,6 +589,7 @@ impl State {
                 self.close_toplevel(toplevel);
             }
             ui_state::Effect::EnterSwitcher => {
+                self.search_for_recents();
                 let (decks, row) = self.workspaces.decks();
                 debug!(target: "springchick::debug", "Effect::EnterSwitcher decks={:?}", decks);
                 transition(&mut self.ui, UiEvent::EnterSwitcher { decks, row });
@@ -825,6 +826,7 @@ impl State {
             chrome: self.chrome(),
             rest,
             toolbar: self.toolbar_view(),
+            recents: self.recents_view(osd_now),
             rail: self.rail(),
             rex_view: self.rex_view(osd_now),
             // Only under an app: the switcher shows the workspaces itself.
