@@ -1,6 +1,6 @@
-# sc-bar holds its strip at the top, a tap on its right brings the control
-# sheet down, a tile reaches the compositor, a swipe up puts the sheet away, and a
-# shortcut launches its app.
+# sc-bar holds an empty strip under the rail's bar, a tap on its right brings
+# the control sheet down, a tile reaches the compositor, a swipe up puts the
+# sheet away, and a shortcut launches its app.
 #
 # Run:  nix build .#checks.aarch64-linux.vm-bar -L
 { self, pkgs }:
@@ -57,9 +57,9 @@ mkTest {
     def layers(pattern):
         return f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc layers | grep -q '{pattern}'"
 
-    # 28 logical px at dpi 2, and the usable area starts below it.
-    machine.wait_until_succeeds(layers("ns=bar layer=bottom .* excl=28"), timeout=30)
-    machine.wait_until_succeeds(layers("usable=0,56"), timeout=30)
+    # The rail's 36 logical px at dpi 2, and the usable area starts below it.
+    machine.wait_until_succeeds(layers("ns=bar layer=bottom .* excl=36"), timeout=30)
+    machine.wait_until_succeeds(layers("usable=0,72"), timeout=30)
     dbg("settle 2000")
     machine.screenshot("bar")
 
@@ -72,14 +72,14 @@ mkTest {
     # The first tile, the rotation lock: springchick's own, so always there,
     # and on until tapped.
     assert "disabled" in dbg("rotation")
-    dbg("tap 122 579")
+    dbg("tap 122 595")
     machine.wait_until_succeeds(
         f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc rotation | grep -q enabled", timeout=30
     )
 
     # The power glyph in the corner turns the sheet to its power page; a tap
     # outside turns it back.
-    dbg("tap 646 36")
+    dbg("tap 646 44")
     machine.sleep(2)
     machine.screenshot("power")
     dbg("tap 360 1380")
@@ -93,7 +93,7 @@ mkTest {
     dbg("tap 600 20")
     machine.wait_until_succeeds(layers("ns=bar-sheet layer=overlay"), timeout=30)
     machine.sleep(2)
-    dbg("tswipe 267 274 267 274 2000")
+    dbg("tswipe 267 290 267 290 2000")
     machine.wait_until_succeeds("ls /tmp/long-press", timeout=30)
     machine.wait_until_succeeds(f"! {layers('ns=bar-sheet')}", timeout=30)
     machine.sleep(3)
@@ -122,7 +122,7 @@ mkTest {
     machine.sleep(3)
     machine.screenshot("notifications")
     machine.succeed("pgrep -x notify-send")
-    dbg("tap 360 624")
+    dbg("tap 360 640")
     machine.wait_until_succeeds(f"! {layers('ns=bar-sheet')}", timeout=30)
     machine.fail("journalctl -b _SYSTEMD_USER_UNIT=sc-bar.service | grep -F 'would not open'")
     # Its sender hears at once, not with the bus's next message.
@@ -139,7 +139,7 @@ mkTest {
     launches = "journalctl -b _SYSTEMD_USER_UNIT=springchick.service | grep -cF 'app_id=foot'"
     before = int(machine.execute(launches)[1])
     # After the hotspot tile.
-    dbg("tap 281 896")
+    dbg("tap 281 912")
     machine.wait_until_succeeds(f"test $({launches}) -gt {before}", timeout=30)
     machine.succeed(f"! {layers('ns=bar-sheet')}")
 

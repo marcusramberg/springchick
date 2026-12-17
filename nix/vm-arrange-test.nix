@@ -59,12 +59,16 @@ mkTest {
     W = ${toString phone.width}
     H = ${toString phone.height}
     H_MARGIN, TOP_PAD = 0.04, 0.04
-    BAR_H, DOCK_H, DOTS_H = 0.03, 0.10, 0.02
+    DOCK_H, DOTS_H = 0.10, 0.02
+    # The rail's bar along the top and the foot along the bottom, logical px
+    # (sc_config::style).
+    TOP = max(H * TOP_PAD, 36 * ${toString phone.dpi})
+    FOOT = 77 * ${toString phone.dpi}
     COLS, ROWS = 4, 6
     ICON_FRAC, LABEL_FRAC = 0.62, 0.18
 
     CELL_W = W * (1 - 2 * H_MARGIN) / COLS
-    CELL_H = H * (1 - BAR_H - DOCK_H - DOTS_H - TOP_PAD) / ROWS
+    CELL_H = (H * (1 - DOCK_H - DOTS_H) - FOOT - TOP) / ROWS
     ICON = CELL_W * ICON_FRAC
 
     def col(i):
@@ -74,11 +78,11 @@ mkTest {
     def row(r):
         """Centre y of the icon in grid row r — not the cell centre: the icon
         sits above its label, so the two differ by half the label height."""
-        cell_y = H * TOP_PAD + r * CELL_H
+        cell_y = TOP + r * CELL_H
         return int(cell_y + (CELL_H - ICON - CELL_H * LABEL_FRAC) / 2 + ICON / 2)
 
     ROW0 = row(0)
-    DOCK = int(H * 0.91)  # dock band spans 0.87H..0.97H
+    DOCK = int(H - FOOT - H * DOCK_H / 2)  # the dock band stands on the foot
 
     def order():
         """The first page's app order, read straight from the persisted model."""
@@ -154,8 +158,8 @@ mkTest {
     # "+" opens a menu under itself; its first row adds an empty page and goes
     # there, still arranging.
     INSET = 12
-    dbg(f"tap {int(W * H_MARGIN + INSET + 20)} {int(INSET + H * TOP_PAD / 2)}")
-    menu_row = int(H * TOP_PAD / 2 + INSET + H * 0.035 + H * 0.008 + H * 0.045 / 2)
+    dbg(f"tap {int(W * H_MARGIN + INSET + 20)} {int(INSET + TOP / 2)}")
+    menu_row = int(TOP / 2 + INSET + H * 0.035 + H * 0.008 + H * 0.045 / 2)
     dbg(f"tap {int(W * 0.2)} {menu_row}")
     machine.wait_until_succeeds(f"{JOURNAL} | grep -qF 'action=AddPage'", timeout=15)
     machine.sleep(1)

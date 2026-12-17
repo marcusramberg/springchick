@@ -1,9 +1,10 @@
 # The omnibar on a phone, by touch and the on-screen keyboard alone: a
 # pull-down on Home opens it with the keyboard under it, the keys type into
 # its field, a tap on a row opens the app and a second pick brings the same
-# window back, the keyboard's return opens the first row, the library's
-# search bar opens it too, and a touch below it puts it away. A finger held
-# on an app's row lifts the app, to be dragged onto Home.
+# window back, the keyboard's return opens the first row, a tap on Home's
+# foot opens it too, in the mode a swipe along it left there, and a touch
+# below it puts it away. A finger held on an app's row lifts the app, to be
+# dragged onto Home.
 #
 # Run:  nix build .#checks.aarch64-linux.vm-omnibar-phone -L
 { self, pkgs }:
@@ -218,13 +219,25 @@ mkTest {
     machine.sleep(3)
     assert len(windows("red")) == 1, dbg("windows")
 
-    # The library's search bar opens it too, and return runs the first row.
+    # The foot names the mode a tap opens the omnibar in, and a swipe along
+    # its bar steps it: left for the next, right for the one before.
     go_home()
-    dbg(f"tswipe {int(W * 0.85)} {H // 2} {int(W * 0.15)} {H // 2} 200")
-    dbg("settle 5000")
-    shot("05-library")
-    # sc_config::style::search_field: 20 down, 48 high.
-    dbg(f"tap {W // 2} {int((20 + 24) * DPI)}")
+    wait("foot", "^ok rest launch .* 0[0-9]/0[0-9] unread=")
+    rest = re.match(r"ok rest \w+ (\d+),(\d+)\+(\d+)x(\d+)", dbg("foot"))
+    assert rest is not None, dbg("foot")
+    # sc_config::style::foot: the bar is 56 high under a hairline.
+    BAR_Y = int(rest.group(2)) + int((1 + 28) * DPI)
+    dbg(f"swipe {int(W * 0.7)} {BAR_Y} {int(W * 0.3)} {BAR_Y} 200")
+    wait("foot", "^ok rest overview ")
+    dbg(f"tap {W // 2} {BAR_Y}")
+    wait("sheet", "^ok overview ")
+    dbg("omnibar close")
+    wait("sheet", "^ok closed")
+    dbg(f"swipe {int(W * 0.3)} {BAR_Y} {int(W * 0.7)} {BAR_Y} 200")
+    wait("foot", "^ok rest launch ")
+    shot("05-foot")
+    # A tap on it opens the omnibar, and return runs the first row.
+    dbg(f"tap {W // 2} {BAR_Y}")
     wait("sheet", "^ok launch ")
     wait_keyboard(True)
     type_keys("gre")
