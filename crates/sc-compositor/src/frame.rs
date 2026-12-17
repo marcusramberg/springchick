@@ -21,10 +21,12 @@ use std::collections::{HashMap, HashSet};
 /// A floating dialog and the frost under it fade in over this long.
 const DIALOG_FADE_SECS: f32 = 0.15;
 
-fn bar_mode(ui: &UiState) -> crate::bar_hint::BarMode {
+/// `foot`: a phone's recents stand on a foot with a handle of its own.
+fn bar_mode(ui: &UiState, foot: bool) -> crate::bar_hint::BarMode {
     use crate::bar_hint::BarMode;
     match ui {
         UiState::Home { .. } | UiState::AppClosing { .. } => BarMode::Off,
+        UiState::Switcher { .. } if foot => BarMode::Off,
         UiState::App { .. } | UiState::AppOpening { .. } => BarMode::Auto,
         _ => BarMode::Shown,
     }
@@ -391,7 +393,8 @@ impl State {
             self.bar_alpha = 0.0;
             return 0.0;
         }
-        self.bar_hint.set_mode(bar_mode(&self.ui), now);
+        let foot = self.foot_rect().is_some();
+        self.bar_hint.set_mode(bar_mode(&self.ui, foot), now);
         let target = self.bar_alpha_target();
         let step = 0.15;
         if (self.bar_alpha - target).abs() <= step {
@@ -821,6 +824,7 @@ impl State {
             bare_home: self.columns_mode(),
             chrome: self.chrome(),
             rest,
+            toolbar: self.toolbar_view(),
             rail: self.rail(),
             rex_view: self.rex_view(osd_now),
             // Only under an app: the switcher shows the workspaces itself.

@@ -398,7 +398,7 @@ fn pointer_motion_view(state: &mut State, x: f32, y: f32, time: InputTime) {
         state.pip_drag_motion(x, y);
         return;
     }
-    if state.drawer_slide(x, DragInput::Pointer) {
+    if state.drawer_slide(x, y, DragInput::Pointer) {
         return;
     }
     if state.pointer_grab {
@@ -749,7 +749,7 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
         state.pip_drag_motion(x, y);
         return;
     }
-    if state.drawer_slide(x, DragInput::Touch(slot)) || state.omnibar_finger_moved(x, y, slot) {
+    if state.drawer_slide(x, y, DragInput::Touch(slot)) || state.omnibar_finger_moved(x, y, slot) {
         return;
     }
     if let Some((_, _, at)) = state.pip_touch.as_mut().filter(|(s, ..)| *s == slot) {

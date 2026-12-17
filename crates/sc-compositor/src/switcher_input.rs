@@ -15,6 +15,8 @@ enum Target {
     /// The front card's close button.
     Close(ToplevelId),
     Dots,
+    /// A phone's foot under the recents: the toolbar and the handle.
+    Foot,
     Empty,
 }
 
@@ -169,7 +171,9 @@ pub fn press(state: &mut State, x: f32, y: f32) -> bool {
         CardHit::Card(i) => state.switcher_cards.get(i).copied(),
         CardHit::Empty => None,
     };
-    let target = if let Some(t) = state.close_button_hit(x, y) {
+    let target = if state.on_toolbar(x, y) {
+        Target::Foot
+    } else if let Some(t) = state.close_button_hit(x, y) {
         Target::Close(t)
     } else if !overview && switcher::dots_rect(size, state.deck_mirror).contains(x, y) {
         Target::Dots
@@ -237,6 +241,10 @@ pub fn motion(state: &mut State, x: f32, y: f32) -> bool {
         }
         return true;
     }
+    // The foot scrolls nothing: its swipe is read when it lifts.
+    if drag.target == Target::Foot {
+        return true;
+    }
     match drag.axis {
         Some(DragAxis::Cards) => {
             if let Some(r) = rows.get_mut(drag.row) {
@@ -266,6 +274,15 @@ pub fn release(state: &mut State, x: f32, y: f32) -> bool {
         return true;
     }
     let (_, h) = state.output_size_f();
+    if drag.target == Target::Foot {
+        match drag.axis {
+            None => state.tap_toolbar(x, y),
+            // Up or down along the foot, as the handle's tap: Home.
+            Some(DragAxis::Rows) => state.leave_recents(),
+            Some(DragAxis::Cards) => {}
+        }
+        return true;
+    }
     match drag.axis {
         None => tap(state, drag.target, x, y),
         Some(DragAxis::Cards) => {
@@ -310,6 +327,8 @@ fn tap(state: &mut State, target: Target, x: f32, y: f32) {
         Target::Dots => {
             transition(&mut state.ui, UiEvent::SwitcherZoom { overview: true });
         }
+        // Handled where it lifts.
+        Target::Foot => {}
         Target::Card(toplevel) => {
             let row = state.card_rect(toplevel).map_or(current, |c| c.row);
             // A card peeking in from another workspace brings that one in front.

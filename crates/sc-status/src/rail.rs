@@ -34,6 +34,23 @@ const CLOCK_GAP: f32 = 3.0;
 /// icons are the recents toolbar's.
 pub const BAR_ICONS: [RailIcon; 3] = [RailIcon::Cellular, RailIcon::Wifi, RailIcon::Battery];
 
+/// The icons with a drawer, which a phone has along its recents' toolbar:
+/// all but the modem's and the assistant's.
+pub const TOOLBAR_ICONS: [RailIcon; 7] = [
+    RailIcon::Agents,
+    RailIcon::Tailscale,
+    RailIcon::Displays,
+    RailIcon::Sound,
+    RailIcon::Bluetooth,
+    RailIcon::Wifi,
+    RailIcon::Battery,
+];
+/// How much larger than on the rail the toolbar draws them.
+pub const TOOLBAR_SCALE: f32 = 1.5;
+/// The pad behind one, lit while its drawer is open.
+pub const TOOLBAR_PAD: (f32, f32) = (52.0, 40.0);
+const TOOLBAR_PAD_RADIUS: f32 = 4.0;
+
 /// The rail's contents, `w` × `h`: `clock` (`HH:MM`) at the top, the icons
 /// the machine has closed up towards the foot, in `order` top to bottom
 /// (`None`: all). `secs` moves the icons; `None` holds them still.
@@ -85,6 +102,42 @@ pub fn bar(
     let ink = Ink::new(theme);
     for slot in bar_slots((w, h), status, order) {
         icon(canvas, slot, status, &ink, theme, secs);
+    }
+}
+
+/// A phone's toolbar `w` × `h`: the icons with a drawer that the machine has
+/// and `order` lists, each on its pad, `open`'s lit.
+pub fn toolbar(
+    canvas: &Canvas,
+    size: (f32, f32),
+    status: &Status,
+    theme: &sc_config::Theme,
+    secs: Option<f64>,
+    order: Option<&[RailIcon]>,
+    open: Option<RailIcon>,
+) {
+    let ink = Ink::new(theme);
+    for pad in toolbar_slots(size, status, order) {
+        if open == Some(pad.icon) {
+            let lit = Rect::from_xywh(pad.x, pad.y, pad.w, pad.h);
+            let paint = fill(rgba(theme.foreground, wash::HAIRLINE));
+            canvas.draw_round_rect(lit, TOOLBAR_PAD_RADIUS, TOOLBAR_PAD_RADIUS, &paint);
+        }
+        let Some((w, h)) = self::size(pad.icon, status) else {
+            continue;
+        };
+        canvas.save();
+        canvas.translate((pad.x + pad.w / 2.0, pad.y + pad.h / 2.0));
+        canvas.scale((TOOLBAR_SCALE, TOOLBAR_SCALE));
+        let slot = Slot {
+            icon: pad.icon,
+            x: (-w / 2.0).round(),
+            y: (-h / 2.0).round(),
+            w,
+            h,
+        };
+        icon(canvas, slot, status, &ink, theme, secs);
+        canvas.restore();
     }
 }
 
@@ -193,6 +246,36 @@ pub fn bar_slots((w, h): (f32, f32), status: &Status, order: Option<&[RailIcon]>
     }
     slots.reverse();
     slots
+}
+
+/// The pads along a toolbar `w` × `h`, each in the middle of an equal share
+/// of what is between the bar's paddings.
+pub fn toolbar_slots((w, h): (f32, f32), status: &Status, order: Option<&[RailIcon]>) -> Vec<Slot> {
+    let listed = |icon: &RailIcon| order.is_none_or(|order| order.contains(icon));
+    let icons: Vec<RailIcon> = TOOLBAR_ICONS
+        .into_iter()
+        .filter(|icon| listed(icon) && size(*icon, status).is_some())
+        .collect();
+    let share = (w - 2.0 * rail::BAR_PAD) / icons.len().max(1) as f32;
+    let (pw, ph) = (TOOLBAR_PAD.0.min(share), TOOLBAR_PAD.1.min(h));
+    icons
+        .into_iter()
+        .enumerate()
+        .map(|(i, icon)| Slot {
+            icon,
+            x: (rail::BAR_PAD + share * (i as f32 + 0.5) - pw / 2.0).round(),
+            y: ((h - ph) / 2.0).round(),
+            w: pw,
+            h: ph,
+        })
+        .collect()
+}
+
+/// The toolbar icon whose share of the bar `x` is in.
+pub fn toolbar_at(x: f32, slots: &[Slot], w: f32) -> Option<RailIcon> {
+    let share = (w - 2.0 * rail::BAR_PAD) / slots.len().max(1) as f32;
+    let within = |slot: &&Slot| (x - (slot.x + slot.w / 2.0)).abs() <= share / 2.0;
+    slots.iter().find(within).map(|slot| slot.icon)
 }
 
 /// An icon's size, while the machine has what it shows.
@@ -311,6 +394,57 @@ mod tests {
         assert_eq!((battery.y, battery.h), (9.0, 18.0));
         assert_eq!(slots[1].x + slots[1].w + ICON_GAP, battery.x);
         assert_eq!(slots[0].x + slots[0].w + ICON_GAP, slots[1].x);
+    }
+
+    #[test]
+    fn the_toolbar_spreads_the_icons_with_a_drawer_evenly() {
+        let mut status = phone();
+        status.sound = Some(crate::Sound {
+            volume: 0.5,
+            muted: false,
+            failed: false,
+        });
+        let slots = toolbar_slots((390.0, 56.0), &status, None);
+        let icons: Vec<_> = slots.iter().map(|s| s.icon).collect();
+        // No pad for the modem: it has no drawer.
+        assert_eq!(
+            icons,
+            [
+                RailIcon::Sound,
+                RailIcon::Bluetooth,
+                RailIcon::Wifi,
+                RailIcon::Battery
+            ]
+        );
+        let share = (390.0 - 2.0 * rail::BAR_PAD) / 4.0;
+        let centre = |s: &Slot| s.x + s.w / 2.0;
+        // To the whole px.
+        assert!((centre(&slots[0]) - (rail::BAR_PAD + share / 2.0)).abs() <= 0.5);
+        assert!((centre(&slots[3]) - (390.0 - rail::BAR_PAD - share / 2.0)).abs() <= 0.5);
+        assert_eq!((slots[0].w, slots[0].h, slots[0].y), (52.0, 40.0, 8.0));
+        assert_eq!(toolbar_at(20.0, &slots, 390.0), Some(RailIcon::Sound));
+        assert_eq!(toolbar_at(195.5, &slots, 390.0), Some(RailIcon::Wifi));
+        assert_eq!(toolbar_at(385.0, &slots, 390.0), None);
+        assert_eq!(toolbar_at(5.0, &slots, 390.0), None);
+    }
+
+    #[test]
+    fn the_toolbar_s_pads_narrow_to_share_a_crowded_bar() {
+        let all = Status {
+            tailscale: Some(crate::Tailscale::Off),
+            displays: Some(crate::Displays::BUILT_IN),
+            agents: Some(crate::Agents::default()),
+            sound: Some(crate::Sound {
+                volume: 0.5,
+                muted: false,
+                failed: false,
+            }),
+            ..phone()
+        };
+        let slots = toolbar_slots((390.0, 56.0), &all, None);
+        assert_eq!(slots.len(), 7);
+        assert!(slots.windows(2).all(|p| p[0].x + p[0].w <= p[1].x + 1.0));
+        assert!(slots[0].w < 52.0);
     }
 
     #[test]

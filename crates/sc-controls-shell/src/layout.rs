@@ -402,6 +402,8 @@ impl Layout {
 pub struct Fit {
     pub width: f32,
     pub row: f32,
+    /// The keys along the foot, where there are keys to press.
+    pub keys: bool,
 }
 
 impl Fit {
@@ -409,13 +411,16 @@ impl Fit {
     pub const RAIL: Fit = Fit {
         width: WIDTH,
         row: ROW_MIN,
+        keys: true,
     };
 
-    /// Across a phone `width` wide, for a finger.
-    pub fn phone(width: f32) -> Fit {
+    /// Across a phone `width` wide, for a finger; `keys` while it has a
+    /// keyboard plugged in.
+    pub fn phone(width: f32, keys: bool) -> Fit {
         Fit {
             width: (width - 2.0 * PHONE_MARGIN).max(WIDTH),
             row: FINGER,
+            keys,
         }
     }
 }
@@ -567,7 +572,8 @@ pub(crate) fn layout<I>(
 
     let mut keys = Vec::new();
     let (mut x, mut line) = (0.0, 0);
-    for (key, label) in crate::footer(model, view.selected) {
+    let hints = crate::footer(model, view.selected);
+    for (key, label) in hints.into_iter().filter(|_| view.fit.keys) {
         let w = measure.mono(&format!("{key} {label}"), SMALL);
         if x > 0.0 && x + w > inner {
             x = 0.0;
@@ -579,7 +585,12 @@ pub(crate) fn layout<I>(
     let key_lines = keys.last().map_or(0, |k| k.1 + 1) as f32;
     let keys_h = key_lines * SMALL_LINE + (key_lines - 1.0).max(0.0) * KEYS_GAP_Y;
 
-    let below = STATUS_TOP + status_h + KEYS_TOP + 1.0 + KEYS_PAD + keys_h + PAD;
+    // Without keys the drawer ends under its status.
+    let foot = match keys.is_empty() {
+        true => 0.0,
+        false => KEYS_TOP + 1.0 + KEYS_PAD + keys_h,
+    };
+    let below = STATUS_TOP + status_h + foot + PAD;
     let list_h = content.min(max_height - list_top - below).max(0.0);
     let mut scroll = view.scroll;
     // What is beside the selection first, so that the selection has the
@@ -602,7 +613,7 @@ pub(crate) fn layout<I>(
     let keys_y = rule + 1.0 + KEYS_PAD;
     Layout {
         width: view.fit.width,
-        height: keys_y + keys_h + PAD,
+        height: status_y + status_h + foot + PAD,
         title: model.title.clone(),
         switch,
         list: Rect {
@@ -954,9 +965,14 @@ mod tests {
     #[test]
     fn a_phone_s_drawer_is_as_wide_as_its_screen_allows_with_rows_a_finger_picks() {
         let mut shell = Shell::default();
-        shell.fit = Fit::phone(390.0);
+        shell.fit = Fit::phone(390.0, false);
         let layout = shell.layout(&model(1), &Mono, TALL);
         assert_eq!(layout.width, 354.0);
+        // No keys to press: it ends a padding under its line of status.
+        assert!(layout.keys.is_empty());
+        assert_eq!(layout.height, layout.status.y + 16.0 + 10.0);
+        shell.fit = Fit::phone(390.0, true);
+        assert!(!shell.layout(&model(1), &Mono, TALL).keys.is_empty());
         let switch = layout.switch.as_ref().unwrap();
         assert_eq!((switch.rect.w, switch.rect.h), (334.0, 44.0));
         assert_eq!(switch.track.right(), 344.0 - 6.0);
@@ -964,7 +980,7 @@ mod tests {
             .iter()
             .all(|r| r.rect.h >= 44.0 && r.rect.w == 334.0));
         // No narrower than beside a rail, on a screen that is.
-        assert_eq!(Fit::phone(320.0).width, Fit::RAIL.width);
+        assert_eq!(Fit::phone(320.0, false).width, Fit::RAIL.width);
     }
 
     #[test]
