@@ -7,3 +7,4 @@ edition.workspace = true
 sc-catalog = { path = "../sc-catalog" }
 sc-config = { path = "../sc-config" }
 sc-layout = { path = "../sc-layout" }
+sc-rex = { path = "../sc-rex" }

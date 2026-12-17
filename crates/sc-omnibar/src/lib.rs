@@ -36,6 +36,8 @@ pub enum Mode {
     Notices,
     /// Rex sessions that run with no client here.
     Attach,
+    /// The Rex servers to start a session on, and one to add.
+    Hosts,
 }
 
 impl Mode {
@@ -46,6 +48,7 @@ impl Mode {
             Mode::Rename => "rename",
             Mode::Notices => "notices",
             Mode::Attach => "attach",
+            Mode::Hosts => "new session",
         }
     }
 
@@ -56,6 +59,7 @@ impl Mode {
             Mode::Rename => "a name, or empty for its number",
             Mode::Notices => "filter notices",
             Mode::Attach => "detached sessions",
+            Mode::Hosts => "a host, or an address to add",
         }
     }
 }
@@ -102,6 +106,90 @@ impl Session {
     }
 }
 
+/// A Rex server a session can be started on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    /// What [`Target::NewSession`] names it by: the entry that added it,
+    /// else where it answers.
+    pub key: String,
+    /// What its sessions' `host` says; `here` for this machine.
+    pub label: String,
+    /// The machine names it answers at, lowercase.
+    pub names: Vec<String>,
+    pub source: HostSource,
+    pub reach: Reach,
+}
+
+/// How springchick knows of a Rex server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostSource {
+    Here,
+    /// It answered as one on the tailnet.
+    Tailnet,
+    /// `[rex] hosts`.
+    Config,
+    /// Added from the omnibar: it can be forgotten there too.
+    Added,
+}
+
+/// What a Rex server answered on the last search.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reach {
+    Answering,
+    /// Not yet asked, or asked and not yet answered.
+    Asking,
+    Silent,
+    /// Something answered that is no Rex server.
+    NoServer,
+    Refused(String),
+}
+
+impl Host {
+    pub fn machine(&self) -> &str {
+        match self.source {
+            HostSource::Here => "this machine",
+            _ => &self.label,
+        }
+    }
+
+    /// Whether `entry`, as `[rex] hosts` spells one, names this server.
+    pub fn is(&self, entry: &str) -> bool {
+        let entry = entry.trim();
+        if self.key == entry {
+            return true;
+        }
+        let Some(server) = sc_rex::probe::configured(entry) else {
+            return false;
+        };
+        server
+            .endpoints
+            .iter()
+            .filter_map(|e| sc_rex::remote(e).map(|(name, _)| name))
+            .any(|name| self.names.contains(&name))
+    }
+
+    fn meta(&self) -> String {
+        let source = match self.source {
+            HostSource::Here => "",
+            HostSource::Tailnet => "tailnet",
+            HostSource::Config => "config",
+            HostSource::Added => "added",
+        };
+        let reach = match &self.reach {
+            Reach::Answering => String::new(),
+            Reach::Asking => "asking…".into(),
+            Reach::Silent => "not answering".into(),
+            Reach::NoServer => "no Rex server".into(),
+            Reach::Refused(why) => format!("refuses: {why}"),
+        };
+        [source, &reach]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 /// What the omnibar can know about the session, taken when it opens.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -129,6 +217,7 @@ pub struct Facts {
     /// Unix seconds.
     pub now: u64,
     pub sessions: Vec<Session>,
+    pub hosts: Vec<Host>,
     /// The keys bound to an action, as its row shows them.
     pub keys: Vec<(Action, String)>,
     /// The session ended last that Rex still holds, by name.
@@ -206,6 +295,12 @@ pub enum Target {
     End,
     /// Brings back the session ended last.
     Undo,
+    /// A new session on the Rex server with this [`Host::key`].
+    NewSession(String),
+    /// Asks this server on every search from now on; the sheet stays.
+    AddHost(String),
+    /// No longer asks the server added as this; the sheet stays.
+    ForgetHost(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +315,7 @@ pub enum Kind {
     /// A group's first row: a label, never selected.
     Header,
     Session,
+    Host,
 }
 
 impl Kind {
@@ -235,6 +331,7 @@ impl Kind {
             Kind::Notice => "notice",
             Kind::Header => "header",
             Kind::Session => "session",
+            Kind::Host => "host",
         }
     }
 
@@ -248,6 +345,7 @@ impl Kind {
             Kind::Name => "names",
             Kind::Notice | Kind::Header => "notices",
             Kind::Session => "sessions",
+            Kind::Host => "hosts",
         }
     }
 }
@@ -688,6 +786,19 @@ impl Omnibar {
             plan.hints.push(("esc", "close".into()));
             return Some(plan);
         }
+        if let Target::NewSession(key) | Target::AddHost(key) = &r.target {
+            let note = host_note(f, &r.target);
+            if note.warn {
+                plan.hints.clear();
+            }
+            plan.note = Some(note);
+            let added = |h: &&Host| &h.key == key && h.source == HostSource::Added;
+            if matches!(r.target, Target::NewSession(_)) && f.hosts.iter().any(|h| added(&h)) {
+                plan.hints.push(("ctrl+d", "forget".into()));
+            }
+            plan.hints.push(("esc", "close".into()));
+            return Some(plan);
+        }
         if let (Target::End, Some(s)) = (&r.target, f.session()) {
             plan.note = Some(end_note(s, self.armed));
             if self.armed {
@@ -804,6 +915,7 @@ impl Omnibar {
             ),
             Mode::Notices => notices::rows(&self.facts, self.field.text()),
             Mode::Attach => sessions(&self.facts, self.field.text()),
+            Mode::Hosts => hosts(&self.facts, self.field.text()),
         }
     }
 
@@ -822,9 +934,28 @@ impl Omnibar {
     /// search finishes. The rows follow; the cursor stays on what it was on,
     /// wherever that row went, with the window Tab picked.
     pub fn set_sessions(&mut self, sessions: Vec<Session>) {
+        self.refind(|f| f.sessions = sessions);
+    }
+
+    /// The Rex servers, as [`Self::set_sessions`] takes the sessions.
+    pub fn set_hosts(&mut self, hosts: Vec<Host>) {
+        self.refind(|f| f.hosts = hosts);
+    }
+
+    /// The host added as `key`: the field empties and the cursor goes to it.
+    pub fn added(&mut self, key: &str) {
+        self.field = Field::default();
+        self.edited();
+        let to = Target::NewSession(key.to_owned());
+        if let Some(i) = self.rows.iter().position(|r| r.target == to) {
+            self.select(i);
+        }
+    }
+
+    fn refind(&mut self, change: impl FnOnce(&mut Facts)) {
         let on = self.current().map(|r| r.target.clone());
         let (instance, armed) = (self.instance, self.armed);
-        self.facts.sessions = sessions;
+        change(&mut self.facts);
         self.rows = self.find();
         let kept = self
             .rows
@@ -1008,6 +1139,13 @@ impl Omnibar {
     /// The notice under the cursor goes, or with `group` all its group;
     /// the cursor takes the next one, or the one before when there is none.
     fn dismiss(&mut self, group: bool) -> Option<Outcome> {
+        if let Target::NewSession(key) = &self.current()?.target {
+            let added = |h: &Host| &h.key == key && h.source == HostSource::Added;
+            return match self.facts.hosts.iter().any(added) {
+                true => Some(Outcome::Run(Target::ForgetHost(key.clone()))),
+                false => None,
+            };
+        }
         let Target::Notice { id, .. } = self.current()?.target else {
             return None;
         };
@@ -1151,12 +1289,30 @@ fn everything(f: &Facts) -> Vec<Row> {
             0.0,
         ));
     }
+    for h in f.hosts.iter().filter(|h| h.reach == Reach::Answering) {
+        rows.push(row(
+            Kind::Host,
+            &format!("new session on {}", h.machine()),
+            "",
+            "start",
+            Target::NewSession(h.key.clone()),
+            0.0,
+        ));
+    }
     rows.push(row(
         Kind::Mode,
         "overview",
         "",
         "switch to",
         Target::Mode(Mode::Overview),
+        0.0,
+    ));
+    rows.push(row(
+        Kind::Mode,
+        "new session",
+        "on a Rex server",
+        "switch to",
+        Target::Mode(Mode::Hosts),
         0.0,
     ));
     rows.push(row(
@@ -1311,6 +1467,28 @@ pub fn sessions(f: &Facts, query: &str) -> Vec<Row> {
             Some(r)
         })
         .collect();
+    let mut groups: Vec<String> = rows.iter().map(|r| r.group.clone()).collect();
+    groups.dedup();
+    for group in groups {
+        let host = f.hosts.iter().find(|h| h.label == group);
+        let Some(h) = host.filter(|h| h.reach == Reach::Answering) else {
+            continue;
+        };
+        let last = rows
+            .iter()
+            .rposition(|r| r.group == group)
+            .map_or(0, |i| i + 1);
+        let mut r = row(
+            Kind::Host,
+            "new session",
+            "",
+            "start",
+            Target::NewSession(h.key.clone()),
+            0.0,
+        );
+        r.group = group;
+        rows.insert(last, r);
+    }
     if rows.is_empty() {
         rows.push(row(
             Kind::Session,
@@ -1343,6 +1521,87 @@ fn session_match(q: &str, s: &Session) -> Option<sc_catalog::Match> {
         (Some(a), Some(b)) if b.score > a.score => Some(b),
         (Some(a), _) => Some(a),
         (None, b) => b,
+    }
+}
+
+/// Every Rex server known, to start a session on, then what you typed as
+/// a server to add, unless it names one known or only filters them.
+pub fn hosts(f: &Facts, query: &str) -> Vec<Row> {
+    let typed = query.trim();
+    let q = typed.to_lowercase();
+    let mut rows: Vec<Row> = f
+        .hosts
+        .iter()
+        .filter_map(|h| {
+            let mut r = row(
+                Kind::Host,
+                h.machine(),
+                &h.meta(),
+                "start",
+                Target::NewSession(h.key.clone()),
+                0.0,
+            );
+            if !q.is_empty() {
+                let m = sc_catalog::scored(&q, &r.name, 0.0)?;
+                (r.score, r.hits) = (m.score, m.hits);
+            }
+            Some(r)
+        })
+        .collect();
+    if !q.is_empty() {
+        best_first(&mut rows);
+    }
+    let known = f.hosts.iter().any(|h| h.is(typed));
+    let address = sc_rex::probe::configured(typed).is_some();
+    if !typed.is_empty() && !known && (address || rows.is_empty()) {
+        let mut r = row(
+            Kind::Host,
+            &format!("add {typed}"),
+            "",
+            "add",
+            Target::AddHost(typed.to_owned()),
+            0.0,
+        );
+        r.group = "new host".into();
+        rows.push(r);
+    }
+    rows
+}
+
+/// Under a host to start a session on, or one to add.
+fn host_note(f: &Facts, target: &Target) -> Note {
+    let note = |text: String, warn| Note { text, warn };
+    if let Target::AddHost(entry) = target {
+        return match sc_rex::probe::configured(entry) {
+            Some(_) => note(format!("Asks {entry} on every search from now on."), false),
+            None => note(
+                "Not a Rex server's address: NAME, NAME:PORT or https://NAME:PORT.".into(),
+                true,
+            ),
+        };
+    }
+    let Target::NewSession(key) = target else {
+        return note(String::new(), false);
+    };
+    let Some(h) = f.hosts.iter().find(|h| &h.key == key) else {
+        return note("That server is gone.".into(), true);
+    };
+    let m = h.machine();
+    match &h.reach {
+        Reach::Answering => {
+            let named = match f.name(f.workspace) {
+                "" => String::new(),
+                name => format!(", named {name}"),
+            };
+            note(
+                format!("Starts a session on {m} with one shell{named}."),
+                false,
+            )
+        }
+        Reach::Asking => note(format!("Asking {m}…"), true),
+        Reach::Silent => note(format!("{m} is not answering."), true),
+        Reach::NoServer => note(format!("No Rex server answers on {m}."), true),
+        Reach::Refused(why) => note(format!("{m} does not let springchick in: {why}"), true),
     }
 }
 
@@ -1542,6 +1801,7 @@ mod tests {
             notices: Vec::new(),
             now: 0,
             sessions: Vec::new(),
+            hosts: Vec::new(),
             keys: vec![(Action::Lock, "Super+l".into())],
             held: None,
             drawers: Vec::new(),
@@ -2277,6 +2537,181 @@ mod tests {
             attach(sessions(&f, "notes")),
             [("notes".to_string(), vec![0, 1, 2, 3, 4])]
         );
+    }
+
+    fn host(label: &str, source: HostSource, reach: Reach) -> Host {
+        let name = format!("{label}.x.ts.net");
+        Host {
+            key: match source {
+                HostSource::Tailnet => format!("https://{name}:7297"),
+                _ => name.clone(),
+            },
+            label: label.into(),
+            names: vec![name],
+            source,
+            reach,
+        }
+    }
+
+    fn with_hosts() -> Facts {
+        Facts {
+            hosts: vec![
+                Host {
+                    key: "/run/rex.sock".into(),
+                    label: "here".into(),
+                    names: Vec::new(),
+                    source: HostSource::Here,
+                    reach: Reach::Answering,
+                },
+                host("fox", HostSource::Tailnet, Reach::Answering),
+                host("mtop", HostSource::Config, Reach::Silent),
+                host("box", HostSource::Added, Reach::Answering),
+            ],
+            ..facts()
+        }
+    }
+
+    fn shown(o: &Omnibar) -> Vec<(&str, &str, &str)> {
+        o.rows()
+            .iter()
+            .map(|r| (&*r.group, &*r.name, &*r.meta))
+            .collect()
+    }
+
+    #[test]
+    fn hosts_list_every_server_and_enter_starts_on_one_that_answers() {
+        let mut o = Omnibar::default();
+        o.open(with_hosts(), Mode::Hosts, false);
+        assert_eq!(
+            shown(&o),
+            [
+                ("hosts", "this machine", ""),
+                ("hosts", "fox", "tailnet"),
+                ("hosts", "mtop", "config · not answering"),
+                ("hosts", "box", "added"),
+            ]
+        );
+        o.select(1);
+        assert_eq!(
+            o.plan().unwrap().note.unwrap().text,
+            "Starts a session on fox with one shell."
+        );
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::NewSession(
+                "https://fox.x.ts.net:7297".into()
+            )))
+        );
+        o.select(2);
+        assert!(o.plan().unwrap().note.unwrap().warn);
+        assert_eq!(o.key(Key::Enter), None);
+    }
+
+    #[test]
+    fn a_session_started_takes_the_workspace_s_name() {
+        let mut f = with_hosts();
+        f.names = vec!["build".into()];
+        let mut o = Omnibar::default();
+        o.open(f, Mode::Hosts, false);
+        assert_eq!(
+            o.plan().unwrap().note.unwrap().text,
+            "Starts a session on this machine with one shell, named build."
+        );
+    }
+
+    #[test]
+    fn an_address_no_server_has_is_offered_to_add() {
+        let added = |text: &str| -> Vec<String> {
+            hosts(&with_hosts(), text)
+                .into_iter()
+                .filter(|r| matches!(r.target, Target::AddHost(_)))
+                .map(|r| r.name)
+                .collect()
+        };
+        assert_eq!(added("ruter.x.ts.net:7297"), ["add ruter.x.ts.net:7297"]);
+        assert!(added("fox.x.ts.net").is_empty());
+        assert!(added("https://mtop.x.ts.net").is_empty());
+        assert!(added("").is_empty());
+        let mut o = Omnibar::default();
+        o.open(with_hosts(), Mode::Hosts, false);
+        o.field.fill("fox/x");
+        o.edited();
+        assert_eq!(shown(&o), [("new host", "add fox/x", "")]);
+        assert!(o.plan().unwrap().note.unwrap().warn);
+        assert_eq!(o.key(Key::Enter), None);
+        o.field.fill("ruter");
+        o.edited();
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::AddHost("ruter".into())))
+        );
+    }
+
+    #[test]
+    fn only_a_host_added_here_is_forgotten_here() {
+        let mut o = Omnibar::default();
+        o.open(with_hosts(), Mode::Hosts, false);
+        o.select(2);
+        assert_eq!(o.key(Key::Dismiss), None);
+        o.select(3);
+        let hints = o.plan().unwrap().hints;
+        assert!(hints.contains(&("ctrl+d", "forget".into())));
+        assert_eq!(
+            o.key(Key::Dismiss),
+            Some(Outcome::Run(Target::ForgetHost("box.x.ts.net".into())))
+        );
+    }
+
+    #[test]
+    fn a_host_added_takes_the_cursor_as_it_is_asked() {
+        let mut o = Omnibar::default();
+        let mut f = with_hosts();
+        o.open(f.clone(), Mode::Hosts, false);
+        o.field.fill("ruter");
+        o.edited();
+        f.hosts
+            .push(host("ruter", HostSource::Added, Reach::Asking));
+        o.set_hosts(f.hosts.clone());
+        o.added("ruter.x.ts.net");
+        assert_eq!(o.current().unwrap().name, "ruter");
+        assert_eq!(o.key(Key::Enter), None);
+        f.hosts.last_mut().unwrap().reach = Reach::Answering;
+        f.hosts
+            .insert(0, host("aaa", HostSource::Tailnet, Reach::Answering));
+        o.set_hosts(f.hosts);
+        assert_eq!(o.current().unwrap().name, "ruter");
+        assert!(o.key(Key::Enter).is_some());
+    }
+
+    #[test]
+    fn the_launcher_and_attach_offer_a_new_session_on_a_server_that_answers() {
+        let mut f = with_hosts();
+        f.sessions = vec![Session {
+            id: "s1".into(),
+            name: "api".into(),
+            host: "fox".into(),
+            blocks: 1,
+            attached: false,
+            workspace: None,
+        }];
+        let new = |rows: Vec<Row>| -> Vec<(String, String)> {
+            rows.into_iter()
+                .filter(|r| matches!(r.target, Target::NewSession(_)))
+                .map(|r| (r.group, r.name))
+                .collect()
+        };
+        let pair = |g: &str, n: &str| (g.to_string(), n.to_string());
+        assert_eq!(
+            new(search(&f, "new fox")),
+            [pair("hosts", "new session on fox")]
+        );
+        assert!(new(search(&f, "new mtop")).is_empty());
+        assert!(search(&f, "new sess")
+            .iter()
+            .any(|r| r.target == Target::Mode(Mode::Hosts)));
+        let rows = sessions(&f, "");
+        assert_eq!(new(rows.clone()), [pair("fox", "new session")]);
+        assert_eq!(rows[0].name, "api");
     }
 
     #[test]

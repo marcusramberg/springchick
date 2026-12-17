@@ -97,7 +97,7 @@ pub struct Command {
 
 pub const ORIENTATIONS: &[&str] = &["normal", "bottom-up", "left-up", "right-up", "undefined"];
 pub const KEYBOARD: &[&str] = &["up", "down"];
-pub const OMNIBAR_MODES: &[&str] = &["launch", "overview", "rename", "notices", "close"];
+pub const OMNIBAR_MODES: &[&str] = &["launch", "overview", "rename", "notices", "hosts", "close"];
 
 /// Any keysym name works; these are the ones a phone has.
 pub const KEYS: &[&str] = &[
@@ -182,7 +182,7 @@ pub const COMMANDS: &[Command] = &[
         args: &[opt(
             "MODE",
             Kind::OneOf(OMNIBAR_MODES),
-            "launch (the default), overview, rename, notices, or close",
+            "launch (the default), overview, rename, notices, hosts, or close",
         )],
         help: "Show the omnibar in a mode, or close it",
         examples: &["omnibar", "omnibar overview", "omnibar close"],
@@ -200,6 +200,31 @@ pub const COMMANDS: &[Command] = &[
         args: &[],
         help: "An activation token for the window you run in: a window opened with it as XDG_ACTIVATION_TOKEN comes forward only while you're in that one",
         examples: &["token"],
+    },
+    Command {
+        name: "hosts",
+        group: Group::Shell,
+        args: &[],
+        help: "List the Rex servers to start a session on: LABEL KEY SOURCE STATE",
+        examples: &["hosts"],
+    },
+    Command {
+        name: "host-add",
+        group: Group::Shell,
+        args: &[req(
+            "ADDRESS",
+            Kind::Text,
+            "NAME, NAME:PORT or https://NAME:PORT, as in [rex] hosts",
+        )],
+        help: "Ask a Rex server on every search from now on, as the omnibar's add does",
+        examples: &["host-add fox.example.ts.net:7297"],
+    },
+    Command {
+        name: "host-forget",
+        group: Group::Shell,
+        args: &[req("ADDRESS", Kind::Text, "As it was added")],
+        help: "Stop asking a Rex server added with host-add or the omnibar",
+        examples: &["host-forget fox.example.ts.net:7297"],
     },
     Command {
         name: "workspaces",

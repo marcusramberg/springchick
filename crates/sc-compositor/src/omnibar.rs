@@ -468,6 +468,7 @@ impl State {
             notices: self.notice_facts(),
             now,
             sessions: self.rex_sessions(),
+            hosts: self.rex_hosts(),
             keys: self.keys.hints.clone(),
             drawers: self.drawer.rows(),
             held: self.rex_held(),
@@ -557,6 +558,8 @@ impl State {
                 self.move_workspace_of(window as usize, dy);
                 self.refresh_omnibar(false);
             }
+            Some(Outcome::Run(Target::AddHost(entry))) => self.add_host_here(&entry),
+            Some(Outcome::Run(Target::ForgetHost(entry))) => self.forget_host_here(&entry),
             Some(Outcome::Run(target)) => {
                 let side = self.omnibar.model.side();
                 let raises = self.omnibar_form().raises();
@@ -614,6 +617,22 @@ impl State {
             Target::Notice { id, alt } => self.run_notice(id, alt),
             Target::Notices(_) => {}
             Target::Attach(id) => self.attach_session(&id),
+            Target::NewSession(key) => self.rex_start_on(&key),
+            Target::AddHost(entry) => self.add_host_here(&entry),
+            Target::ForgetHost(entry) => self.forget_host_here(&entry),
+        }
+    }
+
+    /// The sheet stays: the host's row shows it being asked.
+    fn add_host_here(&mut self, entry: &str) {
+        if let Err(why) = self.rex_add_host(entry) {
+            self.say("rex", crate::notices::Said::News(why));
+        }
+    }
+
+    fn forget_host_here(&mut self, entry: &str) {
+        if let Err(why) = self.rex_forget_host(entry) {
+            self.say("rex", crate::notices::Said::News(why));
         }
     }
 

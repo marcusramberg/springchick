@@ -105,6 +105,11 @@ impl Memory {
         endpoints
     }
 
+    /// What `endpoint` answered last, if it was asked.
+    pub fn last(&self, endpoint: &str) -> Option<&Answer> {
+        self.kept.get(endpoint).map(|k| &k.answer)
+    }
+
     /// Whether `endpoint` answered as a server lately.
     pub fn is_server(&self, endpoint: &str, now: Instant) -> bool {
         let kept = self.kept.get(endpoint).and_then(|k| k.server);
@@ -270,7 +275,9 @@ mod tests {
         let mut memory = Memory::default();
         let fox = peer("fox", FOX);
         assert_eq!(memory.endpoints(&fox, now), [FOX]);
+        assert_eq!(memory.last(FOX), None);
         memory.record(FOX, Answer::Other, now);
+        assert_eq!(memory.last(FOX), Some(&Answer::Other));
         assert!(memory.endpoints(&fox, after(now, 59 * 60)).is_empty());
         assert_eq!(memory.endpoints(&fox, after(now, 60 * 60)), [FOX]);
     }

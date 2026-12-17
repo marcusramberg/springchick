@@ -2869,6 +2869,7 @@ dependencies = [
  "sc-catalog",
  "sc-config",
  "sc-layout",
+ "sc-rex",
 ]
 
 [[package]]

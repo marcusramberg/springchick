@@ -97,9 +97,13 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
                 .map(|w| w.id);
             stack(f, lit, Some(*ws))
         }
-        Target::Mode(_) | Target::Notice { .. } | Target::Notices(_) | Target::Attach(_) => {
-            stack(f, None, None)
-        }
+        Target::Mode(_)
+        | Target::Notice { .. }
+        | Target::Notices(_)
+        | Target::Attach(_)
+        | Target::NewSession(_)
+        | Target::AddHost(_)
+        | Target::ForgetHost(_) => stack(f, None, None),
         Target::Detach | Target::End | Target::Undo => stack(f, None, Some(f.workspace)),
         Target::Rename(to) => {
             let mut d = stack(f, None, Some(f.workspace));

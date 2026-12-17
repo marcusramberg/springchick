@@ -111,6 +111,12 @@ pub enum DebugCmd {
     /// An activation token whose origin is the window the asking process
     /// runs in, by its pid, which the socket fills in.
     Token(Option<u32>),
+    /// The Rex servers the omnibar offers: see [`hosts_dump`].
+    Hosts,
+    /// Asks a Rex server on every search, as the omnibar's add does.
+    HostAdd(String),
+    /// Stops asking a Rex server added here.
+    HostForget(String),
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
     /// is written. Without a path `screenshot` is `action screenshot`.
     Screenshot(String),
@@ -165,6 +171,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "windows" => DebugCmd::Windows,
             "sheet" => DebugCmd::Sheet,
             "token" => DebugCmd::Token(None),
+            "hosts" => DebugCmd::Hosts,
             _ => return None,
         })
     }
@@ -359,6 +366,16 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             DebugCmd::Go(workspace)
         }
         "rename" => DebugCmd::Rename(rest(tok)),
+        "host-add" | "host-forget" => {
+            let address = rest(tok);
+            if address.is_empty() {
+                return Err("parse: missing address".to_string());
+            }
+            match verb {
+                "host-add" => DebugCmd::HostAdd(address),
+                _ => DebugCmd::HostForget(address),
+            }
+        }
         "omnibar" => {
             use sc_omnibar::Mode;
             let mode = match tok.next() {
@@ -366,6 +383,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
                 Some("overview") => Some(Mode::Overview),
                 Some("rename") => Some(Mode::Rename),
                 Some("notices") => Some(Mode::Notices),
+                Some("hosts") => Some(Mode::Hosts),
                 Some("close") => None,
                 Some(other) => return Err(format!("parse: unknown omnibar mode {other}")),
             };
@@ -581,6 +599,9 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Sheet
             | DebugCmd::Keyboard(_)
             | DebugCmd::Token(_)
+            | DebugCmd::Hosts
+            | DebugCmd::HostAdd(_)
+            | DebugCmd::HostForget(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -603,6 +624,8 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 | DebugCmd::Focus(_)
                 | DebugCmd::Go(_)
                 | DebugCmd::Rename(_)
+                | DebugCmd::HostAdd(_)
+                | DebugCmd::HostForget(_)
                 | DebugCmd::Omnibar(_)
         )
     {
@@ -922,6 +945,21 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 None => "err no window of yours\n".to_string(),
             });
         }
+        DebugCmd::Hosts => {
+            let _ = reply.send(format!("ok {}\n", hosts_dump(&state.rex_hosts())));
+        }
+        DebugCmd::HostAdd(address) => {
+            let _ = match state.rex_add_host(&address) {
+                Ok(()) => reply.send("ok\n".into()),
+                Err(why) => reply.send(format!("err {why}\n")),
+            };
+        }
+        DebugCmd::HostForget(address) => {
+            let _ = match state.rex_forget_host(&address) {
+                Ok(()) => reply.send("ok\n".into()),
+                Err(why) => reply.send(format!("err {why}\n")),
+            };
+        }
         DebugCmd::Screenshot(path) => {
             // A capture the user has coming is theirs: it serves this too.
             state
@@ -1136,6 +1174,31 @@ pub fn sheet_dump(rows: Option<Vec<SheetRow>>) -> String {
     records.join(" | ")
 }
 
+/// One record per server, `LABEL KEY SOURCE STATE`, split by ` | `.
+pub fn hosts_dump(hosts: &[sc_omnibar::Host]) -> String {
+    use sc_omnibar::{HostSource, Reach};
+    let hosts: Vec<String> = hosts
+        .iter()
+        .map(|h| {
+            let source = match h.source {
+                HostSource::Here => "here",
+                HostSource::Tailnet => "tailnet",
+                HostSource::Config => "config",
+                HostSource::Added => "added",
+            };
+            let state = match &h.reach {
+                Reach::Answering => "answering".to_string(),
+                Reach::Asking => "asking".to_string(),
+                Reach::Silent => "silent".to_string(),
+                Reach::NoServer => "no-server".to_string(),
+                Reach::Refused(why) => format!("refused {}", why.replace(['\n', '|'], " ")),
+            };
+            format!("{} {} {source} {state}", h.label, h.key)
+        })
+        .collect();
+    hosts.join(" | ")
+}
+
 /// What keeps [`idle`] false, for a `settle` that timed out: a frame loop
 /// pinned on with nothing moving is otherwise found by guessing.
 fn busy(state: &State) -> String {
@@ -1274,6 +1337,13 @@ mod tests {
         );
         assert!(p("go").is_err());
         assert_eq!(p("rename"), Ok(DebugCmd::Rename(String::new())));
+        assert_eq!(p("hosts"), Ok(DebugCmd::Hosts));
+        assert_eq!(
+            p("host-add fox.x.ts.net:7297"),
+            Ok(DebugCmd::HostAdd("fox.x.ts.net:7297".into()))
+        );
+        assert_eq!(p("host-forget fox"), Ok(DebugCmd::HostForget("fox".into())));
+        assert!(p("host-add").is_err());
         assert_eq!(p("rename mail"), Ok(DebugCmd::Rename("mail".into())));
         assert_eq!(
             p("omnibar"),
