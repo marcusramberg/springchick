@@ -79,7 +79,8 @@ pub(crate) fn leave(canvas: &Canvas, (_, alpha): (f32, f32)) {
     canvas.restore();
 }
 
-/// The keys and what they do, under a hairline at `rule`.
+/// The keys and what they do, under a hairline at `rule`. Neither where
+/// there are no keys to press.
 pub(crate) fn keys(
     canvas: &Canvas,
     rule: f32,
@@ -88,6 +89,9 @@ pub(crate) fn keys(
     fonts: &Fonts,
     theme: &Theme,
 ) {
+    if keys.is_empty() {
+        return;
+    }
     canvas.draw_rect(
         Rect::from_xywh(PAD, rule, width - 2.0 * PAD, 1.0),
         &fill(rgba(theme.fg, wash::HAIRLINE)),

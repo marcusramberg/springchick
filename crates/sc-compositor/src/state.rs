@@ -138,6 +138,8 @@ pub(crate) struct FramePrep {
     pub chrome: sc_layout::Chrome,
     /// The omnibar at rest along a phone's foot, while Home is drawn.
     pub rest: Option<crate::omnibar_draw::RestView>,
+    /// The toolbar along a phone's foot, while the recents are up.
+    pub toolbar: Option<crate::foot::ToolbarView>,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     pub rex_view: Option<crate::rex::RexView>,

@@ -12,7 +12,7 @@ use sc_controls_client::{Client, Event, Model};
 use sc_controls_model::{
     manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb,
 };
-use sc_controls_shell::{metrics, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
+use sc_controls_shell::{metrics, Fit, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use sc_controls_skia::Fonts;
 use sc_layout::Rect;
 use sc_skia::{fill, rgba, skia};
@@ -22,6 +22,7 @@ use smithay::wayland::selection::data_device::set_data_device_selection;
 use tracing::{info, warn};
 
 use crate::clock::{self, ClockState, CLOCK};
+use crate::columns::RailForm;
 use crate::pip::DragInput;
 use crate::state::State;
 
@@ -61,6 +62,13 @@ fn rail_icon(id: &str) -> Option<RailIcon> {
         DISPLAYS => Some(RailIcon::Displays),
         _ => None,
     }
+}
+
+/// The tool behind a rail icon, for those that have one.
+pub(crate) fn tool_of(icon: RailIcon) -> Option<&'static str> {
+    [WIFI, TAILSCALE, BATTERY, AGENTS, BLUETOOTH, SOUND, DISPLAYS]
+        .into_iter()
+        .find(|id| rail_icon(id) == Some(icon))
 }
 
 /// The Sound tool's row for the default output, which the volume keys step.
@@ -396,6 +404,9 @@ pub(crate) struct DrawerState {
     moving: bool,
     /// What holds one of the open drawer's sliders, and so has every move.
     sliding: Option<DragInput>,
+    /// A finger down on a phone's drawer, which picks when it lifts unless
+    /// it has dragged the list by then.
+    resting: Option<Resting>,
     /// The speaker as the Sound tool last said it.
     speaker: Option<sc_status::Sound>,
     /// When a volume key last put its guess on the rail, ahead of the tool.
@@ -403,6 +414,18 @@ pub(crate) struct DrawerState {
     /// A brightness key pressed with no drawer open: the OSD shows the answer.
     brightness_osd: Option<(Instant, Option<f32>)>,
 }
+
+struct Resting {
+    finger: DragInput,
+    hit: Hit,
+    /// Where it came down, and its height at the last move.
+    from: (f32, f32),
+    y: f32,
+    dragged: bool,
+}
+
+/// How far a finger moves on a drawer, logical px, before it drags the list.
+const DRAG_SLOP: f32 = 8.0;
 
 /// A volume key's guess stands this long without word from the tool, then
 /// the rail shows what the tool last said, even if that hasn't changed: a
@@ -473,6 +496,20 @@ impl DrawerState {
 
     pub fn is_open(&self) -> bool {
         self.open.is_some() || self.clock.open.is_some()
+    }
+
+    /// The rail icon of the tool whose drawer is open.
+    pub fn open_icon(&self) -> Option<RailIcon> {
+        self.open.as_ref().and_then(|(id, _)| rail_icon(id))
+    }
+
+    /// Whether the open drawer waits for something typed: a password.
+    pub fn asks_typing(&self) -> bool {
+        let prompt = |(id, _): &(String, Shell)| self.shown(id)?.prompt.as_ref();
+        self.open
+            .as_ref()
+            .and_then(prompt)
+            .is_some_and(|prompt| prompt.kind.typed())
     }
 
     /// Opening, or its switch's knob on the way over.
@@ -560,8 +597,9 @@ pub(crate) struct DrawerView {
     at: (f32, f32),
     /// The opening's offset and opacity.
     entering: (f32, f32),
-    /// Where the desktop starts, right of the rail.
-    left: f32,
+    /// What dims behind it: the desktop beside the rail, or a phone's
+    /// screen between its bar and its foot.
+    desk: Rect,
     /// The patch behind the icon that opened it.
     lit: Option<Rect>,
 }
@@ -583,17 +621,10 @@ fn theme(theme: &sc_config::Theme) -> sc_controls_skia::Theme {
 }
 
 /// The desktop dimmed beside a rail that stays lit, the icon's patch, and
-/// the drawer. `size` is the output's, physical px.
-pub(crate) fn draw(
-    canvas: &Canvas,
-    view: &DrawerView,
-    colours: &sc_config::Theme,
-    scale: f32,
-    size: (f32, f32),
-) {
+/// the drawer.
+pub(crate) fn draw(canvas: &Canvas, view: &DrawerView, colours: &sc_config::Theme, scale: f32) {
     let (_, shown) = view.entering;
-    let desk = skia_safe::Rect::from_ltrb(view.left, 0.0, size.0, size.1);
-    canvas.draw_rect(desk, &fill(rgba(0, (1.0 - DESK_DIM) * shown)));
+    canvas.draw_rect(skia(view.desk), &fill(rgba(0, (1.0 - DESK_DIM) * shown)));
     if let Some(lit) = view.lit {
         let radius = LIT_RADIUS * scale;
         let paint = fill(rgba(colours.foreground, wash::HAIRLINE));
@@ -816,7 +847,7 @@ impl State {
         self.drawer.wanted = None;
         let was = self.drawer.open.as_ref().map(|(id, _)| id.clone());
         self.close_drawer();
-        if self.rail_column().is_none() || self.session_lock.is_locked() {
+        if self.rail_rect().is_none() || self.session_lock.is_locked() {
             return;
         }
         // A tool installed since the last look is looked for once more.
@@ -898,6 +929,7 @@ impl State {
 
     fn shut_drawer(&mut self, by_hand: bool) {
         self.drawer.sliding = None;
+        self.drawer.resting = None;
         if let Some((shell, model)) = self.drawer.parts() {
             // A slider let go by closing still ends where it was.
             let mut messages = shell.release().messages;
@@ -999,6 +1031,15 @@ impl State {
                 .map(|level| (id.clone(), level)),
             _ => None,
         };
+        // A phone's keyboard types into the drawer's prompt, under it.
+        let phone = self.rail_form() == RailForm::Bar;
+        if hit == Hit::Outside && phone && self.on_layer(x, y) {
+            return false;
+        }
+        // The open drawer's own pad puts it away; another pad, the handle
+        // and a workspace's dot get the press once it is closed.
+        let own = self.drawer.open_icon();
+        let pad = self.toolbar_icon_at(x, y);
         let held = self.drawer.sliding.is_some();
         let Some((shell, model)) = self.drawer.parts() else {
             return false;
@@ -1016,11 +1057,24 @@ impl State {
             self.needs_render = true;
             return true;
         }
+        // On a phone a finger on the sheet may be about to drag its list.
+        if let (Some(finger @ DragInput::Touch(_)), true, true) = (grip, phone, hit != Hit::Outside)
+        {
+            self.drawer.resting = Some(Resting {
+                finger,
+                hit,
+                from: (x, y),
+                y,
+                dragged: false,
+            });
+            return true;
+        }
         let outcome = shell.click(model, &hit);
         self.needs_render = true;
         if self.drawer_did(outcome) {
             self.close_drawer();
-            return self.rail_dot_at(x, y).is_none();
+            let beneath = self.rail_dot_at(x, y).is_some() || self.on_toolbar(x, y);
+            return !beneath || (pad.is_some() && pad == own);
         }
         true
     }
@@ -1028,7 +1082,10 @@ impl State {
     /// The grip that took hold of a slider moved: the bar follows it, wherever
     /// it has gone. True while there is a slider to move, so the move goes
     /// nowhere else.
-    pub(crate) fn drawer_slide(&mut self, x: f32, grip: DragInput) -> bool {
+    pub(crate) fn drawer_slide(&mut self, x: f32, y: f32, grip: DragInput) -> bool {
+        if self.drawer_drag(x, y, grip) {
+            return true;
+        }
         if !self.drawer.held_by(grip) {
             return false;
         }
@@ -1055,10 +1112,58 @@ impl State {
         true
     }
 
+    /// The finger resting on a phone's drawer moved: past the slop it drags
+    /// the list, and no longer picks what it came down on.
+    fn drawer_drag(&mut self, x: f32, y: f32, grip: DragInput) -> bool {
+        let scale = self.dpi as f32;
+        let Some(resting) = self.drawer.resting.as_mut().filter(|r| r.finger == grip) else {
+            return false;
+        };
+        let far = (x - resting.from.0).hypot(y - resting.from.1) > DRAG_SLOP * scale;
+        resting.dragged |= far;
+        let dy = (resting.y - y) / scale;
+        if resting.dragged {
+            resting.y = y;
+            if let Some((shell, _)) = self.drawer.parts() {
+                shell.scroll_by(dy);
+            }
+            self.needs_render = true;
+        }
+        true
+    }
+
+    /// The finger resting on a phone's drawer lifted: it picks what it came
+    /// down on, unless it dragged the list.
+    fn drawer_lift(&mut self, grip: DragInput) -> bool {
+        if self
+            .drawer
+            .resting
+            .as_ref()
+            .is_none_or(|r| r.finger != grip)
+        {
+            return false;
+        }
+        let Some(resting) = self.drawer.resting.take().filter(|r| !r.dragged) else {
+            return true;
+        };
+        let Some((shell, model)) = self.drawer.parts() else {
+            return true;
+        };
+        let outcome = shell.click(model, &resting.hit);
+        self.needs_render = true;
+        if self.drawer_did(outcome) {
+            self.close_drawer();
+        }
+        true
+    }
+
     /// The finger or button lifted from a slider: the tool hears where it
     /// was let go. True when `grip` was dragging one; any other lift is
     /// someone else's.
     pub(crate) fn drawer_release(&mut self, grip: DragInput) -> bool {
+        if self.drawer_lift(grip) {
+            return true;
+        }
         if !self.drawer.let_go(grip) {
             return false;
         }
@@ -1074,14 +1179,19 @@ impl State {
     /// by a finger is let go where it was, so the tool hears the last level
     /// and the next finger in that slot doesn't find it still held.
     pub(crate) fn drawer_touch_cancelled(&mut self) {
+        self.drawer.resting = None;
         if let Some(finger @ DragInput::Touch(_)) = self.drawer.sliding {
             self.drawer_release(finger);
         }
     }
 
-    /// The rail icon the tool `id`'s drawer opens from, physical px.
+    /// The rail icon the tool `id`'s drawer opens from, physical px: on the
+    /// rail's column, or on a phone's toolbar while that is up.
     fn drawer_icon(&self, id: &str) -> Option<Rect> {
         let icon = rail_icon(id)?;
+        if self.rail_form() == RailForm::Bar {
+            return self.toolbar_pad(icon);
+        }
         let rail = self.rail_column()?;
         let scale = self.dpi as f32;
         let size = (rail.w / scale, rail.h / scale);
@@ -1124,6 +1234,7 @@ impl State {
         let rail = self.rail_column()?;
         let fonts = self.drawer.fonts()?;
         let scale = self.dpi as f32;
+        let (width, height) = self.output_size_f();
         let margin = metrics::MARGIN * scale;
         let lit = clock::lit(rail.w, scale);
         let ticked = self.drawer.ticked.replace(now);
@@ -1136,7 +1247,12 @@ impl State {
             fonts,
             at: (rail.w + margin, lit.y.max(margin)),
             entering,
-            left: rail.w,
+            desk: Rect {
+                x: rail.w,
+                y: 0.0,
+                w: width - rail.w,
+                h: height,
+            },
             lit: Some(lit),
         })
     }
@@ -1148,12 +1264,15 @@ impl State {
         if self.drawer.clock.open.is_some() {
             return self.clock_view(now);
         }
+        if self.rail_form() == RailForm::Bar {
+            return self.sheet_view(now);
+        }
         let (id, _) = self.drawer.open.as_ref()?;
         let rail = self.rail_column()?;
         let icon = self.drawer_icon(id);
         let fonts = self.drawer.fonts()?;
         let scale = self.dpi as f32;
-        let (_, height) = self.output_size_f();
+        let (width, height) = self.output_size_f();
         let margin = metrics::MARGIN * scale;
         let lit = icon.map(|i| {
             let (w, h) = (LIT.0 * scale, LIT.1 * scale);
@@ -1182,7 +1301,58 @@ impl State {
             sheet: Sheet::Tool(layout),
             fonts,
             at,
-            left: rail.w,
+            desk: Rect {
+                x: rail.w,
+                y: 0.0,
+                w: width - rail.w,
+                h: height,
+            },
+            lit,
+        })
+    }
+
+    /// The open drawer on a phone: a sheet across the screen, standing on
+    /// the foot or on the keyboard, and no taller than what is under the
+    /// rail's bar.
+    fn sheet_view(&mut self, now: Instant) -> Option<DrawerView> {
+        let (id, _) = self.drawer.open.as_ref()?;
+        let bar = self.rail_rect()?;
+        let lit = self.drawer_icon(id);
+        let fonts = self.drawer.fonts()?;
+        let scale = self.dpi as f32;
+        let (width, height) = self.output_size_f();
+        let margin = metrics::MARGIN * scale;
+        let foot = self.foot_rect().map_or(height, |foot| foot.y);
+        let usable = self.layers.usable(self.dpi);
+        let floor = foot.min(usable.y + usable.h) - margin;
+        let ceiling = bar.h + margin;
+
+        let keys = self.hw_keyboard;
+        let ticked = self.drawer.ticked.replace(now);
+        let dt = ticked.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        let (shell, model) = self.drawer.parts()?;
+        shell.fit = Fit::phone(width / scale, keys);
+        let moving = shell.tick(dt);
+        let due = shell.due();
+        let layout = shell.layout(model, &fonts, (floor - ceiling) / scale);
+        let entering = shell.entering();
+        self.drawer.send(due);
+        self.drawer.moving = moving;
+        let at = (
+            ((width - layout.width * scale) / 2.0).round(),
+            (floor - layout.height * scale).round(),
+        );
+        Some(DrawerView {
+            entering,
+            sheet: Sheet::Tool(layout),
+            fonts,
+            at,
+            desk: Rect {
+                x: 0.0,
+                y: bar.h,
+                w: width,
+                h: foot - bar.h,
+            },
             lit,
         })
     }

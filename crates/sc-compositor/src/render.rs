@@ -1633,6 +1633,9 @@ fn pass_rail(
     }
     let _sync = frame.finish()?;
     ctx.skia.draw_rail_overlay(rail);
+    if let Some(toolbar) = &ctx.prep.toolbar {
+        ctx.skia.draw_toolbar_overlay(toolbar);
+    }
     Ok(())
 }
 
