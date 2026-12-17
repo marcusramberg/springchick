@@ -12,6 +12,8 @@ use crate::screen::{Tone, View};
 
 /// The ring's stroke where it tells something: lit, filling, turning.
 const RING: f32 = 3.0;
+/// The ring an enrolment fills.
+const GAUGE: f32 = 6.0;
 /// The part of the ring that turns while something is awaited, in degrees,
 /// and the turns it makes in a second.
 const SWEEP: f32 = 70.0;
@@ -96,6 +98,27 @@ fn button(canvas: &Canvas, font: &Font, scene: &Scene, at: Rect, label: &str, to
 fn sensor(canvas: &Canvas, scene: &Scene) {
     let (view, theme) = (scene.view, scene.theme);
     let mark = scene.layout.mark();
+    let around = |radius: f32| {
+        skia_safe::Rect::from_ltrb(
+            mark.x - radius,
+            mark.y - radius,
+            mark.x + radius,
+            mark.y + radius,
+        )
+    };
+    let gauge = view.progress.and(scene.layout.gauge());
+    if let Some(finger) = view.part.and_then(|part| scene.layout.finger(part)) {
+        let round = finger.w / 2.0;
+        let outline = stroke(rgba(theme.dim, 1.0), 1.0);
+        canvas.save();
+        // Seen through the ring it is in.
+        if let Some(gauge) = gauge {
+            let within = skia_safe::RRect::new_oval(around(gauge - GAUGE));
+            canvas.clip_rrect(within, None, true);
+        }
+        canvas.draw_round_rect(skia(finger), round, round, &outline);
+        canvas.restore();
+    }
     let (ring, width) = if view.lit {
         (rgba(theme.foreground, 1.0), RING)
     } else {
@@ -105,22 +128,26 @@ fn sensor(canvas: &Canvas, scene: &Scene) {
     let Some(radius) = mark.ring else {
         return;
     };
-    let oval = skia_safe::Rect::from_ltrb(
-        mark.x - radius,
-        mark.y - radius,
-        mark.x + radius,
-        mark.y + radius,
-    );
-    let mut arc = stroke(rgba(theme.accent, 1.0), RING);
-    arc.set_stroke_cap(paint::Cap::Round);
-    if view.progress > 0.0 {
-        // From twelve o'clock.
-        canvas.draw_arc(oval, -90.0, 360.0 * view.progress, false, &arc);
-    }
     if view.busy {
-        arc.set_color(rgba(theme.muted, 1.0));
+        let mut arc = stroke(rgba(theme.muted, 1.0), RING);
+        arc.set_stroke_cap(paint::Cap::Round);
         let from = (scene.time * TURNS).fract() * 360.0;
-        canvas.draw_arc(oval, from, SWEEP, false, &arc);
+        canvas.draw_arc(around(radius), from, SWEEP, false, &arc);
+    }
+    let Some(progress) = view.progress else {
+        return;
+    };
+    // A finger on the sensor covers the mark's own ring.
+    let (radius, width) = gauge.map_or((radius, RING), |gauge| (gauge, GAUGE));
+    if gauge.is_some() {
+        let track = stroke(rgba(theme.foreground, wash::FILL), width);
+        canvas.draw_circle((mark.x, mark.y), radius, &track);
+    }
+    if progress > 0.0 {
+        let mut arc = stroke(rgba(theme.accent, 1.0), width);
+        arc.set_stroke_cap(paint::Cap::Round);
+        // From twelve o'clock.
+        canvas.draw_arc(around(radius), -90.0, 360.0 * progress, false, &arc);
     }
 }
 
@@ -275,7 +302,16 @@ mod tests {
 
         fn ring(&self) -> Rect {
             let mark = self.layout.mark();
-            let r = mark.ring.unwrap() + 2.0;
+            self.around(mark.ring.unwrap() + 2.0)
+        }
+
+        /// The ring an enrolment fills.
+        fn gauge(&self) -> Rect {
+            self.around(self.layout.gauge().unwrap() + GAUGE)
+        }
+
+        fn around(&self, r: f32) -> Rect {
+            let mark = self.layout.mark();
             Rect {
                 x: mark.x - r,
                 y: mark.y - r,
@@ -356,9 +392,21 @@ mod tests {
             said.extend(std::iter::repeat_n(Reader::Stage, reads));
             enrolling(&said).view(true)
         };
+        // The ring is there before it fills, and only for an enrolment.
+        let foot = |shot: &Pixels| {
+            let (mark, gauge) = (shot.layout.mark(), shot.layout.gauge().unwrap());
+            shot.ink(Rect {
+                x: mark.x - GAUGE,
+                y: mark.y + gauge - GAUGE,
+                w: 2.0 * GAUGE,
+                h: 2.0 * GAUGE,
+            })
+        };
+        assert!(foot(&shot("read-0", &said(0), 0.0)) > 0);
+        assert_eq!(foot(&shot("home", &home(2), 0.0)), 0);
         let accent = |name: &str, reads: usize| {
             let shot = shot(name, &said(reads), 0.0);
-            let ring = shot.ring();
+            let ring = shot.gauge();
             let (mut y, mut found) = (ring.y, 0);
             while y < ring.y + ring.h {
                 let mut x = ring.x;
@@ -385,6 +433,46 @@ mod tests {
         screen.apply(Event::Touch(true));
         let on = shot("touching", &screen.view(true), 0.0);
         assert!(on.ink(on.ring()) > off.ink(off.ring()));
+    }
+
+    #[test]
+    fn a_finger_is_drawn_with_the_part_asked_for_on_the_sensor() {
+        use crate::screen::Part;
+        let reads = |reads: usize| {
+            let mut said = vec![Reader::Started(12), Reader::Ready];
+            said.extend(std::iter::repeat_n(Reader::Stage, reads));
+            enrolling(&said).view(true)
+        };
+        // Each side of the finger, below the ring.
+        let sides = |shot: &Pixels, part| {
+            let finger = shot.layout.finger(part).unwrap();
+            let ring = shot.ring();
+            let side = |x: f32| Rect {
+                x: x - 2.0,
+                y: ring.y + ring.h + 10.0,
+                w: 4.0,
+                h: 20.0,
+            };
+            (side(finger.x), side(finger.x + finger.w))
+        };
+        for (name, n, part) in [
+            ("part-middle", 0, Part::Middle),
+            ("part-around", 3, Part::Around),
+            ("part-tip", 6, Part::Tip),
+            ("part-left", 9, Part::Left),
+            ("part-right", 11, Part::Right),
+        ] {
+            let view = reads(n);
+            assert_eq!(view.part, Some(part));
+            let shot = shot(name, &view, 0.0);
+            let (left, right) = sides(&shot, part);
+            assert!(shot.ink(left) > 0 && shot.ink(right) > 0, "{name}");
+        }
+        // The left edge's finger is not where the middle's is, and home has none.
+        let left = shot("part-left", &reads(9), 0.0);
+        assert_eq!(left.ink(sides(&left, Part::Middle).0), 0);
+        let home = shot("home", &home(2), 0.0);
+        assert_eq!(home.ink(sides(&home, Part::Middle).0), 0);
     }
 
     #[test]

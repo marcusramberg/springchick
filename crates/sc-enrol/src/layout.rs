@@ -6,7 +6,7 @@ use sc_fingerprint::mark::Mark;
 use sc_layout::Rect;
 use sc_panel::{Panel, Sensor};
 
-use crate::screen::{Target, View};
+use crate::screen::{Part, Target, View};
 
 /// The lock screen's sizes: Pango's points.
 const PT: f32 = 4.0 / 3.0;
@@ -29,6 +29,16 @@ const HINTS: f32 = 2.0;
 const PICTURE: f32 = 56.0;
 /// Around a sensor a touch is the sensor's, not a tap.
 const SENSOR_SLACK: f32 = 1.3;
+/// The ring that fills with the reads, in the radii of the sensor it is
+/// around: wide of the finger that covers the sensor. Android's.
+const GAUGE: f32 = 3.7;
+/// A finger, in the radii of a sensor that is 6 mm: its width, how far its
+/// end is from the middle of its pad and from that of its tip, and how far
+/// to a side the middle of an edge is.
+const FINGER_W: f32 = 2.6;
+const FINGER_PAD: f32 = 1.9;
+const FINGER_TIP: f32 = 1.1;
+const FINGER_EDGE: f32 = 0.7;
 
 /// Where the sensor is, to the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,11 +165,46 @@ impl Layout {
         }
     }
 
+    /// The radius of the ring around a sensor under the glass that an
+    /// enrolment fills.
+    pub fn gauge(&self) -> Option<f32> {
+        let Place::Glass(s) = self.place else {
+            return None;
+        };
+        let room = s.x.min(self.w - s.x).min(self.h - s.y) - self.margin;
+        Some((GAUGE * s.radius).min(room))
+    }
+
+    /// The outline of a finger that rests `part` of itself on the sensor
+    /// under the glass. It comes from below, and ends past the window.
+    pub fn finger(&self, part: Part) -> Option<Rect> {
+        let Place::Glass(s) = self.place else {
+            return None;
+        };
+        let aside = match part {
+            // Its left edge is on the sensor: the finger is to the right.
+            Part::Left => FINGER_EDGE,
+            Part::Right => -FINGER_EDGE,
+            Part::Middle | Part::Around | Part::Tip => 0.0,
+        };
+        let end = match part {
+            Part::Tip => FINGER_TIP,
+            _ => FINGER_PAD,
+        };
+        let (w, y) = (FINGER_W * s.radius, s.y - end * s.radius);
+        Some(Rect {
+            x: s.x + aside * s.radius - w / 2.0,
+            y,
+            w,
+            h: self.h + w - y,
+        })
+    }
+
     /// The hints' middle and their first line's top; the next is
-    /// [`TEXT_LINE`] down.
+    /// [`TEXT_LINE`] down. Over the widest ring there is.
     pub fn hints(&self) -> (f32, f32) {
         let mark = self.mark();
-        let ring = mark.ring.unwrap_or_default();
+        let ring = self.gauge().or(mark.ring).unwrap_or_default();
         (self.w / 2.0, mark.y - ring - GAP - HINTS * TEXT_LINE)
     }
 
@@ -229,10 +274,43 @@ pub mod tests {
         );
         assert!(l.on_sensor(sensor.x, sensor.y + sensor.radius));
         assert!(!l.on_sensor(sensor.x, sensor.y - 2.0 * sensor.radius));
-        // The hints end over the ring.
+        // The ring to fill is in the window, and the hints end over it.
+        let gauge = l.gauge().unwrap();
+        assert!(sensor.x - gauge > 0.0 && sensor.x + gauge < PHONE.0);
+        assert!(sensor.y + gauge < PHONE.1);
         let (x, top) = l.hints();
         assert_eq!(x, PHONE.0 / 2.0);
-        assert!(top + HINTS * TEXT_LINE < sensor.y - sensor.radius);
+        assert!(top + HINTS * TEXT_LINE < sensor.y - gauge);
+    }
+
+    #[test]
+    fn the_finger_shows_which_part_of_it_is_on_the_sensor() {
+        let l = Layout::new(PHONE, Some(&caiman()));
+        let Place::Glass(s) = l.place else {
+            panic!("{:?}", l.place);
+        };
+        let finger = |part| l.finger(part).unwrap();
+        let (middle, tip) = (finger(Part::Middle), finger(Part::Tip));
+        assert_eq!(middle, finger(Part::Around));
+        // The pad: the sensor is within the finger, clear of its end.
+        assert_eq!(middle.center_x(), s.x);
+        assert!(middle.x < s.x - s.radius && middle.y + middle.w / 2.0 < s.y);
+        // The tip: the finger's end is at the sensor's.
+        assert!(tip.y > middle.y && tip.y < s.y - s.radius);
+        // An edge: the sensor reaches past that side of the finger.
+        let (left, right) = (finger(Part::Left), finger(Part::Right));
+        assert!(left.x > s.x - s.radius && left.x < s.x);
+        assert!(right.x + right.w < s.x + s.radius && right.x + right.w > s.x);
+        let gauge = l.gauge().unwrap();
+        for part in [middle, tip, left, right] {
+            // It comes in over the bottom of the window.
+            assert!(bottom(part) - part.w / 2.0 >= PHONE.1);
+            // The ring to fill is wide of it: a finger on the sensor hides none of it above.
+            assert!(part.y > s.y - gauge);
+            assert!(part.x > s.x - gauge && part.x + part.w < s.x + gauge);
+        }
+        let window = Layout::new((420.0, 640.0), None);
+        assert_eq!((window.finger(Part::Tip), window.gauge()), (None, None));
     }
 
     #[test]

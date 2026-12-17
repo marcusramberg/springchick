@@ -33,6 +33,33 @@ pub enum Event {
     Waited,
 }
 
+/// The part of a finger a read is asked of. The sensor does not say which
+/// it has seen, only that a read was new to it: asking for each in turn, as
+/// Android does, is what covers the whole finger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Middle,
+    /// The middle again, a little off each time.
+    Around,
+    Tip,
+    Left,
+    Right,
+}
+
+/// The share of the reads from which each part after the middle is asked
+/// for: Android's.
+const PARTS: [(f32, Part); 4] = [
+    (0.25, Part::Around),
+    (0.5, Part::Tip),
+    (0.75, Part::Left),
+    (0.875, Part::Right),
+];
+
+fn part(progress: f32) -> Part {
+    let reached = PARTS.iter().rev().find(|(from, _)| progress >= *from);
+    reached.map_or(Part::Middle, |(_, part)| *part)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     /// fprintd may be asking for a password.
@@ -42,6 +69,8 @@ enum Step {
     /// A read counted: lift, and again.
     Read,
     Unclear(Retry),
+    /// A finger left the sensor's place and nothing was said of it.
+    Missed,
     Done,
     Failed(Failure),
     Stopping,
@@ -74,10 +103,12 @@ pub struct View {
     pub mark: Tone,
     /// A finger is on the sensor's place.
     pub lit: bool,
-    /// Of the reads it takes, 0 to 1.
-    pub progress: f32,
+    /// While a finger is enrolled: of the reads it takes, 0 to 1.
+    pub progress: Option<f32>,
     /// Something is awaited: the mark's ring turns.
     pub busy: bool,
+    /// The part of the finger to show on the sensor.
+    pub part: Option<Part>,
 }
 
 #[derive(Default)]
@@ -92,13 +123,32 @@ pub struct Screen {
     touching: bool,
 }
 
-/// `right-index-finger` as a title has it.
+/// fprintd's names are only places to keep a finger in: one is told by
+/// the number of its place.
 fn label(finger: &str) -> String {
-    let mut label = finger.replace('-', " ");
-    if let Some(first) = label.get_mut(..1) {
-        first.make_ascii_uppercase();
+    match FINGERS.iter().position(|f| *f == finger) {
+        Some(place) => format!("Finger {}", place + 1),
+        None => "Finger".to_string(),
     }
-    label
+}
+
+fn count(fingers: usize) -> String {
+    match fingers {
+        0 => "No finger is enrolled".to_string(),
+        1 => "1 finger enrolled".to_string(),
+        n => format!("{n} fingers enrolled"),
+    }
+}
+
+/// What to rest on the sensor under the glass.
+fn ask(part: Part) -> &'static str {
+    match part {
+        Part::Middle => "Rest your finger on the ring",
+        Part::Around => "Move it a little each time",
+        Part::Tip => "Now the tip of your finger",
+        Part::Left => "Now its left edge",
+        Part::Right => "Now its right edge",
+    }
 }
 
 fn why(failure: Failure) -> &'static str {
@@ -151,6 +201,14 @@ impl Screen {
             }
             Event::Touch(on) => {
                 self.touching = on;
+                if let Some(enrol) = self.enrol.as_mut() {
+                    enrol.step = match (enrol.step, on) {
+                        // A new press: what was said of the last one is over.
+                        (Step::Read | Step::Unclear(_) | Step::Missed, true) => Step::Press,
+                        (Step::Press, false) => Step::Missed,
+                        (step, _) => step,
+                    };
+                }
                 None
             }
             Event::Waited => {
@@ -255,10 +313,7 @@ impl Screen {
             (None, _) => (None, hint("Looking for the sensor", Tone::Dim)),
             (Some(Err(failure)), _) => (Some("Again"), hint(why(*failure), Tone::Negative)),
             (Some(Ok(_)), Some(failure)) => (None, hint(why(failure), Tone::Negative)),
-            (Some(Ok(fingers)), None) if fingers.is_empty() => {
-                (None, hint("No finger is enrolled", Tone::Dim))
-            }
-            (Some(Ok(_)), None) => (None, Vec::new()),
+            (Some(Ok(fingers)), None) => (None, hint(&count(fingers.len()), Tone::Dim)),
         };
         let row = |(i, finger): (usize, &String)| {
             let armed = self.armed == Some(i);
@@ -276,13 +331,26 @@ impl Screen {
             hints,
             mark: Tone::Dim,
             lit: self.touching,
-            progress: 0.0,
+            progress: None,
             busy: self.fingers.is_none(),
+            part: None,
         }
     }
 
     fn enrolling(&self, enrol: Enrol, glass: bool) -> View {
         let place = if glass { "ring" } else { "sensor" };
+        let done = enrol.step == Step::Done;
+        let progress = match enrol.stages {
+            _ if done => 1.0,
+            0 => 0.0,
+            stages => (enrol.passed as f32 / stages as f32).min(1.0),
+        };
+        let asked = matches!(
+            enrol.step,
+            Step::Press | Step::Read | Step::Unclear(_) | Step::Missed
+        );
+        // Only under the glass is it seen which part of a finger is pressed.
+        let part = (glass && asked).then(|| part(progress));
         let (hint, tone, mark) = match enrol.step {
             Step::Asking => ("Asking for permission".to_string(), Tone::Plain, Tone::Dim),
             Step::Preparing => (
@@ -290,15 +358,22 @@ impl Screen {
                 Tone::Plain,
                 Tone::Dim,
             ),
-            Step::Press => (
-                format!("Rest your finger on the {place}"),
+            Step::Press => {
+                let hint = part.map_or("Rest your finger on the sensor", ask);
+                (hint.to_string(), Tone::Plain, Tone::Plain)
+            }
+            Step::Read => {
+                let hint = match part {
+                    Some(_) if self.touching => "Lift your finger",
+                    Some(part) => ask(part),
+                    None => "Lift it, and rest it again",
+                };
+                (hint.to_string(), Tone::Plain, Tone::Accent)
+            }
+            Step::Missed => (
+                "That one did not count".to_string(),
+                Tone::Negative,
                 Tone::Plain,
-                Tone::Plain,
-            ),
-            Step::Read => (
-                "Lift it, and rest it again".to_string(),
-                Tone::Plain,
-                Tone::Accent,
             ),
             Step::Unclear(retry) => {
                 let hint = match retry {
@@ -314,16 +389,10 @@ impl Screen {
         };
         let under = match enrol.step {
             Step::Preparing => "Keep your finger off it".to_string(),
-            Step::Press | Step::Read | Step::Unclear(_) if enrol.stages > 0 => {
+            _ if asked && enrol.stages > 0 => {
                 format!("{} of {}", enrol.passed.min(enrol.stages), enrol.stages)
             }
             _ => String::new(),
-        };
-        let done = enrol.step == Step::Done;
-        let progress = match enrol.stages {
-            _ if done => 1.0,
-            0 => 0.0,
-            stages => (enrol.passed as f32 / stages as f32).min(1.0),
         };
         View {
             title: label(enrol.finger),
@@ -338,8 +407,9 @@ impl Screen {
             hints: vec![(hint, tone), (under, Tone::Dim)],
             mark,
             lit: self.touching,
-            progress,
+            progress: Some(progress),
             busy: matches!(enrol.step, Step::Asking | Step::Preparing | Step::Stopping),
+            part,
         }
     }
 }
@@ -383,11 +453,19 @@ mod tests {
     }
 
     #[test]
-    fn the_enrolled_fingers_are_listed_by_name() {
-        let view = home(&["right-index-finger", "left-thumb"]).view(true);
+    fn the_enrolled_fingers_are_numbered_and_counted() {
+        // By the place fprintd keeps each in, so that removing one renames none.
+        let view = home(&["right-index-finger", "left-thumb", "any"]).view(true);
         let labels: Vec<&str> = view.rows.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, ["Right index finger", "Left thumb"]);
-        assert!(view.add && !view.busy && view.hints.is_empty());
+        assert_eq!(labels, ["Finger 1", "Finger 4", "Finger"]);
+        assert_eq!(
+            hint(&home(&["left-thumb", "any", "x"])),
+            "3 fingers enrolled"
+        );
+        assert_eq!(hint(&home(&["left-thumb"])), "1 finger enrolled");
+        assert_eq!(hint(&home(&[])), "No finger is enrolled");
+        assert!(view.add && !view.busy);
+        assert_eq!((view.part, view.progress), (None, None));
     }
 
     #[test]
@@ -413,7 +491,7 @@ mod tests {
             Some(Cmd::Enrol("left-index-finger"))
         );
         let view = screen.view(true);
-        assert_eq!(view.title, "Left index finger");
+        assert_eq!(view.title, "Finger 2");
         assert_eq!(view.hints[0].0, "Asking for permission");
         assert_eq!(view.button, Some("Stop"));
         assert!(view.busy && view.rows.is_empty());
@@ -465,14 +543,99 @@ mod tests {
     fn each_good_read_fills_the_ring() {
         let mut screen = reading();
         screen.apply(Event::Sensor(Sensor::Stage));
-        let view = screen.view(true);
+        let view = screen.view(false);
         assert_eq!(view.hints[0].0, "Lift it, and rest it again");
         assert_eq!(view.hints[1].0, "1 of 3");
         assert_eq!(view.mark, Tone::Accent);
-        assert!((view.progress - 1.0 / 3.0).abs() < 1e-6);
+        assert!((view.progress.unwrap() - 1.0 / 3.0).abs() < 1e-6);
         // Ready between two reads asks for nothing new.
         screen.apply(Event::Sensor(Sensor::Ready));
-        assert_eq!(hint(&screen), "Lift it, and rest it again");
+        assert_eq!(screen.view(false).hints[0].0, "Lift it, and rest it again");
+    }
+
+    /// A finger being read in twelve reads, `passed` of them had.
+    fn read(passed: u32) -> Screen {
+        let mut screen = home(&[]);
+        screen.apply(Event::Tap(Target::Add));
+        screen.apply(Event::Sensor(Sensor::Started(12)));
+        screen.apply(Event::Sensor(Sensor::Ready));
+        for _ in 0..passed {
+            screen.apply(Event::Touch(true));
+            screen.apply(Event::Sensor(Sensor::Stage));
+            screen.apply(Event::Touch(false));
+        }
+        screen
+    }
+
+    #[test]
+    fn under_the_glass_each_part_of_the_finger_is_asked_for_in_turn() {
+        for (passed, part, asks) in [
+            (0, Part::Middle, "Rest your finger on the ring"),
+            (2, Part::Middle, "Rest your finger on the ring"),
+            (3, Part::Around, "Move it a little each time"),
+            (6, Part::Tip, "Now the tip of your finger"),
+            (9, Part::Left, "Now its left edge"),
+            (10, Part::Left, "Now its left edge"),
+            (11, Part::Right, "Now its right edge"),
+        ] {
+            let screen = read(passed);
+            let view = screen.view(true);
+            assert_eq!((view.part, view.hints[0].0.as_str()), (Some(part), asks));
+            assert_eq!(view.hints[1].0, format!("{passed} of 12"));
+            // A sensor elsewhere is one to rest a finger on, whatever of it.
+            assert_eq!(screen.view(false).part, None);
+        }
+        // Not before a finger is asked for, nor after the last read.
+        let mut screen = read(11);
+        screen.apply(Event::Sensor(Sensor::Done));
+        assert_eq!(screen.view(true).part, None);
+        assert_eq!(home(&[]).view(true).part, None);
+    }
+
+    #[test]
+    fn a_read_that_counted_asks_to_lift_the_finger_first() {
+        let mut screen = read(2);
+        screen.apply(Event::Touch(true));
+        assert_eq!(hint(&screen), "Rest your finger on the ring");
+        screen.apply(Event::Sensor(Sensor::Stage));
+        let view = screen.view(true);
+        assert_eq!(view.hints[0].0, "Lift your finger");
+        assert_eq!((view.mark, view.part), (Tone::Accent, Some(Part::Around)));
+        screen.apply(Event::Touch(false));
+        assert_eq!(hint(&screen), "Move it a little each time");
+    }
+
+    #[test]
+    fn a_press_the_sensor_said_nothing_of_did_not_count() {
+        let mut screen = read(1);
+        screen.apply(Event::Touch(true));
+        screen.apply(Event::Touch(false));
+        let view = screen.view(true);
+        assert_eq!(
+            view.hints[0],
+            ("That one did not count".to_string(), Tone::Negative)
+        );
+        assert_eq!(view.hints[1].0, "1 of 12");
+        // The next press is asked for as the last was.
+        screen.apply(Event::Touch(true));
+        assert_eq!(hint(&screen), "Rest your finger on the ring");
+        // A read that comes after the finger left still counts.
+        screen.apply(Event::Touch(false));
+        screen.apply(Event::Sensor(Sensor::Stage));
+        assert_eq!(hint(&screen), "Rest your finger on the ring");
+        assert_eq!(screen.view(true).hints[1].0, "2 of 12");
+        // What the sensor said of a press stays when the finger leaves.
+        screen.apply(Event::Touch(true));
+        screen.apply(Event::Sensor(Sensor::Retry(Retry::Same)));
+        screen.apply(Event::Touch(false));
+        assert_eq!(hint(&screen), "Move your finger a little");
+        // And a finger on the ring while the sensor gets ready is not a press.
+        let mut screen = home(&[]);
+        screen.apply(Event::Tap(Target::Add));
+        screen.apply(Event::Sensor(Sensor::Started(12)));
+        screen.apply(Event::Touch(true));
+        screen.apply(Event::Touch(false));
+        assert_eq!(hint(&screen), "Getting the sensor ready");
     }
 
     #[test]
@@ -486,7 +649,7 @@ mod tests {
             screen.apply(Event::Sensor(Sensor::Retry(retry)));
             let view = screen.view(true);
             assert_eq!(view.hints[0], (hint.to_string(), Tone::Negative));
-            assert_eq!(view.progress, 0.0);
+            assert_eq!(view.progress, Some(0.0));
         }
     }
 
@@ -496,7 +659,7 @@ mod tests {
         assert_eq!(screen.apply(Event::Sensor(Sensor::Done)), Some(Cmd::List));
         let view = screen.view(true);
         assert_eq!(view.hints[0], ("Enrolled".to_string(), Tone::Accent));
-        assert_eq!((view.button, view.progress), (Some("Done"), 1.0));
+        assert_eq!((view.button, view.progress), (Some("Done"), Some(1.0)));
         screen.apply(fingers(&["right-index-finger"]));
         assert_eq!(screen.apply(Event::Tap(Target::Button)), None);
         assert_eq!(screen.view(true).rows.len(), 1);
@@ -584,9 +747,9 @@ mod tests {
         let view = screen.view(true);
         assert_eq!(view.hints[0], ("Not allowed".to_string(), Tone::Negative));
         screen.apply(Event::Miss);
-        assert_eq!(screen.view(true).hints.len(), 1);
+        assert_eq!(hint(&screen), "Not allowed");
         screen.apply(Event::Tap(Target::Remove(0)));
-        assert!(screen.view(true).hints.is_empty());
+        assert_eq!(hint(&screen), "1 finger enrolled");
     }
 
     #[test]
