@@ -39,8 +39,6 @@ pub struct Scene<'a> {
     pub clock: &'a str,
     /// The shortcuts' icons, by index.
     pub icons: &'a [Image],
-    /// `[bar] rail`.
-    pub rail: Option<&'a [sc_config::RailIcon]>,
 }
 
 /// An app icon as `sc-icons` hands it over: straight RGBA.
@@ -215,39 +213,6 @@ fn canvas_over(pixels: &mut [u8], w: i32, h: i32, scale: f32, draw: impl FnOnce(
     let canvas = surface.canvas();
     canvas.scale((scale, scale));
     draw(canvas);
-}
-
-/// `pixels`: ARGB8888 (little-endian BGRA), `w`×`h` buffer px at `scale`.
-/// `vertical`: down the rail instead of along the top. `secs`: the time the
-/// rail's charging dot fades by, `None` to hold it still.
-#[allow(clippy::too_many_arguments)]
-pub fn bar(
-    pixels: &mut [u8],
-    w: i32,
-    h: i32,
-    scale: f32,
-    vertical: bool,
-    secs: Option<f64>,
-    look: &mut Scene,
-) {
-    canvas_for(pixels, w, h, scale, |canvas| {
-        let (w, h) = (w as f32 / scale, h as f32 / scale);
-        if vertical {
-            let status = look.system.status();
-            sc_status::rail::column(
-                canvas,
-                (w, h),
-                look.clock,
-                &status,
-                look.theme,
-                look.font,
-                secs,
-                look.rail,
-            )
-        } else {
-            status_row(canvas, w, BAR_H / 2.0, PAD, look)
-        }
-    });
 }
 
 /// Its symbol, and its colour when on: the disc's fill, or a tile symbol's ink.
@@ -862,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_draws_the_clock_on_the_left_and_the_marks_on_the_right() {
+    fn the_status_row_has_the_clock_on_the_left_and_the_marks_on_the_right() {
         let (w, h) = (402, BAR_H as i32);
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         let system = System {
@@ -877,9 +842,10 @@ mod tests {
             system: &system,
             clock: "08:48",
             icons: &[],
-            rail: None,
         };
-        bar(&mut pixels, w, h, 1.0, false, None, &mut scene);
+        canvas_for(&mut pixels, w, h, 1.0, |canvas| {
+            status_row(canvas, w as f32, BAR_H / 2.0, PAD, &mut scene)
+        });
         let inked = |from: i32, to: i32| {
             (0..h).any(|y| (from..to).any(|x| pixels[((y * w + x) * 4 + 3) as usize] != 0))
         };

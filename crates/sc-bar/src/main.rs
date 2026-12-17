@@ -1,8 +1,9 @@
-//! springchick's status bar and the sheet pulled down from it: the controls
-//! on the right half, Notification Centre on the left. Layer surfaces: the
-//! bar holds its strip at the top, the sheet covers the screen only while it
-//! is pulled or open, and a banner's strip is there while one shows. Its
-//! notifications are sc-notices'. Standalone: any other bar can replace it.
+//! The sheet pulled down from a phone's rail: the controls on the right
+//! half, Notification Centre on the left. Layer surfaces: an empty strip
+//! under the rail, which the compositor draws, takes the pull; the sheet
+//! covers the screen only while it is pulled or open, and a banner's strip
+//! is there while one shows. Its notifications are sc-notices'. Standalone:
+//! any other bar can replace it.
 
 mod center;
 mod draw;
@@ -157,13 +158,12 @@ struct App {
     /// Logical px; 0 until configured.
     bar_w: u32,
     bar_h: u32,
-    /// Docked down the left of a wide view.
-    vertical: bool,
     /// `[main] layout`, as the compositor read it.
     layout: sc_config::Layout,
-    /// The compositor tiles columns here: the rail and banners are its own.
+    /// The compositor tiles columns here: its rail has drawers, and the
+    /// banners are its own.
     columns: bool,
-    /// The bar is unmapped, for the compositor's rail.
+    /// The strip is unmapped: beside columns there is nothing to pull down.
     aside: bool,
     sheet: Option<Sheet>,
     panel: Option<Panel>,
@@ -194,12 +194,6 @@ struct App {
     banner: Option<BannerSurface>,
     /// When the banner showing goes back up by itself.
     banner_hide_at: Option<f64>,
-    /// When the rail's charging dot is next drawn at its new opacity.
-    fade_at: Option<f64>,
-    /// `[bar] reduce_motion`: the charging dot holds still.
-    reduce_motion: bool,
-    /// `[bar] rail`.
-    rail: Option<Vec<sc_config::RailIcon>>,
     banner_tick: f64,
     /// Notification icons by [`draw::icon_key`]; `None` while the thread looks.
     note_icons: HashMap<String, Option<skia_safe::Image>>,
@@ -276,7 +270,6 @@ fn main() {
         bar_hidpi: None,
         bar_w: 0,
         bar_h: 0,
-        vertical: false,
         layout: config.layout,
         columns: config.layout == sc_config::Layout::Columns,
         aside: false,
@@ -303,9 +296,6 @@ fn main() {
         haptics: sc_haptics::Haptics::new("sc-bar").ok(),
         banner: None,
         banner_hide_at: None,
-        fade_at: None,
-        reduce_motion: config.bar.reduce_motion,
-        rail: config.bar.rail.clone(),
         banner_tick: 0.0,
         note_icons: HashMap::new(),
         icon_jobs,
@@ -347,9 +337,6 @@ fn main() {
             app.draw_bar();
             app.redraw(true);
         }
-        if app.fade_at.is_some_and(|at| app.now() >= at) {
-            app.draw_bar();
-        }
         if app.banner_hide_at.is_some_and(|at| app.now() >= at) {
             app.banner_hide_at = None;
             app.center.dismiss_banner();
@@ -371,7 +358,6 @@ fn main() {
             app.hold,
             app.banner_hide_at,
             app.notices.is_none().then_some(app.notices_retry),
-            app.fade_at,
         ]
         .into_iter()
         .flatten()
@@ -814,7 +800,6 @@ impl App {
             system: &self.system,
             clock: &self.clock,
             icons: &self.icons,
-            rail: self.rail.as_deref(),
         };
         let notes = draw::Notes {
             center: &self.center,
@@ -858,7 +843,7 @@ impl App {
         }
     }
 
-    /// Top, or a wide output's left; unmapped where the compositor has a rail.
+    /// Under the rail along the top; unmapped beside columns.
     fn dock(&mut self) {
         let size = self.output_state.outputs().next();
         let info = size.and_then(|o| self.output_state.info(&o));
@@ -871,23 +856,8 @@ impl App {
             .and_then(|i| i.modes.iter().find(|m| m.current).map(|m| m.dimensions))
             .unwrap_or((w, h));
         self.columns = self.layout.columns(pw as f32, ph as f32);
-        let vertical = sc_config::Layout::wide(w as f32, h as f32)
-            || self.layout == sc_config::Layout::Columns;
-        if vertical == self.vertical && self.columns == self.aside {
+        if self.columns == self.aside {
             return;
-        }
-        self.vertical = vertical;
-        let rail = sc_config::style::RAIL;
-        if vertical {
-            self.bar
-                .set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT);
-            self.bar.set_size(rail as u32, 0);
-            self.bar.set_exclusive_zone(rail as i32);
-        } else {
-            self.bar
-                .set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-            self.bar.set_size(0, BAR_H as u32);
-            self.bar.set_exclusive_zone(BAR_H as i32);
         }
         let unmap = self.columns && !self.aside;
         self.aside = self.columns;
@@ -896,52 +866,27 @@ impl App {
             self.bar.wl_surface().attach(None, 0, 0);
         }
         // Waiting to map, it would still hold the strip.
-        if self.aside {
-            self.bar.set_exclusive_zone(0);
-        }
+        let zone = if self.aside { 0 } else { BAR_H as i32 };
+        self.bar.set_exclusive_zone(zone);
         // Unmapped, this commit asks for a configure, which maps it again.
         self.bar.commit();
     }
 
+    /// The strip shows nothing of its own: it is there for the finger.
     fn draw_bar(&mut self) {
-        if self.aside {
-            self.fade_at = None;
+        if self.aside || self.bar_w == 0 || self.bar_h == 0 {
             return;
         }
-        if self.bar_w == 0 || self.bar_h == 0 {
-            return;
-        }
-        let scale = self.scale;
         let (w, h) = self.sized(
             self.bar.wl_surface(),
             &self.bar_hidpi,
             self.bar_w,
             self.bar_h,
         );
-        let covered = self.sheet.as_ref().is_some_and(|s| s.has_row);
-        // The rail's charging dot fades; a few steps a second do for one that
-        // slow.
-        let fading =
-            !covered && self.vertical && !self.reduce_motion && self.system.status().charging();
-        let now = self.now();
-        self.fade_at = fading.then_some(now + 1.0 / 15.0);
-        let secs = fading.then_some(now);
         let Some((buffer, pixels)) = buffer(&mut self.pool, &self.shm, w, h) else {
             return;
         };
-        if covered {
-            pixels.fill(0);
-        } else {
-            let mut scene = draw::Scene {
-                font: &mut self.font,
-                theme: &self.theme,
-                system: &self.system,
-                clock: &self.clock,
-                icons: &self.icons,
-                rail: self.rail.as_deref(),
-            };
-            draw::bar(pixels, w, h, scale, self.vertical, secs, &mut scene);
-        }
+        pixels.fill(0);
         let surface = self.bar.wl_surface();
         surface.damage_buffer(0, 0, w, h);
         let _ = buffer.attach_to(surface);
@@ -1044,7 +989,6 @@ impl App {
                 system: &self.system,
                 clock: &self.clock,
                 icons: &self.icons,
-                rail: self.rail.as_deref(),
             };
             if panel.page == Page::Notifications {
                 let notes = draw::Notes {
@@ -1076,7 +1020,6 @@ impl App {
             system: &self.system,
             clock: &self.clock,
             icons: &self.icons,
-            rail: self.rail.as_deref(),
         };
         if panel.page == Page::Notifications {
             let notes = draw::Notes {
@@ -1204,11 +1147,7 @@ impl App {
             // Notification Centre comes down the clock's half, the controls
             // the other.
             Target::Bar if self.sheet.is_none() => {
-                let clock_half = if self.vertical {
-                    at.1 < self.bar_h as f32 / 2.0
-                } else {
-                    at.0 < self.bar_w as f32 / 2.0
-                };
+                let clock_half = at.0 < self.bar_w as f32 / 2.0;
                 let page = if clock_half {
                     Page::Notifications
                 } else {

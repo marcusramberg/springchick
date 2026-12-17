@@ -54,29 +54,6 @@ pub struct System {
     pub controls: Controls,
 }
 
-impl System {
-    /// What the rail shows.
-    pub fn status(&self) -> sc_status::Status {
-        sc_status::Status {
-            battery: self.battery,
-            wifi: match (self.wifi, Toggle::Wifi.get(&self.controls)) {
-                (Some(strength), _) => Some(sc_status::Wifi::Connected {
-                    strength,
-                    online: true,
-                }),
-                (None, Some(true)) => Some(sc_status::Wifi::Searching),
-                (None, Some(false)) => Some(sc_status::Wifi::Off),
-                (None, None) => None,
-            },
-            cellular: self
-                .cellular
-                .map(|quality| sc_status::Cellular::Registered { quality }),
-            airplane: Toggle::Airplane.get(&self.controls) == Some(true),
-            ..sc_status::Status::default()
-        }
-    }
-}
-
 pub enum Msg {
     /// Something on a bus changed.
     Changed,

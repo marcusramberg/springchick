@@ -6,7 +6,7 @@ use sc_anim::Spring;
 use sc_layout::Rect;
 
 /// Logical px.
-pub const BAR_H: f32 = 28.0;
+pub const BAR_H: f32 = sc_config::style::RAIL_BAR;
 /// Kept clear above the modules, for the power glyph and the status row.
 const TOP: f32 = 70.0;
 const TOUCH_SLOP: f32 = 8.0;
