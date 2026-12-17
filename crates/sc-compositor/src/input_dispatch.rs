@@ -2,7 +2,7 @@
 
 use crate::ui_state::{UiEvent, UiState, ZoomOrigin};
 use sc_input::Pt;
-use sc_layout::{self, Hit};
+use sc_layout::{self, Chrome, Hit};
 use sc_shell_model::ShellModel;
 
 fn normalize(x: f32, y: f32, width: f32, height: f32) -> Pt {
@@ -32,6 +32,7 @@ pub fn resolve_drop(
     layout: &sc_layout::Layout,
     page: usize,
     size: (f32, f32),
+    chrome: Chrome,
 ) -> DropAction {
     let (x, y) = pos;
     let (w, h) = size;
@@ -42,7 +43,7 @@ pub fn resolve_drop(
     } else {
         DropAction::Reorder {
             page,
-            index: sc_layout::nearest_grid_index(w, h, x, y),
+            index: sc_layout::nearest_grid_index(w, h, chrome, x, y),
         }
     }
 }
@@ -68,8 +69,14 @@ pub enum DownAction {
     None,
 }
 
-fn home_press(x: f32, y: f32, page: usize, model: &ShellModel, w: f32, h: f32) -> DownAction {
-    let layout = sc_layout::compute(w, h, page, model);
+fn home_press(
+    (x, y): (f32, f32),
+    page: usize,
+    model: &ShellModel,
+    (w, h): (f32, f32),
+    chrome: Chrome,
+) -> DownAction {
+    let layout = sc_layout::compute(w, h, chrome, page, model);
     match sc_layout::hit_test(&layout, x, y) {
         Hit::GridIcon { app_id, index } => {
             let slot = &layout.grid[index];
@@ -110,15 +117,16 @@ pub fn on_press(
     y: f32,
     model: &ShellModel,
     output_size: (i32, i32),
+    chrome: Chrome,
 ) -> DownAction {
     let (w, h) = (output_size.0 as f32, output_size.1 as f32);
     let pt = normalize(x, y, w, h);
+    let home_press = |page| home_press((x, y), page, model, (w, h), chrome);
 
     match state {
-        UiState::Home { page, .. } => home_press(x, y, *page, model, w, h),
+        UiState::Home { page, .. } => home_press(*page),
         UiState::App { .. } => {
-            let layout = sc_layout::compute(w, h, 0, model);
-            if layout.bar_rect.contains(x, y) {
+            if sc_layout::bar_rect(w, h).contains(x, y) {
                 DownAction::Event(UiEvent::GrabStart { point: pt })
             } else {
                 DownAction::None
@@ -126,14 +134,14 @@ pub fn on_press(
         }
         // Home is live behind the shrinking app: an icon tap launches that icon.
         // Anything else interrupts and re-grabs the outgoing window.
-        UiState::AppClosing { .. } => match home_press(x, y, 0, model, w, h) {
+        UiState::AppClosing { .. } => match home_press(0) {
             press @ DownAction::PressIcon { .. } => press,
             _ => DownAction::Event(UiEvent::Interrupt { point: pt }),
         },
         UiState::Settling { target, .. } => {
             // Same for a settle heading Home; others keep interrupting.
             if matches!(target, sc_input::NavTarget::Home) {
-                if let press @ DownAction::PressIcon { .. } = home_press(x, y, 0, model, w, h) {
+                if let press @ DownAction::PressIcon { .. } = home_press(0) {
                     return press;
                 }
             }
@@ -168,6 +176,11 @@ pub fn on_move(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BARE: Chrome = Chrome {
+        top: 0.0,
+        foot: 0.0,
+    };
     use sc_shell_model::ShellModel;
 
     fn model() -> ShellModel {
@@ -183,11 +196,11 @@ mod tests {
     fn press_on_icon_arms_pending_not_launch() {
         let m = model();
         let out = (1224, 2700);
-        let layout = sc_layout::compute(out.0 as f32, out.1 as f32, 0, &m);
+        let layout = sc_layout::compute(out.0 as f32, out.1 as f32, BARE, 0, &m);
         let slot = &layout.grid[0];
         let (cx, cy) = (slot.icon_rect.center_x(), slot.icon_rect.center_y());
 
-        let action = on_press(&UiState::home(0, 1), cx, cy, &m, out);
+        let action = on_press(&UiState::home(0, 1), cx, cy, &m, out, BARE);
         match action {
             DownAction::PressIcon { app_id, .. } => assert_eq!(app_id, "app0"),
             other => panic!("expected PressIcon, got {other:?}"),
@@ -198,12 +211,12 @@ mod tests {
     fn press_on_empty_starts_page_drag() {
         let m = model();
         let out = (1224, 2700);
-        let action = on_press(&UiState::home(0, 1), 5.0, 5.0, &m, out);
+        let action = on_press(&UiState::home(0, 1), 5.0, 5.0, &m, out, BARE);
         assert!(matches!(action, DownAction::StartPageDrag { .. }));
     }
 
     fn icon_center(m: &ShellModel, out: (i32, i32)) -> (f32, f32) {
-        let layout = sc_layout::compute(out.0 as f32, out.1 as f32, 0, m);
+        let layout = sc_layout::compute(out.0 as f32, out.1 as f32, BARE, 0, m);
         let slot = &layout.grid[0];
         (slot.icon_rect.center_x(), slot.icon_rect.center_y())
     }
@@ -219,7 +232,7 @@ mod tests {
             progress: sc_anim::Spring::zoom(1.0, 0.0),
             origin: ZoomOrigin::icon((0.5, 0.5)),
         };
-        match on_press(&closing, cx, cy, &m, out) {
+        match on_press(&closing, cx, cy, &m, out, BARE) {
             DownAction::PressIcon { app_id, .. } => assert_eq!(app_id, "app0"),
             other => panic!("expected PressIcon, got {other:?}"),
         }
@@ -238,7 +251,7 @@ mod tests {
             origin: ZoomOrigin::icon((0.5, 0.5)),
             cards: Vec::new(),
         };
-        match on_press(&settling, cx, cy, &m, out) {
+        match on_press(&settling, cx, cy, &m, out, BARE) {
             DownAction::PressIcon { app_id, .. } => assert_eq!(app_id, "app0"),
             other => panic!("expected PressIcon, got {other:?}"),
         }
@@ -255,7 +268,7 @@ mod tests {
             origin: ZoomOrigin::icon((0.5, 0.5)),
         };
         assert!(matches!(
-            on_press(&closing, 5.0, 5.0, &m, out),
+            on_press(&closing, 5.0, 5.0, &m, out, BARE),
             DownAction::Event(UiEvent::Interrupt { .. })
         ));
     }
@@ -274,7 +287,7 @@ mod tests {
             cards: Vec::new(),
         };
         assert!(matches!(
-            on_press(&settling, cx, cy, &m, out),
+            on_press(&settling, cx, cy, &m, out, BARE),
             DownAction::Event(UiEvent::Interrupt { .. })
         ));
     }
@@ -286,16 +299,16 @@ mod tests {
         for i in 0..3 {
             m.place(format!("app{i}"));
         }
-        let l = sc_layout::compute(w, h, 0, &m);
+        let l = sc_layout::compute(w, h, BARE, 0, &m);
         let (x, y) = (l.dock_zone.center_x(), l.dock_zone.center_y());
         assert_eq!(
-            resolve_drop((x, y), &l, 0, (w, h)),
+            resolve_drop((x, y), &l, 0, (w, h), BARE),
             DropAction::Pin {
                 cell: sc_layout::nearest_dock_cell(w, x)
             }
         );
         assert_eq!(
-            resolve_drop((l.dock_zone.x, y), &l, 0, (w, h)),
+            resolve_drop((l.dock_zone.x, y), &l, 0, (w, h), BARE),
             DropAction::Pin { cell: 0 }
         );
     }
@@ -303,10 +316,10 @@ mod tests {
     #[test]
     fn resolve_drop_grid_over_grid_is_reorder() {
         let (w, h) = (1224.0, 2700.0);
-        let l = sc_layout::compute(w, h, 0, &ShellModel::default());
-        let p = sc_layout::global_slot_pos(0, 2, w, h);
+        let l = sc_layout::compute(w, h, BARE, 0, &ShellModel::default());
+        let p = sc_layout::global_slot_pos(0, 2, w, h, BARE);
         assert_eq!(
-            resolve_drop(p, &l, 0, (w, h)),
+            resolve_drop(p, &l, 0, (w, h), BARE),
             DropAction::Reorder { page: 0, index: 2 },
         );
     }
@@ -314,11 +327,33 @@ mod tests {
     #[test]
     fn resolve_drop_reorder_lands_past_the_last_icon() {
         let (w, h) = (1224.0, 2700.0);
-        let l = sc_layout::compute(w, h, 0, &ShellModel::default());
-        let p = sc_layout::global_slot_pos(0, 10, w, h);
+        let l = sc_layout::compute(w, h, BARE, 0, &ShellModel::default());
+        let p = sc_layout::global_slot_pos(0, 10, w, h, BARE);
         assert_eq!(
-            resolve_drop(p, &l, 0, (w, h)),
+            resolve_drop(p, &l, 0, (w, h), BARE),
             DropAction::Reorder { page: 0, index: 10 },
         );
+    }
+
+    #[test]
+    fn a_press_on_a_phone_s_foot_arms_the_bar_and_under_an_app_only_the_pill_band_grabs() {
+        let out = (1170, 2532);
+        let phone = Chrome {
+            top: 108.0,
+            foot: 231.0,
+        };
+        let m = ShellModel::default();
+        let press = |ui: &UiState, y| on_press(ui, 585.0, y, &m, out, phone);
+        let home = UiState::home(0, 1);
+        assert!(matches!(
+            press(&home, 2320.0),
+            DownAction::StartBarDrag { .. }
+        ));
+        let app = UiState::App {
+            toplevel: 0,
+            app_id: "foot".into(),
+        };
+        assert!(matches!(press(&app, 2320.0), DownAction::None));
+        assert!(matches!(press(&app, 2525.0), DownAction::Event(_)));
     }
 }

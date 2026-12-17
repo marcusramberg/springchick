@@ -8,6 +8,8 @@ pub mod wash {
     pub const FILL: f32 = 0.18;
     /// Lit rail ink and a slider's fill.
     pub const LIT: f32 = 0.62;
+    /// Rail ink that is on but idle, and a foot's handle.
+    pub const IDLE: f32 = 0.35;
     /// Under a finger.
     pub const PRESSED: f32 = 0.25;
     /// A glass key or disc under a finger, over `FILL`.
@@ -20,11 +22,20 @@ pub mod wash {
     pub const STALE: f32 = 0.5;
 }
 
-/// The library's search bar, logical px from the usable area's edges.
-pub mod search_field {
-    pub const MARGIN: f32 = 16.0;
-    pub const TOP: f32 = 20.0;
-    pub const HEIGHT: f32 = 48.0;
+/// Along the bottom of a phone's Home and of its recents, logical px: a bar
+/// over the handle's strip. Home's is the omnibar at rest, the recents' has
+/// the rail's icons.
+pub mod foot {
+    /// The hairline over the bar.
+    pub const RULE: f32 = 1.0;
+    pub const BAR: f32 = 56.0;
+    /// The strip the handle lies in.
+    pub const HANDLE: f32 = 20.0;
+    pub const HEIGHT: f32 = RULE + BAR + HANDLE;
+    /// The handle itself.
+    pub const GRIP: (f32, f32) = (108.0, 3.0);
+    /// From the bar's ends to what it holds.
+    pub const PAD: f32 = 18.0;
 }
 
 /// Between windows on a wide output, and from them to the usable area's

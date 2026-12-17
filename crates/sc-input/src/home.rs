@@ -13,6 +13,21 @@ pub enum BarRelease {
     None,
 }
 
+/// What a finger did on a phone's foot on Home: the omnibar's bar at rest
+/// over the handle's strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FootRelease {
+    /// A tap on the bar: the omnibar, in the mode the bar names.
+    Open,
+    /// Up from anywhere on it, or a tap on the handle.
+    Recents,
+    /// Sideways along the bar: `+1` the next mode, by a swipe left.
+    Mode(i32),
+    /// Rightward along the handle, as on the pill's band.
+    SlideToTop,
+    None,
+}
+
 /// A switcher drag picks its axis as it leaves the tap slop and keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragAxis {
@@ -100,6 +115,28 @@ pub fn classify_bar_release(dx: f32, dy_up: f32, width: f32, height: f32) -> Bar
         BarRelease::SlideToTop
     } else {
         BarRelease::None
+    }
+}
+
+/// `on_handle`: the finger came down on the handle's strip, not the bar.
+pub fn classify_foot_release(
+    dx: f32,
+    dy_up: f32,
+    width: f32,
+    height: f32,
+    on_handle: bool,
+) -> FootRelease {
+    let tap = !exceeds_icon_tap_slop(dx, dy_up);
+    match classify_bar_release(dx, dy_up, width, height) {
+        BarRelease::OpenSwitcher => FootRelease::Recents,
+        _ if tap && on_handle => FootRelease::Recents,
+        _ if tap => FootRelease::Open,
+        BarRelease::SlideToTop if on_handle => FootRelease::SlideToTop,
+        _ if on_handle => FootRelease::None,
+        _ if dx.abs() > width * th::FOOT_MODE_FRAC && dx.abs() > dy_up.abs() => {
+            FootRelease::Mode(if dx < 0.0 { 1 } else { -1 })
+        }
+        _ => FootRelease::None,
     }
 }
 
@@ -328,6 +365,38 @@ mod tests {
             BarRelease::SlideToTop
         );
         assert_eq!(classify_bar_release(100.0, 0.0, W, H), BarRelease::None);
+    }
+
+    #[test]
+    fn a_tap_on_the_foot_opens_the_omnibar_and_on_its_handle_the_recents() {
+        let foot = |dx, dy, handle| classify_foot_release(dx, dy, W, H, handle);
+        assert_eq!(foot(3.0, -2.0, false), FootRelease::Open);
+        assert_eq!(foot(3.0, -2.0, true), FootRelease::Recents);
+    }
+
+    #[test]
+    fn the_foot_goes_up_to_the_recents_from_anywhere_on_it() {
+        for handle in [false, true] {
+            assert_eq!(
+                classify_foot_release(40.0, H * 0.1, W, H, handle),
+                FootRelease::Recents
+            );
+        }
+    }
+
+    #[test]
+    fn a_swipe_along_the_bar_steps_the_mode_and_along_the_handle_slides_to_the_top() {
+        let foot = |dx, handle| classify_foot_release(dx, 4.0, W, H, handle);
+        assert_eq!(foot(-W * 0.2, false), FootRelease::Mode(1));
+        assert_eq!(foot(W * 0.2, false), FootRelease::Mode(-1));
+        assert_eq!(foot(W * 0.05, false), FootRelease::None);
+        assert_eq!(foot(W * 0.2, true), FootRelease::SlideToTop);
+        assert_eq!(foot(-W * 0.2, true), FootRelease::None);
+        // More up than along, and short of the raise: neither.
+        assert_eq!(
+            classify_foot_release(W * 0.06, H * 0.07, W, H, false),
+            FootRelease::None
+        );
     }
 
     #[test]

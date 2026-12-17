@@ -45,6 +45,8 @@ pub const PULL_DOWN_SEARCH_FRAC: f32 = 0.08;
 pub const BAR_RAISE_FRAC: f32 = 0.08;
 /// Rightward travel on the Home bar that slides onto the top card.
 pub const BAR_SWITCH_FRAC: f32 = 0.15;
+/// Travel along the foot's bar on Home that steps the omnibar's mode.
+pub const FOOT_MODE_FRAC: f32 = 0.1;
 /// Quick-switch slide fraction needed at release to commit.
 pub const QUICK_SWITCH_COMMIT_FRAC: f32 = 0.2;
 

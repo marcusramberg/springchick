@@ -29,6 +29,8 @@ pub(crate) struct OmnibarState {
     used: Vec<String>,
     /// A finger down on a row of a phone's sheet.
     finger: Option<Resting>,
+    /// The mode a phone's foot names on Home, which a tap opens the sheet in.
+    pub rest: Mode,
 }
 
 #[derive(Debug)]

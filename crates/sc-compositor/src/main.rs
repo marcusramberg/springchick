@@ -15,6 +15,7 @@ mod debug_input;
 mod drawer;
 mod drm_backend;
 mod flip;
+mod foot;
 mod foreign_toplevel;
 mod frame;
 mod frame_stats;

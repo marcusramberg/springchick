@@ -1,7 +1,7 @@
 //! App library geometry. Tiles and panel rows reuse the home grid cells, so an
 //! app dragged out of a folder keeps its size.
 
-use crate::{grid_metrics, grid_metrics_below, grid_slot, IconSlot, Rect};
+use crate::{grid_metrics, grid_slot, Chrome, IconSlot, Rect};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderSlot {
@@ -16,10 +16,14 @@ pub struct FolderSlot {
 const PREVIEW_PAD_FRAC: f32 = 0.12;
 const PREVIEW_GAP_FRAC: f32 = 0.06;
 
-/// `(name, member count)` in display order. The grid is squeezed under
-/// `top`, the bottom of the search bar.
-pub fn folders(width: f32, height: f32, top: f32, names: &[(String, usize)]) -> Vec<FolderSlot> {
-    let gm = grid_metrics_below(width, height, top.max(grid_metrics(width, height).grid_top));
+/// `(name, member count)` in display order, in the home grid's cells.
+pub fn folders(
+    width: f32,
+    height: f32,
+    chrome: Chrome,
+    names: &[(String, usize)],
+) -> Vec<FolderSlot> {
+    let gm = grid_metrics(width, height, chrome);
     names
         .iter()
         .enumerate()
@@ -76,8 +80,14 @@ const PANEL_MARGIN_FRAC: f32 = 0.04;
 const TITLE_H_FRAC: f32 = 0.035;
 
 /// `scroll` is clamped to `[0, max_scroll]`.
-pub fn panel(width: f32, height: f32, app_ids: &[String], scroll: f32) -> PanelLayout {
-    let gm = grid_metrics(width, height);
+pub fn panel(
+    width: f32,
+    height: f32,
+    chrome: Chrome,
+    app_ids: &[String],
+    scroll: f32,
+) -> PanelLayout {
+    let gm = grid_metrics(width, height, chrome);
     let margin = width.min(height) * PANEL_MARGIN_FRAC;
     let title_h = height * TITLE_H_FRAC;
 
@@ -178,6 +188,11 @@ mod tests {
         (720.0, 1440.0),
     ];
 
+    const BARE: Chrome = Chrome {
+        top: 0.0,
+        foot: 0.0,
+    };
+
     fn names(n: usize) -> Vec<(String, usize)> {
         (0..n).map(|i| (format!("F{i}"), 4)).collect()
     }
@@ -189,7 +204,7 @@ mod tests {
     #[test]
     fn tiles_land_in_grid_cells_and_hit_test_back() {
         for &(w, h) in SIZES {
-            let f = folders(w, h, 0.0, &names(11));
+            let f = folders(w, h, BARE, &names(11));
             assert_eq!(f.len(), 11);
             for (i, slot) in f.iter().enumerate() {
                 assert_eq!(
@@ -198,20 +213,23 @@ mod tests {
                     "{w}x{h} tile {i}"
                 );
             }
-            let cols = grid_metrics(w, h).cols;
+            let cols = grid_metrics(w, h, BARE).cols;
             assert!((f[0].tile_rect.y - f[cols - 1].tile_rect.y).abs() < 0.01);
             assert!(f[cols].tile_rect.y > f[0].tile_rect.y);
         }
     }
 
     #[test]
-    fn a_full_grid_of_tiles_fits_under_the_search_bar() {
+    fn a_full_grid_of_tiles_fits_between_the_rail_s_bar_and_the_dots() {
+        let phone = Chrome {
+            top: 108.0,
+            foot: 231.0,
+        };
         for &(w, h) in SIZES {
-            let top = h * 0.12;
-            let f = folders(w, h, top, &names(24));
-            let gm = grid_metrics(w, h);
+            let f = folders(w, h, phone, &names(24));
+            let gm = grid_metrics(w, h, phone);
             for (i, slot) in f.iter().enumerate() {
-                assert!(slot.tile_rect.y >= top, "{w}x{h} tile {i}");
+                assert!(slot.tile_rect.y >= phone.top, "{w}x{h} tile {i}");
                 assert!(slot.tile_rect.h > 0.0, "{w}x{h} tile {i}");
                 let l = slot.label_rect;
                 assert!(l.y + l.h <= gm.dots_top + 0.01, "{w}x{h} tile {i}");
@@ -220,17 +238,8 @@ mod tests {
     }
 
     #[test]
-    fn a_top_inside_the_padding_leaves_the_home_grid() {
-        let (w, h) = (1224.0, 2700.0);
-        assert_eq!(
-            folders(w, h, 0.0, &names(3)),
-            folders(w, h, h * 0.04, &names(3))
-        );
-    }
-
-    #[test]
     fn preview_is_a_2x2_inside_the_tile() {
-        let f = folders(1224.0, 2700.0, 0.0, &names(1));
+        let f = folders(1224.0, 2700.0, BARE, &names(1));
         let t = f[0].tile_rect;
         assert_eq!(f[0].preview.len(), 4);
         for r in &f[0].preview {
@@ -248,7 +257,7 @@ mod tests {
         let f = folders(
             1224.0,
             2700.0,
-            0.0,
+            BARE,
             &[("One".into(), 1), ("Many".into(), 9)],
         );
         assert_eq!(f[0].preview.len(), 1);
@@ -258,7 +267,7 @@ mod tests {
     #[test]
     fn panel_fits_between_top_pad_and_dots_on_every_size() {
         for &(w, h) in SIZES {
-            let p = panel(w, h, &ids(25), 0.0);
+            let p = panel(w, h, BARE, &ids(25), 0.0);
             assert!(p.panel.x > 0.0 && p.panel.x + p.panel.w < w, "{w}x{h}");
             assert!(p.panel.y > 0.0 && p.panel.y + p.panel.h < h, "{w}x{h}");
             assert!(p.view_h > 0.0, "{w}x{h}");
@@ -267,7 +276,7 @@ mod tests {
 
     #[test]
     fn short_folder_does_not_scroll() {
-        let p = panel(1224.0, 2700.0, &ids(3), 0.0);
+        let p = panel(1224.0, 2700.0, BARE, &ids(3), 0.0);
         assert_eq!(p.max_scroll(), 0.0);
         let first = p.apps[0].icon_rect;
         assert!(first.y >= p.title_rect.y + p.title_rect.h);
@@ -276,24 +285,24 @@ mod tests {
     #[test]
     fn long_folder_scrolls_and_clamps() {
         let (w, h) = (1224.0, 2700.0);
-        let unscrolled = panel(w, h, &ids(40), 0.0);
+        let unscrolled = panel(w, h, BARE, &ids(40), 0.0);
         assert!(unscrolled.max_scroll() > 0.0);
 
         let max = unscrolled.max_scroll();
-        let scrolled = panel(w, h, &ids(40), max);
+        let scrolled = panel(w, h, BARE, &ids(40), max);
         assert!(scrolled.apps[0].icon_rect.y < unscrolled.apps[0].icon_rect.y);
 
-        let over = panel(w, h, &ids(40), max * 4.0);
+        let over = panel(w, h, BARE, &ids(40), max * 4.0);
         assert_eq!(over.apps[0].icon_rect.y, scrolled.apps[0].icon_rect.y);
 
-        let under = panel(w, h, &ids(40), -500.0);
+        let under = panel(w, h, BARE, &ids(40), -500.0);
         assert_eq!(under.apps[0].icon_rect.y, unscrolled.apps[0].icon_rect.y);
     }
 
     #[test]
     fn panel_hit_test_finds_apps_and_distinguishes_dismiss() {
         let (w, h) = (1224.0, 2700.0);
-        let p = panel(w, h, &ids(8), 0.0);
+        let p = panel(w, h, BARE, &ids(8), 0.0);
         for (i, slot) in p.apps.iter().enumerate() {
             assert_eq!(
                 panel_hit_test(&p, slot.icon_rect.center_x(), slot.icon_rect.center_y()),
@@ -313,11 +322,12 @@ mod tests {
     #[test]
     fn the_part_of_a_row_hidden_under_the_title_is_not_tappable() {
         let (w, h) = (1224.0, 2700.0);
-        let unscrolled = panel(w, h, &ids(40), 0.0);
+        let unscrolled = panel(w, h, BARE, &ids(40), 0.0);
         let rows_top = unscrolled.title_rect.y + unscrolled.title_rect.h;
         let p = panel(
             w,
             h,
+            BARE,
             &ids(40),
             unscrolled.apps[0].icon_rect.center_y() - rows_top + 5.0,
         );

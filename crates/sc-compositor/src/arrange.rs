@@ -58,10 +58,10 @@ pub(crate) const HOLE: &str = "\u{0}hole";
 /// Global-space target per grid app.
 fn reflow_targets(
     model: &ShellModel,
-    width: f32,
-    height: f32,
+    size: (f32, f32),
+    chrome: sc_layout::Chrome,
 ) -> std::collections::HashMap<String, (f32, f32)> {
-    reflow_targets_for(&model.pages, width, height)
+    reflow_targets_for(&model.pages, size, chrome)
 }
 
 /// The pages minus `dragged`, with a HOLE at `hover`: what the drop would give.
@@ -88,15 +88,15 @@ fn working_order(
 
 fn reflow_targets_for(
     pages: &[Vec<String>],
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
+    chrome: sc_layout::Chrome,
 ) -> std::collections::HashMap<String, (f32, f32)> {
     let mut out = std::collections::HashMap::new();
     for (page, apps) in pages.iter().enumerate() {
         for (index, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_empty()) {
             out.insert(
                 app.clone(),
-                sc_layout::global_slot_pos(page, index, width, height),
+                sc_layout::global_slot_pos(page, index, width, height, chrome),
             );
         }
     }
@@ -180,11 +180,11 @@ impl State {
         let targets = match drag_app {
             Some((app_id, hover)) => {
                 let working = self.working_pages(&app_id, hover);
-                let mut t = reflow_targets_for(&working, w, h);
+                let mut t = reflow_targets_for(&working, (w, h), self.chrome());
                 t.remove(HOLE);
                 t
             }
-            None => reflow_targets(&self.model, w, h),
+            None => reflow_targets(&self.model, (w, h), self.chrome()),
         };
         Self::reflow_springs(&mut self.grid_anim, &targets);
     }
@@ -202,9 +202,9 @@ impl State {
         let layout = if let Some(app) = &dragged {
             let mut m = self.model.clone();
             m.delete(app);
-            sc_layout::compute(w, h, 0, &m)
+            sc_layout::compute(w, h, self.chrome(), 0, &m)
         } else {
-            sc_layout::compute(w, h, 0, &self.model)
+            sc_layout::compute(w, h, self.chrome(), 0, &self.model)
         };
         let mut targets: HashMap<String, (f32, f32)> = HashMap::new();
         for slot in &layout.dock {
@@ -402,7 +402,7 @@ impl State {
                 }
             }
         }
-        let layout = sc_layout::compute(w, h, self.current_home_page(), &self.model);
+        let layout = sc_layout::compute(w, h, self.chrome(), self.current_home_page(), &self.model);
         layout
             .grid
             .iter()
@@ -478,7 +478,7 @@ mod tests {
         for i in 0..25 {
             m.place(format!("app{i:02}"));
         }
-        let t = reflow_targets(&m, 1224.0, 2700.0);
+        let t = reflow_targets(&m, (1224.0, 2700.0), sc_layout::Chrome::default());
         assert_eq!(t.len(), 25);
         let page1_app = &m.pages[1][0];
         assert!(t[page1_app].0 > 1224.0);

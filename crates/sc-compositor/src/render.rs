@@ -151,6 +151,11 @@ pub struct HomeView<'a> {
     pub recede: Option<crate::scene::HomeRecede>,
     /// Scale and alpha while Home comes in after an unlock.
     pub arrival: Option<(f32, f32)>,
+    /// The shell's own strips over Home, which the grid and the dock keep
+    /// clear of.
+    pub chrome: sc_layout::Chrome,
+    /// The omnibar at rest along a phone's foot.
+    pub rest: Option<&'a crate::omnibar_draw::RestView>,
 }
 
 /// Tiles are page-local; `x_offset` slides them with the pages.
@@ -158,7 +163,6 @@ pub struct LibraryView {
     pub tiles: Vec<sc_layout::library::FolderSlot>,
     /// Up to four ids per tile, parallel to `tiles`.
     pub previews: Vec<Vec<String>>,
-    pub search: sc_layout::Rect,
     pub x_offset: f32,
 }
 
@@ -952,6 +956,8 @@ fn pass_home(size: Size<i32, Physical>, ctx: &mut DrawCtx<'_>, plan: &ScenePlan)
         shift: scene.home_shift,
         recede: scene.home_recede,
         arrival: ctx.prep.home_arrival,
+        chrome: ctx.prep.chrome,
+        rest: ctx.prep.rest.as_ref(),
     };
     ctx.skia.draw_home(&view);
 }

@@ -5,7 +5,6 @@
 use crate::arrange::BgPress;
 use crate::icon_menu;
 use crate::input_dispatch::{self, DownAction};
-use crate::library::LibraryTarget;
 use crate::scene::{Corners, WindowTransform};
 use crate::switcher;
 use crate::ui_state::{transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
@@ -143,9 +142,10 @@ fn motion_arrange_drag(state: &mut State, x: f32, y: f32) -> Stage {
     }
     let (w, h) = state.output_size_f();
     let page = state.current_home_page();
-    let layout = sc_layout::compute(w, h, page, &state.model);
+    let chrome = state.chrome();
+    let layout = sc_layout::compute(w, h, chrome, page, &state.model);
     let hover = (!layout.dock_zone.contains(x, y))
-        .then(|| (page, sc_layout::nearest_grid_index(w, h, x, y)));
+        .then(|| (page, sc_layout::nearest_grid_index(w, h, chrome, x, y)));
     if let Some(drag) = state.arrange.as_mut().and_then(|a| a.drag.as_mut()) {
         drag.cur = (x, y);
         drag.hover = hover;
@@ -462,7 +462,7 @@ fn press_arrange(state: &mut State, x: f32, y: f32) -> Stage {
     }
     let (w, h) = state.output_size_f();
     let page = state.current_home_page();
-    let mut layout = sc_layout::compute(w, h, page, &state.model);
+    let mut layout = sc_layout::compute(w, h, state.chrome(), page, &state.model);
     layout.avoid_cutouts(&state.shell_cutouts());
     match sc_layout::hit_test_arrange(&layout, x, y) {
         sc_layout::Hit::RemoveBadge { app_id } => {
@@ -513,7 +513,8 @@ fn press_arm_gesture(state: &mut State, x: f32, y: f32) {
     if state.columns_mode() && sc_layout::bar_rect(w, h).contains(x, y) {
         return;
     }
-    match input_dispatch::on_press(&state.ui, x, y, &state.model, state.output_size()) {
+    let (size, chrome) = (state.output_size(), state.chrome());
+    match input_dispatch::on_press(&state.ui, x, y, &state.model, size, chrome) {
         DownAction::Event(ev) => {
             transition(&mut state.ui, ev);
             // Seed the live fan.
@@ -688,7 +689,8 @@ fn release_arrange(state: &mut State, x: f32) -> Stage {
 fn resolve_arrange_drop(state: &mut State, drag: DragItem) {
     let (w, h) = state.output_size_f();
     let page = state.current_home_page();
-    let layout = sc_layout::compute(w, h, page, &state.model);
+    let chrome = state.chrome();
+    let layout = sc_layout::compute(w, h, chrome, page, &state.model);
     // The library page is where unplaced apps live, so dropping there removes
     // it. The dock, drawn over it, still wins.
     if page == state.library_page() && !layout.dock_zone.contains(drag.cur.0, drag.cur.1) {
@@ -705,7 +707,7 @@ fn resolve_arrange_drop(state: &mut State, drag: DragItem) {
         }
         return;
     }
-    let action = input_dispatch::resolve_drop(drag.cur, &layout, page, (w, h));
+    let action = input_dispatch::resolve_drop(drag.cur, &layout, page, (w, h), chrome);
     // The VM test asserts this.
     debug!(
         target: "springchick::debug",
@@ -733,17 +735,10 @@ fn resolve_arrange_drop(state: &mut State, drag: DragItem) {
 /// Armed by `State::library_press`; the slop check drops it so a swipe
 /// starting on a tile pages instead.
 fn release_folder_tap(state: &mut State) -> Stage {
-    let Some((target, _)) = state.pending_folder.take() else {
+    let Some((index, _)) = state.pending_folder.take() else {
         return Stage::Fallthrough;
     };
     state.cancel_page_drag();
-    let index = match target {
-        LibraryTarget::Folder(index) => index,
-        LibraryTarget::Search => {
-            state.open_search();
-            return Stage::Done;
-        }
-    };
     // The VM test greps this; Home stays Home, so no state-change line fires.
     debug!(
         target: "springchick::debug",
@@ -775,6 +770,9 @@ fn release_bar_drag(state: &mut State, x: f32, y: f32) {
     let Some((start_x, start_y)) = state.bar_drag_start.take() else {
         return;
     };
+    if state.foot_rect().is_some() {
+        return state.release_foot((start_x, start_y), x, y);
+    }
     let dx = x - start_x;
     let dy = start_y - y; // positive = up
     let (w, h) = state.output_size_f();

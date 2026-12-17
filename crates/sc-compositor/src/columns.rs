@@ -491,6 +491,10 @@ impl State {
     pub(crate) fn rail(&self) -> Option<Rail> {
         let r = self.rail_rect()?;
         let form = self.rail_form();
+        // Arranging Home, the bar's strip is the buttons'.
+        if form == RailForm::Bar && self.arrange.is_some() {
+            return None;
+        }
         let (rows, (current, _)) = self.workspaces.marks();
         let now = std::time::Instant::now();
         let marks = self.rex_marks(now);
