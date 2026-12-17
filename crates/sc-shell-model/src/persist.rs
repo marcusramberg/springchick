@@ -1,6 +1,7 @@
 //! `state.toml`: atomic save, tolerant load.
 
-use crate::ShellModel;
+use crate::{AppId, ShellModel};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 /// `springchick/state.toml` in the XDG config home, or in `/tmp` when
@@ -25,9 +26,26 @@ pub fn save(model: &ShellModel, path: &Path) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// What a file from when Home had a dock still holds.
+#[derive(Default, Deserialize)]
+struct Docked {
+    #[serde(default)]
+    dock: Vec<AppId>,
+}
+
+/// A dock an older file kept goes onto the pages' first free cells.
 pub fn load(path: &Path) -> std::io::Result<ShellModel> {
     match std::fs::read_to_string(path) {
-        Ok(s) => Ok(toml::from_str(&s).unwrap_or_default()),
+        Ok(s) => {
+            let mut model: ShellModel = toml::from_str(&s).unwrap_or_default();
+            let old: Docked = toml::from_str(&s).unwrap_or_default();
+            for app in old.dock {
+                if !app.is_empty() && !model.pages.iter().flatten().any(|a| *a == app) {
+                    model.place(app);
+                }
+            }
+            Ok(model)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ShellModel::default()),
         Err(e) => Err(e),
     }
@@ -43,10 +61,8 @@ mod tests {
         let path = dir.path().join("springchick/state.toml");
         let mut m = ShellModel::default();
         m.place("org.gnome.Maps".into());
-        m.dock.push("org.gnome.Console".into());
         save(&m, &path).unwrap();
         let back = load(&path).unwrap();
-        assert_eq!(m.dock, back.dock);
         assert_eq!(m.pages, back.pages);
     }
 
@@ -83,11 +99,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("springchick/state.toml");
         let mut m = ShellModel::default();
-        m.dock.push("org.gnome.Console".into());
         m.frecency.record_launch("org.gnome.Maps", 12345);
         save(&m, &path).unwrap();
         let back = load(&path).unwrap();
-        assert_eq!(m.dock, back.dock);
         assert_eq!(m.frecency, back.frecency);
         assert!(back.pages.is_empty());
     }
@@ -97,37 +111,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("springchick/state.toml");
         let mut m = ShellModel::default();
-        m.dock.push("org.gnome.Console".into());
+        m.place("org.gnome.Console".into());
         save(&m, &path).unwrap();
         assert!(path.exists());
         assert!(!path.with_file_name("state.toml.tmp").exists());
         let back = load(&path).unwrap();
-        assert_eq!(m.dock, back.dock);
+        assert_eq!(m.pages, back.pages);
     }
 
     #[test]
-    fn round_trips_dock() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.toml");
-        let mut m = ShellModel::default();
-        m.pin("org.gnome.Console", 0);
-        save(&m, &path).unwrap();
-        let back = load(&path).unwrap();
-        assert_eq!(m.dock, back.dock);
-    }
-
-    #[test]
-    fn legacy_file_loads_dock_defaults_frecency() {
+    fn an_older_file_s_dock_lands_on_the_first_free_cells() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.toml");
         std::fs::write(
             &path,
-            "dock = [\"org.gnome.Console\"]\npages = [[\"org.gnome.Maps\"]]\n",
+            "dock = [\"\", \"org.gnome.Console\", \"org.gnome.Maps\"]\n\
+             pages = [[\"\", \"org.gnome.Maps\"]]\n",
         )
         .unwrap();
         let m = load(&path).unwrap();
-        assert_eq!(m.dock, vec!["org.gnome.Console".to_string()]);
         assert!(m.frecency.apps.is_empty());
-        assert_eq!(m.pages, vec![vec!["org.gnome.Maps".to_string()]]);
+        assert_eq!(m.pages, vec![vec!["org.gnome.Console", "org.gnome.Maps"]]);
+        // Saved, the dock is gone and nothing is placed twice.
+        save(&m, &path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("dock"));
+        assert_eq!(load(&path).unwrap(), m);
     }
 }

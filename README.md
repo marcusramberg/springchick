@@ -10,7 +10,7 @@
   interruptible mid-flight.
 - **Live cards.** Windows keep rendering through every transition — no frozen
   screenshots.
-- **Home grid.** Pages, drag-to-reorder, hide apps, dock. Long press for menu.
+- **Home grid.** Pages, drag-to-reorder, hide apps. Long press for menu.
   Pull down to search.
 - **Status and controls.** The clock, the signal and the battery along the
   top. Under the recents, a toolbar of the controls: sound, Bluetooth, Wi-Fi,

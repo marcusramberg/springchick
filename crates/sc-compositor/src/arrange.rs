@@ -31,7 +31,7 @@ pub(crate) struct DragItem {
     pub app_id: String,
     pub source: input_dispatch::IconSource,
     pub cur: (f32, f32),
-    /// Hole the grid opens under the finger; `None` over the dock.
+    /// Hole the grid opens under the finger.
     pub hover: Option<(usize, usize)>,
     /// Edge-zone entry time, for dwell-to-flip.
     pub edge_since: Option<(std::time::Instant, EdgeSide)>,
@@ -104,7 +104,7 @@ fn reflow_targets_for(
 }
 
 impl State {
-    /// Persist and reflow after a manual grid/dock edit.
+    /// Persist and reflow after a manual grid edit.
     /// Pages stay sparse (even empty) until arrange exits.
     pub(crate) fn after_arrange_edit(&mut self) {
         if self.arrange.is_none() {
@@ -127,7 +127,6 @@ impl State {
             }
         }
         self.reflow_grid();
-        self.reflow_dock();
     }
 
     pub(crate) fn save_model(&self) {
@@ -187,33 +186,6 @@ impl State {
             None => reflow_targets(&self.model, (w, h), self.chrome()),
         };
         Self::reflow_springs(&mut self.grid_anim, &targets);
-    }
-
-    /// The dragged dock icon is dropped; it rides as the ghost.
-    pub(crate) fn reflow_dock(&mut self) {
-        let (w, h) = self.output_size_f();
-        let dragged = self
-            .arrange
-            .as_ref()
-            .and_then(|a| a.drag.as_ref())
-            .filter(|d| d.source == input_dispatch::IconSource::Dock)
-            .map(|d| d.app_id.clone());
-        // The app must leave the layout, not just `targets`.
-        let layout = if let Some(app) = &dragged {
-            let mut m = self.model.clone();
-            m.delete(app);
-            sc_layout::compute(w, h, self.chrome(), 0, &m)
-        } else {
-            sc_layout::compute(w, h, self.chrome(), 0, &self.model)
-        };
-        let mut targets: HashMap<String, (f32, f32)> = HashMap::new();
-        for slot in &layout.dock {
-            targets.insert(
-                slot.app_id.clone(),
-                (slot.icon_rect.center_x(), slot.icon_rect.center_y()),
-            );
-        }
-        Self::reflow_springs(&mut self.dock_anim, &targets);
     }
 
     /// A page drag sets the spring's `value` and `target` together, so a
@@ -379,11 +351,6 @@ impl State {
     fn icon_center(&self, app_id: &str, source: input_dispatch::IconSource) -> (f32, f32) {
         let (w, h) = self.output_size_f();
         match source {
-            input_dispatch::IconSource::Dock => {
-                if let Some((sx, sy)) = self.dock_anim.get(app_id) {
-                    return (sx.value, sy.value);
-                }
-            }
             input_dispatch::IconSource::Grid => {
                 if let Some((sx, sy)) = self.grid_anim.get(app_id) {
                     let page_scroll = self.home_page_scroll();
@@ -404,7 +371,6 @@ impl State {
         layout
             .grid
             .iter()
-            .chain(layout.dock.iter())
             .find(|s| s.app_id == app_id)
             .map(|s| (s.icon_rect.center_x(), s.icon_rect.center_y()))
             .unwrap_or((w / 2.0, h / 2.0))
@@ -471,7 +437,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reflow_targets_maps_pages_and_excludes_dock() {
+    fn reflow_targets_maps_pages() {
         let mut m = ShellModel::default();
         for i in 0..25 {
             m.place(format!("app{i:02}"));

@@ -143,9 +143,7 @@ fn motion_arrange_drag(state: &mut State, x: f32, y: f32) -> Stage {
     let (w, h) = state.output_size_f();
     let page = state.current_home_page();
     let chrome = state.chrome();
-    let layout = sc_layout::compute(w, h, chrome, page, &state.model);
-    let hover = (!layout.dock_zone.contains(x, y))
-        .then(|| (page, sc_layout::nearest_grid_index(w, h, chrome, x, y)));
+    let hover = Some((page, sc_layout::nearest_grid_index(w, h, chrome, x, y)));
     if let Some(drag) = state.arrange.as_mut().and_then(|a| a.drag.as_mut()) {
         drag.cur = (x, y);
         drag.hover = hover;
@@ -488,11 +486,6 @@ fn press_arrange(state: &mut State, x: f32, y: f32) -> Stage {
                 a.drag = Some(lift(app_id, input_dispatch::IconSource::Grid, (x, y)));
             }
         }
-        sc_layout::Hit::DockIcon { app_id, .. } => {
-            if let Some(a) = &mut state.arrange {
-                a.drag = Some(lift(app_id, input_dispatch::IconSource::Dock, (x, y)));
-            }
-        }
     }
     Stage::Done
 }
@@ -689,11 +682,9 @@ fn release_arrange(state: &mut State, x: f32) -> Stage {
 fn resolve_arrange_drop(state: &mut State, drag: DragItem) {
     let (w, h) = state.output_size_f();
     let page = state.current_home_page();
-    let chrome = state.chrome();
-    let layout = sc_layout::compute(w, h, chrome, page, &state.model);
     // The library page is where unplaced apps live, so dropping there removes
-    // it. The dock, drawn over it, still wins.
-    if page == state.library_page() && !layout.dock_zone.contains(drag.cur.0, drag.cur.1) {
+    // it.
+    if page == state.library_page() {
         debug!(
             target: "springchick::debug",
             "arrange drop app_id={} action=RemoveToLibrary", drag.app_id
@@ -703,33 +694,23 @@ fn resolve_arrange_drop(state: &mut State, drag: DragItem) {
             state.after_arrange_edit();
         } else {
             state.reflow_grid();
-            state.reflow_dock();
         }
         return;
     }
-    let action = input_dispatch::resolve_drop(drag.cur, &layout, page, (w, h), chrome);
+    // `page`, not `drag.hover.page`: edge-dwell flips don't refresh the hover.
+    // `hover.index` is against the hole-removed order.
+    let (x, y) = drag.cur;
+    let index = drag.hover.map_or_else(
+        || sc_layout::nearest_grid_index(w, h, state.chrome(), x, y),
+        |h| h.1,
+    );
     // The VM test asserts this.
     debug!(
         target: "springchick::debug",
-        "arrange drop app_id={} action={:?}", drag.app_id, action
+        "arrange drop app_id={} action=Reorder page={page} index={index}", drag.app_id
     );
-    let edited = match action {
-        input_dispatch::DropAction::Pin { cell } => state.model.pin(&drag.app_id, cell),
-        input_dispatch::DropAction::Reorder { page, index } => {
-            // `page`, not `drag.hover.page`: edge-dwell flips don't refresh the hover.
-            // `hover.index` is against the hole-removed order.
-            let ix = drag.hover.map_or(index, |h| h.1);
-            state.model.move_to(&drag.app_id, page, ix);
-            true
-        }
-    };
-    if edited {
-        state.after_arrange_edit();
-    } else {
-        // Re-seed the dock so a snapped-back dock icon returns.
-        state.reflow_grid();
-        state.reflow_dock();
-    }
+    state.model.move_to(&drag.app_id, page, index);
+    state.after_arrange_edit();
 }
 
 /// Armed by `State::library_press`; the slop check drops it so a swipe

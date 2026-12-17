@@ -6,7 +6,7 @@ pub mod library;
 pub mod menu;
 pub mod pip;
 
-use sc_shell_model::{ShellModel, COLS, DOCK_CAP, PAGE_CAP, ROWS};
+use sc_shell_model::{ShellModel, COLS, PAGE_CAP, ROWS};
 
 /// Which side of the focused window a new one opens on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,37 +54,12 @@ pub struct IconSlot {
     pub dot_rect: Rect,
 }
 
-impl IconSlot {
-    /// Same size, icon moved to (`cx`, `cy`).
-    pub fn centered_at(&self, cx: f32, cy: f32) -> IconSlot {
-        let (dx, dy) = (
-            cx - self.icon_rect.center_x(),
-            cy - self.icon_rect.center_y(),
-        );
-        let mv = |r: Rect| Rect {
-            x: r.x + dx,
-            y: r.y + dy,
-            ..r
-        };
-        IconSlot {
-            app_id: self.app_id.clone(),
-            icon_rect: mv(self.icon_rect),
-            label_rect: mv(self.label_rect),
-            badge_rect: mv(self.badge_rect),
-            dot_rect: mv(self.dot_rect),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub grid: Vec<IconSlot>,
-    pub dock: Vec<IconSlot>,
     pub dots_rect: Rect,
     pub bar_rect: Rect,
     pub page_count: usize,
-    /// Full-width strip behind the dock icons.
-    pub dock_zone: Rect,
     /// Arrange-mode buttons, in the top band where the status bar is hidden.
     pub add_button: Rect,
     pub done_button: Rect,
@@ -93,7 +68,6 @@ pub struct Layout {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     GridIcon { app_id: String, index: usize },
-    DockIcon { app_id: String, index: usize },
     Bar,
     RemoveBadge { app_id: String },
     AddButton,
@@ -110,7 +84,6 @@ const BAR_HEIGHT: f32 = 0.03;
 /// (logical) draw one pill.
 const PILL_HEIGHT: f32 = 0.01;
 const PILL_WIDTH: f32 = 0.35;
-const DOCK_HEIGHT: f32 = 0.10;
 const DOTS_HEIGHT: f32 = 0.02;
 /// Each side.
 const H_MARGIN: f32 = 0.04;
@@ -129,11 +102,6 @@ const CELL_V_PAD_FRAC: f32 = 0.18;
 fn fit_icon_size(cell_w: f32, band_h: f32, label_h: f32) -> f32 {
     let available = band_h - label_h - band_h * CELL_V_PAD_FRAC;
     (cell_w * ICON_SIZE_FRAC).min(available).max(0.0)
-}
-
-/// Off the long edge, so a landscape dock keeps a portrait-sized band.
-fn dock_band_h(width: f32, height: f32) -> f32 {
-    width.max(height) * DOCK_HEIGHT
 }
 
 /// The shell's own strips over Home, px, where it has them: the rail's bar
@@ -196,7 +164,6 @@ pub fn pill_under(card: Rect, width: f32, height: f32) -> Rect {
 }
 
 struct GridMetrics {
-    dock_top: f32,
     dots_top: f32,
     grid_left: f32,
     grid_top: f32,
@@ -208,9 +175,8 @@ struct GridMetrics {
 }
 
 fn grid_metrics(width: f32, height: f32, chrome: Chrome) -> GridMetrics {
-    let dock_top = chrome.band(width, height).y - dock_band_h(width, height);
     let grid_top = (height * TOP_PAD).max(chrome.top);
-    let dots_top = dock_top - height * DOTS_HEIGHT;
+    let dots_top = chrome.band(width, height).y - height * DOTS_HEIGHT;
 
     let grid_bottom = dots_top;
     let grid_height = grid_bottom - grid_top;
@@ -230,7 +196,6 @@ fn grid_metrics(width: f32, height: f32, chrome: Chrome) -> GridMetrics {
     let icon_size = fit_icon_size(cell_w, cell_h, label_h);
 
     GridMetrics {
-        dock_top,
         dots_top,
         grid_left,
         grid_top,
@@ -280,7 +245,7 @@ fn badge_of(ir: Rect) -> Rect {
 
 const DOT_SIZE_FRAC: f32 = 0.07;
 
-/// Centered between the label and `bottom`; shrinks to fit a short dock band.
+/// Centered between the label and `bottom`; shrinks to fit a short gap.
 fn dot_of(icon: Rect, label: Rect, bottom: f32) -> Rect {
     let top = label.y + label.h;
     let space = (bottom - top).max(0.0);
@@ -316,12 +281,6 @@ pub fn nearest_grid_index(width: f32, height: f32, chrome: Chrome, x: f32, y: f3
     let row =
         (((y - gm.grid_top) / gm.cell_h).floor() as isize).clamp(0, rows as isize - 1) as usize;
     row * gm.cols + col
-}
-
-pub fn nearest_dock_cell(width: f32, x: f32) -> usize {
-    let left = width * H_MARGIN;
-    let cell_w = width * (1.0 - 2.0 * H_MARGIN) / DOCK_CAP as f32;
-    (((x - left) / cell_w).floor() as isize).clamp(0, DOCK_CAP as isize - 1) as usize
 }
 
 /// Same sizing as the grid, for icons in flight between slots.
@@ -377,7 +336,7 @@ impl Layout {
 }
 
 /// `page == model.pages.len()` is the library page: no grid, but the same
-/// dock, dots and bar.
+/// dots and bar.
 pub fn compute(width: f32, height: f32, chrome: Chrome, page: usize, model: &ShellModel) -> Layout {
     // +1 for the library page, which the model never stores.
     let page_count = model.pages.len().max(1) + 1;
@@ -385,16 +344,13 @@ pub fn compute(width: f32, height: f32, chrome: Chrome, page: usize, model: &She
     let bar_rect = chrome.band(width, height);
 
     let gm = grid_metrics(width, height, chrome);
-    let dock_top = gm.dock_top;
-    let dots_top = gm.dots_top;
     let dots_rect = Rect {
         x: 0.0,
-        y: dots_top,
+        y: gm.dots_top,
         w: width,
         h: height * DOTS_HEIGHT,
     };
 
-    let usable_width = width * (1.0 - 2.0 * H_MARGIN);
     let grid_left = gm.grid_left;
 
     let grid = model
@@ -409,47 +365,6 @@ pub fn compute(width: f32, height: f32, chrome: Chrome, page: usize, model: &She
         })
         .unwrap_or_default();
 
-    let dock_cell_w = usable_width / DOCK_CAP as f32;
-    let dock_band_h = dock_band_h(width, height);
-    let dock_label_h = dock_band_h * LABEL_HEIGHT_FRAC;
-    let dock_icon_size = fit_icon_size(dock_cell_w, dock_band_h, dock_label_h);
-    let dock = model
-        .dock
-        .iter()
-        .enumerate()
-        .filter(|(_, app_id)| !app_id.is_empty())
-        .map(|(i, app_id)| {
-            let cell_x = grid_left + i as f32 * dock_cell_w;
-            let icon_x = cell_x + (dock_cell_w - dock_icon_size) / 2.0;
-            let icon_y = dock_top + (dock_band_h - dock_icon_size - dock_label_h) / 2.0;
-            let icon_rect = Rect {
-                x: icon_x,
-                y: icon_y,
-                w: dock_icon_size,
-                h: dock_icon_size,
-            };
-            let label_rect = Rect {
-                x: cell_x,
-                y: icon_y + dock_icon_size,
-                w: dock_cell_w,
-                h: dock_label_h,
-            };
-            IconSlot {
-                app_id: app_id.clone(),
-                icon_rect,
-                label_rect,
-                badge_rect: badge_of(icon_rect),
-                dot_rect: dot_of(icon_rect, label_rect, dock_top + dock_band_h),
-            }
-        })
-        .collect();
-
-    let dock_zone = Rect {
-        x: 0.0,
-        y: dock_top,
-        w: width,
-        h: dock_band_h,
-    };
     // Inside the top padding, so they never overlap grid icons; inset off
     // the panel's rounded corners.
     let button_w = width * 0.2;
@@ -467,11 +382,9 @@ pub fn compute(width: f32, height: f32, chrome: Chrome, page: usize, model: &She
 
     Layout {
         grid,
-        dock,
         dots_rect,
         bar_rect,
         page_count,
-        dock_zone,
         add_button,
         done_button,
     }
@@ -480,15 +393,6 @@ pub fn compute(width: f32, height: f32, chrome: Chrome, page: usize, model: &She
 pub fn hit_test(layout: &Layout, x: f32, y: f32) -> Hit {
     if layout.bar_rect.contains(x, y) {
         return Hit::Bar;
-    }
-
-    for (i, slot) in layout.dock.iter().enumerate() {
-        if slot.icon_rect.contains(x, y) || slot.label_rect.contains(x, y) {
-            return Hit::DockIcon {
-                app_id: slot.app_id.clone(),
-                index: i,
-            };
-        }
     }
 
     for (i, slot) in layout.grid.iter().enumerate() {
@@ -511,7 +415,7 @@ pub fn hit_test_arrange(layout: &Layout, x: f32, y: f32) -> Hit {
     if layout.done_button.contains(x, y) {
         return Hit::DoneButton;
     }
-    for s in layout.grid.iter().chain(layout.dock.iter()) {
+    for s in &layout.grid {
         if s.badge_rect.contains(x, y) {
             return Hit::RemoveBadge {
                 app_id: s.app_id.clone(),
@@ -560,8 +464,6 @@ mod tests {
         for i in 0..6 {
             m.place(format!("app{i}"));
         }
-        m.dock.push("dock0".into());
-        m.dock.push("dock1".into());
         m
     }
 
@@ -613,11 +515,10 @@ mod tests {
         for i in 0..(COLS * ROWS) {
             m.place(format!("app{i}"));
         }
-        m.dock.push("dock0".into());
 
         for &(w, h) in SIZES {
             let l = compute(w, h, BARE, 0, &m);
-            for (i, slot) in l.grid.iter().chain(l.dock.iter()).enumerate() {
+            for (i, slot) in l.grid.iter().enumerate() {
                 let dot = slot.dot_rect;
                 assert!(
                     (dot.center_x() - slot.icon_rect.center_x()).abs() < 0.01,
@@ -626,13 +527,6 @@ mod tests {
                 assert!(
                     dot.y >= slot.label_rect.y + slot.label_rect.h,
                     "{w}x{h}: slot {i} dot overlaps its label"
-                );
-            }
-            for slot in &l.dock {
-                let dot_bottom = slot.dot_rect.y + slot.dot_rect.h;
-                assert!(
-                    dot_bottom <= l.dock_zone.y + l.dock_zone.h,
-                    "{w}x{h}: dock dot ends at {dot_bottom}, past the dock band"
                 );
             }
             for (i, slot) in l.grid.iter().enumerate() {
@@ -680,32 +574,10 @@ mod tests {
     }
 
     #[test]
-    fn dock_icon_and_label_fit_their_band() {
-        let m = sample_model();
-        for &(w, h) in SIZES {
-            let l = compute(w, h, BARE, 0, &m);
-            let dock_top = h * (1.0 - BAR_HEIGHT) - dock_band_h(w, h);
-            let dock_bottom = dock_top + dock_band_h(w, h);
-            for slot in &l.dock {
-                assert!(
-                    slot.icon_rect.y >= dock_top - 0.5,
-                    "{w}x{h}: dock icon starts above its band"
-                );
-                let label_bottom = slot.label_rect.y + slot.label_rect.h;
-                assert!(
-                    label_bottom <= dock_bottom + 0.5,
-                    "{w}x{h}: dock label ends at {label_bottom}, past band bottom {dock_bottom}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn layout_produces_correct_grid_count() {
         let m = sample_model();
         let l = compute(1224.0, 2700.0, BARE, 0, &m);
         assert_eq!(l.grid.len(), 6);
-        assert_eq!(l.dock.len(), 2);
         assert_eq!(l.page_count, 2);
     }
 
@@ -747,23 +619,6 @@ mod tests {
     }
 
     #[test]
-    fn hit_test_dock_icon() {
-        let m = sample_model();
-        let l = compute(1224.0, 2700.0, BARE, 0, &m);
-        let slot = &l.dock[0];
-        let cx = slot.icon_rect.center_x();
-        let cy = slot.icon_rect.center_y();
-        let hit = hit_test(&l, cx, cy);
-        assert_eq!(
-            hit,
-            Hit::DockIcon {
-                app_id: "dock0".into(),
-                index: 0
-            }
-        );
-    }
-
-    #[test]
     fn hit_test_miss() {
         let m = sample_model();
         let l = compute(1224.0, 2700.0, BARE, 0, &m);
@@ -797,7 +652,6 @@ mod tests {
         let m = ShellModel::default();
         let l = compute(1224.0, 2700.0, BARE, 0, &m);
         assert!(l.grid.is_empty());
-        assert!(l.dock.is_empty());
         assert_eq!(l.page_count, 2);
     }
 
@@ -805,10 +659,8 @@ mod tests {
     fn library_page_has_no_grid_of_its_own() {
         let mut m = ShellModel::default();
         m.place("x".into());
-        m.dock.push("d".into());
         let l = compute(1224.0, 2700.0, BARE, 1, &m); // page 1 == the library
         assert!(l.grid.is_empty());
-        assert_eq!(l.dock.len(), 1);
         assert_eq!(l.page_count, 2);
         assert!(compute(1224.0, 2700.0, BARE, 99, &m).grid.is_empty());
     }
@@ -821,17 +673,6 @@ mod tests {
         assert!((s.badge_rect.center_x() - s.icon_rect.x).abs() < s.icon_rect.w);
         assert!((s.badge_rect.center_y() - s.icon_rect.y).abs() < s.icon_rect.h);
         assert!(s.badge_rect.w > 0.0 && s.badge_rect.h > 0.0);
-    }
-
-    #[test]
-    fn dock_zone_spans_dock_band() {
-        let m = sample_model();
-        let l = compute(1224.0, 2700.0, BARE, 0, &m);
-        let d = &l.dock[0];
-        assert!(l
-            .dock_zone
-            .contains(d.icon_rect.center_x(), d.icon_rect.center_y()));
-        assert!(!l.dock_zone.contains(612.0, 100.0));
     }
 
     #[test]
@@ -878,17 +719,6 @@ mod tests {
         }]);
         assert_eq!(fp5.add_button, before.add_button);
         assert_eq!(fp5.done_button, before.done_button);
-    }
-
-    #[test]
-    fn empty_dock_cells_keep_their_place() {
-        let mut m = sample_model();
-        m.dock = vec!["".into(), "b".into()];
-        let l = compute(1224.0, 2700.0, BARE, 0, &m);
-        assert_eq!(l.dock.len(), 1);
-        assert_eq!(nearest_dock_cell(1224.0, l.dock[0].icon_rect.center_x()), 1);
-        assert_eq!(nearest_dock_cell(1224.0, -50.0), 0);
-        assert_eq!(nearest_dock_cell(1224.0, 9e9), DOCK_CAP - 1);
     }
 
     #[test]
@@ -967,16 +797,6 @@ mod tests {
     }
 
     #[test]
-    fn centered_at_keeps_the_dock_slot_size() {
-        let l = compute(2700.0, 1224.0, BARE, 0, &sample_model());
-        let d = &l.dock[0];
-        let m = d.centered_at(10.0, 20.0);
-        assert_eq!(m.icon_rect.w, d.icon_rect.w);
-        assert!((m.icon_rect.center_x() - 10.0).abs() < 0.01);
-        assert!((m.label_rect.y - m.icon_rect.y - (d.label_rect.y - d.icon_rect.y)).abs() < 0.01);
-    }
-
-    #[test]
     fn landscape_transposes_the_grid() {
         let (w, h) = (2700.0, 1224.0);
         let row0 = global_slot_pos(0, ROWS - 1, w, h, BARE);
@@ -987,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn the_foot_takes_the_pill_band_s_place_and_lifts_the_dock() {
+    fn the_foot_takes_the_pill_band_s_place_and_lifts_the_dots() {
         let m = sample_model();
         let (w, h) = (1170.0, 2532.0);
         let (bare, phone) = (compute(w, h, BARE, 0, &m), compute(w, h, PHONE, 0, &m));
@@ -995,14 +815,13 @@ mod tests {
         assert_eq!(phone.bar_rect.y, h - PHONE.foot);
         assert_eq!(phone.bar_rect.h, PHONE.foot);
         let lift = bare.bar_rect.y - phone.bar_rect.y;
-        assert_eq!(bare.dock_zone.y - phone.dock_zone.y, lift);
-        assert_eq!(bare.dock[0].icon_rect.y - phone.dock[0].icon_rect.y, lift);
+        assert_eq!(bare.dots_rect.y - phone.dots_rect.y, lift);
         assert_eq!(hit_test(&phone, w / 2.0, h - 1.0), Hit::Bar);
         assert_eq!(hit_test(&phone, w / 2.0, h - PHONE.foot + 1.0), Hit::Bar);
     }
 
     #[test]
-    fn the_grid_starts_under_the_rail_s_bar_and_ends_over_the_dock() {
+    fn the_grid_starts_under_the_rail_s_bar_and_ends_over_the_dots() {
         let mut m = ShellModel::default();
         for i in 0..(COLS * ROWS) {
             m.place(format!("app{i}"));
@@ -1015,7 +834,7 @@ mod tests {
                 assert!(label_bottom <= l.dots_rect.y + 0.01, "{w}x{h}");
             }
             assert!(
-                l.dock_zone.y + l.dock_zone.h <= l.bar_rect.y + 0.01,
+                l.dots_rect.y + l.dots_rect.h <= l.bar_rect.y + 0.01,
                 "{w}x{h}"
             );
         }

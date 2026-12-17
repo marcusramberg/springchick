@@ -112,7 +112,7 @@ mod tests {
         let bottom = compute((w / 2.0, h * 0.9), 4, w, h);
         assert!(
             bottom.panel.y + bottom.panel.h < h * 0.9,
-            "a dock icon's menu should flip above"
+            "a bottom icon's menu should flip above"
         );
     }
 

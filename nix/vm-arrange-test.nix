@@ -1,6 +1,7 @@
 # Arrange mode: a long press on empty background engages it (launching
 # nothing); a press then lifts an icon with no second hold; dropping it
-# reorders the grid, persisted to state.toml; dropping on the dock pins.
+# reorders the grid, persisted to state.toml; a drop on an empty cell stays
+# there, with the gaps before it.
 # Arrange keeps Home as Home, so this asserts on the `arrange` log lines and
 # state.toml.
 #
@@ -59,7 +60,7 @@ mkTest {
     W = ${toString phone.width}
     H = ${toString phone.height}
     H_MARGIN, TOP_PAD = 0.04, 0.04
-    DOCK_H, DOTS_H = 0.10, 0.02
+    DOTS_H = 0.02
     # The rail's bar along the top and the foot along the bottom, logical px
     # (sc_config::style).
     TOP = max(H * TOP_PAD, 36 * ${toString phone.dpi})
@@ -68,7 +69,7 @@ mkTest {
     ICON_FRAC, LABEL_FRAC = 0.62, 0.18
 
     CELL_W = W * (1 - 2 * H_MARGIN) / COLS
-    CELL_H = (H * (1 - DOCK_H - DOTS_H) - FOOT - TOP) / ROWS
+    CELL_H = (H * (1 - DOTS_H) - FOOT - TOP) / ROWS
     ICON = CELL_W * ICON_FRAC
 
     def col(i):
@@ -82,7 +83,6 @@ mkTest {
         return int(cell_y + (CELL_H - ICON - CELL_H * LABEL_FRAC) / 2 + ICON / 2)
 
     ROW0 = row(0)
-    DOCK = int(H - FOOT - H * DOCK_H / 2)  # the dock band stands on the foot
 
     def order():
         """The first page's app order, read straight from the persisted model."""
@@ -129,27 +129,26 @@ mkTest {
         f"expected page 0 to start [bbb, ccc, aaa] after the drag, got {after[:6]}"
     )
 
-    # Still in arrange, so the press lifts.
+    # Still in arrange, so the press lifts. An empty cell two rows down keeps
+    # what is dropped on it.
     dbg(f"down {col(0)} {ROW0}")
-    dbg(f"move {col(0)} {int(0.5 * H)}")
-    dbg(f"move {col(1)} {DOCK}")
-    dbg(f"move {col(1)} {DOCK + 2}")
+    dbg(f"move {col(0)} {row(1)}")
+    dbg(f"move {col(1)} {row(2)}")
+    dbg(f"move {col(1)} {row(2) + 2}")
     dbg("up")
     machine.wait_until_succeeds(
-        f"{JOURNAL} | grep -qE 'arrange drop .* action=Pin'", timeout=15
+        f"{JOURNAL} | grep -qE 'arrange drop app_id=bbb action=Reorder page=0 index=9'",
+        timeout=15,
     )
-    machine.screenshot("03-after-pin")
+    machine.screenshot("03-after-move")
 
-    # bbb is in slot 0 after the reorder; dock cell 0 stays empty.
-    pinned = machine.succeed(
+    cells = machine.succeed(
         f"python3 -c \"import tomllib;"
-        f"print(','.join(tomllib.load(open('{STATE}','rb')).get('dock',[])))\""
+        f"print(','.join(tomllib.load(open('{STATE}','rb'))['pages'][0]))\""
     ).strip().split(",")
-    assert pinned == ["", "bbb"], f"expected bbb in dock cell 1, dock={pinned}"
-    # Pinned apps leave the grid.
-    assert "bbb" not in order(), f"bbb is pinned but still on the grid: {order()[:6]}"
+    assert cells == ["", "ccc", "aaa"] + [""] * 6 + ["bbb"], f"page 0 is {cells}"
 
-    # A remove badge (ccc, cell 1 after the pin) deletes but stays arranging.
+    # A remove badge (ccc, cell 1 after the move) deletes but stays arranging.
     dbg(f"tap {int(col(1) - ICON / 2)} {int(ROW0 - ICON / 2)}")
     machine.sleep(1)
     home = dbg("home")

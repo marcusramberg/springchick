@@ -53,7 +53,7 @@ mkTest {
     W = ${toString phone.width}
     H = ${toString phone.height}
     H_MARGIN, TOP_PAD = 0.04, 0.04
-    DOCK_H, DOTS_H = 0.10, 0.02
+    DOTS_H = 0.02
     # The rail's bar along the top and the foot along the bottom, logical px
     # (sc_config::style).
     TOP = max(H * TOP_PAD, 36 * ${toString phone.dpi})
@@ -63,7 +63,7 @@ mkTest {
     TITLE_H = H * 0.035  # sc_layout::library::TITLE_H_FRAC
 
     CELL_W = W * (1 - 2 * H_MARGIN) / COLS
-    CELL_H = (H * (1 - DOCK_H - DOTS_H) - FOOT - TOP) / ROWS
+    CELL_H = (H * (1 - DOTS_H) - FOOT - TOP) / ROWS
     ICON = CELL_W * ICON_FRAC
 
     def col(i):
