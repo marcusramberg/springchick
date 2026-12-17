@@ -179,13 +179,30 @@ pub(crate) fn draw(canvas: &Canvas, view: &OmnibarView, font: &Font, theme: Them
             None,
             Some(true),
         );
+        // A notice's text shares the row with its title.
+        let half = s(line / 2.0);
+        let (name_y, name_h) = match &row.sub {
+            Some(sub) => {
+                text(
+                    canvas,
+                    font,
+                    sub,
+                    name_x,
+                    y + half - s(2.0),
+                    half,
+                    theme.muted,
+                );
+                (y + s(2.0), half)
+            }
+            None => (y, s(line)),
+        };
         text(
             canvas,
             font,
             &row.name,
             name_x,
-            y,
-            s(line),
+            name_y,
+            name_h,
             theme.foreground,
         );
         underline_hits(
@@ -194,8 +211,8 @@ pub(crate) fn draw(canvas: &Canvas, view: &OmnibarView, font: &Font, theme: Them
             &row.name,
             &row.hits,
             name_x,
-            y,
-            s(line),
+            name_y,
+            name_h,
             s(1.0),
             theme.accent,
         );
@@ -391,6 +408,9 @@ fn draw_banner(
         theme.accent,
         255,
     );
+    if view.form == Form::Narrow {
+        return draw_banner_lines(canvas, width, b, font, theme, scale);
+    }
     rule(
         canvas,
         Rect::from_xywh(0.0, 0.0, s(1.0), s(bar + 1.0)),
@@ -421,6 +441,35 @@ fn draw_banner(
     x = text(canvas, font, &b.source, x, 0.0, s(bar), theme.accent) + s(10.0);
     x = text(canvas, font, &b.title, x, 0.0, s(bar), theme.foreground) + s(10.0);
     text(canvas, font, &b.body, x, 0.0, s(bar), theme.muted);
+    canvas.restore();
+}
+
+/// A phone's banner: who and what over the rest of it. It has no room for
+/// the session and no keys to name; a tap reads it.
+fn draw_banner_lines(
+    canvas: &Canvas,
+    width: f32,
+    b: &crate::omnibar::BannerView,
+    font: &Font,
+    theme: Theme,
+    scale: f32,
+) {
+    let s = |v: f32| v * scale;
+    let bar = Form::Narrow.bar();
+    let line = if b.body.is_empty() { bar } else { bar / 2.0 };
+    canvas.save();
+    canvas.clip_rect(
+        Rect::from_ltrb(s(PAD), 0.0, width - s(PAD), s(bar)),
+        None,
+        Some(true),
+    );
+    let top = if b.body.is_empty() { 0.0 } else { s(2.0) };
+    let x = text(canvas, font, &b.source, s(PAD), top, s(line), theme.accent) + s(10.0);
+    text(canvas, font, &b.title, x, top, s(line), theme.foreground);
+    if !b.body.is_empty() {
+        let top = s(line - 2.0);
+        text(canvas, font, &b.body, s(PAD), top, s(line), theme.muted);
+    }
     canvas.restore();
 }
 

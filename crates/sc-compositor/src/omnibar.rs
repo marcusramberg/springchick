@@ -137,6 +137,8 @@ pub(crate) struct ViewRow {
     pub name: String,
     pub hits: Vec<usize>,
     pub meta: String,
+    /// A notice's text under its title, where no ledger shows it: a phone.
+    pub sub: Option<String>,
     pub on: bool,
     pub unread: bool,
 }
@@ -689,6 +691,11 @@ impl State {
         };
         let sel = m.selected();
         let shown = m.visible();
+        let form = self.omnibar_form();
+        let body = |target: &sc_omnibar::Target| match target {
+            sc_omnibar::Target::Notice { id, .. } if form == Form::Narrow => self.notice_body(*id),
+            _ => None,
+        };
         let view_rows = m
             .rows()
             .iter()
@@ -701,6 +708,7 @@ impl State {
                 name: r.name.clone(),
                 hits: r.hits.clone(),
                 meta: r.meta.clone(),
+                sub: body(&r.target),
                 on: i == sel,
                 unread: r.unread,
             })
@@ -714,7 +722,7 @@ impl State {
         });
         Some(OmnibarView {
             shown: self.omnibar.shown(now),
-            form: self.omnibar_form(),
+            form,
             area: self.omnibar_area(),
             session,
             name,

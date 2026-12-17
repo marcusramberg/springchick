@@ -1,6 +1,6 @@
-//! Notices, from sc-notices: the banner on a wide output, and what the
-//! omnibar's notices mode lists. sc-bar keeps the phone's. What the shell
-//! itself has to say goes the same way: [`State::say`].
+//! Notices, from sc-notices: the banner, and what the omnibar's notices
+//! mode lists. What the shell itself has to say goes the same way:
+//! [`State::say`].
 
 use std::time::{Duration, Instant};
 
@@ -135,13 +135,10 @@ impl State {
         for event in events {
             self.notice_event(event);
         }
-        let wide = self.columns_mode();
         if let Some(b) = self.notices.banner {
             // A locked session shows none, and has none to press.
-            let gone = b.left(now) <= 0.0
-                || !wide
-                || !self.notices.has(b.id)
-                || self.session_lock.is_locked();
+            let gone =
+                b.left(now) <= 0.0 || !self.notices.has(b.id) || self.session_lock.is_locked();
             if gone {
                 self.notices.banner = None;
                 self.needs_render = true;
@@ -166,7 +163,7 @@ impl State {
                     self.foreground_is_fullscreen(),
                     self.omnibar.open,
                 );
-                if let (Some(sticky), true) = (stays, self.columns_mode()) {
+                if let Some(sticky) = stays {
                     tracing::info!(id = item.id, sticky, "notice banner");
                     self.needs_render = true;
                     self.notices.banner = Some(Banner {
@@ -356,13 +353,14 @@ impl State {
         }
     }
 
-    /// A click on the banner opens its notice.
+    /// A click or a tap on the banner opens its notice.
     pub(crate) fn banner_press(&mut self, x: f32, y: f32) -> bool {
         if self.notices.banner.is_none() || self.omnibar.open || self.session_lock.is_locked() {
             return false;
         }
         let bar = crate::omnibar_draw::bar_height(self.omnibar_form(), self.dpi as f32);
-        if x < self.omnibar_left() || y >= bar {
+        let area = self.omnibar_area();
+        if x < area.x || y < area.y || y >= area.y + bar {
             return false;
         }
         self.open_notices();
@@ -379,6 +377,13 @@ impl State {
             body: item.body.lines().collect::<Vec<_>>().join(" "),
             left: b.left(now),
         })
+    }
+
+    /// A notice's text on one line, if it has any.
+    pub(crate) fn notice_body(&self, id: u32) -> Option<String> {
+        let item = self.notices.items.iter().find(|i| i.id == id)?;
+        let body = item.body.lines().collect::<Vec<_>>().join(" ");
+        (!body.is_empty()).then_some(body)
     }
 
     pub(crate) fn banner_moving(&self) -> bool {
