@@ -108,6 +108,8 @@ pub enum DebugCmd {
     Windows,
     /// The omnibar as drawn: see [`sheet_dump`].
     Sheet,
+    /// A phone's foot as drawn ([`State::foot_dump`]).
+    Foot,
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
     /// is written. Without a path `screenshot` is `action screenshot`.
     Screenshot(String),
@@ -161,6 +163,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "quit" => DebugCmd::Quit,
             "windows" => DebugCmd::Windows,
             "sheet" => DebugCmd::Sheet,
+            "foot" => DebugCmd::Foot,
             _ => return None,
         })
     }
@@ -565,6 +568,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Home
             | DebugCmd::Windows
             | DebugCmd::Sheet
+            | DebugCmd::Foot
             | DebugCmd::Keyboard(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
@@ -899,6 +903,9 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Sheet => {
             let _ = reply.send(format!("ok {}\n", sheet_dump(state.sheet_rows())));
+        }
+        DebugCmd::Foot => {
+            let _ = reply.send(format!("ok {}\n", state.foot_dump()));
         }
         DebugCmd::Screenshot(path) => {
             // A capture the user has coming is theirs: it serves this too.

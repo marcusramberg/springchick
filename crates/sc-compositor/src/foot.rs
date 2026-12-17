@@ -197,6 +197,54 @@ impl State {
         })
     }
 
+    /// The foot as drawn, for the `foot` verb: what is on it and where, in
+    /// physical px, the handle's strip last. `none` where there is no foot
+    /// or nothing on it.
+    pub(crate) fn foot_dump(&self) -> String {
+        let at = |r: Rect| format!("{:.0},{:.0}+{:.0}x{:.0}", r.x, r.y, r.w, r.h);
+        let Some(foot) = self.foot_rect() else {
+            return "none".to_string();
+        };
+        let strip = foot::HANDLE * self.dpi as f32;
+        let handle = Rect {
+            y: foot.y + foot.h - strip,
+            h: strip,
+            ..foot
+        };
+        let mut records = Vec::new();
+        if let Some(toolbar) = self.toolbar_view() {
+            records.push(format!("toolbar {}", at(toolbar.rect)));
+            for pad in self.toolbar_pads() {
+                let star = if toolbar.open == Some(pad.icon) {
+                    "*"
+                } else {
+                    ""
+                };
+                let rect = Rect {
+                    x: pad.x,
+                    y: pad.y,
+                    w: pad.w,
+                    h: pad.h,
+                };
+                records.push(format!("{star}{} {}", at(rect), pad.icon.name()));
+            }
+        } else if let Some(rest) = self
+            .rest_view()
+            .filter(|_| matches!(self.ui, UiState::Home { .. }))
+        {
+            let (here, of) = rest.session;
+            let (mode, unread) = (rest.mode, rest.unread);
+            records.push(format!(
+                "rest {mode} {} {here:02}/{of:02} unread={unread}",
+                at(rest.rect)
+            ));
+        } else {
+            return "none".to_string();
+        }
+        records.push(format!("{} handle", at(handle)));
+        records.join(" | ")
+    }
+
     /// A finger that came down on Home's foot at `start` lifts at (`x`, `y`).
     pub(crate) fn release_foot(&mut self, start: (f32, f32), x: f32, y: f32) {
         let Some(rect) = self.foot_rect() else {
