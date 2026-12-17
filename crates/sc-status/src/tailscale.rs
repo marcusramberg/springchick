@@ -12,6 +12,11 @@ const SOCKETS: [&str; 2] = [
 ];
 const TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Whether tailscaled has a socket here, and so a state worth asking for.
+pub fn there() -> bool {
+    SOCKETS.iter().any(|s| std::path::Path::new(s).exists())
+}
+
 /// `None` without tailscaled.
 pub fn read() -> Option<Tailscale> {
     let mut stream = SOCKETS.iter().find_map(|s| UnixStream::connect(s).ok())?;

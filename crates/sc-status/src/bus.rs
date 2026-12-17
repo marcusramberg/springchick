@@ -106,7 +106,14 @@ pub fn watch(send: impl Fn(Status) + Send + 'static) {
                 send(status.clone());
                 last = Some(status);
             }
-            let news = match rx.recv_timeout(POLL) {
+            // A phone's rail is up all day: nothing wakes it every other
+            // second for a tailscaled that is not there.
+            let wait = if crate::tailscale::there() {
+                POLL
+            } else {
+                REREAD
+            };
+            let news = match rx.recv_timeout(wait) {
                 Ok(()) => {
                     thread::sleep(SETTLE);
                     rx.try_iter().for_each(drop);
