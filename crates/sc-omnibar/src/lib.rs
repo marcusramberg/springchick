@@ -120,6 +120,8 @@ pub struct Facts {
     pub names: Vec<String>,
     /// Whether each workspace is locked: it stays when it empties.
     pub locked: Vec<bool>,
+    /// Each workspace's id, which it keeps while others come and go.
+    pub rows: Vec<u64>,
     /// Names given before, the latest first.
     pub used: Vec<String>,
     /// Newest first.
@@ -460,7 +462,12 @@ impl Omnibar {
         self.renaming
     }
 
-    /// The windows that were on it then: they say where it is by Enter.
+    /// Its id, which says where it is by Enter.
+    pub fn renaming_row(&self) -> Option<u64> {
+        self.facts.rows.get(self.renaming).copied()
+    }
+
+    /// The windows that were on it then: where it went, once it is gone.
     pub fn renaming_windows(&self) -> Vec<u64> {
         let on_it = |w: &&Window| w.workspace == self.renaming;
         self.facts
@@ -527,14 +534,14 @@ impl Omnibar {
         self.instance.and_then(|i| windows.get(i)).map(|w| w.id)
     }
 
-    /// Where the workspace rename names is in `facts`: with its windows. One
-    /// with none is the empty last one, until a window moves in, or a locked
-    /// one, which keeps its number.
+    /// Where the workspace rename names is in `facts`: by its id. Once that
+    /// is gone, with its windows; one with none is the empty last one.
     fn renamed_in(&self, facts: &Facts) -> usize {
-        let was = self.renaming_windows();
-        if was.is_empty() && self.facts.is_locked(self.renaming) {
-            return self.renaming.min(facts.workspaces.saturating_sub(1));
+        let id = self.renaming_row();
+        if let Some(i) = id.and_then(|id| facts.rows.iter().position(|&r| r == id)) {
+            return i;
         }
+        let was = self.renaming_windows();
         if was.is_empty() {
             return if facts.workspaces > self.facts.workspaces {
                 self.renaming
@@ -1494,6 +1501,7 @@ mod tests {
             next_width: Some(2.0 / 3.0),
             names: Vec::new(),
             locked: Vec::new(),
+            rows: Vec::new(),
             used: Vec::new(),
             notices: Vec::new(),
             now: 0,
@@ -2505,15 +2513,22 @@ mod tests {
     }
 
     #[test]
-    fn rename_on_an_empty_locked_workspace_keeps_its_number() {
-        let locked = |rows: &[&[u64]], workspace| Facts {
-            locked: vec![false, true, false],
+    fn rename_follows_its_workspace_by_id() {
+        let with_ids = |rows: &[&[u64]], ids: &[u64], workspace| Facts {
+            rows: ids.to_vec(),
             ..stacked(rows, workspace)
         };
-        let mut o = renaming(locked(&[&[1], &[]], 1));
-        o.set_facts(locked(&[&[1], &[]], 0), true);
+        // An empty locked one, its number taken from under it.
+        let mut o = renaming(with_ids(&[&[1], &[]], &[10, 11, 12], 1));
+        o.set_facts(with_ids(&[&[1], &[]], &[10, 11, 12], 0), true);
         assert_eq!(o.renaming(), 1);
-        assert!(o.renaming_windows().is_empty());
+        o.set_facts(with_ids(&[&[]], &[11, 12], 0), true);
+        assert_eq!((o.renaming(), o.renaming_row()), (0, Some(11)));
+
+        // Its windows all gone, it is still there.
+        let mut o = renaming(with_ids(&[&[1], &[2]], &[10, 11, 12], 1));
+        o.set_facts(with_ids(&[&[1], &[]], &[10, 11, 12], 1), true);
+        assert_eq!((o.renaming(), o.renaming_row()), (1, Some(11)));
     }
 
     #[test]

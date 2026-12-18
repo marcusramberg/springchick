@@ -6,6 +6,7 @@
 use crate::ui_state::ToplevelId;
 use sc_layout::Side;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Column widths on a wide output, as fractions of the tiling area.
 pub const COLUMN_WIDTHS: [f32; 4] = [1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0];
@@ -32,8 +33,14 @@ fn unstretch(over: f32) -> f32 {
     OVERSHOOT * over / (OVERSHOOT - over).max(1e-6)
 }
 
-#[derive(Clone, Debug, Default)]
+/// A workspace for as long as it is there; its number changes as others
+/// come and go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RowId(pub u64);
+
+#[derive(Clone, Debug)]
 struct Row {
+    id: RowId,
     /// Left to right.
     windows: Vec<ToplevelId>,
     focus: usize,
@@ -43,6 +50,20 @@ struct Row {
     name: String,
     /// Stays when it empties.
     locked: bool,
+}
+
+impl Row {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self {
+            id: RowId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            windows: Vec::new(),
+            focus: 0,
+            scroll: 0.0,
+            name: String::new(),
+            locked: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -90,7 +111,7 @@ pub fn row_swipe_leaves(at: f32, moved: f32, velocity: f32, commit: f32) -> bool
 impl Workspaces {
     pub fn new() -> Self {
         Self {
-            rows: vec![Row::default()],
+            rows: vec![Row::new()],
             current: 0,
             widths: HashMap::new(),
             unmaximized: HashMap::new(),
@@ -106,7 +127,7 @@ impl Workspaces {
         let locked = names.iter().map(|name| Row {
             name: name.trim().to_string(),
             locked: true,
-            ..Row::default()
+            ..Row::new()
         });
         w.rows.splice(0..0, locked);
         w
@@ -371,7 +392,7 @@ impl Workspaces {
             .last()
             .is_some_and(|r| !r.windows.is_empty() || r.locked)
         {
-            self.rows.push(Row::default());
+            self.rows.push(Row::new());
         }
         self.forget_left_name();
     }
@@ -392,6 +413,27 @@ impl Workspaces {
             self.locks_changed |= r.locked;
         }
         self.forget_left_name();
+    }
+
+    /// Each workspace's [`RowId`], top to bottom.
+    pub fn ids(&self) -> Vec<RowId> {
+        self.rows.iter().map(|r| r.id).collect()
+    }
+
+    /// The current workspace's [`RowId`].
+    pub fn current_id(&self) -> RowId {
+        self.rows[self.current].id
+    }
+
+    /// Where workspace `id` is now; `None` once it is gone.
+    pub fn index_of(&self, id: RowId) -> Option<usize> {
+        self.rows.iter().position(|r| r.id == id)
+    }
+
+    /// To workspace `id`, or, once it is gone, the empty last one: an empty
+    /// workspace that goes is folded into that one.
+    pub fn go_to_id(&mut self, id: RowId) -> bool {
+        self.go_to(self.index_of(id).unwrap_or(usize::MAX))
     }
 
     /// Where the row that held `windows` is now: rows before it may have
@@ -561,7 +603,7 @@ impl Workspaces {
 
     /// A new empty workspace at `at`; the ones from there on go one down.
     fn insert_row(&mut self, at: usize) {
-        self.rows.insert(at, Row::default());
+        self.rows.insert(at, Row::new());
         if self.current >= at {
             self.current += 1;
         }
@@ -1104,6 +1146,26 @@ mod tests {
         assert_eq!(w.names(), ["mail", "", ""]);
         assert_eq!(w.locks(), [true, true, false]);
         assert_eq!(w.describe(), "* /  / ");
+    }
+
+    #[test]
+    fn a_workspace_is_found_by_id_while_it_is_there() {
+        let mut w = Workspaces::with_locked(&["mail".into()]);
+        let mail = w.current_id();
+        w.focus(1);
+        w.remove(1);
+        w.go_to(1);
+        assert!(w.go_to_id(mail));
+        assert_eq!(w.index_of(mail), Some(0));
+
+        w.go_to(1);
+        let empty = w.current_id();
+        w.focus(2);
+        w.go_to(0);
+        w.remove(2);
+        assert_eq!(w.index_of(empty), None);
+        assert!(w.go_to_id(empty));
+        assert_eq!(w.describe(), " / *");
     }
 
     #[test]

@@ -20,6 +20,7 @@ use tracing::{info, warn};
 use crate::launcher::spawn_app;
 use crate::state::{AppToplevel, Launching, State, LAUNCH_PULSE_TIMEOUT};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
+use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
 
 impl State {
@@ -347,15 +348,16 @@ impl State {
         }
         let (rows, current) = self.workspaces.layout();
         let was = rows[current].to_vec();
+        let was_row = self.workspaces.current_id();
         let quiet = self.rex_quiet(id);
         self.go_to_opening(id);
         self.workspaces.open(id, left_of);
         self.place_block(id);
         if quiet {
-            self.settle_quiet(id, &was);
+            self.settle_quiet(id, &was, was_row);
             return id;
         }
-        self.before_map = Some((id, self.ui.clone(), was));
+        self.before_map = Some((id, self.ui.clone(), was_row));
         transition(
             &mut self.ui,
             UiEvent::AppMapped {
@@ -386,12 +388,13 @@ impl State {
         let left_of = self.toplevels[id].as_ref().and_then(|tl| tl.left_of);
         let (rows, current) = self.workspaces.layout();
         let was = rows[current].to_vec();
+        let was_row = self.workspaces.current_id();
         let quiet = self.rex_quiet(id);
         self.go_to_opening(id);
         self.workspaces.open(id, left_of);
         if quiet {
             self.place_block(id);
-            self.settle_quiet(id, &was);
+            self.settle_quiet(id, &was, was_row);
             return;
         }
         self.raise_toplevel_centered(id, false);
@@ -400,14 +403,12 @@ impl State {
     }
 
     /// Where the screen lands after a block that came back on start is placed.
-    fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId]) {
+    fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId], was_row: RowId) {
         self.needs_render = true;
         let session = self.rex_windows.get(&id).map(|(s, _)| s);
         let same = |w: &ToplevelId| self.rex_windows.get(w).map(|(s, _)| s) == session;
         if !was.iter().all(same) {
-            if let Some(row) = self.workspaces.row_of_any(was) {
-                self.workspaces.go_to(row);
-            }
+            self.workspaces.go_to_id(was_row);
             return;
         }
         let (rows, current) = self.workspaces.layout();

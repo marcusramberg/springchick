@@ -463,6 +463,7 @@ impl State {
             next_width: focused.map(|t| self.workspaces.next_width(t)),
             names: self.workspaces.names(),
             locked: self.workspaces.locks(),
+            rows: self.workspaces.ids().into_iter().map(|r| r.0).collect(),
             used: self.omnibar.used.clone(),
             notices: self.notice_facts(),
             now,
@@ -594,17 +595,18 @@ impl State {
             }
             Target::Undo => self.undo_end(),
             Target::Rename(name) => {
-                // By its windows: its number may have changed under the sheet.
-                // An empty locked one has none, and keeps its number.
-                let windows = self.omnibar.model.renaming_windows();
-                let windows: Vec<usize> = windows.into_iter().map(|w| w as usize).collect();
-                let at = self.omnibar.model.renaming();
-                let locked = windows.is_empty() && self.workspaces.locks().get(at) == Some(&true);
-                let ws = if locked {
-                    Some(at)
-                } else {
-                    self.workspaces.row_of_any(&windows)
-                };
+                // By its id: its number may have changed under the sheet.
+                // Once it is gone, where its windows went.
+                let model = &self.omnibar.model;
+                let row = model.renaming_row().map(crate::workspaces::RowId);
+                let windows: Vec<usize> = model
+                    .renaming_windows()
+                    .into_iter()
+                    .map(|w| w as usize)
+                    .collect();
+                let ws = row
+                    .and_then(|r| self.workspaces.index_of(r))
+                    .or_else(|| self.workspaces.row_of_any(&windows));
                 if let Some(ws) = ws {
                     self.rename_workspace(ws, &name);
                 }

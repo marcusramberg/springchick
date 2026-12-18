@@ -326,9 +326,7 @@ impl State {
         match before {
             Some((_, ui, was)) if in_front => {
                 self.ui = ui;
-                if let Some(row) = self.workspaces.row_of_any(&was) {
-                    self.workspaces.go_to(row);
-                }
+                self.workspaces.go_to_id(was);
             }
             _ => {
                 let next = self.next_app();
