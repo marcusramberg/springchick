@@ -620,7 +620,6 @@ pub struct Theme {
     /// Fills that carry a `foreground` symbol: a control that is on.
     pub accent: u32,
     pub positive: u32,
-    pub caution: u32,
     /// The rail's battery dot while charging.
     pub charging: u32,
 }
@@ -639,7 +638,6 @@ impl Default for Theme {
             highlight: 0xe07800,
             accent: 0x4a9f82,
             positive: 0x48a068,
-            caution: 0xc76a00,
             charging: 0x6aa3f0,
         }
     }
@@ -713,7 +711,6 @@ fn parse_theme(raw: Option<RawTheme>) -> Theme {
         highlight: parse_color("highlight", t.highlight.as_ref(), d.highlight),
         accent: parse_color("accent", t.accent.as_ref(), d.accent),
         positive: parse_color("positive", t.positive.as_ref(), d.positive),
-        caution: parse_color("caution", t.caution.as_ref(), d.caution),
         charging: parse_color("charging", t.charging.as_ref(), d.charging),
     }
 }
@@ -1148,7 +1145,6 @@ struct RawTheme {
     highlight: Option<toml::Value>,
     accent: Option<toml::Value>,
     positive: Option<toml::Value>,
-    caution: Option<toml::Value>,
     charging: Option<toml::Value>,
     #[serde(flatten)]
     unknown: toml::Table,

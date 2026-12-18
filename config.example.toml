@@ -254,7 +254,6 @@ highlight = "#e07800"  # touch markers, screenshot glow
 # dark enough for one (3:1).
 accent = "#4a9f82"   # Wi-Fi, Bluetooth, torch, dark mode; the keyboard popup's choice
 positive = "#48a068" # cellular, hotspot, a charging battery
-caution = "#c76a00"  # airplane mode, low power
 charging = "#6aa3f0" # the rail's battery dot while charging
 
 # On-screen keyboard colours, "#rrggbb". A bad value keeps its default.
