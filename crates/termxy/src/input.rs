@@ -66,6 +66,13 @@ pub struct Seat {
     pub serial: u32,
 }
 
+impl Seat {
+    /// For a request the compositor checks against the last press.
+    pub fn with_serial(&self) -> (WlSeat, u32) {
+        (self.seat.clone(), self.serial)
+    }
+}
+
 struct Finger {
     id: i32,
     block: String,

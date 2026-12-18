@@ -539,8 +539,8 @@ impl App {
                 }
                 self.point();
             }
-            Event::Open { uri, .. } => {
-                self.launch(0, &uri);
+            Event::Open { block, uri } => {
+                self.launch(&block, 0, &uri);
             }
             Event::Hints { block, shown } => {
                 if let Some(win) = self.windows.iter_mut().find(|w| w.block == block) {
@@ -559,8 +559,26 @@ impl App {
         }
     }
 
-    fn launch(&self, pattern: usize, text: &str) {
-        if let Err(e) = open::launch(&self.hints.command(pattern, text)) {
+    fn launch(&self, block: &str, pattern: usize, text: &str) {
+        self.launch_from(block, self.hints.command(pattern, text));
+    }
+
+    /// Runs `command` once the compositor has made a token for `block`'s
+    /// window, so that what it opens comes beside that window; at once
+    /// without the window or the protocol.
+    fn launch_from(&self, block: &str, command: Vec<String>) {
+        let win = self.windows.iter().find(|w| w.block == block);
+        if let (Some(win), Some(activation)) = (win, &self.activation) {
+            let request = RequestData {
+                app_id: None,
+                seat_and_serial: self.seat.as_ref().map(Seat::with_serial),
+                surface: Some(win.window.wl_surface().clone()),
+                udata: command,
+            };
+            activation.request_token(&self.qh, request);
+            return;
+        }
+        if let Err(e) = open::launch(&command, None) {
             eprintln!("termxy: {e:?}");
         }
     }
@@ -599,9 +617,9 @@ impl App {
             if hints.then == Then::Copy {
                 self.copy(picked, Clipboard::Standard);
             } else if hints.pattern == 0 && picked.starts_with("www.") {
-                self.launch(0, &format!("https://{picked}"));
+                self.launch(block, 0, &format!("https://{picked}"));
             } else {
-                self.launch(hints.pattern, &picked);
+                self.launch(block, hints.pattern, &picked);
             }
         }
         self.redraw(block);
@@ -627,7 +645,13 @@ impl App {
         let name = endpoint.split("://").last().unwrap_or(endpoint);
         let uid = rustix::process::getuid().as_raw();
         let done = match open::judge(request, (!local).then_some(name), uid) {
-            Ok(Verdict::Open(url)) => open::open(&url),
+            Ok(Verdict::Open(url)) => match self.focus.clone() {
+                Some(block) => {
+                    self.launch_from(&block, vec!["xdg-open".to_owned(), url]);
+                    Ok(())
+                }
+                None => open::open(&url),
+            },
             Ok(Verdict::Ask { url, from }) => {
                 let title = format!("{from} wants to open a link");
                 if let Some(notices) = &mut self.notices {
@@ -973,8 +997,12 @@ impl OutputHandler for App {
 }
 
 impl ActivationHandler for App {
-    type RequestUdata = ();
-    fn new_token(&mut self, _: String, _: &RequestData<()>) {}
+    type RequestUdata = Vec<String>;
+    fn new_token(&mut self, token: String, data: &RequestData<Vec<String>>) {
+        if let Err(e) = open::launch(&data.udata, Some(&token)) {
+            eprintln!("termxy: {e:?}");
+        }
+    }
 }
 
 impl ShmHandler for App {

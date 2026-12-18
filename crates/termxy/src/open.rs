@@ -86,11 +86,13 @@ pub fn reply(request: &Value, result: Result<(), Refusal>) -> Value {
 }
 
 pub fn open(url: &str) -> Result<(), Refusal> {
-    launch(&["xdg-open".to_owned(), url.to_owned()])
+    launch(&["xdg-open".to_owned(), url.to_owned()], None)
 }
 
 /// In a scope of its own, so that an app this starts outlives the terminal.
-pub fn launch(command: &[String]) -> Result<(), Refusal> {
+/// With `token` as `XDG_ACTIVATION_TOKEN`, what it opens can come to the
+/// window the token was made for.
+pub fn launch(command: &[String], token: Option<&str>) -> Result<(), Refusal> {
     let Some((program, args)) = command.split_first() else {
         return refuse("internal", "no command to run");
     };
@@ -101,7 +103,7 @@ pub fn launch(command: &[String]) -> Result<(), Refusal> {
         .args(command);
     let mut plain = Command::new(program);
     plain.args(args);
-    match spawn(&mut scoped).or_else(|_| spawn(&mut plain)) {
+    match spawn(&mut scoped, token).or_else(|_| spawn(&mut plain, token)) {
         Ok(child) => {
             reap(child);
             Ok(())
@@ -114,7 +116,7 @@ fn reap(mut child: Child) {
     std::thread::spawn(move || child.wait());
 }
 
-fn spawn(command: &mut Command) -> std::io::Result<Child> {
+fn spawn(command: &mut Command, token: Option<&str>) -> std::io::Result<Child> {
     // It would ask this client again.
     if std::env::var("BROWSER").is_ok_and(|b| b.ends_with("rex-open")) {
         command.env_remove("BROWSER");
@@ -125,8 +127,11 @@ fn spawn(command: &mut Command) -> std::io::Result<Child> {
         .stderr(Stdio::null())
         .process_group(0)
         .env_remove("XDG_ACTIVATION_TOKEN")
-        .env_remove("DESKTOP_STARTUP_ID")
-        .spawn()
+        .env_remove("DESKTOP_STARTUP_ID");
+    if let Some(token) = token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    command.spawn()
 }
 
 #[cfg(test)]
