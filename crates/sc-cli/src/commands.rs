@@ -195,6 +195,13 @@ pub const COMMANDS: &[Command] = &[
         examples: &["windows"],
     },
     Command {
+        name: "token",
+        group: Group::Shell,
+        args: &[],
+        help: "An activation token for the window you run in: a window opened with it as XDG_ACTIVATION_TOKEN comes forward only while you're in that one",
+        examples: &["token"],
+    },
+    Command {
         name: "workspaces",
         group: Group::Shell,
         args: &[],

@@ -58,8 +58,10 @@ pub fn answer(request: &Value, local: bool) -> Value {
 
 /// In a scope of its own, so an app this starts isn't throttled with the
 /// terminal, and out of the terminal's process group, so it isn't hung up
-/// with it.
+/// with it. With a token from springchick naming this terminal's window, so
+/// what opens comes forward only while the user is in it, and beside it.
 fn open(url: &str) -> std::io::Result<()> {
+    let token = sc_ipc::query("token").filter(|t| !t.is_empty());
     let scope = ["--user", "--scope", "--quiet", "--collect"];
     let mut scoped = Command::new("systemd-run");
     scoped.args(scope).args(["--slice=app.slice", "--"]);
@@ -67,12 +69,13 @@ fn open(url: &str) -> std::io::Result<()> {
     let mut plain = Command::new("xdg-open");
     plain.arg(url);
 
-    let mut child = spawn(&mut scoped).or_else(|_| spawn(&mut plain))?;
+    let token = token.as_deref();
+    let mut child = spawn(&mut scoped, token).or_else(|_| spawn(&mut plain, token))?;
     std::thread::spawn(move || child.wait());
     Ok(())
 }
 
-fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
+fn spawn(command: &mut Command, token: Option<&str>) -> std::io::Result<std::process::Child> {
     // It would ask this client again.
     if std::env::var("BROWSER").is_ok_and(|b| b.ends_with("rex-open")) {
         command.env_remove("BROWSER");
@@ -84,8 +87,11 @@ fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
         .process_group(0)
         // The terminal's own launch used these.
         .env_remove("XDG_ACTIVATION_TOKEN")
-        .env_remove("DESKTOP_STARTUP_ID")
-        .spawn()
+        .env_remove("DESKTOP_STARTUP_ID");
+    if let Some(token) = token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    command.spawn()
 }
 
 #[cfg(test)]

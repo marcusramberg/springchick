@@ -2927,6 +2927,7 @@ version = "0.1.0"
 dependencies = [
  "calloop 0.14.5",
  "rustix 1.1.4",
+ "sc-ipc",
  "sc-rex",
  "serde_json",
 ]

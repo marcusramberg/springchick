@@ -76,6 +76,9 @@ pub(crate) struct AppToplevel {
     pub shown_at: Option<std::time::Instant>,
     /// From its launch ([`Launching::left_of`]), for when it joins a row.
     pub left_of: Option<usize>,
+    /// The window it came from while that wasn't in front: it joins right
+    /// of it without taking the focus.
+    pub after: Option<usize>,
 }
 
 /// Spawned but not yet mapped; its icon pulses. Several can overlap ("new
