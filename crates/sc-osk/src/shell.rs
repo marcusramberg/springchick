@@ -10,14 +10,28 @@ pub struct Shell {
     wishes: Receiver<bool>,
     /// Readable when a wish has arrived: the main loop polls it.
     pub woke: UnixStream,
+    ended: bool,
 }
 
 impl Shell {
     /// What the shell wants now, if it said so since last asked.
-    pub fn wish(&self) -> Option<bool> {
+    pub fn wish(&mut self) -> Option<bool> {
         let mut spent = [0; 16];
-        while (&self.woke).read(&mut spent).is_ok_and(|n| n > 0) {}
+        loop {
+            match (&self.woke).read(&mut spent) {
+                Ok(0) => self.ended = true,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            break;
+        }
         self.wishes.try_iter().last()
+    }
+
+    /// The thread has ended, so `woke` reads as ready from now on: it is
+    /// not to be polled again.
+    pub fn ended(&self) -> bool {
+        self.ended
     }
 }
 
@@ -32,7 +46,11 @@ pub fn follow() -> Option<Shell> {
         .name("shell".into())
         .spawn(move || ask(&tx, wake))
         .ok()?;
-    Some(Shell { wishes, woke })
+    Some(Shell {
+        wishes,
+        woke,
+        ended: false,
+    })
 }
 
 /// Tells the shell what the keyboard was last told and waits to be told
@@ -90,7 +108,11 @@ mod tests {
         let (mut wake, woke) = UnixStream::pair().unwrap();
         woke.set_nonblocking(true).unwrap();
         let (tx, wishes) = std::sync::mpsc::channel();
-        let shell = Shell { wishes, woke };
+        let mut shell = Shell {
+            wishes,
+            woke,
+            ended: false,
+        };
         assert_eq!(shell.wish(), None);
         for wants in [true, false, true] {
             tx.send(wants).unwrap();
@@ -98,5 +120,23 @@ mod tests {
         }
         assert_eq!(shell.wish(), Some(true));
         assert_eq!(shell.wish(), None);
+        assert!(!shell.ended());
+    }
+
+    #[test]
+    fn a_thread_that_ended_leaves_its_last_wish_and_says_so() {
+        let (mut wake, woke) = UnixStream::pair().unwrap();
+        woke.set_nonblocking(true).unwrap();
+        let (tx, wishes) = std::sync::mpsc::channel();
+        let mut shell = Shell {
+            wishes,
+            woke,
+            ended: false,
+        };
+        tx.send(true).unwrap();
+        wake.write_all(&[0]).unwrap();
+        drop((tx, wake));
+        assert_eq!(shell.wish(), Some(true));
+        assert!(shell.ended());
     }
 }

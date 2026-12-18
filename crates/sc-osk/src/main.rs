@@ -208,7 +208,7 @@ fn main() {
     if std::env::args().any(|a| a == "--show") {
         app.show(&qh);
     }
-    let shell = shell::follow();
+    let mut shell = shell::follow();
     // SIGRTMIN toggles, as wvkbd's did: `pkill -SIGRTMIN sc-osk`. poll() is
     // never restarted, so the handler's flag is seen on the next pass.
     unsafe {
@@ -268,7 +268,9 @@ fn main() {
         } else {
             drop(guard);
         }
-        if let Some(wants) = shell.as_ref().and_then(shell::Shell::wish) {
+        let wish = shell.as_mut().and_then(shell::Shell::wish);
+        shell = shell.filter(|shell| !shell.ended());
+        if let Some(wants) = wish {
             app.shell_wants = wants;
             if wants && app.layer.is_none() {
                 app.osk.page = Page::Letters;
