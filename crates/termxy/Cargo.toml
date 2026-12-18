@@ -1,0 +1,25 @@
+[package]
+name = "termxy"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+crossbeam-channel = "0.5"
+khronos-egl = { version = "6", features = ["dynamic"] }
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["link-dynamic", "png"] }
+regex = "1"
+rustix = { version = "1", features = ["event", "net", "process"] }
+rustybuzz = "0.18"
+sc-rex = { path = "../sc-rex" }
+serde_json = "1"
+skia-safe = { version = "0.158", features = ["gl"] }
+smithay-client-toolkit = { version = "0.21", features = ["system"] }
+dbus = "0.9"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-egl = "0.32"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+xkbcommon = { version = "0.8", features = ["wayland"] }

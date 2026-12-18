@@ -4,6 +4,8 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
     flake-utils.url = "github:numtide/flake-utils";
+    # vt-1.1.0, what libghostty-rs's bindings (termxy) were made from.
+    ghostty.url = "github:ghostty-org/ghostty/58deb5fb92503433c9da25047f9e7932b0ef1a2c";
   };
   outputs =
     {
@@ -11,11 +13,13 @@
       nixpkgs,
       rust-overlay,
       flake-utils,
+      ghostty,
     }:
     let
       overlay = final: prev: {
         springchick = final.callPackage ./nix/package.nix {
           src = self;
+          libghostty-vt = ghostty.packages.${final.stdenv.hostPlatform.system}.libghostty-vt;
           rustPlatform = final.makeRustPlatform {
             cargo = final.springchickRustToolchain;
             rustc = final.springchickRustToolchain;
@@ -118,6 +122,16 @@
             pkgs.just
             # packaging/build.sh: one manifest → apk/deb/pkg.tar.zst.
             pkgs.nfpm
+            # termxy's terminal state.
+            ghostty.packages.${system}.libghostty-vt
+            # termxy's script tests.
+            pkgs.grim
+            pkgs.bubblewrap
+            pkgs.socat
+            pkgs.sway
+            pkgs.vim
+            pkgs.wl-clipboard
+            pkgs.wtype
           ];
           # bindgen for skia-safe needs libclang. winit/EGL dlopen their libs at
           # runtime, hence LD_LIBRARY_PATH.
@@ -127,6 +141,7 @@
             # a toolchain. Make the pinned one win.
             export PATH="${rust}/bin:$PATH"
             export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
+            export TERMXY_SYMBOLS="${pkgs.nerd-fonts.symbols-only}/share/fonts/truetype/NerdFonts/Symbols/SymbolsNerdFontMono-Regular.ttf"
             export LD_LIBRARY_PATH="${
               pkgs.lib.makeLibraryPath [
                 pkgs.wayland

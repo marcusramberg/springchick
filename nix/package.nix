@@ -27,6 +27,9 @@
   pipewire,
   glib,
   aws-lc,
+  nerd-fonts,
+  xdg-utils,
+  libghostty-vt,
   src ? ../.,
   version ? "0.1.0",
 }:
@@ -133,6 +136,7 @@ rustPlatform.buildRustPackage {
     # Upstream smithay git (xkbcommon 0.9 fixes wvkbd keymaps).
     outputHashes = {
       "smithay-0.7.0" = "sha256-s5PFS0TQd+5ueI9AKRFloa3e5jir1GtwH+dckZ6e7yA=";
+      "libghostty-vt-0.2.1" = "sha256-LlDevPK6vs37bWTGQX/Oh3PG95vtRIFlP+nz3cM6z5M=";
     };
   };
 
@@ -164,9 +168,15 @@ rustPlatform.buildRustPackage {
     sqlite
     # rustls (sc-rex); nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1.
     aws-lc
+    # termxy's terminal state.
+    libghostty-vt
   ];
 
-  env.SKIA_BINARIES_URL = "file://${skiaBinaries}";
+  env = {
+    SKIA_BINARIES_URL = "file://${skiaBinaries}";
+    # termxy builds the Nerd Font symbols in.
+    TERMXY_SYMBOLS = "${nerd-fonts.symbols-only}/share/fonts/truetype/NerdFonts/Symbols/SymbolsNerdFontMono-Regular.ttf";
+  };
 
   cargoBuildFlags = [
     "-p"
@@ -201,6 +211,8 @@ rustPlatform.buildRustPackage {
     "sc-controls-displays"
     "-p"
     "sc-controls-switches"
+    "-p"
+    "termxy"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -280,6 +292,20 @@ rustPlatform.buildRustPackage {
       $out/lib/systemd/user/sc-controls-sound.service \
       $out/lib/systemd/user/sc-controls-displays.service \
       $out/lib/systemd/user/sc-controls-switches.service \
+      --replace-fail '@bin@' "$out/bin"
+
+    # xdg-open for links, suffixed so the system's own is the one asked.
+    wrapProgram $out/bin/termxy \
+      --prefix LD_LIBRARY_PATH : "${
+        lib.makeLibraryPath [
+          libGL
+          libxkbcommon
+          wayland
+        ]
+      }" \
+      --suffix PATH : "${lib.makeBinPath [ xdg-utils ]}"
+    install -Dm444 -t $out/lib/systemd/user crates/termxy/systemd/*
+    substituteInPlace $out/lib/systemd/user/termxy.service \
       --replace-fail '@bin@' "$out/bin"
 
     mkdir -p $out/share/springchick/predict

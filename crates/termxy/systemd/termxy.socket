@@ -1,0 +1,10 @@
+[Unit]
+Description=Springchick's line to termxy
+
+[Socket]
+ListenStream=%t/springchick/term.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

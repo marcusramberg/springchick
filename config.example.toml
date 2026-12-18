@@ -202,8 +202,8 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          back.
 #   terminal  what shows the sessions' terminals. "ghostty": a terminal window
 #          of its own for each, running sc-rex-attach. "termxy": one program
-#          for all of them, installed apart (code.bas.es). A terminal it can't
-#          show opens in ghostty.
+#          for all of them (crates/termxy), started by its socket unit,
+#          termxy.socket. A terminal it can't show opens in ghostty.
 [rex]
 hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true

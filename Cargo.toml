@@ -44,6 +44,7 @@ members = [
   "crates/sc-controls-server",
   "crates/sc-controls-skia",
   "crates/sc-controls",
+  "crates/termxy",
 ]
 
 [workspace.package]
