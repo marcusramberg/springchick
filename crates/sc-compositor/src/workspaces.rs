@@ -155,6 +155,15 @@ impl Workspaces {
         locked.map(|r| r.name.clone()).collect()
     }
 
+    /// The first empty locked workspace called `name`, as one comes back
+    /// on start.
+    pub fn empty_locked(&self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        self.rows
+            .iter()
+            .position(|r| r.locked && r.windows.is_empty() && !name.is_empty() && r.name == name)
+    }
+
     pub fn take_locks_changed(&mut self) -> bool {
         std::mem::take(&mut self.locks_changed)
     }
@@ -1183,6 +1192,17 @@ mod tests {
         assert_eq!(w.names(), ["mail", "", ""]);
         assert_eq!(w.locks(), [true, true, false]);
         assert_eq!(w.describe(), "* /  / ");
+    }
+
+    #[test]
+    fn an_empty_locked_workspace_is_found_by_its_name() {
+        let mut w = Workspaces::with_locked(&["mail".into(), String::new(), "work".into()]);
+        assert_eq!(w.empty_locked("work"), Some(2));
+        assert_eq!(w.empty_locked(""), None);
+        assert_eq!(w.empty_locked("chat"), None);
+        w.go_to(2);
+        w.focus(1);
+        assert_eq!(w.empty_locked("work"), None);
     }
 
     #[test]
