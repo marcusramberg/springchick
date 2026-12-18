@@ -643,6 +643,11 @@ mods = ["Super", "Shift"]
 action = "switcher-prev"
 
 [[keybinds.binding]]
+key = "l"
+mods = ["Super", "Ctrl"]
+action = "lock"
+
+[[keybinds.binding]]
 key = "XF86PowerOff"
 with = ["XF86AudioLowerVolume"]
 action = "screenshot"
