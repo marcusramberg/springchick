@@ -91,7 +91,6 @@ Under the verbs its rows show.
 | `rotation [enable\|disable]` | `ok enabled\|disabled ROTATION`; sets whole-UI rotation until the next `reload` |
 | `reload` | Re-read `config.toml` (live options only, see AGENTS.md) and rescan the app catalog. `err config: PATH: line L, column C: ...` when the file doesn't parse; the running config stays. `ok` is followed by a `skipped binding ...` line per dropped keybinding |
 | `haptic [EVENT=button-pressed]` | A feedbackd event through the shell's haptics. `err no session bus` |
-| `pill` | Blink the home pill once, even under a covering layer |
 | `record start PATH [SCALE=1]` / `record stop` | DRM only. `ok WxH DEVICE`, then `ok frames=N dropped=M`. Refuses on a dark or turned screen |
 | `quit` | End the session, as SIGTERM |
 
