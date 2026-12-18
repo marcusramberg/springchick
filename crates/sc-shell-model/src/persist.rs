@@ -1,7 +1,7 @@
 //! `state.toml`: atomic save, tolerant load.
 
 use crate::{AppId, ShellModel};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// `springchick/state.toml` in the XDG config home, or in `/tmp` when
@@ -11,8 +11,17 @@ pub fn state_path() -> PathBuf {
     config_home.join("springchick/state.toml")
 }
 
+/// The file as written. A build from when Home had a dock reads none of a
+/// file that lacks one, and would save an empty Home over it.
+#[derive(Serialize)]
+struct Saved<'a> {
+    dock: [AppId; 0],
+    #[serde(flatten)]
+    model: &'a ShellModel,
+}
+
 pub fn save(model: &ShellModel, path: &Path) -> std::io::Result<()> {
-    let s = toml::to_string_pretty(model).expect("serialize model");
+    let s = toml::to_string_pretty(&Saved { dock: [], model }).expect("serialize model");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -132,9 +141,27 @@ mod tests {
         let m = load(&path).unwrap();
         assert!(m.frecency.apps.is_empty());
         assert_eq!(m.pages, vec![vec!["org.gnome.Console", "org.gnome.Maps"]]);
-        // Saved, the dock is gone and nothing is placed twice.
+        // Saved, the dock is empty and nothing is placed twice.
         save(&m, &path).unwrap();
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("dock"));
         assert_eq!(load(&path).unwrap(), m);
+    }
+
+    #[test]
+    fn a_build_with_a_dock_still_reads_what_is_saved() {
+        #[derive(Deserialize)]
+        struct WithDock {
+            dock: Vec<AppId>,
+            pages: Vec<Vec<AppId>>,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        let mut m = ShellModel::default();
+        m.place("org.gnome.Maps".into());
+        m.frecency.record_launch("org.gnome.Maps", 12345);
+        m.scales.insert("LG|LG 27UL850|905NTAB1C123".into(), 1.25);
+        save(&m, &path).unwrap();
+        let old: WithDock = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(old.dock.is_empty());
+        assert_eq!(old.pages, m.pages);
     }
 }
