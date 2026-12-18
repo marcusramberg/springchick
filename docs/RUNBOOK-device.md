@@ -102,6 +102,7 @@ command = "foot"
 | `switcher-next` / `switcher-prev` | step the switcher deck one card left / right along the workspace, opening it first |
 | `workspace-up` / `workspace-down` | go to the neighbouring workspace; an empty one shows Home |
 | `workspace-1` … `workspace-9` | go to that workspace, counted from the top |
+| `workspace-lock` | lock the workspace in view so it stays when it empties and comes back, empty and with its name, on the next start; again unlocks it, and an empty one goes |
 | `window-left` / `window-right` | the neighbouring window in the workspace; stops at its ends |
 | `cycle-column-width` | wide outputs: the front column's next width (a third, half, two thirds, all) |
 | `grow-column-width` / `shrink-column-width` | wide outputs: the front column one step wider or narrower (a quarter, a third, half, two thirds, three quarters, all), wrapping |

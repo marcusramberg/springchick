@@ -591,6 +591,38 @@ impl State {
         }
     }
 
+    /// Locks the workspace in view so it stays when it empties, or unlocks
+    /// it; a banner says which.
+    pub(crate) fn toggle_workspace_lock(&mut self) {
+        self.pull_switcher_view();
+        let (_, current) = self.workspaces.layout();
+        let label = match self.workspaces.names().swap_remove(current) {
+            name if name.is_empty() => format!("workspace {}", current + 1),
+            name => name,
+        };
+        let locked = self.workspaces.toggle_lock();
+        let said = if locked { "locked" } else { "unlocked" };
+        self.say(
+            "workspaces",
+            crate::notices::Said::Done(format!("{said} {label}")),
+        );
+        self.save_workspace_locks();
+        self.refresh_omnibar(false);
+        self.needs_render = true;
+    }
+
+    /// Keeps the locked workspaces for the next start, once they changed.
+    pub(crate) fn save_workspace_locks(&mut self) {
+        if !self.workspaces.take_locks_changed() {
+            return;
+        }
+        let names = self.workspaces.locked_names();
+        if names != self.model.locked_workspaces {
+            self.model.locked_workspaces = names;
+            self.save_model();
+        }
+    }
+
     /// The workspace `tid` is on goes one place up or down the stack. What
     /// is in view stays in view.
     pub(crate) fn move_workspace_of(&mut self, tid: ToplevelId, dy: i32) {

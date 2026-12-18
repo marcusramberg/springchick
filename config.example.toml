@@ -350,6 +350,8 @@ long_press_ms = 800
 # media-next, media-previous, toggle-fullscreen, search,
 # switcher-next, switcher-prev,
 # workspace-up, workspace-down, workspace-1 to workspace-9,
+# workspace-lock (the workspace stays when it empties, and comes back on
+# start; again unlocks it),
 # window-left, window-right, move-window-left, move-window-right,
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
 # omnibar-notices, dismiss-banner,

@@ -1,7 +1,7 @@
 //! Workspaces: rows of windows in spatial order, stacked vertically. Nothing
 //! reorders a row but opening, closing or moving a window, and nothing the
-//! rows but moving one. There is always exactly one empty row, at the end; a
-//! row emptied elsewhere is removed.
+//! rows but moving one. There is always exactly one empty unlocked row, at
+//! the end; an unlocked row emptied elsewhere is removed, a locked one stays.
 
 use crate::ui_state::ToplevelId;
 use sc_layout::Side;
@@ -41,6 +41,8 @@ struct Row {
     scroll: f32,
     /// Empty when it has none; goes with the row.
     name: String,
+    /// Stays when it empties.
+    locked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +55,9 @@ pub struct Workspaces {
     unmaximized: HashMap<ToplevelId, f32>,
     /// Every window, the most recently used first.
     recent: Vec<ToplevelId>,
+    /// A locked workspace was locked, unlocked, renamed or moved since
+    /// [`Self::take_locks_changed`].
+    locks_changed: bool,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -90,7 +95,47 @@ impl Workspaces {
             widths: HashMap::new(),
             unmaximized: HashMap::new(),
             recent: Vec::new(),
+            locks_changed: false,
         }
+    }
+
+    /// Locked empty workspaces called `names`, top to bottom, then the
+    /// empty last one; the view on the first.
+    pub fn with_locked(names: &[String]) -> Self {
+        let mut w = Self::new();
+        let locked = names.iter().map(|name| Row {
+            name: name.trim().to_string(),
+            locked: true,
+            ..Row::default()
+        });
+        w.rows.splice(0..0, locked);
+        w
+    }
+
+    /// Locks the current workspace, or unlocks it; an empty one unlocked
+    /// goes. Whether it is locked now.
+    pub fn toggle_lock(&mut self) -> bool {
+        let row = &mut self.rows[self.current];
+        row.locked = !row.locked;
+        let locked = row.locked;
+        self.locks_changed = true;
+        self.normalize();
+        locked
+    }
+
+    /// Whether each workspace is locked.
+    pub fn locks(&self) -> Vec<bool> {
+        self.rows.iter().map(|r| r.locked).collect()
+    }
+
+    /// The locked workspaces' names, top to bottom; empty when unnamed.
+    pub fn locked_names(&self) -> Vec<String> {
+        let locked = self.rows.iter().filter(|r| r.locked);
+        locked.map(|r| r.name.clone()).collect()
+    }
+
+    pub fn take_locks_changed(&mut self) -> bool {
+        std::mem::take(&mut self.locks_changed)
     }
 
     /// `id` was just used: it goes to the front of [`Self::recent`].
@@ -314,14 +359,18 @@ impl Workspaces {
 
     fn normalize(&mut self) {
         for r in (0..self.rows.len() - 1).rev() {
-            if self.rows[r].windows.is_empty() {
+            if self.rows[r].windows.is_empty() && !self.rows[r].locked {
                 self.rows.remove(r);
                 if r < self.current {
                     self.current -= 1;
                 }
             }
         }
-        if self.rows.last().is_some_and(|r| !r.windows.is_empty()) {
+        if self
+            .rows
+            .last()
+            .is_some_and(|r| !r.windows.is_empty() || r.locked)
+        {
             self.rows.push(Row::default());
         }
         self.forget_left_name();
@@ -340,6 +389,7 @@ impl Workspaces {
     pub fn rename_at(&mut self, row: usize, name: &str) {
         if let Some(r) = self.rows.get_mut(row) {
             r.name = name.trim().to_string();
+            self.locks_changed |= r.locked;
         }
         self.forget_left_name();
     }
@@ -403,14 +453,21 @@ impl Workspaces {
 
     /// The window `dx` columns right of the focused one. Past the row's end
     /// it wraps as text does: onto the near end of the next workspace that
-    /// way. `None` only before the first window and after the last.
+    /// way with windows. `None` only before the first window and after the
+    /// last.
     pub fn peek(&self, dx: i32) -> Option<ToplevelId> {
         let row = self.row();
         let i = row.focus.checked_add_signed(dx as isize);
         if let Some(&id) = i.and_then(|i| row.windows.get(i)) {
             return Some(id);
         }
-        let beyond = &self.rows[self.step_from_current(dx.signum())?].windows;
+        let occupied = |r: &usize| !self.rows[*r].windows.is_empty();
+        let beyond = match dx.signum() {
+            1 => (self.current + 1..self.rows.len()).find(occupied),
+            -1 => (0..self.current).rev().find(occupied),
+            _ => None,
+        };
+        let beyond = &self.rows[beyond?].windows;
         if dx > 0 {
             beyond.first()
         } else {
@@ -495,7 +552,9 @@ impl Workspaces {
             None => None,
         };
         if let Some(Some(name)) = &moved {
-            self.rows[self.current].name.clone_from(name);
+            let row = &mut self.rows[self.current];
+            row.name.clone_from(name);
+            self.locks_changed |= row.locked;
         }
         moved.is_some()
     }
@@ -561,6 +620,7 @@ impl Workspaces {
         if to == row || row >= last || to >= last {
             return false;
         }
+        self.locks_changed |= self.rows[row].locked || self.rows[to].locked;
         self.rows.swap(row, to);
         if self.current == row {
             self.current = to;
@@ -998,6 +1058,65 @@ mod tests {
         w.remove(1);
         assert_eq!(layout(&w), vec![Vec::<ToplevelId>::new()]);
         assert!(!w.step_row(1));
+    }
+
+    #[test]
+    fn a_locked_workspace_stays_when_emptied() {
+        let mut w = with(&[1, 2]);
+        w.move_focused(1, open);
+        w.step_row(-1);
+        assert!(w.toggle_lock());
+        w.remove(1);
+        assert_eq!(layout(&w), vec![vec![], vec![2], vec![]]);
+        assert_eq!(w.describe(), "* / [2] / ");
+        w.focus(3);
+        assert_eq!(layout(&w), vec![vec![3], vec![2], vec![]]);
+    }
+
+    #[test]
+    fn locking_the_empty_last_one_trails_another_and_unlocking_an_empty_one_drops_it() {
+        let mut w = with(&[1]);
+        w.step_row(1);
+        w.rename_at(1, "draft");
+        w.toggle_lock();
+        assert_eq!(w.names(), ["", "draft", ""]);
+        assert_eq!(w.locks(), [false, true, false]);
+        assert!(!w.toggle_lock());
+        assert_eq!(layout(&w), vec![vec![1], vec![]]);
+        assert_eq!(w.describe(), "[1] / *");
+    }
+
+    #[test]
+    fn locked_workspaces_come_back_empty_with_their_names() {
+        let mut w = with(&[1, 2]);
+        w.move_focused(1, open);
+        w.rename_at(1, "mail");
+        w.toggle_lock();
+        w.go_to(0);
+        w.toggle_lock();
+        assert!(w.take_locks_changed());
+        assert!(!w.take_locks_changed());
+        w.move_row(0, 1);
+        assert!(w.take_locks_changed());
+        let names = w.locked_names();
+        assert_eq!(names, ["mail", ""]);
+        let w = Workspaces::with_locked(&names);
+        assert_eq!(w.names(), ["mail", "", ""]);
+        assert_eq!(w.locks(), [true, true, false]);
+        assert_eq!(w.describe(), "* /  / ");
+    }
+
+    #[test]
+    fn stepping_passes_over_an_empty_locked_workspace() {
+        let mut w = with(&[1, 2]);
+        w.move_focused(1, open);
+        w.go_to(2);
+        w.toggle_lock();
+        w.move_row(1, 1);
+        w.focus(2);
+        assert_eq!(w.describe(), "[1] /  / *[2] / ");
+        assert_eq!(w.step(-1), Some(1));
+        assert_eq!(w.step(1), Some(2));
     }
 
     #[test]

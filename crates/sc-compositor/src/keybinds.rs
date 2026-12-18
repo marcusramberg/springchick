@@ -455,6 +455,7 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::OmnibarRename
         | Action::OmnibarNotices
         | Action::DismissBanner
+        | Action::WorkspaceLock
         | Action::Screenshot
         | Action::ScreenshotRegion
         | Action::Logout
@@ -487,6 +488,7 @@ fn keeps_omnibar(action: &Action) -> bool {
             | Action::WorkspaceUp
             | Action::WorkspaceDown
             | Action::Workspace(_)
+            | Action::WorkspaceLock
             | Action::WindowLeft
             | Action::WindowRight
             | Action::MoveWindowUp
@@ -547,6 +549,7 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::MoveWindowUp => state.workspace_step(-1, true),
         Action::MoveWindowDown => state.workspace_step(1, true),
         Action::Workspace(n) => state.workspace_go((n as usize).saturating_sub(1)),
+        Action::WorkspaceLock => state.toggle_workspace_lock(),
         Action::WindowLeft => state.window_step(-1),
         Action::WindowRight => state.window_step(1),
         Action::MoveWindowLeft => state.move_window_in_row(-1),

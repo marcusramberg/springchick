@@ -101,6 +101,10 @@ pub struct ShellModel {
     /// set from the Displays drawer, and given back on replug and at start.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub scales: std::collections::BTreeMap<String, f64>,
+    /// The locked workspaces' names, top to bottom; empty when unnamed.
+    /// They come back empty on start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_workspaces: Vec<String>,
 }
 
 /// Occupants shift toward `from`, else the nearest gap. Returns what fell off.

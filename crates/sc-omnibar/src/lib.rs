@@ -118,6 +118,8 @@ pub struct Facts {
     pub next_width: Option<f32>,
     /// Each workspace's name; empty when it has none.
     pub names: Vec<String>,
+    /// Whether each workspace is locked: it stays when it empties.
+    pub locked: Vec<bool>,
     /// Names given before, the latest first.
     pub used: Vec<String>,
     /// Newest first.
@@ -137,6 +139,10 @@ pub struct Facts {
 impl Facts {
     pub fn name(&self, ws: usize) -> &str {
         self.names.get(ws).map_or("", String::as_str)
+    }
+
+    pub fn is_locked(&self, ws: usize) -> bool {
+        self.locked.get(ws).copied().unwrap_or(false)
     }
 
     /// A workspace's name, or its number when it has none.
@@ -522,9 +528,13 @@ impl Omnibar {
     }
 
     /// Where the workspace rename names is in `facts`: with its windows. One
-    /// with none is the empty last one, until a window moves in.
+    /// with none is the empty last one, until a window moves in, or a locked
+    /// one, which keeps its number.
     fn renamed_in(&self, facts: &Facts) -> usize {
         let was = self.renaming_windows();
+        if was.is_empty() && self.facts.is_locked(self.renaming) {
+            return self.renaming.min(facts.workspaces.saturating_sub(1));
+        }
         if was.is_empty() {
             return if facts.workspaces > self.facts.workspaces {
                 self.renaming
@@ -1075,10 +1085,14 @@ fn everything(f: &Facts) -> Vec<Row> {
             "" => format!("workspace {}", ws + 1),
             name => name.to_string(),
         };
+        let mut meta = plural(n, "window");
+        if f.is_locked(ws) {
+            meta.push_str(" · locked");
+        }
         rows.push(row(
             Kind::Workspace,
             &name,
-            &plural(n, "window"),
+            &meta,
             "go to",
             Target::Workspace(ws),
             0.0,
@@ -1156,9 +1170,13 @@ fn everything(f: &Facts) -> Vec<Row> {
             continue;
         }
         let keys = f.keys.iter().find(|(bound, _)| *bound == a.action);
+        let label = match a.action {
+            Action::WorkspaceLock if f.is_locked(f.workspace) => "unlock workspace",
+            _ => a.label,
+        };
         rows.push(row(
             Kind::Action,
-            a.label,
+            label,
             keys.map_or("", |(_, keys)| keys),
             if a.action == Action::ClearNotices {
                 "clear"
@@ -1475,6 +1493,7 @@ mod tests {
             new_width: 0.5,
             next_width: Some(2.0 / 3.0),
             names: Vec::new(),
+            locked: Vec::new(),
             used: Vec::new(),
             notices: Vec::new(),
             now: 0,
@@ -1511,7 +1530,7 @@ mod tests {
         }
         f.workspaces = rows.len() + 1;
         f.workspace = workspace;
-        f.focused = rows.get(workspace).map(|ids| ids[0]);
+        f.focused = rows.get(workspace).and_then(|ids| ids.first().copied());
         f.row_focus = vec![0; f.workspaces];
         f
     }
@@ -2483,6 +2502,34 @@ mod tests {
         let mut o = renaming(stacked(&[&[1, 2]], 1));
         o.set_facts(stacked(&[&[1], &[2]], 1), true);
         assert_eq!((o.renaming(), o.renaming_windows()), (1, vec![2]));
+    }
+
+    #[test]
+    fn rename_on_an_empty_locked_workspace_keeps_its_number() {
+        let locked = |rows: &[&[u64]], workspace| Facts {
+            locked: vec![false, true, false],
+            ..stacked(rows, workspace)
+        };
+        let mut o = renaming(locked(&[&[1], &[]], 1));
+        o.set_facts(locked(&[&[1], &[]], 0), true);
+        assert_eq!(o.renaming(), 1);
+        assert!(o.renaming_windows().is_empty());
+    }
+
+    #[test]
+    fn a_locked_workspace_says_so_and_its_action_unlocks() {
+        let f = Facts {
+            workspace: 1,
+            locked: vec![false, true, false],
+            ..facts()
+        };
+        let row = |rows: Vec<Row>, name: &str| rows.into_iter().find(|r| r.name == name);
+        let space = row(search(&f, "workspace 2"), "workspace 2").unwrap();
+        assert_eq!(space.meta, "0 windows · locked");
+        assert!(row(search(&f, "unlock"), "unlock workspace").is_some());
+        let f = Facts { workspace: 0, ..f };
+        assert!(row(search(&f, "lock workspace"), "lock workspace").is_some());
+        assert!(row(search(&f, "unlock"), "unlock workspace").is_none());
     }
 
     #[test]

@@ -765,6 +765,7 @@ impl State {
         let first_run = model.frecency.apps.is_empty();
         reconcile_catalog(&mut model, &app_catalog, first_run);
         let folders = build_folders(&entries, &model);
+        let workspaces = Workspaces::with_locked(&model.locked_workspaces);
 
         // +1 for the library page.
         let page_count = model.pages.len().max(1) + 1;
@@ -853,7 +854,7 @@ impl State {
             uninstalling: Vec::new(),
             xdg_activation_state,
             pending_activation: HashMap::new(),
-            workspaces: Workspaces::new(),
+            workspaces,
             last_origin: ZoomOrigin::icon((out_w as f32 / 2.0, out_h as f32 / 2.0)),
             panel_size: output_size,
             output,

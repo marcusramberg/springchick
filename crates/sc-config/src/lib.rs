@@ -66,6 +66,9 @@ pub enum Action {
     MoveWindowDown,
     /// Workspace 1 to 9, from the top.
     Workspace(u8),
+    /// Locks the current workspace so it stays when it empties, or unlocks
+    /// it. Locked workspaces come back on start.
+    WorkspaceLock,
     /// The neighbouring window in the workspace. Stops at its ends.
     WindowLeft,
     WindowRight,
@@ -189,6 +192,7 @@ pub const ACTIONS: &[Named] = &[
     named(Action::Omnibar, "omnibar", ""),
     named(Action::OmnibarOverview, "omnibar-overview", ""),
     named(Action::OmnibarRename, "omnibar-rename", ""),
+    named(Action::WorkspaceLock, "workspace-lock", "lock workspace"),
     named(Action::OmnibarNotices, "omnibar-notices", ""),
     named(Action::DismissBanner, "dismiss-banner", ""),
     named(Action::Workspace(1), "workspace-1", ""),

@@ -522,6 +522,9 @@ impl State {
         // Before the scene, so a rotation landing this frame is the one drawn.
         self.tick_rotation(std::time::Instant::now());
 
+        // Renames and moves reach a locked workspace from many places.
+        self.save_workspace_locks();
+
         self.maybe_engage_arrange_hold();
         self.omnibar_on_blank();
         self.fit_omnibar();
