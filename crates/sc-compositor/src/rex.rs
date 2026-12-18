@@ -2176,15 +2176,10 @@ impl State {
             return;
         }
         self.rex.homes.remove(&session);
-        let locked = self.rex.attached.get(&session);
-        if let Some(row) = locked.and_then(|a| self.workspaces.empty_locked(&a.name)) {
-            self.workspaces.go_to(row);
-            return;
-        }
-        self.workspaces.go_to(usize::MAX);
-        if let Some(about) = self.rex.attached.get(&session) {
-            if let Some(ws) = self.workspaces.row_of_any(&[]) {
-                self.workspaces.rename_at(ws, &about.name);
+        match self.rex.attached.get(&session) {
+            Some(about) => self.workspaces.go_to_session(&about.name),
+            None => {
+                self.workspaces.go_to(usize::MAX);
             }
         }
     }

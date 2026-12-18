@@ -155,13 +155,20 @@ impl Workspaces {
         locked.map(|r| r.name.clone()).collect()
     }
 
-    /// The first empty locked workspace called `name`, as one comes back
-    /// on start.
-    pub fn empty_locked(&self, name: &str) -> Option<usize> {
+    /// To the workspace for session `name`'s first window: the empty
+    /// locked one called `name`, as one comes back on start, else the empty
+    /// last one, which takes the name.
+    pub fn go_to_session(&mut self, name: &str) {
         let name = name.trim();
-        self.rows
+        let locked = self
+            .rows
             .iter()
-            .position(|r| r.locked && r.windows.is_empty() && !name.is_empty() && r.name == name)
+            .position(|r| r.locked && r.windows.is_empty() && !name.is_empty() && r.name == name);
+        let last = self.rows.len() - 1;
+        self.go_to(locked.unwrap_or(last));
+        if locked.is_none() {
+            self.rename_at(last, name);
+        }
     }
 
     pub fn take_locks_changed(&mut self) -> bool {
@@ -1195,14 +1202,30 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_locked_workspace_is_found_by_its_name() {
+    fn a_session_comes_back_into_the_empty_locked_workspace_with_its_name() {
         let mut w = Workspaces::with_locked(&["mail".into(), String::new(), "work".into()]);
-        assert_eq!(w.empty_locked("work"), Some(2));
-        assert_eq!(w.empty_locked(""), None);
-        assert_eq!(w.empty_locked("chat"), None);
-        w.go_to(2);
+        w.go_to_session("work");
+        assert_eq!(w.layout().1, 2);
+        assert_eq!(w.names(), ["mail", "", "work", ""]);
         w.focus(1);
-        assert_eq!(w.empty_locked("work"), None);
+        w.go_to_session("work");
+        assert_eq!(w.layout().1, 3, "that one is taken");
+        assert_eq!(w.names(), ["mail", "", "work", "work"]);
+    }
+
+    #[test]
+    fn a_session_with_no_locked_workspace_takes_the_last() {
+        let mut w = Workspaces::with_locked(&["mail".into(), String::new()]);
+        w.go_to_session("chat");
+        assert_eq!(w.layout().1, 2);
+        assert_eq!(w.names(), ["mail", "", "chat"]);
+        w.go_to_session("");
+        assert_eq!(
+            w.layout().1,
+            2,
+            "an unnamed one matches no unnamed locked one"
+        );
+        assert_eq!(w.names(), ["mail", "", ""]);
     }
 
     #[test]
