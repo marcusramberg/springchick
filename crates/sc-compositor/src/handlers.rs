@@ -425,6 +425,11 @@ impl XdgActivationHandler for State {
             .surface
             .as_ref()
             .and_then(|s| self.toplevel_id(s));
+        if let (Some(origin), Some(id)) = (origin, self.toplevel_id(&surface)) {
+            if self.rehome(id, origin) {
+                return;
+            }
+        }
         let behind = origin.is_some_and(|o| !self.comes_forward_from(o));
         if let (true, Some(origin), Some(id)) = (behind, origin, self.toplevel_id(&surface)) {
             debug!(target: "springchick::debug", "activation left behind: its origin isn't in front");

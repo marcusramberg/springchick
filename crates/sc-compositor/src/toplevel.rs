@@ -24,6 +24,9 @@ use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
 
 /// How long a token from [`State::origin_token`] waits for a window.
+/// How long after it opens a window may still move to the origin its token names.
+const REHOME: std::time::Duration = std::time::Duration::from_secs(5);
+
 const ORIGIN_TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl State {
@@ -429,6 +432,7 @@ impl State {
             shown_at: None,
             left_of,
             after,
+            opened_at: std::time::Instant::now(),
         }));
 
         if self.columns_mode() {
@@ -510,6 +514,32 @@ impl State {
         self.raise_toplevel_centered(id, false);
         self.place_block(id);
         self.needs_render = true;
+    }
+
+    /// A window that just opened beside a guess at its origin, its client's
+    /// own window, and then presented a token from another (a browser already
+    /// running opening a link): it goes beside that one instead, in front if
+    /// the user is in it. Whether it moved.
+    pub(crate) fn rehome(&mut self, id: ToplevelId, origin: ToplevelId) -> bool {
+        let forward = self.comes_forward_from(origin);
+        let Some(tl) = self.toplevels.get_mut(id).and_then(Option::as_mut) else {
+            return false;
+        };
+        if tl.after.is_none_or(|guess| guess == origin) || tl.opened_at.elapsed() > REHOME {
+            return false;
+        }
+        tl.after = (!forward).then_some(origin);
+        info!(toplevel = id, origin, forward, "moved beside the origin its token names");
+        if self.awaiting_buffer.contains(&id) {
+            return true;
+        }
+        self.workspaces.remove(id);
+        self.workspaces.open_after(id, origin);
+        if forward {
+            self.raise_toplevel_activated(id);
+        }
+        self.needs_render = true;
+        true
     }
 
     /// A window that opened in front, and then presented a token from a window
