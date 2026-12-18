@@ -2843,6 +2843,13 @@ mod tests {
             .unwrap();
         assert_eq!(region.action, Action::ScreenshotRegion);
         assert!(region.mods.logo);
+        let lock = cfg
+            .bindings
+            .iter()
+            .find(|b| b.key == "l" && b.mods.ctrl)
+            .unwrap();
+        assert_eq!(lock.action, Action::Lock);
+        assert!(lock.mods.logo && !lock.mods.shift);
     }
 
     #[test]
