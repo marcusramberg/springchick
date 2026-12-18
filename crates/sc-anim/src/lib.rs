@@ -60,8 +60,13 @@ impl Spring {
         !self.is_settled()
     }
 
+    /// Near a target in the hundreds of pixels the value only moves in whole
+    /// float steps, which holds a little way and a little speed up for good:
+    /// what counts as rest grows with the target.
     pub fn is_settled(&self) -> bool {
-        (self.value - self.target).abs() < 0.001 && self.velocity.abs() < 0.001
+        let float_step = self.target.abs() * f32::EPSILON;
+        (self.value - self.target).abs() < 0.001_f32.max(64.0 * float_step)
+            && self.velocity.abs() < 0.001_f32.max(1024.0 * float_step)
     }
 }
 
@@ -140,6 +145,21 @@ mod tests {
         let steps = run_to_rest(&mut s, 1000);
         assert!(steps < 1000, "spring should settle");
         assert!((s.value - 100.0).abs() < 0.01, "value={}", s.value);
+    }
+
+    #[test]
+    fn settles_at_a_target_of_many_pixels_at_any_frame_rate() {
+        for hz in [60.0, 90.0, 120.0, 240.0] {
+            for (from, to) in [(900.0, 1200.0), (2300.0, 2100.0), (300.0, 3800.0)] {
+                for tuned in [Spring::new(from), Spring::new(from).zoomed()] {
+                    let mut s = tuned;
+                    s.retarget(to);
+                    let rested = (0..3 * hz as usize).any(|_| !s.step(1.0 / hz));
+                    assert!(rested, "{hz} Hz, {from} to {to}: {s:?}");
+                    assert!((s.value - to).abs() < 0.05, "{s:?}");
+                }
+            }
+        }
     }
 
     #[test]
