@@ -49,7 +49,6 @@ pub fn read(bus: &Connection) -> Status {
         battery: battery(bus).ok().flatten(),
         wifi: radios.wifi.and_then(|on| wifi_state(bus, on).ok()),
         cellular: cellular(bus).ok().flatten(),
-        airplane: radios.airplane() == Some(true),
         ..Status::default()
     }
 }
