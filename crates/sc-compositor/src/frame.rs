@@ -396,14 +396,6 @@ impl State {
             self.bar_alpha -= step;
         }
         self.bar_hint.advance(now);
-        // A hint is for the layer covering the pill, so it shows through it,
-        // and ends with it.
-        if self.bar_hint.hinting() {
-            if target > 0.0 {
-                self.bar_hint.end_hint();
-            }
-            return self.bar_hint.alpha(now);
-        }
         self.bar_alpha * self.bar_hint.alpha(now)
     }
 

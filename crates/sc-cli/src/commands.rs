@@ -411,13 +411,6 @@ pub const COMMANDS: &[Command] = &[
         examples: &["haptic", "haptic window-close"],
     },
     Command {
-        name: "pill",
-        group: Group::Session,
-        args: &[],
-        help: "Blink the home pill once, through a layer covering it",
-        examples: &["pill"],
-    },
-    Command {
         name: "record",
         group: Group::Session,
         args: &[

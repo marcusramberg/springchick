@@ -59,9 +59,6 @@ pub enum DebugCmd {
     Haptic(String),
     /// As SIGTERM. The shell's logout goes through this.
     Quit,
-    /// Blink the home pill once, through a layer covering it: for a shell
-    /// sheet that has just come down over the screen.
-    Pill,
     /// Why the frame loop is running, sampled now: `ok idle` or the first
     /// term of [`State::animating_reason`], with `settle`'s detail.
     Busy,
@@ -152,7 +149,6 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "reload" => DebugCmd::Reload,
             "layers" => DebugCmd::Layers,
             "busy" => DebugCmd::Busy,
-            "pill" => DebugCmd::Pill,
             "workspaces" => DebugCmd::Workspaces,
             "columns" => DebugCmd::Columns,
             "pip" => DebugCmd::Pip,
@@ -546,7 +542,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         DebugCmd::Settle { .. }
             | DebugCmd::Reload
             | DebugCmd::Haptic(_)
-            | DebugCmd::Pill
             | DebugCmd::Busy
             | DebugCmd::Workspaces
             | DebugCmd::Columns
@@ -760,11 +755,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Pip => {
             let _ = reply.send(format!("ok {}\n", state.pip_dump()));
-        }
-        DebugCmd::Pill => {
-            state.bar_hint.hint(Instant::now());
-            state.needs_render = true;
-            let _ = reply.send("ok\n".into());
         }
         DebugCmd::Home => {
             let _ = reply.send(format!("ok {}\n", state.home_dump()));
@@ -1497,7 +1487,6 @@ mod tests {
     #[test]
     fn parses_layers() {
         assert_eq!(p("layers"), Ok(DebugCmd::Layers));
-        assert_eq!(p("pill"), Ok(DebugCmd::Pill));
         assert_eq!(p("layout"), Ok(DebugCmd::Layout(None)));
         assert_eq!(p("layout 1"), Ok(DebugCmd::Layout(Some(1))));
         assert_eq!(
