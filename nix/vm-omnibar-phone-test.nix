@@ -301,13 +301,12 @@ mkTest {
     assert dbg("workspaces").startswith("ok home"), dbg("workspaces")
     assert dbg("keyboard") == "ok down"
 
-    # A still tap on empty Home ends the arranging. The icons a reorder
-    # moved never quite settle (their springs stop a few float steps short,
-    # as after any arrange drop), so that alone may keep frames coming.
+    # A still tap on empty Home ends the arranging, and the icons the
+    # reorder moved come to rest.
     dbg(f"tap {W // 2} {int(H * 0.6)}")
     wait("home", "arrange=false")
     machine.sleep(2)
-    wait("busy", "^ok (idle|grid-springs) ")
+    wait("busy", "^ok idle ")
     assert sheet() is None
 
     machine.succeed(f"{USER} is-active sc-osk.service")
