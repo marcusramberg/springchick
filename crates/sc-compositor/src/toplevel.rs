@@ -593,9 +593,11 @@ impl State {
     }
 
     /// Locks the workspace in view so it stays when it empties, or unlocks
-    /// it; a banner says which.
+    /// it; a banner says which. An empty one unlocked goes, and the one
+    /// below takes over, as when its last window closes.
     pub(crate) fn toggle_workspace_lock(&mut self) {
         self.pull_switcher_view();
+        let row = self.workspaces.current_id();
         let (_, current) = self.workspaces.layout();
         let label = match self.workspaces.names().swap_remove(current) {
             name if name.is_empty() => format!("workspace {}", current + 1),
@@ -607,6 +609,12 @@ impl State {
             "workspaces",
             crate::notices::Said::Done(format!("{said} {label}")),
         );
+        if self.workspaces.index_of(row).is_none() {
+            self.sync_switcher();
+            if matches!(self.ui, UiState::App { .. } | UiState::Home { .. }) {
+                self.show_workspace_toward(true, 1);
+            }
+        }
         self.save_workspace_locks();
         self.refresh_omnibar(false);
         self.needs_render = true;

@@ -569,7 +569,7 @@ impl Workspaces {
 
     /// Carries the focused window to the nearest workspace up (`dy` < 0) or
     /// down that `closed` does not hold shut, making one if there is none, and
-    /// follows it. A row's only window takes the row's name to an empty one.
+    /// follows it. A row's only window takes the row's name to a new one.
     pub fn move_focused(&mut self, dy: i32, closed: impl Fn(&[ToplevelId]) -> bool) -> bool {
         let Some(id) = self.focused() else {
             return false;
@@ -584,7 +584,8 @@ impl Workspaces {
         let name = (row.windows.len() == 1).then(|| row.name.clone());
         let moved = match to {
             Some(row) => {
-                let name = name.filter(|_| self.rows[row].windows.is_empty());
+                // Into a new workspace; a locked one keeps its own name.
+                let name = name.filter(|_| row == self.rows.len() - 1);
                 self.move_to(id, row).then_some(name)
             }
             None if dy < 0 && self.current > 0 => {
@@ -1146,6 +1147,18 @@ mod tests {
         assert_eq!(w.names(), ["mail", "", ""]);
         assert_eq!(w.locks(), [true, true, false]);
         assert_eq!(w.describe(), "* /  / ");
+    }
+
+    #[test]
+    fn a_window_moved_into_an_empty_locked_workspace_leaves_its_name() {
+        let mut w = Workspaces::with_locked(&["mail".into()]);
+        w.go_to(1);
+        w.focus(1);
+        w.rename_at(1, "work");
+        w.take_locks_changed();
+        assert!(w.move_focused(-1, open));
+        assert_eq!(w.names(), ["mail", ""]);
+        assert!(!w.take_locks_changed());
     }
 
     #[test]
