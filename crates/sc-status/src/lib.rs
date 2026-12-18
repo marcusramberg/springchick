@@ -20,8 +20,6 @@ pub struct Status {
     pub wifi: Option<Wifi>,
     /// A modem with an unlocked SIM.
     pub cellular: Option<Cellular>,
-    /// Every radio there is turned off.
-    pub airplane: bool,
     /// The rune as the Bluetooth tool has it; `None` with no adapter.
     pub bluetooth: Option<Bluetooth>,
     pub sound: Option<Sound>,

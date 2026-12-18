@@ -14,12 +14,8 @@ use crate::dots;
 use crate::icons::{self, Ink};
 use crate::Status;
 
-pub use crate::icons::signal_bars;
-
 /// fjordxy's `fontSize`.
 pub const CLOCK_SIZE: f32 = 13.0;
-/// fjordxy's `gaugeHeight`.
-pub const GAUGE: f32 = 10.0;
 
 /// How long a connection in progress takes to fill its icon, seconds.
 const STEP_SECS: f64 = 1.2;

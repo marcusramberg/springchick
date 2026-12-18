@@ -100,7 +100,7 @@ pub fn wifi(canvas: &Canvas, wifi: Wifi, ink: &Ink, t: Option<f32>) {
 pub const CELLULAR: (f32, f32) = (15.0, 13.0);
 
 /// Bars lit at a modem quality of 0..100, by Phosh's thresholds.
-pub fn signal_bars(quality: u8) -> usize {
+fn signal_bars(quality: u8) -> usize {
     [5, 30, 55, 80].iter().filter(|&&t| quality > t).count()
 }
 
