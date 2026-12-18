@@ -306,21 +306,30 @@ impl DeckView<'_> {
         out
     }
 
-    /// The empty workspace's outline: a place to drop a card.
-    pub fn ghost(&self, size: (f32, f32)) -> Option<Slot> {
+    /// The empty workspaces' outlines, with their rows: places to drop a
+    /// card. The last one, and any locked one.
+    pub fn ghosts(&self, size: (f32, f32)) -> Vec<(usize, Slot)> {
+        let empty = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.cards.is_empty());
+        empty.map(|(j, _)| (j, self.ghost(j, size))).collect()
+    }
+
+    fn ghost(&self, j: usize, size: (f32, f32)) -> Slot {
         let (_, h) = size;
-        let j = self.rows.iter().rposition(|r| r.cards.is_empty())?;
         let dy = j as f32 - self.row_pos;
         let z = self.zoom();
         let (cx, cy, scale) = front_slot(size, self.mirror);
         let (ox, oy) = self.overview_cell(0.0, j, size);
-        Some(Slot {
+        Slot {
             center_x: lerp(cx, ox, z),
             center_y: lerp(cy + dy * h * ROW_PITCH, oy, z),
             scale: lerp(scale, OVERVIEW_SCALE, z),
             corner_radius: self.corner_radius * lerp(1.0, OVERVIEW_SCALE / FRONT_SCALE, z),
             alpha: 1.0 - dy.abs().min(1.0) * 0.5,
-        })
+        }
     }
 
     /// The overview row under `y`.
@@ -794,6 +803,23 @@ mod tests {
     }
 
     #[test]
+    fn every_empty_workspace_has_an_outline_in_its_row() {
+        let rows = vec![
+            DeckRow::new(vec![1], 0),
+            DeckRow::new(vec![], 0),
+            DeckRow::new(vec![2], 0),
+            DeckRow::new(vec![], 0),
+        ];
+        let v = view(&rows, 0.0, 1.0);
+        let ghosts = v.ghosts(SIZE);
+        let at: Vec<_> = ghosts
+            .iter()
+            .map(|(j, g)| (*j, v.overview_row_at(g.center_y, SIZE)))
+            .collect();
+        assert_eq!(at, [(1, Some(1)), (3, Some(3))]);
+    }
+
+    #[test]
     fn the_current_row_lays_out_as_the_single_deck_does() {
         let rows = three_rows();
         let all = view(&rows, 1.0, 0.0).layout(SIZE);
@@ -822,7 +848,9 @@ mod tests {
         );
         assert!(above.dim >= ROW_DIM);
         assert!(visible(above, SIZE));
-        let ghost = v.ghost(SIZE).unwrap();
+        let [(_, ghost)] = v.ghosts(SIZE)[..] else {
+            panic!("one empty workspace");
+        };
         let top = ghost.center_y - h * ghost.scale / 2.0;
         assert!(top < h && top > h * 0.88, "and one at the bottom: {top}");
     }
@@ -859,7 +887,9 @@ mod tests {
         assert_eq!(v.overview_row_at(at(0).center_y, SIZE), Some(0));
         assert_eq!(v.overview_row_at(at(4).center_y, SIZE), Some(1));
         assert_eq!(v.overview_row_at(SIZE.1 * 0.99, SIZE), None);
-        let ghost = v.ghost(SIZE).unwrap();
+        let [(_, ghost)] = v.ghosts(SIZE)[..] else {
+            panic!("one empty workspace");
+        };
         assert_eq!(v.overview_row_at(ghost.center_y, SIZE), Some(2));
         assert_eq!(ghost.center_x, at(2).center_x, "in the first column");
         // A wide output leaves room for the first row's badges.

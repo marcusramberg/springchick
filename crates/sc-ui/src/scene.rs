@@ -155,8 +155,8 @@ pub struct Scene {
     pub home_recede: Option<HomeRecede>,
     /// 0..1 blur of what's behind the deck; 0 skips the pass.
     pub backdrop_blur: f32,
-    /// The empty workspace's outline.
-    pub ghost: Option<switcher::Slot>,
+    /// The empty workspaces' outlines.
+    pub ghosts: Vec<switcher::Slot>,
     pub dots: Option<Dots>,
 }
 
@@ -186,7 +186,7 @@ fn over_home() -> Scene {
         home_shift: 0.0,
         home_recede: None,
         backdrop_blur: 0.0,
-        ghost: None,
+        ghosts: Vec::new(),
         dots: None,
     }
 }
@@ -442,7 +442,7 @@ pub fn compute_scene(
                 corner_radius: card_radius,
             };
             let mut card_rects = view.layout((w, h));
-            let mut ghost = view.ghost((w, h));
+            let mut ghosts: Vec<_> = view.ghosts((w, h)).into_iter().map(|(_, g)| g).collect();
             let travel = 1.0 - enter.value.clamp(0.0, 1.0);
             // Far enough that the front card clears the edge it sits by.
             let (dx, dy) = if *exit_left {
@@ -455,7 +455,7 @@ pub fn compute_scene(
                 c.center_x += dx;
                 c.center_y += dy;
             }
-            if let Some(g) = &mut ghost {
+            for g in &mut ghosts {
                 g.center_x += dx;
                 g.center_y += dy;
             }
@@ -469,7 +469,7 @@ pub fn compute_scene(
             }
             card_rects.sort_by_key(|r| r.z);
             Scene {
-                ghost,
+                ghosts,
                 // The overview shows every row; the dots would say it twice.
                 dots: Some(Dots {
                     count: rows.len(),
@@ -910,7 +910,7 @@ mod tests {
                 alpha: 1.0
             })
         );
-        assert!(scene.ghost.is_some(), "the empty workspace peeks in below");
+        assert_eq!(scene.ghosts.len(), 1, "the empty workspace peeks in below");
     }
 
     #[test]

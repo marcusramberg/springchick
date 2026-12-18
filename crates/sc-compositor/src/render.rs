@@ -776,7 +776,7 @@ fn flip_damage(
             .any(|(surface, _)| crate::background_effect::has_blur_region(surface));
 
     let only_app = ctx.prep.scene.cards.is_empty()
-        && ctx.prep.scene.ghost.is_none()
+        && ctx.prep.scene.ghosts.is_empty()
         && ctx.prep.layers_below.is_empty()
         && ctx.prep.layers_above.is_empty()
         && ctx.prep.app_popups.is_empty()
@@ -1426,20 +1426,26 @@ fn pass_switcher_cards(
         .collect();
     let (vw, vh) = (view.w as f32, view.h as f32);
     let deck = crate::skia_gl::DeckChrome {
-        ghost: ctx.prep.scene.ghost.map(|g| {
-            let (w, h) = (vw * g.scale, vh * g.scale);
-            let rect = sc_layout::Rect {
-                x: g.center_x - w / 2.0,
-                y: g.center_y - h / 2.0,
-                w,
-                h,
-            };
-            (
-                rect,
-                g.corner_radius,
-                g.alpha * ctx.prep.card_chrome.icon_alpha,
-            )
-        }),
+        ghosts: ctx
+            .prep
+            .scene
+            .ghosts
+            .iter()
+            .map(|g| {
+                let (w, h) = (vw * g.scale, vh * g.scale);
+                let rect = sc_layout::Rect {
+                    x: g.center_x - w / 2.0,
+                    y: g.center_y - h / 2.0,
+                    w,
+                    h,
+                };
+                (
+                    rect,
+                    g.corner_radius,
+                    g.alpha * ctx.prep.card_chrome.icon_alpha,
+                )
+            })
+            .collect(),
         // Fades in with the rest of the chrome when the deck arrives.
         dots: ctx.prep.scene.dots.map(|d| crate::scene::Dots {
             alpha: d.alpha * ctx.prep.card_chrome.icon_alpha,

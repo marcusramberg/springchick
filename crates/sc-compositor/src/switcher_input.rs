@@ -335,10 +335,11 @@ fn tap(state: &mut State, target: Target, x: f32, y: f32) {
         Target::Empty => {
             let size = state.output_size_f();
             let ghost = state.deck_view().and_then(|v| {
-                let g = v.ghost(size)?;
-                let hit = (x - g.center_x).abs() <= size.0 * g.scale / 2.0
-                    && (y - g.center_y).abs() <= size.1 * g.scale / 2.0;
-                hit.then_some(v.rows.len() - 1)
+                v.ghosts(size).into_iter().find_map(|(row, g)| {
+                    let hit = (x - g.center_x).abs() <= size.0 * g.scale / 2.0
+                        && (y - g.center_y).abs() <= size.1 * g.scale / 2.0;
+                    hit.then_some(row)
+                })
             });
             match ghost {
                 // The empty workspace is Home, to launch something onto it.

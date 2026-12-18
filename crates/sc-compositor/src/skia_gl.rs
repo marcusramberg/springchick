@@ -95,10 +95,10 @@ pub struct CardDecorItem<'a> {
 }
 
 /// What the switcher draws besides its cards.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct DeckChrome {
-    /// The empty workspace's outline: `(rect, corner radius, alpha)`.
-    pub ghost: Option<(sc_layout::Rect, f32, f32)>,
+    /// The empty workspaces' outlines: `(rect, corner radius, alpha)`.
+    pub ghosts: Vec<(sc_layout::Rect, f32, f32)>,
     pub dots: Option<crate::scene::Dots>,
     pub mirror: bool,
 }
@@ -1102,7 +1102,7 @@ impl SkiaGl {
         let chrome =
             |c: &CardDecorItem<'_>| c.decor.alpha * c.decor.chrome > 0.0 || c.title.is_some();
         let dots = deck.dots.filter(|d| d.alpha > 0.0);
-        if !cards.iter().any(chrome) && deck.ghost.is_none() && dots.is_none() {
+        if !cards.iter().any(chrome) && deck.ghosts.is_empty() && dots.is_none() {
             return;
         }
         self.ensure_font();
@@ -1121,7 +1121,7 @@ impl SkiaGl {
         let canvas = surface.canvas();
         canvas.save();
         orient(canvas, view, width, height, flip_y);
-        if let Some((rect, radius, alpha)) = deck.ghost {
+        for &(rect, radius, alpha) in &deck.ghosts {
             draw_ghost(canvas, rect, radius, alpha, foreground, scale);
         }
         if let Some(d) = dots {
