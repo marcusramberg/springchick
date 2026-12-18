@@ -42,6 +42,24 @@ pub fn rex_block(environ: &[u8]) -> Option<&str> {
         .filter(|v| !v.is_empty())
 }
 
+/// How long after it opens a window may still move to the origin its token
+/// names.
+pub const REHOME: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A window opened `age` ago beside `guess`, its client's own window, whose
+/// token then names `origin`: `Some` of what it joins right of, behind, or
+/// `None` to come forward, when it is to move; `forward` while the user is
+/// in `origin`.
+pub fn rehome(
+    guess: Option<usize>,
+    origin: usize,
+    age: std::time::Duration,
+    forward: bool,
+) -> Option<Option<usize>> {
+    let moves = guess.is_some_and(|g| g != origin) && age <= REHOME;
+    moves.then(|| (!forward).then_some(origin))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +112,15 @@ mod tests {
     #[test]
     fn no_launches_matches_nothing() {
         assert_eq!(match_ancestry(&[], &[400, 300]), None);
+    }
+
+    #[test]
+    fn a_window_beside_its_own_client_s_moves_to_the_origin_its_token_names() {
+        let soon = std::time::Duration::from_millis(300);
+        assert_eq!(rehome(Some(37), 41, soon, true), Some(None));
+        assert_eq!(rehome(Some(37), 41, soon, false), Some(Some(41)));
+        assert_eq!(rehome(Some(41), 41, soon, true), None, "already there");
+        assert_eq!(rehome(None, 41, soon, true), None, "not placed by a guess");
+        assert_eq!(rehome(Some(37), 41, REHOME * 2, true), None, "long open");
     }
 }

@@ -24,9 +24,6 @@ use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
 
 /// How long a token from [`State::origin_token`] waits for a window.
-/// How long after it opens a window may still move to the origin its token names.
-const REHOME: std::time::Duration = std::time::Duration::from_secs(5);
-
 const ORIGIN_TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl State {
@@ -525,11 +522,15 @@ impl State {
         let Some(tl) = self.toplevels.get_mut(id).and_then(Option::as_mut) else {
             return false;
         };
-        if tl.after.is_none_or(|guess| guess == origin) || tl.opened_at.elapsed() > REHOME {
+        let Some(after) = provenance::rehome(tl.after, origin, tl.opened_at.elapsed(), forward)
+        else {
             return false;
-        }
-        tl.after = (!forward).then_some(origin);
-        info!(toplevel = id, origin, forward, "moved beside the origin its token names");
+        };
+        tl.after = after;
+        info!(
+            toplevel = id,
+            origin, forward, "moved beside the origin its token names"
+        );
         if self.awaiting_buffer.contains(&id) {
             return true;
         }
