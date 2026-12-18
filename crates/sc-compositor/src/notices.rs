@@ -70,6 +70,12 @@ pub(crate) fn banners(item: &Item, locked: bool, fullscreen: bool, omnibar: bool
     shows.then_some(critical)
 }
 
+/// Whether a new notice buzzes: any that is not low, unless the list it
+/// lands in is open. Silent is feedbackd's profile, which it honours itself.
+pub(crate) fn buzzes(item: &Item, listed: bool) -> bool {
+    item.kind == Kind::Notification && item.urgency > LOW && !listed
+}
+
 /// The window a notice came from: its sender's, or the nearest of its
 /// parents'; else its app's. One process or app may have several: the
 /// focused one first.
@@ -157,6 +163,12 @@ impl State {
             Event::Added { item } => {
                 items.retain(|i| i.id != item.id);
                 items.insert(0, item.clone());
+                let listed = self.omnibar.open && self.omnibar.model.mode() == Mode::Notices;
+                if buzzes(&item, listed) {
+                    if let Some(h) = &self.haptics {
+                        h.trigger("message-new-instant");
+                    }
+                }
                 let stays = banners(
                     &item,
                     self.session_lock.is_locked(),
@@ -445,6 +457,17 @@ mod tests {
         assert_eq!(banners(&normal, false, true, false), None);
         assert_eq!(banners(&item(LOW), false, false, false), None);
         assert_eq!(banners(&item(CRITICAL), false, true, false), Some(true));
+    }
+
+    #[test]
+    fn a_notice_buzzes_unless_it_is_low_or_its_list_is_open() {
+        assert!(buzzes(&item(sc_notices::NORMAL), false));
+        assert!(buzzes(&item(CRITICAL), false));
+        assert!(!buzzes(&item(LOW), false));
+        assert!(!buzzes(&item(sc_notices::NORMAL), true));
+        let mut shot = item(sc_notices::NORMAL);
+        shot.kind = Kind::Screenshot;
+        assert!(!buzzes(&shot, false));
     }
 
     #[test]
