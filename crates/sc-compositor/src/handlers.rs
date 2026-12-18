@@ -414,12 +414,23 @@ impl XdgActivationHandler for State {
     fn request_activation(
         &mut self,
         token: XdgActivationToken,
-        _token_data: XdgActivationTokenData,
+        token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        // A mapped window is raised. Otherwise the token is identity: it names
-        // the launch. The surface may not be registered yet, so park it for
-        // `register_toplevel`.
+        // A mapped window is raised, unless the window the token was made in
+        // is no longer the one the user is in. Otherwise the token is
+        // identity: it names the launch or the origin. The surface may not be
+        // registered yet, so park it for `register_toplevel`.
+        let origin = token_data
+            .surface
+            .as_ref()
+            .and_then(|s| self.toplevel_id(s));
+        let behind = origin.is_some_and(|o| !self.comes_forward_from(o));
+        if let (true, Some(origin), Some(id)) = (behind, origin, self.toplevel_id(&surface)) {
+            debug!(target: "springchick::debug", "activation left behind: its origin isn't in front");
+            self.send_behind(id, origin);
+            return;
+        }
         if self.raise_activated_surface(&surface) {
             return;
         }

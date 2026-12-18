@@ -22,6 +22,9 @@ use crate::state::{AppToplevel, Launching, State, LAUNCH_PULSE_TIMEOUT};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::{content_type, keybinds, provenance, rotation};
 
+/// How long a token from [`State::origin_token`] waits for a window.
+const ORIGIN_TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl State {
     pub(crate) fn handle_return_home(&mut self) {
         // End any keyboard switch, or releasing the modifier would commit a card
@@ -259,6 +262,86 @@ impl State {
         self.children.push(l.child);
     }
 
+    /// The window whose surface the token presented for `surface` was made
+    /// for. Read before [`Self::claim_launch`] takes the token.
+    fn token_origin(&self, surface: &WlSurface) -> Option<ToplevelId> {
+        let token = self.pending_activation.get(surface)?;
+        let data = self
+            .xdg_activation_state
+            .data_for_token(&XdgActivationToken::from(token.clone()))?;
+        self.toplevel_id(data.surface.as_ref()?)
+    }
+
+    /// The window a client's new window came from ([`provenance::origin`]).
+    fn origin_of(&self, surface: &WlSurface) -> Option<ToplevelId> {
+        let pid = surface.client()?.get_credentials(&self.dh).ok()?.pid;
+        self.origin_of_pid(u32::try_from(pid).ok()?)
+    }
+
+    /// A token for `XDG_ACTIVATION_TOKEN` whose origin is the window process
+    /// `pid` runs in. Tokens no window took are dropped after a while.
+    pub(crate) fn origin_token(&mut self, pid: u32) -> Option<String> {
+        let origin = self.origin_of_pid(pid)?;
+        let surface = self
+            .toplevels
+            .get(origin)?
+            .as_ref()?
+            .surface
+            .wl_surface()
+            .clone();
+        let stale = |d: &XdgActivationTokenData| {
+            d.surface.is_some() && d.timestamp.elapsed() > ORIGIN_TOKEN_LIFE
+        };
+        self.xdg_activation_state.retain_tokens(|_, d| !stale(d));
+        let data = XdgActivationTokenData {
+            surface: Some(surface),
+            ..Default::default()
+        };
+        let (token, _) = self.xdg_activation_state.create_external_token(data);
+        Some(token.as_str().to_string())
+    }
+
+    /// The window process `pid` came from ([`provenance::origin`]); of a
+    /// client's several, the one the user was in last.
+    fn origin_of_pid(&self, pid: u32) -> Option<ToplevelId> {
+        let recent = self.workspaces.recent();
+        let rest = (0..self.toplevels.len()).filter(|t| !recent.contains(t));
+        let windows: Vec<(ToplevelId, u32)> = recent
+            .iter()
+            .copied()
+            .chain(rest)
+            .filter_map(|t| {
+                let tl = self.toplevels.get(t)?.as_ref()?;
+                let client = tl.surface.wl_surface().client()?;
+                let pid = client.get_credentials(&self.dh).ok()?.pid;
+                Some((t, u32::try_from(pid).ok()?))
+            })
+            .collect();
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let block = provenance::rex_block(&environ).and_then(|block| {
+            let of = |(_, b): &(String, String)| b == block;
+            self.rex_windows
+                .iter()
+                .find(|(_, sb)| of(sb))
+                .map(|(t, _)| *t)
+        });
+        provenance::origin(&provenance::ancestry(pid), &windows, block)
+    }
+
+    /// Whether a window coming from `origin` comes forward: only while the
+    /// user is in that window, or presses its picture-in-picture panel.
+    pub(crate) fn comes_forward_from(&self, origin: ToplevelId) -> bool {
+        self.in_front() == Some(origin) || self.pip(origin)
+    }
+
+    /// The window the user is in, if any.
+    pub(crate) fn in_front(&self) -> Option<ToplevelId> {
+        match self.ui {
+            UiState::App { toplevel, .. } => Some(toplevel),
+            _ => None,
+        }
+    }
+
     fn forget_token(&mut self, token: &str) {
         self.xdg_activation_state
             .remove_token(&XdgActivationToken::from(token.to_string()));
@@ -279,9 +362,15 @@ impl State {
         // matches the catalog; `resolve_app_id` may still fix them.
         let coming = self.claim_coming(surface.wl_surface());
         let from_term = coming.is_some();
+        let token_origin = self.token_origin(surface.wl_surface());
         let claimed = (!from_term)
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
+        let asked = !self.launching.is_empty();
+        let after = (!from_term && claimed.is_none() && !asked)
+            .then(|| token_origin.or_else(|| self.origin_of(surface.wl_surface())))
+            .flatten()
+            .filter(|&origin| !self.comes_forward_from(origin));
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
         let beside =
             claimed.as_ref().is_some_and(|l| l.beside) || coming.as_ref().is_some_and(|c| c.beside);
@@ -339,18 +428,29 @@ impl State {
             oversize: false,
             shown_at: None,
             left_of,
+            after,
         }));
 
         if self.columns_mode() {
             self.awaiting_buffer.push(id);
             return id;
         }
+        if after.is_some_and(|origin| self.workspaces.open_after(id, origin)) {
+            info!(toplevel = id, origin = ?after, "opened beside its origin, behind");
+            self.needs_render = true;
+            return id;
+        }
         let (rows, current) = self.workspaces.layout();
         let was = rows[current].to_vec();
         let quiet = self.rex_quiet(id);
+        let aside = self.rex_aside(id).then(|| self.workspaces.focused());
         self.go_to_opening(id);
         self.workspaces.open(id, left_of);
         self.place_block(id);
+        if let Some(before) = aside {
+            self.settle_aside(before, &was);
+            return id;
+        }
         if quiet {
             self.settle_quiet(id, &was);
             return id;
@@ -383,12 +483,23 @@ impl State {
         };
         self.awaiting_buffer.swap_remove(i);
         self.column_motion.arrive(id);
+        let after = self.toplevels[id].as_ref().and_then(|tl| tl.after);
+        if after.is_some_and(|origin| self.workspaces.open_after(id, origin)) {
+            self.needs_render = true;
+            return;
+        }
         let left_of = self.toplevels[id].as_ref().and_then(|tl| tl.left_of);
         let (rows, current) = self.workspaces.layout();
         let was = rows[current].to_vec();
         let quiet = self.rex_quiet(id);
+        let aside = self.rex_aside(id).then(|| self.workspaces.focused());
         self.go_to_opening(id);
         self.workspaces.open(id, left_of);
+        if let Some(before) = aside {
+            self.place_block(id);
+            self.settle_aside(before, &was);
+            return;
+        }
         if quiet {
             self.place_block(id);
             self.settle_quiet(id, &was);
@@ -397,6 +508,58 @@ impl State {
         self.raise_toplevel_centered(id, false);
         self.place_block(id);
         self.needs_render = true;
+    }
+
+    /// A window that opened in front, and then presented a token from a window
+    /// the user isn't in (foot activates after its first commit): while it
+    /// is still opening, it goes right of `origin`, and what was in front
+    /// comes back.
+    pub(crate) fn send_behind(&mut self, id: ToplevelId, origin: ToplevelId) {
+        let opening = self.ui_opening(id);
+        let Some(tl) = self.toplevels.get_mut(id).and_then(Option::as_mut) else {
+            return;
+        };
+        if crate::layer_shell::is_mapped(tl.surface.wl_surface()) && !opening {
+            return;
+        }
+        tl.after = Some(origin);
+        if self.awaiting_buffer.contains(&id) {
+            return;
+        }
+        let Some((_, ui, was)) = self.before_map.take_if(|(t, ..)| *t == id) else {
+            return;
+        };
+        self.ui = ui;
+        self.workspaces.remove(id);
+        self.workspaces.open_after(id, origin);
+        match self.in_front() {
+            Some(front) => self.workspaces.focus(front),
+            None => {
+                if let Some(row) = self.workspaces.row_of_any(&was) {
+                    self.workspaces.go_to(row);
+                }
+            }
+        }
+        info!(toplevel = id, origin, "sent behind its origin");
+        self.needs_render = true;
+    }
+
+    fn ui_opening(&self, id: ToplevelId) -> bool {
+        matches!(self.ui, UiState::AppOpening { toplevel, .. } if toplevel == id)
+    }
+
+    /// Back to the window that was focused before a block made elsewhere was
+    /// placed, or the workspace that was in view.
+    fn settle_aside(&mut self, before: Option<ToplevelId>, was: &[ToplevelId]) {
+        self.needs_render = true;
+        match before {
+            Some(w) => self.workspaces.focus(w),
+            None => {
+                if let Some(row) = self.workspaces.row_of_any(was) {
+                    self.workspaces.go_to(row);
+                }
+            }
+        }
     }
 
     /// Where the screen lands after a block that came back on start is placed.

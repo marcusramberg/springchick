@@ -386,6 +386,23 @@ impl Workspaces {
         }
     }
 
+    /// A new window right of `origin`, in its row, while the view and every
+    /// row's focus stay where they are. False if `origin` is in no row.
+    pub fn open_after(&mut self, id: ToplevelId, origin: ToplevelId) -> bool {
+        if self.find(id).is_some() {
+            return false;
+        }
+        let Some((r, i)) = self.find(origin) else {
+            return false;
+        };
+        let row = &mut self.rows[r];
+        row.windows.insert(i + 1, id);
+        if row.focus > i {
+            row.focus += 1;
+        }
+        true
+    }
+
     pub fn remove(&mut self, id: ToplevelId) {
         self.widths.remove(&id);
         self.unmaximized.remove(&id);
@@ -808,6 +825,25 @@ mod tests {
         w.remove(8);
         w.open(7, Some(8));
         assert_eq!(w.focused(), Some(7), "the window it was left of closed");
+    }
+
+    #[test]
+    fn a_window_opened_after_its_origin_leaves_the_view_alone() {
+        let mut w = with(&[1, 2, 3]);
+        w.move_to(3, 1);
+        w.go_to(0);
+        w.focus(2);
+        assert!(w.open_after(9, 1));
+        assert_eq!(layout(&w), vec![vec![1, 9, 2], vec![3], vec![]]);
+        assert_eq!(w.focused(), Some(2));
+        assert!(w.open_after(8, 3));
+        assert_eq!(layout(&w), vec![vec![1, 9, 2], vec![3, 8], vec![]]);
+        assert_eq!(w.layout().1, 0);
+        assert_eq!(w.focused(), Some(2));
+        w.go_to(1);
+        assert_eq!(w.focused(), Some(3));
+        assert!(!w.open_after(7, 42), "no origin");
+        assert!(!w.open_after(8, 1), "already open");
     }
 
     #[test]

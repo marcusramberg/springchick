@@ -232,6 +232,10 @@ pub(crate) struct Rex {
     restore_asked: bool,
     /// Blocks back on start, whose windows map without moving the screen.
     quiet: HashSet<(String, String)>,
+    /// Blocks made elsewhere (`rex run`), whose windows take their place in
+    /// the session without moving the view or the focus: which block made
+    /// them, and so whether the user is in it, is not known.
+    aside: HashSet<(String, String)>,
     /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
     /// By session id.
@@ -1249,21 +1253,17 @@ impl State {
 
     /// Opens windows for blocks made elsewhere (`rex run`) that a beat found.
     fn open_blocks_made_elsewhere(&mut self, blocks: Vec<(String, sc_rex::view::Block)>) {
-        let in_view = self.session_in_view();
         for (session, block) in blocks {
             let Some(endpoint) = self.rex.attached.get(&session).map(|s| s.endpoint.clone()) else {
                 continue;
             };
-            let beside = in_view.as_deref() == Some(session.as_str());
-            if !beside {
-                self.rex.quiet.insert((session.clone(), block.id.clone()));
-            }
+            self.rex.aside.insert((session.clone(), block.id.clone()));
             let label = if block.label.is_empty() {
                 "shell"
             } else {
                 &block.label
             };
-            self.open_block(&session, &endpoint, &block.id, label, beside);
+            self.open_block(&session, &endpoint, &block.id, label, false);
             self.needs_render = true;
         }
     }
@@ -1907,6 +1907,13 @@ impl State {
         self.rex_windows
             .get(&id)
             .is_some_and(|block| self.rex.quiet.remove(block))
+    }
+
+    /// Whether window `id` is a block made elsewhere ([`Rex::aside`]).
+    pub(crate) fn rex_aside(&mut self, id: ToplevelId) -> bool {
+        self.rex_windows
+            .get(&id)
+            .is_some_and(|block| self.rex.aside.remove(block))
     }
 
     /// Moves to the workspace a new window opens on, right before it is

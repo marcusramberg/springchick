@@ -108,6 +108,9 @@ pub enum DebugCmd {
     Windows,
     /// The omnibar as drawn: see [`sheet_dump`].
     Sheet,
+    /// An activation token whose origin is the window the asking process
+    /// runs in, by its pid, which the socket fills in.
+    Token(Option<u32>),
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
     /// is written. Without a path `screenshot` is `action screenshot`.
     Screenshot(String),
@@ -161,6 +164,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "quit" => DebugCmd::Quit,
             "windows" => DebugCmd::Windows,
             "sheet" => DebugCmd::Sheet,
+            "token" => DebugCmd::Token(None),
             _ => return None,
         })
     }
@@ -484,6 +488,10 @@ fn serve_connection(
         let reply = match parse_line(&line, w, h) {
             Err(e) => format!("err {e}\n"),
             Ok(cmd) => {
+                let cmd = match cmd {
+                    DebugCmd::Token(_) => DebugCmd::Token(peer_pid(&writer)),
+                    cmd => cmd,
+                };
                 let (rtx, rrx) = std::sync::mpsc::sync_channel::<Reply>(1);
                 let sender = if immediate_command(&cmd) {
                     &immediate
@@ -502,6 +510,11 @@ fn serve_connection(
     }
 }
 
+fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    let cred = rustix::net::sockopt::socket_peercred(stream).ok()?;
+    u32::try_from(cred.pid.as_raw_nonzero().get()).ok()
+}
+
 // Shell requests that do not occupy an in-flight input/settle slot can run
 // while another connection waits for one. Per-connection ordering is retained.
 fn immediate_command(cmd: &DebugCmd) -> bool {
@@ -512,6 +525,7 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
             | DebugCmd::Keyboard(_)
             | DebugCmd::Launch { .. }
             | DebugCmd::Shortcuts(_)
+            | DebugCmd::Token(_)
     )
 }
 
@@ -566,6 +580,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Windows
             | DebugCmd::Sheet
             | DebugCmd::Keyboard(_)
+            | DebugCmd::Token(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -899,6 +914,13 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Sheet => {
             let _ = reply.send(format!("ok {}\n", sheet_dump(state.sheet_rows())));
+        }
+        DebugCmd::Token(pid) => {
+            let token = pid.and_then(|pid| state.origin_token(pid));
+            let _ = reply.send(match token {
+                Some(token) => format!("ok {token}\n"),
+                None => "err no window of yours\n".to_string(),
+            });
         }
         DebugCmd::Screenshot(path) => {
             // A capture the user has coming is theirs: it serves this too.
