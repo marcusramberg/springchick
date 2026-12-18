@@ -538,9 +538,7 @@ impl State {
         match self.in_front() {
             Some(front) => self.workspaces.focus(front),
             None => {
-                if let Some(row) = self.workspaces.row_of_any(&was) {
-                    self.workspaces.go_to(row);
-                }
+                self.workspaces.go_to_id(was);
             }
         }
         info!(toplevel = id, origin, "sent behind its origin");
