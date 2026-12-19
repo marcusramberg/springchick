@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use crate::link::{self, Link};
 use crate::verbs::Went;
 use crate::view::Block;
-use crate::watch::Seen;
+use crate::watch::{Fate, Seen};
 
 /// The host of a session on this machine.
 pub const HERE: &str = "here";
@@ -93,8 +93,6 @@ pub enum Ask {
         block: String,
         to: Option<String>,
     },
-    /// Which session holds the block now.
-    Find(String),
     /// End the session for every client.
     End(String),
 }
@@ -154,12 +152,8 @@ pub enum Event {
         block: String,
         went: Result<Went, String>,
     },
-    /// The session that holds the block, with its label; `None` when none does.
-    Found {
-        endpoint: String,
-        block: String,
-        found: Result<Option<(String, String)>, String>,
-    },
+    /// What became of a block, as its server's events told the watch.
+    Fate { endpoint: String, fate: Fate },
     /// What the last [`Event::Seen`] saw arrive takes its place.
     Arrive,
     /// The server made the blocks, asked for here, in the session.
@@ -275,10 +269,6 @@ pub struct Sessions {
     watches: HashMap<String, Watched>,
     /// Blocks asked to move to another session.
     moving: HashMap<Key, Moving>,
-    /// Blocks gone from their session whose watch is asked where to.
-    finding: HashSet<Key>,
-    /// Blocks no session holds any more: closed, their windows closing.
-    lost: HashSet<Key>,
     /// Blocks back on start, by session, whose windows map without moving
     /// the screen.
     quiet: HashSet<(String, String)>,
@@ -386,11 +376,7 @@ impl Sessions {
                 block,
                 went,
             } => self.moved(endpoint, block, went),
-            Event::Found {
-                endpoint,
-                block,
-                found,
-            } => self.found(endpoint, block, found, open),
+            Event::Fate { endpoint, fate } => self.fate(endpoint, fate, open),
             Event::Arrive => self.arrive(),
             Event::Made { session, blocks } => self.made(&session, &blocks),
             Event::Relabel { session, label } => self.relabel(session, label),
@@ -564,30 +550,6 @@ impl Sessions {
                 None => {}
             }
         }
-        // Gone from its session and in no other asked about: moved to one
-        // not attached here, or closed. The watch finds out.
-        let held: HashSet<&str> = seen
-            .blocks
-            .values()
-            .flatten()
-            .map(|b| b.id.as_str())
-            .collect();
-        for (session, block) in open {
-            let key = (endpoint.to_owned(), block.clone());
-            let gone = open_in.get(&key) == Some(session)
-                && seen.blocks.contains_key(session)
-                && !held.contains(block.as_str());
-            if gone
-                && !self.moving.contains_key(&key)
-                && !self.lost.contains(&key)
-                && self.finding.insert(key)
-            {
-                effects.push(Effect::Ask {
-                    endpoint: endpoint.to_owned(),
-                    ask: Ask::Find(block.clone()),
-                });
-            }
-        }
         for (id, blocks) in sorted(seen.blocks) {
             let Some(session) = self.attached.get_mut(&id) else {
                 continue;
@@ -623,11 +585,8 @@ impl Sessions {
     }
 
     fn settle(&mut self, open: &[(String, String)]) -> Vec<Effect> {
-        let open_in = self.open_in(open);
         self.attached
             .retain(|id, _| open.iter().any(|(s, _)| s == id));
-        self.finding.retain(|key| open_in.contains_key(key));
-        self.lost.retain(|key| open_in.contains_key(key));
         self.quiet.retain(|block| open.contains(block));
 
         let mut effects = Vec::new();
@@ -654,8 +613,6 @@ impl Sessions {
         let watches = &self.watches;
         self.moving
             .retain(|(endpoint, _), _| watches.contains_key(endpoint));
-        self.finding
-            .retain(|(endpoint, _)| watches.contains_key(endpoint));
         effects
     }
 
@@ -712,25 +669,32 @@ impl Sessions {
         effects
     }
 
-    /// A watch answered an [`Ask::Find`]: the block's session is attached.
-    fn found(
-        &mut self,
-        endpoint: String,
-        block: String,
-        found: Result<Option<(String, String)>, String>,
-        open: &[(String, String)],
-    ) -> Vec<Effect> {
-        let key = (endpoint, block);
-        self.finding.remove(&key);
-        let (session, label) = match found {
-            Ok(Some(found)) => found,
-            Ok(None) => {
-                self.lost.insert(key);
+    /// A watch told what became of a block. One that closed is its
+    /// session's no more; one made in another session has moved there, and
+    /// its window here goes along.
+    fn fate(&mut self, endpoint: String, fate: Fate, open: &[(String, String)]) -> Vec<Effect> {
+        let (block, to, label) = match fate {
+            Fate::Closed { block, session } => {
+                let about = self.attached.get_mut(&session);
+                if let Some(about) = about.filter(|a| a.endpoint == endpoint) {
+                    about.blocks.retain(|b| b.id != block);
+                }
                 return Vec::new();
             }
-            Err(_) => return Vec::new(),
+            Fate::Moved {
+                block, to, label, ..
+            } => (block, to, label),
         };
+        let key = (endpoint, block);
+        // One asked to move goes when its answer comes.
+        if self.moving.contains_key(&key) {
+            return Vec::new();
+        }
         let (endpoint, block) = key;
+        let there = self.attached.get(&to).filter(|a| !a.ended);
+        if there.is_some_and(|a| a.blocks.iter().any(|b| b.id == block)) {
+            return Vec::new();
+        }
         let host = open.iter().find_map(|(s, b)| {
             let about = self.attached.get(s)?;
             (*b == block && about.endpoint == endpoint).then(|| about.host.clone())
@@ -738,10 +702,10 @@ impl Sessions {
         let Some(host) = host else {
             return Vec::new();
         };
-        if !self.attached.get(&session).is_some_and(|a| !a.ended) {
-            self.take_in(&endpoint, &session, label, host);
+        if there.is_none() {
+            self.take_in(&endpoint, &to, label, host);
         }
-        self.rehome(endpoint, block, session, None, false)
+        self.rehome(endpoint, block, to, None, false)
             .into_iter()
             .collect()
     }
@@ -926,7 +890,7 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
-            Ask::Follow(_) | Ask::Find(_) => Vec::new(),
+            Ask::Follow(_) => Vec::new(),
         }
     }
 }
@@ -996,6 +960,28 @@ mod tests {
 
     fn news(text: &str) -> Effect {
         Effect::Say(Said::News(text.into()))
+    }
+
+    fn closed(endpoint: &str, block: &str, session: &str) -> Event {
+        Event::Fate {
+            endpoint: endpoint.into(),
+            fate: Fate::Closed {
+                block: block.into(),
+                session: session.into(),
+            },
+        }
+    }
+
+    fn moved_to(block: &str, to: &str, label: &str) -> Event {
+        Event::Fate {
+            endpoint: FOX.into(),
+            fate: Fate::Moved {
+                block: block.into(),
+                from: A.into(),
+                to: to.into(),
+                label: label.into(),
+            },
+        }
     }
 
     fn went(to: &str, made: Option<&str>, ended: bool) -> Result<Went, String> {
@@ -1460,7 +1446,7 @@ mod tests {
     fn a_block_moved_elsewhere_between_attached_sessions_goes_without_the_view() {
         let mut desk = desk();
         let effects = desk.seen(FOX, &[(A, &["block:1"]), (B, &["block:3", "block:2"])]);
-        assert!(effects.is_empty(), "in another session: nothing to find");
+        assert!(effects.is_empty());
         assert!(desk.take(Event::Settle).is_empty());
         assert_eq!(
             desk.take(Event::Arrive),
@@ -1475,71 +1461,82 @@ mod tests {
     }
 
     #[test]
-    fn a_block_gone_to_a_session_not_attached_is_found_and_its_session_taken_in() {
+    fn a_block_moved_elsewhere_to_a_session_not_attached_takes_that_session_in() {
         let mut desk = desk();
-        let find = ask(FOX, Ask::Find("block:2".into()));
-        assert_eq!(desk.seen(FOX, &[(A, &["block:1"])]), [find]);
-        assert!(
-            desk.seen(FOX, &[(A, &["block:1"])]).is_empty(),
-            "asked once"
-        );
+        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
         desk.take(Event::Settle);
-        let found = Event::Found {
-            endpoint: FOX.into(),
-            block: "block:2".into(),
-            found: Ok(Some(("session:c".into(), "three".into()))),
-        };
+        assert!(desk.take(closed(FOX, "block:2", A)).is_empty());
+        assert_eq!(desk.blocks(A), ["block:1"]);
         assert_eq!(
-            desk.take(found),
+            desk.take(moved_to("block:2", "session:c", "three")),
             [rehome("block:2", "session:c", "three", None, false)]
         );
         let taken = desk.sessions.get("session:c").unwrap();
         assert_eq!((taken.name.as_str(), taken.host.as_str()), ("three", "fox"));
-        assert_eq!(desk.blocks(A), ["block:1"]);
         assert_eq!(desk.blocks("session:c"), ["block:2"]);
         assert_eq!(
             desk.take(Event::Settle),
             [follow(FOX, &[A, B, "session:c"])]
         );
+        assert!(desk
+            .take(moved_to("block:2", "session:c", "three"))
+            .is_empty());
     }
 
     #[test]
-    fn a_block_no_session_holds_is_lost_and_not_asked_about_again() {
+    fn a_block_that_closed_is_its_session_s_no_more() {
         let mut desk = desk();
-        desk.seen(FOX, &[(A, &["block:1"])]);
-        let found = Event::Found {
+        assert!(desk.take(closed(SOCK, "block:2", A)).is_empty());
+        assert!(desk.take(closed(FOX, "block:2", B)).is_empty());
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
+        assert!(desk.take(closed(FOX, "block:2", A)).is_empty());
+        assert_eq!(desk.blocks(A), ["block:1"]);
+        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
+        assert!(desk.take(Event::Arrive).is_empty());
+    }
+
+    #[test]
+    fn a_move_told_of_a_block_asked_to_move_waits_for_its_answer() {
+        let mut desk = desk();
+        desk.take(Event::Move {
+            session: A.into(),
+            block: "block:2".into(),
+            to: Some(B.into()),
+            beside: Some(7),
+        });
+        assert!(desk.take(moved_to("block:2", B, "two")).is_empty());
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
+        let moved = Event::Moved {
             endpoint: FOX.into(),
             block: "block:2".into(),
-            found: Ok(None),
+            went: went(B, None, false),
         };
-        assert!(desk.take(found).is_empty());
-        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
-        desk.take(Event::Settle);
-        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
-    }
-
-    #[test]
-    fn a_find_that_failed_is_asked_again() {
-        let mut desk = desk();
-        let find = ask(FOX, Ask::Find("block:2".into()));
         assert_eq!(
-            desk.seen(FOX, &[(A, &["block:1"])]),
-            std::slice::from_ref(&find)
+            desk.take(moved),
+            [rehome("block:2", B, "two", Some(7), true)]
         );
-        let found = Event::Found {
-            endpoint: FOX.into(),
-            block: "block:2".into(),
-            found: Err("its machine is not answering".into()),
-        };
-        assert!(desk.take(found).is_empty());
-        assert_eq!(desk.seen(FOX, &[(A, &["block:1"])]), [find]);
+        assert!(desk.take(closed(FOX, "block:2", A)).is_empty());
+        assert!(desk.take(moved_to("block:2", B, "two")).is_empty());
+        assert_eq!(desk.blocks(B), ["block:3", "block:2"]);
     }
 
     #[test]
-    fn a_block_of_a_session_the_watch_did_not_read_is_not_gone() {
+    fn a_move_told_of_a_block_with_no_window_here_does_nothing() {
         let mut desk = desk();
-        assert!(desk.seen(FOX, &[(B, &["block:3"])]).is_empty());
-        assert!(desk.seen(SOCK, &[(A, &[])]).is_empty(), "another server's");
+        desk.closed("block:2");
+        assert!(desk
+            .take(moved_to("block:2", "session:c", "three"))
+            .is_empty());
+        assert!(desk.take(moved_to("block:9", B, "two")).is_empty());
+        assert!(!desk.sessions.contains_key("session:c"));
+    }
+
+    #[test]
+    fn a_block_missing_from_what_a_watch_saw_is_left_to_its_events() {
+        let mut desk = desk();
+        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
+        assert!(desk.seen(SOCK, &[(A, &[])]).is_empty());
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
     }
 
     #[test]
@@ -1706,9 +1703,11 @@ mod tests {
         let mut desk = desk();
         let both: &[(&str, &[&str])] = &[(A, &["block:1", "block:2"]), (B, &["block:3"])];
         assert!(desk.seen_at(FOX, both, 5).is_empty());
-        assert!(desk.seen_at(FOX, &[(A, &["block:1"])], 4).is_empty());
-        let find = ask(FOX, Ask::Find("block:2".into()));
-        assert_eq!(desk.seen_at(FOX, &[(A, &["block:1"])], 5), [find]);
+        let more: &[(&str, &[&str])] = &[(A, &["block:1", "block:2", "block:9"])];
+        desk.seen_at(FOX, more, 4);
+        assert!(desk.take(Event::Arrive).is_empty());
+        desk.seen_at(FOX, more, 5);
+        assert_eq!(desk.take(Event::Arrive), [opens(A, FOX, "block:9", false)]);
     }
 
     #[test]
@@ -1720,8 +1719,8 @@ mod tests {
         desk.open.clear();
         desk.take(Event::Settle);
         desk.attach(A, about("one", FOX, &["block:1", "block:2"]), true);
-        let find = ask(FOX, Ask::Find("block:2".into()));
-        assert_eq!(desk.seen_at(FOX, &[(A, &["block:1"])], 0), [find]);
+        desk.seen_at(FOX, &[(A, &["block:1", "block:2", "block:9"])], 0);
+        assert_eq!(desk.take(Event::Arrive), [opens(A, FOX, "block:9", false)]);
     }
 
     #[test]

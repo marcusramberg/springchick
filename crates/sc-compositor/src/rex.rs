@@ -33,7 +33,7 @@ use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
 use sc_rex::sessions::{self, Attached, Event, Labelling, Sessions, HERE};
 use sc_rex::verbs::{self, Went};
-use sc_rex::watch::{Effect as Call, Input, Seen};
+use sc_rex::watch::{Effect as Call, Fate, Input, Seen};
 use sc_rex::Control;
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -156,8 +156,8 @@ pub(crate) enum Told {
     Labelled(String),
     /// Where the block asked to move went, or why it stayed.
     Moved(String, Result<Went, String>),
-    /// The session that holds the block, with its label; `None` when none does.
-    Found(String, Result<Option<(String, String)>, String>),
+    /// What became of a block, as the server's events told.
+    Fate(Fate),
     /// The blocks asked for in a session, or why none came.
     Made(Made),
 }
@@ -290,7 +290,7 @@ pub(crate) struct Rex {
     restore_asked: bool,
     /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
-    /// The sessions attached here, and what is moving and lost of
+    /// The sessions attached here, and what is moving of
     /// them: what the watches tell goes in, and what to do comes out.
     attached: Sessions,
     /// By endpoint.
@@ -858,8 +858,12 @@ impl Joined {
         }
     }
 
-    /// Tells the sessions when they changed, or `again`.
+    /// Tells what became of blocks, and the sessions when they changed, or
+    /// `again`.
     fn tell(&mut self, told: &mut Teller, again: bool) {
+        for fate in self.sessions.fates() {
+            told.tell(Some(self.control.seq()), Told::Fate(fate));
+        }
         let seen = self.sessions.seen();
         if again || self.told.as_ref() != Some(&seen) {
             self.told = Some(seen.clone());
@@ -978,18 +982,6 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, mut told
                         _ => {}
                     }
                     Some(Told::Moved(block, went.map_err(|e| e.to_string())))
-                }
-                Ask::Session(Asked::Find(block)) => {
-                    let found = match &mut server {
-                        Some(joined) => verbs::list(&mut joined.control).and_then(|(list, _)| {
-                            verbs::holder(&mut joined.control, &list, &block)
-                        }),
-                        None => Err(away()),
-                    };
-                    dead = found
-                        .as_ref()
-                        .is_err_and(|e| !matches!(e, sc_rex::Error::Rpc(_)));
-                    Some(Told::Found(block, found.map_err(|e| e.to_string())))
                 }
                 Ask::Session(Asked::End(id)) => {
                     let ended = match &mut server {
@@ -1499,16 +1491,7 @@ impl State {
                     went,
                 }
             }
-            Told::Found(block, found) => {
-                if let Err(why) = &found {
-                    debug!(block, why, "no Rex session was found for a block");
-                }
-                Event::Found {
-                    endpoint,
-                    block,
-                    found,
-                }
-            }
+            Told::Fate(fate) => Event::Fate { endpoint, fate },
             Told::Made(Ok((session, blocks))) => Event::Made { session, blocks },
             Told::Made(Err(e)) => {
                 warn!(e, "the Rex server would not make a block");
