@@ -1,6 +1,8 @@
 //! One server's sessions, kept from a read and the events after it. Pure:
 //! [`Server::transition`] takes what the server said and gives the calls
-//! to make, whose answers come back the same way.
+//! to make, whose answers come back the same way. Where each block is, in
+//! any session, is kept from the views read and from `block_created` and
+//! `block_closed`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
@@ -61,6 +63,8 @@ pub struct Seen {
     pub labels: HashMap<String, String>,
     /// Each one's terminal blocks, as its view shows them.
     pub blocks: HashMap<String, Vec<Block>>,
+    /// Every block's session, by block id, followed or not.
+    pub homes: HashMap<String, String>,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +90,8 @@ pub struct Server {
     /// Watched until then: their last window may be closing still.
     left: BTreeMap<String, Instant>,
     empties: Empties,
+    /// Each block's session, for every session.
+    homes: HashMap<String, String>,
 }
 
 impl Server {
@@ -136,6 +142,7 @@ impl Server {
         seen.labels = labelled
             .map(|(id, s)| (id.clone(), s.label.clone()))
             .collect();
+        seen.homes.clone_from(&self.homes);
         seen
     }
 
@@ -153,6 +160,7 @@ impl Server {
         self.sessions.remove(id);
         self.left.remove(id);
         self.empties.forget(id);
+        self.homes.retain(|_, home| home != id);
         if self.watched.contains(id) {
             self.gone.insert(id.to_owned());
         }
@@ -189,6 +197,8 @@ impl Server {
         self.sessions
             .retain(|id, _| listed.contains_key(id.as_str()));
         self.left.retain(|id, _| listed.contains_key(id.as_str()));
+        self.homes
+            .retain(|_, home| listed.contains_key(home.as_str()));
         for (id, label) in &listed {
             self.sessions.entry((*id).to_owned()).or_default().label = (*label).to_owned();
         }
@@ -216,7 +226,13 @@ impl Server {
             session.label = view["label"].as_str().unwrap_or_default().to_owned();
         }
         session.revision = revision;
-        session.blocks = watched.then(|| (view::terminals(view), seq));
+        let blocks = view::terminals(view);
+        // The events say where a block went after this was read.
+        for block in &blocks {
+            let home = self.homes.entry(block.id.clone());
+            home.or_insert_with(|| id.to_owned());
+        }
+        session.blocks = watched.then_some((blocks, seq));
         if self.empties.read(id, view::is_empty(view, id), now, BEAT) {
             return vec![Effect::End(id.to_owned())];
         }
@@ -240,6 +256,7 @@ impl Server {
         let expected = self.seq + 1;
         self.seq = seq;
         if seq != expected {
+            self.homes.clear();
             return vec![Effect::List];
         }
         let fields = &event["payload"];
@@ -274,9 +291,19 @@ impl Server {
 
     fn session_event(&mut self, id: &str, seq: u64, event: &Value) -> Vec<Effect> {
         let fields = &event["payload"];
+        let kind = event["type"].as_str().unwrap_or_default();
+        match (kind, fields["block_id"].as_str()) {
+            ("block_created", Some(block)) => {
+                self.homes.insert(block.to_owned(), id.to_owned());
+            }
+            ("block_closed", Some(block)) if self.homes.get(block).is_some_and(|h| h == id) => {
+                self.homes.remove(block);
+            }
+            _ => {}
+        }
         let session = self.sessions.get(id);
         let after = |read: Option<u64>| read.is_none_or(|at| seq > at);
-        let view = match event["type"].as_str().unwrap_or_default() {
+        let view = match kind {
             "session_label_changed" => {
                 let label = fields["label"].as_str().filter(|_| seq > self.listed);
                 if let (Some(session), Some(label)) = (self.sessions.get_mut(id), label) {
@@ -542,6 +569,84 @@ mod tests {
         watch.seq -= 2;
         assert!(watch.event(made).is_empty());
         assert!(watch.event(closed).is_empty());
+    }
+
+    #[test]
+    fn the_recorded_moves_put_each_block_in_the_session_it_went_to() {
+        let events = include_str!("fixtures/transfer_window.jsonl").lines();
+        let mut server = Server::default();
+        let mut homes: HashMap<String, String> = HashMap::new();
+        let mut went = Vec::new();
+        let tail = |id: &str| id[id.len() - 6..].to_owned();
+        for (seq, line) in (1..).zip(events) {
+            let event: Value = serde_json::from_str(line).unwrap();
+            server.transition(Input::Event { seq, event: &event }, Instant::now());
+            let now = server.seen().homes;
+            let mut gone: Vec<&String> = homes.keys().filter(|b| !now.contains_key(*b)).collect();
+            let mut here: Vec<_> = now
+                .iter()
+                .filter(|(b, s)| homes.get(*b) != Some(s))
+                .collect();
+            gone.sort();
+            here.sort();
+            went.extend(gone.iter().map(|b| format!("{} closed", tail(b))));
+            went.extend(
+                here.iter()
+                    .map(|(b, s)| format!("{} in {}", tail(b), tail(s))),
+            );
+            homes = now;
+        }
+        assert_eq!(
+            went,
+            [
+                "7dd196 in ffb1f2",
+                "7dd196 closed",
+                "3ae67e in 750438",
+                "7dd196 in 750438",
+                "3ae67e closed",
+                "7dd196 closed",
+                "3ae67e in ffb1f2",
+                "7dd196 in ffb1f2",
+                "7dd196 closed",
+                "4b50e1 in ffb1f2",
+                "4b50e1 closed",
+                "cce13c in ffb1f2",
+                "cce13c closed",
+                "3ae67e closed",
+            ]
+        );
+    }
+
+    #[test]
+    fn where_a_block_is_comes_from_every_view_read_and_the_events_after() {
+        let mut watch = watching();
+        let homes = |watch: &Watch, block: &str| watch.server.seen().homes.get(block).cloned();
+        assert_eq!(homes(&watch, "block:2").as_deref(), Some(B));
+        let block = json!({"block_id": "block:2"});
+        watch.event(in_session(A, "block_closed", block.clone()));
+        assert_eq!(homes(&watch, "block:2").as_deref(), Some(B));
+        watch.event(in_session(B, "block_closed", block.clone()));
+        assert_eq!(homes(&watch, "block:2"), None);
+        watch.event(in_session(A, "block_created", block));
+        watch.viewed(B, 1, &["block:2"]);
+        assert_eq!(homes(&watch, "block:2").as_deref(), Some(A));
+        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        assert!(watch.server.seen().homes.is_empty());
+    }
+
+    #[test]
+    fn after_a_gap_where_each_block_is_is_read_again() {
+        let mut watch = watching();
+        watch.seq += 1;
+        watch.event(in_session(
+            A,
+            "session_view_changed",
+            json!({"revision": 2}),
+        ));
+        assert!(watch.server.seen().homes.is_empty());
+        watch.viewed(A, 2, &[]);
+        watch.viewed(B, 2, &["block:2", "block:1"]);
+        assert_eq!(watch.server.seen().homes["block:1"], B);
     }
 
     #[test]
