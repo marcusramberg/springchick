@@ -18,6 +18,7 @@ pub mod tailnet;
 pub mod term;
 mod transport;
 pub mod view;
+pub mod watch;
 
 pub use io::{Control, Data, Error};
 pub use transport::{connect, https, remote, Hangup, Link, Transport};

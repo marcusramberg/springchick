@@ -5,24 +5,27 @@
 //! Servers (this machine's, the tailnet's, `[rex] hosts`, and the hosts
 //! added from the omnibar, kept in `state.toml`) are asked side by side
 //! on a thread ([`search`]); the compositor only reads the last answer.
-//! A thread per attached server ([`watch_server`]) asks about its sessions
-//! on a beat, and ends a session and brings it back: the server holds an
-//! ended session only for the client that ended it.
+//! A thread per attached server ([`watch_server`]) reads its sessions once
+//! and then takes the server's events, and ends a session and brings it
+//! back: the server holds an ended session only for the client that ended it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, SendError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::{Host, HostSource, Reach, Session};
-use sc_rex::empty::Empties;
 use sc_rex::link::{self, Link};
 use sc_rex::probe::{self, Answer, Memory, Server};
+use sc_rex::proto::Incoming;
+use sc_rex::watch::{Effect, Input, Seen};
 use sc_rex::Control;
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -59,10 +62,6 @@ const BREATH: Duration = Duration::from_millis(1600);
 /// For each call a watch makes.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How many reads a watch that joined its server makes of every session
-/// there, for those left with no window while nothing watched.
-const SWEEPS: u32 = 2;
-
 /// How long a server holds a session ended from here.
 const HELD: Duration = Duration::from_secs(60);
 
@@ -95,12 +94,12 @@ struct Attached {
     endpoint: String,
     /// terminal blocks, in the session's order.
     blocks: Vec<sc_rex::view::Block>,
-    /// Other clients attached to it, as the last beat told.
+    /// Other clients attached to it, as its watch told last.
     others: Vec<String>,
     /// The server said it is gone; blocks are closing.
     ended: bool,
-    /// Labels asked for here that the watch has not yet sent: beats until
-    /// then may still tell the old one.
+    /// Labels asked for here that the watch has not yet sent: until then it
+    /// may still tell the old one.
     labelling: u32,
 }
 
@@ -148,19 +147,9 @@ enum Created {
     Failed(String),
 }
 
-/// One beat's answer: each asked session's other clients, or `None` once gone.
-struct Beat {
-    rtt: Duration,
-    sessions: Vec<(String, Option<Vec<String>>)>,
-    /// Every session's label on the server, by id.
-    labels: HashMap<String, String>,
-    /// Each asked session's terminal blocks, as its view shows them now.
-    blocks: HashMap<String, Vec<sc_rex::view::Block>>,
-}
-
 /// What the compositor sends its watch thread.
 enum Ask {
-    /// The sessions to ask about on each beat.
+    /// The sessions to follow, and no other.
     Sessions(Vec<String>),
     /// A new shell block in the session, answered through `reply`: made on
     /// the watch's connection, which is already attached and spared the
@@ -187,7 +176,10 @@ enum Ask {
 
 /// What a watch tells. A failure comes as the words to say.
 enum Told {
-    Beat(Beat),
+    /// The server answered a beat, this fast.
+    Heard(Duration),
+    /// The followed sessions: on each beat, and when an event changed them.
+    Seen(Seen),
     /// The session asked to end.
     Ended(String, Result<(), String>),
     /// The session had no window left, and the watch ended it.
@@ -225,10 +217,24 @@ struct Ended {
     at: Instant,
 }
 
-/// The thread asking one server about the sessions attached from here.
+/// What a watch thread is asked. A byte on `wake` has it look.
+struct Asks {
+    asks: Sender<Ask>,
+    wake: UnixStream,
+}
+
+impl Asks {
+    fn send(&self, ask: Ask) -> Result<(), SendError<Ask>> {
+        self.asks.send(ask)?;
+        let _ = (&self.wake).write(&[0]);
+        Ok(())
+    }
+}
+
+/// The thread following one server's sessions attached from here.
 struct Watch {
-    /// The sessions to ask about, and anything else. Dropped, the thread ends.
-    ask: Sender<Ask>,
+    /// The sessions to follow, and anything else. Dropped, the thread ends.
+    ask: Asks,
     asked: Vec<String>,
     told: Receiver<Told>,
     /// When the server last answered, and what the clock said then.
@@ -482,7 +488,7 @@ fn unknown_blocks(
         .collect()
 }
 
-/// Whether a beat's `label` renames the session: none of ours is on its way.
+/// Whether a watch's `label` renames the session: none of ours is on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
     session.endpoint == endpoint
         && session.labelling == 0
@@ -776,72 +782,159 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &Sender<Answers>)
     send(&answers, &asked);
 }
 
-/// A connection that can ask about every session, and how the server knows
-/// us. `token` continues the client of a connection that dropped, which is
-/// who can bring back what it ended.
-fn join(endpoint: &str, token: Option<&str>) -> Result<(Control<sc_rex::Link>, Value), Failure> {
+/// A connection that can ask about every session and is sent their events,
+/// and the sessions there with the `seq` they were listed at. `token`
+/// continues the client of a connection that dropped, which is who can
+/// bring back what it ended.
+fn join(
+    endpoint: &str,
+    token: Option<&str>,
+) -> Result<(Control<sc_rex::Link>, Value, u64), Failure> {
     let link = sc_rex::connect(endpoint)?;
     link.set_timeout(Some(WATCH_TIMEOUT))?;
     let mut control = Control::open(link, "springchick", token)?;
-    control.call("session.attach_all", json!({"event_scope": "session"}))?;
-    let (me, _) = control.call("server.whoami", json!({}))?;
-    Ok((control, me))
+    let (list, seq) = control.call("session.attach_all", json!({"event_scope": "session"}))?;
+    Ok((control, list, seq))
 }
 
-fn beat(
-    control: &mut Control<sc_rex::Link>,
-    me: &Value,
-    sessions: &[String],
-    empty: &mut Vec<(String, bool)>,
-) -> Result<Beat, sc_rex::Error> {
-    let start = Instant::now();
-    let mut seen = Vec::new();
-    let mut blocks = HashMap::new();
-    let mut calls = 1;
-    for id in sessions {
-        calls += 1;
-        let others = match control.call("session.list_clients", json!({"session_id": id})) {
-            Ok((clients, _)) => Some(link::others(
-                &clients,
-                me,
-                &[ATTACH, crate::term_link::NAME],
-            )),
-            Err(sc_rex::Error::Rpc(e)) if e.code == "session_not_found" => None,
-            // The server answered, which is what the beat is for.
-            Err(sc_rex::Error::Rpc(_)) => Some(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        if others.is_some() {
-            calls += 1;
-            match control.call("session.view", json!({"session_id": id})) {
-                Ok((view, _)) => {
-                    empty.push((id.clone(), sc_rex::view::is_empty(&view, id)));
-                    blocks.insert(id.clone(), sc_rex::view::terminals(&view));
-                }
-                Err(sc_rex::Error::Rpc(_)) => {}
-                Err(e) => return Err(e),
+/// A server a watch has joined, and what it knows of the sessions there.
+struct Joined {
+    control: Control<sc_rex::Link>,
+    /// The connection's socket, to wait on.
+    socket: OwnedFd,
+    /// How the server knows us, as the last beat told.
+    me: Value,
+    sessions: sc_rex::watch::Server,
+    /// The calls the sessions asked for, not yet made.
+    calls: VecDeque<Effect>,
+    told: Option<Seen>,
+}
+
+impl Joined {
+    fn take(&mut self, input: Input, now: Instant) {
+        for effect in self.sessions.transition(input, now) {
+            if !self.calls.contains(&effect) {
+                self.calls.push_back(effect);
             }
         }
-        seen.push((id.clone(), others));
     }
-    let labels = if sessions.is_empty() {
-        control.call("server.whoami", json!({}))?;
-        HashMap::new()
-    } else {
-        match control.call("session.list", json!({})) {
-            Ok((list, _)) => labels(&list),
-            Err(sc_rex::Error::Rpc(_)) => HashMap::new(),
-            Err(e) => return Err(e),
+
+    /// The beat: whether the server answers, and how fast.
+    fn ping(&mut self) -> Result<Duration, sc_rex::Error> {
+        let start = Instant::now();
+        (self.me, _) = self.control.call("server.whoami", json!({}))?;
+        Ok(start.elapsed())
+    }
+
+    /// Takes the events that have come, without waiting for more.
+    fn drain(&mut self) -> Result<(), sc_rex::Error> {
+        let link = self.control.get_ref();
+        link.set_nonblocking(true).map_err(sc_rex::Error::Io)?;
+        let now = Instant::now();
+        let end = loop {
+            match self.control.poll() {
+                Ok(Some(Incoming::Event { seq, payload })) => {
+                    let event = &payload;
+                    self.take(Input::Event { seq, event }, now);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        let link = self.control.get_ref();
+        link.set_nonblocking(false).map_err(sc_rex::Error::Io)?;
+        end
+    }
+
+    /// Makes one call and tells the sessions its answer.
+    fn make(&mut self, call: Effect, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
+        let now = Instant::now();
+        let gone = |e: &sc_rex::proto::RpcError| e.code == "session_not_found";
+        match call {
+            Effect::List => {
+                let (list, seq) = self.control.call("session.list", json!({}))?;
+                self.take(Input::Listed { list: &list, seq }, now);
+            }
+            Effect::View(id) => {
+                let id = id.as_str();
+                match self.control.call("session.view", json!({"session_id": id})) {
+                    Ok((view, seq)) => {
+                        let view = &view;
+                        self.take(Input::Viewed { id, view, seq }, now);
+                    }
+                    Err(sc_rex::Error::Rpc(e)) if gone(&e) => self.take(Input::Gone(id), now),
+                    Err(sc_rex::Error::Rpc(_)) => self.take(Input::Unread(id), now),
+                    Err(e) => return Err(e),
+                }
+            }
+            Effect::Clients(id) => {
+                let id = id.as_str();
+                let ours = [ATTACH, crate::term_link::NAME];
+                let ask = json!({"session_id": id});
+                let (others, seq) = match self.control.call("session.list_clients", ask) {
+                    Ok((clients, seq)) => (link::others(&clients, &self.me, &ours), seq),
+                    Err(sc_rex::Error::Rpc(e)) if gone(&e) => {
+                        self.take(Input::Gone(id), now);
+                        return Ok(());
+                    }
+                    // The server answered, and the session is there.
+                    Err(sc_rex::Error::Rpc(_)) => (Vec::new(), 0),
+                    Err(e) => return Err(e),
+                };
+                self.take(Input::Clients { id, others, seq }, now);
+            }
+            Effect::End(id) => match end(&mut self.control, &id, false) {
+                Ok(()) => {
+                    info!(id, "ended a Rex session with no window left");
+                    self.take(Input::Ended(&id), now);
+                    let _ = told.send(Told::Emptied(id));
+                }
+                Err(sc_rex::Error::Rpc(e)) => {
+                    debug!(%e.message, id, "an empty Rex session did not end");
+                    if gone(&e) {
+                        self.take(Input::Gone(&id), now);
+                    }
+                }
+                Err(e) => return Err(e),
+            },
         }
+        Ok(())
+    }
+
+    /// Takes the events and makes the calls they ask for, until none is left.
+    fn settle(&mut self, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
+        loop {
+            self.drain()?;
+            let Some(call) = self.calls.pop_front() else {
+                return Ok(());
+            };
+            self.make(call, told)?;
+        }
+    }
+
+    /// Tells the sessions when they changed, or `again`.
+    fn tell(&mut self, told: &Sender<Told>, again: bool) {
+        let seen = self.sessions.seen();
+        if again || self.told.as_ref() != Some(&seen) {
+            self.told = Some(seen.clone());
+            let _ = told.send(Told::Seen(seen));
+        }
+    }
+}
+
+/// Sleeps until `until`, or until the server or the compositor says something.
+fn wait(socket: Option<&OwnedFd>, wake: Option<&UnixStream>, until: Instant) {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    let mut fds: Vec<PollFd> = Vec::new();
+    fds.extend(socket.map(|fd| PollFd::new(fd, PollFlags::IN)));
+    fds.extend(wake.map(|fd| PollFd::new(fd, PollFlags::IN)));
+    let left = until.saturating_duration_since(Instant::now());
+    let timeout = Timespec {
+        tv_sec: left.as_secs() as i64,
+        tv_nsec: left.subsec_nanos().into(),
     };
-    // The connection is only called on: what it was sent meanwhile piles up.
-    control.forget_events();
-    Ok(Beat {
-        rtt: start.elapsed() / calls,
-        sessions: seen,
-        labels,
-        blocks,
-    })
+    let _ = poll(&mut fds, Some(&timeout));
 }
 
 /// Ends the session for every client. With `undoable`, the server holds it
@@ -858,57 +951,6 @@ fn end(control: &mut Control<sc_rex::Link>, id: &str, undoable: bool) -> Result<
         let _ = control.call("session.detach", session);
     }
     ended.map(|_| ())
-}
-
-/// The ids in a `session.list` answer.
-fn session_ids(list: &Value) -> Vec<String> {
-    let sessions = list["sessions"].as_array().into_iter().flatten();
-    sessions
-        .filter_map(|s| s["session_id"].as_str().map(str::to_owned))
-        .collect()
-}
-
-/// Ends the sessions with no window on every read for a beat, into `ended`.
-/// `read` is what the beat saw; `also`, the sessions [`Empties`] waits on and,
-/// with `all`, every other on the server are read here. Not undoable.
-fn end_empty(
-    control: &mut Control<sc_rex::Link>,
-    empties: &mut Empties,
-    mut read: Vec<(String, bool)>,
-    also: &[String],
-    all: bool,
-    now: Instant,
-    ended: &mut Vec<String>,
-) -> Result<(), sc_rex::Error> {
-    let mut more: Vec<String> = also.to_vec();
-    more.extend(empties.pending().map(str::to_owned));
-    if all {
-        more.extend(session_ids(&control.call("session.list", json!({}))?.0));
-    }
-    for id in more {
-        if read.iter().any(|(seen, _)| *seen == id) {
-            continue;
-        }
-        match control.call("session.view", json!({"session_id": id})) {
-            Ok((view, _)) => {
-                let empty = sc_rex::view::is_empty(&view, &id);
-                read.push((id, empty));
-            }
-            Err(sc_rex::Error::Rpc(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    for id in empties.read(read, now, link::BEAT) {
-        match end(control, &id, false) {
-            Ok(()) => {
-                info!(id, "ended a Rex session with no window left");
-                ended.push(id);
-            }
-            Err(e @ sc_rex::Error::Rpc(_)) => debug!(%e, id, "an empty Rex session did not end"),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
 }
 
 /// Moves the window holding `block` from `session` into `to`, or into a new
@@ -990,179 +1032,207 @@ fn why(e: sc_rex::Error) -> String {
     }
 }
 
-/// Asks `endpoint` about `asked`'s latest sessions every [`link::BEAT`] and
-/// runs what else is asked, until `asked` is dropped and the sessions it
-/// asked about last are seen with a window, or ended. A silent server is
-/// rejoined on the next beat.
-fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
-    let mut sessions = Vec::new();
-    let mut server: Option<(Control<sc_rex::Link>, Value)> = None;
+/// Follows `asked`'s latest sessions on `endpoint`: reads them on joining,
+/// then takes the server's events as they come, and every [`link::BEAT`]
+/// asks whether it still answers. Ends a session with no window for a beat
+/// ([`sc_rex::watch`]), and runs what else is asked. Lasts until `asked` is
+/// dropped and the sessions it followed last have a window, or ended. A
+/// silent server is rejoined on the next beat.
+fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Sender<Told>) {
+    let mut sessions: Vec<String> = Vec::new();
+    let mut server: Option<Joined> = None;
     let mut token: Option<String> = None;
-    let mut wait = Duration::ZERO;
-    let mut empties = Empties::default();
-    let mut sweeps = 0;
-    // Sessions no longer asked about: their last window may have just gone.
-    let mut left: Vec<String> = Vec::new();
+    let mut beat = Instant::now();
     let mut closing = false;
     loop {
-        let ask = match asked.recv_timeout(wait) {
-            _ if closing => {
-                std::thread::sleep(wait);
-                None
-            }
-            Ok(ask) => Some(ask),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => {
-                closing = true;
-                left.append(&mut sessions);
-                None
-            }
-        };
-        wait = link::BEAT;
-        if server.is_none() {
-            server = join(endpoint, token.as_deref())
-                .map_err(|e| debug!(%e, endpoint, "the Rex server is not answering"))
-                .ok();
-            if let Some((control, _)) = &server {
-                let fresh = control.welcome["client"]["reconnect_token"].as_str();
-                token = fresh.map(str::to_owned).or(token);
-                empties.clear();
-                sweeps = SWEEPS;
-            }
-        }
-        let away = || sc_rex::Error::Io(std::io::ErrorKind::NotConnected.into());
-        let answer = match ask {
-            Some(Ask::Sessions(latest)) => {
-                sessions.retain(|s| !latest.contains(s));
-                left.append(&mut sessions);
-                sessions = latest;
-                None
-            }
-            Some(Ask::NewBlock { session, reply }) => {
-                let mut dead = false;
-                let made = match &mut server {
-                    None => Err("the server is not answering".to_string()),
-                    Some((control, _)) => new_block(endpoint, control, &session).map_err(|e| {
-                        // An RPC error is the server answering; anything else
-                        // is the connection, which the next loop rejoins.
-                        dead = !matches!(e, sc_rex::Error::Rpc(_));
-                        e.to_string()
-                    }),
-                };
-                let _ = reply.send(made.map(|blocks| (session, blocks)));
-                if dead {
-                    debug!(endpoint, "the Rex server stopped answering");
-                    server = None;
-                }
-                None
-            }
-            Some(Ask::Label { session, label }) => {
-                if let Some((control, _)) = &mut server {
-                    let ask = json!({"session_id": session, "label": label});
-                    if let Err(e) = control.call("session.set_label", ask) {
-                        debug!(%e, session, "the Rex server would not take the label");
+        let mut woken = [0; 64];
+        while matches!((&wake).read(&mut woken), Ok(n) if n > 0) {}
+        loop {
+            let ask = match asked.try_recv() {
+                Ok(ask) => ask,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    // Their last window may have just gone.
+                    if !closing {
+                        closing = true;
+                        sessions.clear();
+                        if let Some(joined) = &mut server {
+                            joined.take(Input::Watch(&[]), Instant::now());
+                        }
                     }
+                    break;
                 }
-                Some(Told::Labelled(session))
-            }
-            Some(Ask::Move { session, block, to }) => {
-                let went = match &mut server {
-                    Some((control, _)) => move_block(control, &session, &block, to.as_deref()),
-                    None => Err(away()),
-                };
-                match &went {
-                    Ok(went) if went.ended => sessions.retain(|s| *s != session),
-                    Err(e) if !matches!(e, sc_rex::Error::Rpc(_) | sc_rex::Error::Protocol(_)) => {
-                        server = None;
+            };
+            let now = Instant::now();
+            let away = || sc_rex::Error::Io(std::io::ErrorKind::NotConnected.into());
+            // An RPC error is the server answering; anything else is the
+            // connection, which the next beat rejoins.
+            let mut dead = false;
+            let answer = match ask {
+                Ask::Sessions(latest) => {
+                    sessions = latest;
+                    if let Some(joined) = &mut server {
+                        joined.take(Input::Watch(&sessions), now);
                     }
-                    _ => {}
+                    None
                 }
-                Some(Told::Moved(block, went.map_err(|e| e.to_string())))
-            }
-            Some(Ask::Find(block)) => {
-                let found = match &mut server {
-                    Some((control, _)) => holder(control, &block),
-                    None => Err(away()),
-                };
-                if found
-                    .as_ref()
-                    .is_err_and(|e| !matches!(e, sc_rex::Error::Rpc(_)))
-                {
-                    server = None;
+                Ask::NewBlock { session, reply } => {
+                    let made = match &mut server {
+                        None => Err("the server is not answering".to_string()),
+                        Some(joined) => {
+                            new_block(endpoint, &mut joined.control, &session).map_err(|e| {
+                                dead = !matches!(e, sc_rex::Error::Rpc(_));
+                                e.to_string()
+                            })
+                        }
+                    };
+                    let _ = reply.send(made.map(|blocks| (session, blocks)));
+                    None
                 }
-                Some(Told::Found(block, found.map_err(|e| e.to_string())))
-            }
-            Some(Ask::End(id)) => {
-                let ended = match &mut server {
-                    Some((control, _)) => end(control, &id, true),
-                    None => Err(away()),
-                };
-                if ended.is_ok() {
-                    sessions.retain(|s| *s != id);
+                Ask::Label { session, label } => {
+                    if let Some(joined) = &mut server {
+                        let ask = json!({"session_id": session, "label": label});
+                        if let Err(e) = joined.control.call("session.set_label", ask) {
+                            debug!(%e, session, "the Rex server would not take the label");
+                        }
+                    }
+                    Some(Told::Labelled(session))
                 }
-                Some(Told::Ended(id, ended.map_err(why)))
+                Ask::Move { session, block, to } => {
+                    let went = match &mut server {
+                        Some(joined) => {
+                            move_block(&mut joined.control, &session, &block, to.as_deref())
+                        }
+                        None => Err(away()),
+                    };
+                    match (&went, &mut server) {
+                        (Ok(went), Some(joined)) if went.ended => {
+                            sessions.retain(|s| *s != session);
+                            joined.take(Input::Ended(&session), now);
+                        }
+                        (Err(sc_rex::Error::Rpc(_) | sc_rex::Error::Protocol(_)), _) => {}
+                        (Err(_), _) => dead = true,
+                        _ => {}
+                    }
+                    Some(Told::Moved(block, went.map_err(|e| e.to_string())))
+                }
+                Ask::Find(block) => {
+                    let found = match &mut server {
+                        Some(joined) => holder(&mut joined.control, &block),
+                        None => Err(away()),
+                    };
+                    dead = found
+                        .as_ref()
+                        .is_err_and(|e| !matches!(e, sc_rex::Error::Rpc(_)));
+                    Some(Told::Found(block, found.map_err(|e| e.to_string())))
+                }
+                Ask::End(id) => {
+                    let ended = match &mut server {
+                        Some(joined) => end(&mut joined.control, &id, true),
+                        None => Err(away()),
+                    };
+                    if let (Ok(()), Some(joined)) = (&ended, &mut server) {
+                        sessions.retain(|s| *s != id);
+                        joined.take(Input::Ended(&id), now);
+                    }
+                    Some(Told::Ended(id, ended.map_err(why)))
+                }
+                Ask::Undo => {
+                    let back = match &mut server {
+                        Some(joined) => undo(&mut joined.control),
+                        None => Err(away()),
+                    };
+                    Some(Told::Undone(back.map_err(why)))
+                }
+            };
+            if let Some(answer) = answer {
+                let _ = told.send(answer);
             }
-            Some(Ask::Undo) => {
-                let back = match &mut server {
-                    Some((control, _)) => undo(control),
-                    None => Err(away()),
-                };
-                Some(Told::Undone(back.map_err(why)))
+            if dead && server.take().is_some() {
+                debug!(endpoint, "the Rex server stopped answering");
             }
-            None => None,
-        };
-        if let Some(answer) = answer {
-            let _ = told.send(answer);
         }
-        let Some((control, me)) = &mut server else {
-            if closing {
-                break;
-            }
-            continue;
-        };
-        let now = Instant::now();
-        let mut read = Vec::new();
-        let mut ended = Vec::new();
-        let beat = beat(control, me, &sessions, &mut read).and_then(|beat| {
-            let all = sweeps > 0;
-            end_empty(control, &mut empties, read, &left, all, now, &mut ended)?;
-            sweeps = sweeps.saturating_sub(1);
-            left.clear();
-            Ok(beat)
-        });
-        sessions.retain(|s| !ended.contains(s));
-        let mut tell = ended.into_iter().map(Told::Emptied).collect::<Vec<_>>();
-        match beat {
-            Ok(beat) => tell.insert(0, Told::Beat(beat)),
-            Err(e) => {
-                debug!(%e, endpoint, "the Rex server stopped answering");
-                server = None;
-            }
-        }
-        for tell in tell {
-            let _ = told.send(tell);
-        }
-        let waiting = !left.is_empty() || empties.pending().next().is_some();
-        if closing && !(waiting && server.is_some()) {
+        if closing && server.is_none() {
             break;
         }
+        let now = Instant::now();
+        let due = now >= beat;
+        if due {
+            beat = now + link::BEAT;
+        }
+        if due && server.is_none() {
+            let joined = join(endpoint, token.as_deref())
+                .map_err(|e| debug!(%e, endpoint, "the Rex server is not answering"));
+            server = joined.ok().and_then(|(control, list, seq)| {
+                let socket = control.get_ref().fd().ok()?;
+                let fresh = control.welcome["client"]["reconnect_token"].as_str();
+                token = fresh.map(str::to_owned).or(token.take());
+                let mut joined = Joined {
+                    control,
+                    socket,
+                    me: Value::Null,
+                    sessions: Default::default(),
+                    calls: VecDeque::new(),
+                    told: None,
+                };
+                joined.take(Input::Watch(&sessions), now);
+                joined.take(Input::Listed { list: &list, seq }, now);
+                Some(joined)
+            });
+        }
+        if let Some(joined) = &mut server {
+            let heard = if due {
+                joined.ping().map(Some)
+            } else {
+                Ok(None)
+            };
+            let settled = heard.and_then(|rtt| {
+                if let Some(rtt) = rtt {
+                    let _ = told.send(Told::Heard(rtt));
+                }
+                joined.take(Input::Tick, Instant::now());
+                joined.settle(&told)
+            });
+            match settled {
+                Ok(()) => joined.tell(&told, due),
+                Err(e) => {
+                    debug!(%e, endpoint, "the Rex server stopped answering");
+                    server = None;
+                }
+            }
+        }
+        let next = server.as_ref().and_then(|joined| joined.sessions.next());
+        if closing && next.is_none() {
+            break;
+        }
+        let socket = server.as_ref().map(|joined| &joined.socket);
+        let until = next.map_or(beat, |next| next.min(beat));
+        wait(socket, (!closing).then_some(&wake), until);
     }
-    if let Some((control, _)) = server {
-        control.close();
+    if let Some(joined) = server {
+        joined.control.close();
     }
 }
 
 fn watch(endpoint: &str) -> Option<Watch> {
-    let (ask, asked) = channel();
+    let (asks, asked) = channel();
     let (tell, told) = channel();
     let server = endpoint.to_owned();
+    let wake = UnixStream::pair().and_then(|(ours, theirs)| {
+        ours.set_nonblocking(true)?;
+        theirs.set_nonblocking(true)?;
+        Ok((ours, theirs))
+    });
+    let (wake, woken) = wake
+        .map_err(|e| warn!(%e, endpoint, "cannot start the Rex watch"))
+        .ok()?;
     std::thread::Builder::new()
         .name("rex-watch".into())
-        .spawn(move || watch_server(&server, asked, tell))
+        .spawn(move || watch_server(&server, asked, woken, tell))
         .map_err(|e| warn!(%e, endpoint, "cannot start the Rex watch"))
         .ok()?;
     Some(Watch {
-        ask,
+        ask: Asks { asks, wake },
         asked: Vec::new(),
         told,
         heard: Instant::now(),
@@ -1542,7 +1612,7 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Opens windows for blocks made elsewhere (`rex run`) that a beat found.
+    /// Opens windows for blocks made elsewhere (`rex run`) that a watch found.
     fn open_blocks_made_elsewhere(&mut self, blocks: Vec<(String, sc_rex::view::Block)>) {
         for (session, block) in blocks {
             let Some(endpoint) = self.rex.attached.get(&session).map(|s| s.endpoint.clone()) else {
@@ -1594,8 +1664,13 @@ impl State {
 
         for (endpoint, watch) in watches.iter_mut() {
             while let Ok(told) = watch.told.try_recv() {
-                let beat = match told {
-                    Told::Beat(beat) => beat,
+                let seen = match told {
+                    Told::Seen(seen) => seen,
+                    Told::Heard(rtt) => {
+                        (watch.heard, watch.rtt) = (now, rtt);
+                        watch.clock = clock();
+                        continue;
+                    }
                     Told::Labelled(id) => {
                         let session = attached.get_mut(&id);
                         if let Some(session) = session.filter(|s| s.endpoint == *endpoint) {
@@ -1608,9 +1683,7 @@ impl State {
                         continue;
                     }
                 };
-                (watch.heard, watch.rtt) = (now, beat.rtt);
-                watch.clock = clock();
-                for (id, others) in beat.sessions {
+                for (id, others) in seen.sessions {
                     let Some(session) = attached.get_mut(&id) else {
                         continue;
                     };
@@ -1628,7 +1701,7 @@ impl State {
                 }
                 // Gone from its session and in no other asked about: moved
                 // to one not attached here, or closed. The watch finds out.
-                let seen: HashSet<&str> = beat
+                let held: HashSet<&str> = seen
                     .blocks
                     .values()
                     .flatten()
@@ -1636,8 +1709,8 @@ impl State {
                     .collect();
                 for (key, session) in &open_in {
                     let gone = key.0 == *endpoint
-                        && beat.blocks.contains_key(session)
-                        && !seen.contains(key.1.as_str());
+                        && seen.blocks.contains_key(session)
+                        && !held.contains(key.1.as_str());
                     if gone
                         && !moving.contains_key(key)
                         && !lost.contains(key)
@@ -1646,7 +1719,7 @@ impl State {
                         let _ = watch.ask.send(Ask::Find(key.1.clone()));
                     }
                 }
-                for (id, blocks) in beat.blocks {
+                for (id, blocks) in seen.blocks {
                     let Some(session) = attached.get_mut(&id) else {
                         continue;
                     };
@@ -1668,7 +1741,7 @@ impl State {
                         }
                     }
                 }
-                for (id, label) in beat.labels {
+                for (id, label) in seen.labels {
                     let Some(session) = attached.get_mut(&id) else {
                         continue;
                     };
@@ -1715,7 +1788,7 @@ impl State {
                 Told::Undone(back) => self.rex_undone(&endpoint, back),
                 Told::Moved(block, went) => self.rex_went(&endpoint, &block, went),
                 Told::Found(block, found) => self.rex_found(&endpoint, &block, found),
-                Told::Beat(_) | Told::Labelled(_) => {}
+                Told::Heard(_) | Told::Seen(_) | Told::Labelled(_) => {}
             }
         }
         for ((endpoint, block), to) in moved {
@@ -1735,7 +1808,7 @@ impl State {
 
     /// A session's workspace renamed here renames the session on its
     /// server. An empty name gives back the label the server chose, which
-    /// the next beat brings.
+    /// its watch then tells.
     pub(crate) fn rex_relabel(&mut self, row: usize, name: &str) {
         let rows = self.rex_rows();
         let Some(session) = rows
@@ -1810,7 +1883,7 @@ impl State {
             }
         };
         if went.ended {
-            // Asked about no more, so no beat says it was ended.
+            // Followed no more, so no watch says it was ended.
             if let Some(left) = self.rex.attached.get_mut(&moving.from) {
                 left.ended = true;
             }
@@ -2860,8 +2933,6 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert_eq!(labels["session:a"], "work");
         assert_eq!(labels["session:b"], "quiet-meadow");
-        assert_eq!(session_ids(&list), ["session:a", "session:b"]);
-        assert!(session_ids(&json!({})).is_empty());
     }
 
     #[test]
@@ -2890,7 +2961,7 @@ mod tests {
     }
 
     #[test]
-    fn a_beat_brings_only_blocks_not_known_here() {
+    fn a_watch_brings_only_blocks_not_known_here() {
         let block = |id: &str| sc_rex::view::Block {
             id: id.into(),
             label: String::new(),

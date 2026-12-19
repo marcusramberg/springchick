@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// The sessions read with no window, and since when. One with a window, or
-/// left out of a read, starts over: a session is made before its first
+/// The sessions read with no window, and since when. One read with a
+/// window, or not read, starts over: a session is made before its first
 /// window, and one a window is moving into is empty for a moment.
 #[derive(Debug, Default)]
 pub struct Empties {
@@ -12,37 +12,48 @@ pub struct Empties {
 }
 
 impl Empties {
-    /// Takes a read at `now` of each session and whether it has no window
-    /// ([`crate::view::is_empty`]). Gives the sessions to end: those empty
-    /// on every read for `hold` or longer.
-    pub fn read(
-        &mut self,
-        sessions: impl IntoIterator<Item = (String, bool)>,
-        now: Instant,
-        hold: Duration,
-    ) -> Vec<String> {
-        let mut since = HashMap::new();
-        let mut end = Vec::new();
-        for (id, empty) in sessions {
-            if !empty {
-                since.remove(&id);
-                end.retain(|e| *e != id);
-                continue;
-            }
-            let first = self.since.get(&id).copied().unwrap_or(now);
-            if now.saturating_duration_since(first) < hold {
-                since.insert(id, first);
-            } else if !end.contains(&id) {
-                end.push(id);
-            }
+    /// Takes a read at `now` of whether the session has no window
+    /// ([`crate::view::is_empty`]). `true` when it is to end: empty on
+    /// every read for `hold` or longer.
+    pub fn read(&mut self, id: &str, empty: bool, now: Instant, hold: Duration) -> bool {
+        if !empty {
+            self.since.remove(id);
+            return false;
         }
-        self.since = since;
-        end
+        let first = *self.since.entry(id.to_owned()).or_insert(now);
+        if now.saturating_duration_since(first) < hold {
+            return false;
+        }
+        self.since.remove(id);
+        true
     }
 
-    /// The sessions the next read is to tell of again.
-    pub fn pending(&self) -> impl Iterator<Item = &str> {
-        self.since.keys().map(String::as_str)
+    /// The session was not read, or is gone.
+    pub fn forget(&mut self, id: &str) {
+        self.since.remove(id);
+    }
+
+    /// Whether the session was read empty and waits for its next read.
+    pub fn waits(&self, id: &str) -> bool {
+        self.since.contains_key(id)
+    }
+
+    /// The sessions to read again at `now`: empty `hold` ago, in id order.
+    pub fn due(&self, now: Instant, hold: Duration) -> Vec<String> {
+        let due = |(_, first): &(&String, &Instant)| now.saturating_duration_since(**first) >= hold;
+        let mut ids: Vec<String> = self
+            .since
+            .iter()
+            .filter(due)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// When the first of them is to be read again.
+    pub fn next(&self, hold: Duration) -> Option<Instant> {
+        self.since.values().min().map(|first| *first + hold)
     }
 
     pub fn clear(&mut self) {
@@ -56,24 +67,19 @@ mod tests {
 
     const HOLD: Duration = Duration::from_secs(2);
 
-    fn read(empties: &mut Empties, sessions: &[(&str, bool)], at: Instant) -> Vec<String> {
-        let sessions = sessions
-            .iter()
-            .map(|(id, empty)| ((*id).to_owned(), *empty));
-        empties.read(sessions, at, HOLD)
-    }
-
     #[test]
     fn a_session_ends_once_empty_on_two_reads_a_beat_apart() {
         let start = Instant::now();
         let mut empties = Empties::default();
-        assert!(read(&mut empties, &[("a", true), ("b", false)], start).is_empty());
-        assert_eq!(empties.pending().collect::<Vec<_>>(), ["a"]);
-        assert_eq!(
-            read(&mut empties, &[("a", true), ("b", false)], start + HOLD),
-            ["a"]
-        );
-        assert_eq!(empties.pending().count(), 0);
+        assert!(!empties.read("a", true, start, HOLD));
+        assert!(!empties.read("b", false, start, HOLD));
+        assert!(empties.waits("a") && !empties.waits("b"));
+        assert_eq!(empties.next(HOLD), Some(start + HOLD));
+        assert!(empties.due(start + HOLD / 2, HOLD).is_empty());
+        assert_eq!(empties.due(start + HOLD, HOLD), ["a"]);
+        assert!(empties.read("a", true, start + HOLD, HOLD));
+        assert!(!empties.waits("a"));
+        assert_eq!(empties.next(HOLD), None);
     }
 
     #[test]
@@ -81,9 +87,9 @@ mod tests {
         let start = Instant::now();
         let soon = start + Duration::from_millis(50);
         let mut empties = Empties::default();
-        assert!(read(&mut empties, &[("a", true)], start).is_empty());
-        assert!(read(&mut empties, &[("a", true)], soon).is_empty());
-        assert_eq!(read(&mut empties, &[("a", true)], start + HOLD), ["a"]);
+        assert!(!empties.read("a", true, start, HOLD));
+        assert!(!empties.read("a", true, soon, HOLD));
+        assert!(empties.read("a", true, start + HOLD, HOLD));
     }
 
     #[test]
@@ -91,7 +97,8 @@ mod tests {
         let start = Instant::now();
         let mut empties = Empties::default();
         for beat in 0..5 {
-            assert!(read(&mut empties, &[("a", false)], start + HOLD * beat).is_empty());
+            assert!(!empties.read("a", false, start + HOLD * beat, HOLD));
+            assert!(empties.due(start + HOLD * beat, HOLD).is_empty());
         }
     }
 
@@ -99,43 +106,41 @@ mod tests {
     fn a_window_between_two_empty_reads_starts_over() {
         let start = Instant::now();
         let mut empties = Empties::default();
-        assert!(read(&mut empties, &[("a", true)], start).is_empty());
-        assert!(read(&mut empties, &[("a", false)], start + HOLD).is_empty());
-        assert!(read(&mut empties, &[("a", true)], start + HOLD * 2).is_empty());
-        assert_eq!(read(&mut empties, &[("a", true)], start + HOLD * 3), ["a"]);
+        assert!(!empties.read("a", true, start, HOLD));
+        assert!(!empties.read("a", false, start + HOLD, HOLD));
+        assert!(!empties.read("a", true, start + HOLD * 2, HOLD));
+        assert!(empties.read("a", true, start + HOLD * 3, HOLD));
     }
 
     #[test]
-    fn a_session_left_out_of_a_read_starts_over() {
+    fn a_session_not_read_starts_over() {
         let start = Instant::now();
         let mut empties = Empties::default();
-        assert!(read(&mut empties, &[("a", true)], start).is_empty());
-        assert!(read(&mut empties, &[], start + HOLD).is_empty());
-        assert!(read(&mut empties, &[("a", true)], start + HOLD * 2).is_empty());
+        assert!(!empties.read("a", true, start, HOLD));
+        empties.forget("a");
+        assert!(!empties.read("a", true, start + HOLD, HOLD));
     }
 
     #[test]
-    fn a_session_read_twice_at_once_counts_as_its_last() {
+    fn each_session_waits_from_its_own_first_empty_read() {
         let start = Instant::now();
+        let later = start + HOLD / 2;
         let mut empties = Empties::default();
-        assert!(read(&mut empties, &[("a", true), ("b", true)], start).is_empty());
-        let later = start + HOLD;
-        assert_eq!(
-            read(
-                &mut empties,
-                &[("a", true), ("a", false), ("b", true), ("b", true)],
-                later
-            ),
-            ["b"]
-        );
+        assert!(!empties.read("b", true, start, HOLD));
+        assert!(!empties.read("a", true, later, HOLD));
+        assert_eq!(empties.due(start + HOLD, HOLD), ["b"]);
+        assert_eq!(empties.due(later + HOLD, HOLD), ["a", "b"]);
+        assert!(empties.read("b", true, start + HOLD, HOLD));
+        assert!(!empties.read("a", true, start + HOLD, HOLD));
+        assert_eq!(empties.next(HOLD), Some(later + HOLD));
     }
 
     #[test]
     fn cleared_it_starts_over() {
         let start = Instant::now();
         let mut empties = Empties::default();
-        assert!(read(&mut empties, &[("a", true)], start).is_empty());
+        assert!(!empties.read("a", true, start, HOLD));
         empties.clear();
-        assert!(read(&mut empties, &[("a", true)], start + HOLD).is_empty());
+        assert!(!empties.read("a", true, start + HOLD, HOLD));
     }
 }

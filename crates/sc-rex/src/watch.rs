@@ -1,0 +1,704 @@
+//! One server's sessions, kept from a read and the events after it. Pure:
+//! [`Server::transition`] takes what the server said and gives the calls
+//! to make, whose answers come back the same way.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Instant;
+
+use serde_json::Value;
+
+use crate::empty::Empties;
+use crate::link::BEAT;
+use crate::view::{self, Block};
+
+#[derive(Debug)]
+pub enum Input<'a> {
+    /// The sessions to follow from now on, and no other.
+    Watch(&'a [String]),
+    /// The answer of `session.list` or `session.attach_all`.
+    Listed { list: &'a Value, seq: u64 },
+    /// The answer of `session.view`.
+    Viewed {
+        id: &'a str,
+        view: &'a Value,
+        seq: u64,
+    },
+    /// Who else `session.list_clients` shows on the session.
+    Clients {
+        id: &'a str,
+        others: Vec<String>,
+        seq: u64,
+    },
+    /// The server would not show the session's view.
+    Unread(&'a str),
+    /// The server has no such session.
+    Gone(&'a str),
+    /// The session was ended from here.
+    Ended(&'a str),
+    /// An event as the server sent it, with its `type` and `payload`.
+    Event { seq: u64, event: &'a Value },
+    /// Time passed.
+    Tick,
+}
+
+/// A call to make. Its answer is an [`Input`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// `session.list`: every session is read again.
+    List,
+    View(String),
+    Clients(String),
+    /// End the session: it had no window for a beat.
+    End(String),
+}
+
+/// The followed sessions as they are now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    /// Each one's other clients, or `None` once it is gone.
+    pub sessions: Vec<(String, Option<Vec<String>>)>,
+    /// Every session's label on the server, by id.
+    pub labels: HashMap<String, String>,
+    /// Each one's terminal blocks, as its view shows them.
+    pub blocks: HashMap<String, Vec<Block>>,
+}
+
+#[derive(Debug, Default)]
+struct Session {
+    label: String,
+    /// Of the view read last.
+    revision: u64,
+    /// With the `seq` they were read at; only of a followed session.
+    blocks: Option<(Vec<Block>, u64)>,
+    others: Option<(Vec<String>, u64)>,
+}
+
+#[derive(Debug, Default)]
+pub struct Server {
+    /// The last event's.
+    seq: u64,
+    /// The `seq` the list of sessions was read at.
+    listed: u64,
+    sessions: BTreeMap<String, Session>,
+    watched: BTreeSet<String>,
+    /// Watched, and no longer on the server.
+    gone: BTreeSet<String>,
+    /// Watched until then: their last window may be closing still.
+    left: BTreeMap<String, Instant>,
+    empties: Empties,
+}
+
+impl Server {
+    pub fn transition(&mut self, input: Input, now: Instant) -> Vec<Effect> {
+        match input {
+            Input::Watch(ids) => self.watch(ids, now),
+            Input::Listed { list, seq } => self.listed(list, seq),
+            Input::Viewed { id, view, seq } => self.viewed(id, view, seq, now),
+            Input::Clients { id, others, seq } => {
+                if self.watched.contains(id) {
+                    self.gone.remove(id);
+                    self.sessions.entry(id.to_owned()).or_default().others = Some((others, seq));
+                }
+                Vec::new()
+            }
+            Input::Unread(id) => {
+                self.empties.forget(id);
+                Vec::new()
+            }
+            Input::Gone(id) => {
+                self.lose(id);
+                Vec::new()
+            }
+            Input::Ended(id) => {
+                self.watched.remove(id);
+                self.lose(id);
+                Vec::new()
+            }
+            Input::Event { seq, event } => self.event(seq, event),
+            Input::Tick => self.tick(now),
+        }
+    }
+
+    pub fn seen(&self) -> Seen {
+        let mut seen = Seen::default();
+        for id in &self.watched {
+            let session = self.sessions.get(id);
+            if self.gone.contains(id) {
+                seen.sessions.push((id.clone(), None));
+            } else if let Some((others, _)) = session.and_then(|s| s.others.as_ref()) {
+                seen.sessions.push((id.clone(), Some(others.clone())));
+            }
+            if let Some((blocks, _)) = session.and_then(|s| s.blocks.as_ref()) {
+                seen.blocks.insert(id.clone(), blocks.clone());
+            }
+        }
+        let labelled = self.sessions.iter().filter(|(_, s)| !s.label.is_empty());
+        seen.labels = labelled
+            .map(|(id, s)| (id.clone(), s.label.clone()))
+            .collect();
+        seen
+    }
+
+    /// When [`Input::Tick`] next has something to read.
+    pub fn next(&self) -> Option<Instant> {
+        let left = self.left.values().min().map(|at| *at + BEAT);
+        [left, self.empties.next(BEAT)].into_iter().flatten().min()
+    }
+
+    fn follows(&self, id: &str) -> bool {
+        self.watched.contains(id) || self.left.contains_key(id) || self.empties.waits(id)
+    }
+
+    fn lose(&mut self, id: &str) {
+        self.sessions.remove(id);
+        self.left.remove(id);
+        self.empties.forget(id);
+        if self.watched.contains(id) {
+            self.gone.insert(id.to_owned());
+        }
+    }
+
+    fn watch(&mut self, ids: &[String], now: Instant) -> Vec<Effect> {
+        let latest: BTreeSet<String> = ids.iter().cloned().collect();
+        let mut effects = Vec::new();
+        for id in self.watched.difference(&latest) {
+            if let Some(session) = self.sessions.get_mut(id) {
+                (session.blocks, session.others) = (None, None);
+                self.left.insert(id.clone(), now);
+                effects.push(Effect::View(id.clone()));
+            }
+        }
+        for id in latest.difference(&self.watched) {
+            self.left.remove(id);
+            effects.extend([Effect::View(id.clone()), Effect::Clients(id.clone())]);
+        }
+        self.gone.retain(|id| latest.contains(id));
+        self.watched = latest;
+        effects
+    }
+
+    fn listed(&mut self, list: &Value, seq: u64) -> Vec<Effect> {
+        let listed: BTreeMap<&str, &str> = list["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((s["session_id"].as_str()?, s["label"].as_str()?)))
+            .collect();
+        self.listed = seq;
+        self.empties.clear();
+        self.sessions
+            .retain(|id, _| listed.contains_key(id.as_str()));
+        self.left.retain(|id, _| listed.contains_key(id.as_str()));
+        for (id, label) in &listed {
+            self.sessions.entry((*id).to_owned()).or_default().label = (*label).to_owned();
+        }
+        let gone = self
+            .watched
+            .iter()
+            .filter(|id| !listed.contains_key(id.as_str()));
+        self.gone = gone.cloned().collect();
+        let mut effects: Vec<Effect> = self.sessions.keys().cloned().map(Effect::View).collect();
+        let here = self.watched.iter().filter(|id| !self.gone.contains(*id));
+        effects.extend(here.cloned().map(Effect::Clients));
+        effects
+    }
+
+    fn viewed(&mut self, id: &str, view: &Value, seq: u64, now: Instant) -> Vec<Effect> {
+        let revision = view["revision"].as_u64();
+        let Some(revision) = revision.filter(|_| view["session_id"] == id) else {
+            self.empties.forget(id);
+            return Vec::new();
+        };
+        self.gone.remove(id);
+        let watched = self.watched.contains(id);
+        let session = self.sessions.entry(id.to_owned()).or_default();
+        if session.label.is_empty() {
+            session.label = view["label"].as_str().unwrap_or_default().to_owned();
+        }
+        session.revision = revision;
+        session.blocks = watched.then(|| (view::terminals(view), seq));
+        if self.empties.read(id, view::is_empty(view, id), now, BEAT) {
+            return vec![Effect::End(id.to_owned())];
+        }
+        Vec::new()
+    }
+
+    fn tick(&mut self, now: Instant) -> Vec<Effect> {
+        let mut ids = self.empties.due(now, BEAT);
+        let lingered = |at: &Instant| now.saturating_duration_since(*at) >= BEAT;
+        self.left.retain(|id, at| {
+            let over = lingered(at);
+            if over && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+            !over
+        });
+        ids.into_iter().map(Effect::View).collect()
+    }
+
+    fn event(&mut self, seq: u64, event: &Value) -> Vec<Effect> {
+        let expected = self.seq + 1;
+        self.seq = seq;
+        if seq != expected {
+            return vec![Effect::List];
+        }
+        let fields = &event["payload"];
+        let fresh = seq > self.listed;
+        match event["type"].as_str().unwrap_or_default() {
+            "session_created" if fresh => {
+                let Some(id) = fields["session"]["session_id"].as_str() else {
+                    return Vec::new();
+                };
+                let label = fields["session"]["label"].as_str().unwrap_or_default();
+                self.gone.remove(id);
+                self.sessions.entry(id.to_owned()).or_default().label = label.to_owned();
+                self.reread(id)
+            }
+            "session_destroyed" if fresh => {
+                if let Some(id) = fields["session_id"].as_str() {
+                    self.lose(id);
+                }
+                Vec::new()
+            }
+            "event_dropped" => match fields["session_id"].as_str() {
+                Some(id) => self.reread(id),
+                None => vec![Effect::List],
+            },
+            "session_event" => match fields["session_id"].as_str() {
+                Some(id) => self.session_event(id, seq, &fields["event"]),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    fn session_event(&mut self, id: &str, seq: u64, event: &Value) -> Vec<Effect> {
+        let fields = &event["payload"];
+        let session = self.sessions.get(id);
+        let after = |read: Option<u64>| read.is_none_or(|at| seq > at);
+        let view = match event["type"].as_str().unwrap_or_default() {
+            "session_label_changed" => {
+                let label = fields["label"].as_str().filter(|_| seq > self.listed);
+                if let (Some(session), Some(label)) = (self.sessions.get_mut(id), label) {
+                    session.label = label.to_owned();
+                }
+                return Vec::new();
+            }
+            "session_destroyed" => {
+                if seq > self.listed {
+                    self.lose(id);
+                }
+                return Vec::new();
+            }
+            "client_connected" | "client_disconnected" => {
+                let read = session.and_then(|s| s.others.as_ref()).map(|(_, at)| *at);
+                let ask = self.watched.contains(id) && after(read);
+                return ask
+                    .then(|| Effect::Clients(id.to_owned()))
+                    .into_iter()
+                    .collect();
+            }
+            // Out of revision order at times, and so compared.
+            "session_view_changed" => {
+                let held = session.map_or(0, |s| s.revision);
+                fields["revision"].as_u64().is_none_or(|r| r > held)
+            }
+            "block_created" | "block_closed" => {
+                after(session.and_then(|s| s.blocks.as_ref()).map(|(_, at)| *at))
+            }
+            _ => false,
+        };
+        let ask = view && self.follows(id);
+        ask.then(|| Effect::View(id.to_owned()))
+            .into_iter()
+            .collect()
+    }
+
+    fn reread(&self, id: &str) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.follows(id) {
+            effects.push(Effect::View(id.to_owned()));
+        }
+        if self.watched.contains(id) {
+            effects.push(Effect::Clients(id.to_owned()));
+        }
+        effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::terminal::CREATOR;
+    use serde_json::json;
+
+    const A: &str = "session:a";
+    const B: &str = "session:b";
+
+    fn view(id: &str, revision: u64, blocks: &[&str]) -> Value {
+        let mut view = json!({"revision": revision, "session_id": id, "label": "one"});
+        if !blocks.is_empty() {
+            let blocks: Vec<Value> = blocks
+                .iter()
+                .map(|b| json!({"block_id": b, "label": "shell", "creator_name": CREATOR}))
+                .collect();
+            view["windows"] = json!([{"window_id": "window:1", "layers": [{"blocks": blocks}]}]);
+            view["active_window_id"] = "window:1".into();
+        }
+        view
+    }
+
+    fn in_session(id: &str, kind: &str, fields: Value) -> Value {
+        json!({"type": "session_event", "payload": {
+            "session_id": id,
+            "event": {"type": kind, "payload": fields},
+        }})
+    }
+
+    struct Watch {
+        server: Server,
+        now: Instant,
+        seq: u64,
+    }
+
+    impl Watch {
+        fn take(&mut self, input: Input) -> Vec<Effect> {
+            self.server.transition(input, self.now)
+        }
+
+        fn event(&mut self, event: Value) -> Vec<Effect> {
+            self.seq += 1;
+            let seq = self.seq;
+            self.take(Input::Event { seq, event: &event })
+        }
+
+        fn viewed(&mut self, id: &str, revision: u64, blocks: &[&str]) -> Vec<Effect> {
+            let (view, seq) = (view(id, revision, blocks), self.seq);
+            self.take(Input::Viewed {
+                id,
+                view: &view,
+                seq,
+            })
+        }
+
+        fn clients(&mut self, id: &str, others: &[&str]) {
+            let others = others.iter().map(|o| (*o).to_owned()).collect();
+            let seq = self.seq;
+            self.take(Input::Clients { id, others, seq });
+        }
+
+        fn later(&mut self, by: std::time::Duration) -> Vec<Effect> {
+            self.now += by;
+            self.take(Input::Tick)
+        }
+    }
+
+    /// Watching `A` on a server that has `A` with block `block:1` and `B`
+    /// with `block:2`, all of it read.
+    fn watching() -> Watch {
+        let mut watch = Watch {
+            server: Server::default(),
+            now: Instant::now(),
+            seq: 0,
+        };
+        watch.take(Input::Watch(&[A.to_owned()]));
+        let list = json!({"sessions": [
+            {"session_id": A, "label": "one"},
+            {"session_id": B, "label": "two"},
+        ]});
+        let effects = watch.take(Input::Listed {
+            list: &list,
+            seq: 0,
+        });
+        assert_eq!(
+            effects,
+            [
+                Effect::View(A.into()),
+                Effect::View(B.into()),
+                Effect::Clients(A.into())
+            ]
+        );
+        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
+        assert!(watch.viewed(B, 1, &["block:2"]).is_empty());
+        watch.clients(A, &[]);
+        watch
+    }
+
+    fn view_of(id: &str) -> Vec<Effect> {
+        vec![Effect::View(id.to_owned())]
+    }
+
+    #[test]
+    fn a_read_gives_the_followed_sessions_and_every_label() {
+        let watch = watching();
+        let seen = watch.server.seen();
+        assert_eq!(seen.sessions, [(A.to_owned(), Some(Vec::new()))]);
+        assert_eq!(seen.labels.len(), 2);
+        assert_eq!(seen.labels[B], "two");
+        let ids: Vec<&str> = seen.blocks[A].iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["block:1"]);
+        assert!(!seen.blocks.contains_key(B));
+    }
+
+    #[test]
+    fn a_session_is_told_only_once_it_was_read() {
+        let mut watch = watching();
+        let effects = watch.take(Input::Watch(&[A.to_owned(), B.to_owned()]));
+        assert_eq!(effects, [Effect::View(B.into()), Effect::Clients(B.into())]);
+        let seen = watch.server.seen();
+        assert_eq!(seen.sessions.len(), 1);
+        assert!(!seen.blocks.contains_key(B));
+        watch.viewed(B, 1, &["block:2"]);
+        watch.clients(B, &["mac"]);
+        let seen = watch.server.seen();
+        assert_eq!(
+            seen.sessions[1],
+            (B.to_owned(), Some(vec!["mac".to_owned()]))
+        );
+        assert!(seen.blocks.contains_key(B));
+    }
+
+    #[test]
+    fn a_label_a_new_session_and_an_ended_one_need_no_read() {
+        let mut watch = watching();
+        let renamed = in_session(B, "session_label_changed", json!({"label": "dos"}));
+        assert!(watch.event(renamed).is_empty());
+        let created = json!({"type": "session_created", "payload": {
+            "session": {"session_id": "session:c", "label": "three"},
+        }});
+        assert!(watch.event(created).is_empty());
+        let seen = watch.server.seen();
+        assert_eq!(
+            (seen.labels[B].as_str(), seen.labels["session:c"].as_str()),
+            ("dos", "three")
+        );
+
+        let destroyed =
+            |id: &str| json!({"type": "session_destroyed", "payload": {"session_id": id}});
+        assert!(watch.event(destroyed(B)).is_empty());
+        assert!(watch.event(destroyed(A)).is_empty());
+        let seen = watch.server.seen();
+        assert_eq!(seen.sessions, [(A.to_owned(), None)]);
+        assert_eq!(seen.labels.len(), 1);
+        assert!(seen.blocks.is_empty());
+    }
+
+    #[test]
+    fn an_event_the_list_already_holds_changes_nothing() {
+        let mut watch = watching();
+        watch.seq = 3;
+        watch.server.seq = 3;
+        let list = json!({"sessions": [{"session_id": A, "label": "uno"}]});
+        watch.take(Input::Listed {
+            list: &list,
+            seq: 5,
+        });
+        watch.event(in_session(
+            A,
+            "session_label_changed",
+            json!({"label": "one"}),
+        ));
+        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        assert_eq!(watch.server.seen().labels[A], "uno");
+        watch.event(in_session(
+            A,
+            "session_label_changed",
+            json!({"label": "eins"}),
+        ));
+        assert_eq!(watch.server.seen().labels[A], "eins");
+    }
+
+    #[test]
+    fn a_newer_view_of_a_followed_session_is_read() {
+        let mut watch = watching();
+        let changed = |id: &str, revision: u64| {
+            in_session(id, "session_view_changed", json!({"revision": revision}))
+        };
+        assert!(watch.event(changed(A, 1)).is_empty());
+        assert!(watch.event(changed(B, 2)).is_empty());
+        assert_eq!(watch.event(changed(A, 2)), view_of(A));
+        watch.viewed(A, 3, &["block:1", "block:3"]);
+        assert!(watch.event(changed(A, 3)).is_empty());
+        assert_eq!(watch.server.seen().blocks[A].len(), 2);
+    }
+
+    #[test]
+    fn a_block_made_or_closed_after_the_view_was_read_is_a_read() {
+        let mut watch = watching();
+        // As a server at revision 46 sends them to a client at 31.
+        let made = in_session(A, "block_created", json!({"block_id": "block:3"}));
+        let closed = in_session(A, "block_closed", json!({"block_id": "block:3"}));
+        assert_eq!(watch.event(made.clone()), view_of(A));
+        assert_eq!(watch.event(closed.clone()), view_of(A));
+        assert!(watch
+            .event(in_session(
+                B,
+                "block_closed",
+                json!({"block_id": "block:2"})
+            ))
+            .is_empty());
+        watch.seq += 2;
+        watch.viewed(A, 4, &["block:1"]);
+        watch.seq -= 2;
+        assert!(watch.event(made).is_empty());
+        assert!(watch.event(closed).is_empty());
+    }
+
+    #[test]
+    fn a_client_coming_or_going_is_a_read_of_a_followed_session_s_clients() {
+        let mut watch = watching();
+        let client = json!({"client_id": "client:1", "principal": {"kind": "peer", "uid": 1000}});
+        for kind in ["client_connected", "client_disconnected"] {
+            assert!(watch.event(in_session(B, kind, client.clone())).is_empty());
+            let effects = watch.event(in_session(A, kind, client.clone()));
+            assert_eq!(effects, [Effect::Clients(A.into())]);
+        }
+        watch.clients(A, &["mac"]);
+        assert_eq!(
+            watch.server.seen().sessions[0].1,
+            Some(vec!["mac".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_gap_in_the_events_reads_everything_again() {
+        let mut watch = watching();
+        watch.viewed(B, 2, &[]);
+        watch.seq += 1;
+        let renamed = in_session(B, "session_label_changed", json!({"label": "dos"}));
+        assert_eq!(watch.event(renamed.clone()), [Effect::List]);
+        assert!(watch.event(renamed).is_empty());
+        let list = json!({"sessions": [{"session_id": B, "label": "dos"}]});
+        let seq = watch.seq;
+        let effects = watch.take(Input::Listed { list: &list, seq });
+        assert_eq!(effects, view_of(B));
+        assert_eq!(watch.server.seen().sessions, [(A.to_owned(), None)]);
+        assert!(watch.later(BEAT).is_empty());
+    }
+
+    #[test]
+    fn an_event_too_large_to_send_reads_its_session_again() {
+        let mut watch = watching();
+        let dropped = |session: Value| {
+            let mut fields = json!({"event_type": "block_event", "size": 1 << 20});
+            fields["session_id"] = session;
+            json!({"type": "event_dropped", "payload": fields})
+        };
+        let effects = watch.event(dropped(A.into()));
+        assert_eq!(effects, [Effect::View(A.into()), Effect::Clients(A.into())]);
+        assert!(watch.event(dropped(B.into())).is_empty());
+        assert_eq!(watch.event(dropped(Value::Null)), [Effect::List]);
+    }
+
+    #[test]
+    fn a_followed_session_empty_for_a_beat_ends() {
+        let mut watch = watching();
+        let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
+        assert_eq!(watch.event(changed), view_of(A));
+        assert!(watch.viewed(A, 2, &[]).is_empty());
+        assert_eq!(watch.server.next(), Some(watch.now + BEAT));
+        assert!(watch.later(BEAT / 2).is_empty());
+        assert_eq!(watch.later(BEAT / 2), view_of(A));
+        assert_eq!(watch.viewed(A, 2, &[]), [Effect::End(A.into())]);
+        watch.take(Input::Ended(A));
+        assert!(watch.server.seen().sessions.is_empty());
+        assert_eq!(watch.server.next(), None);
+    }
+
+    #[test]
+    fn a_window_within_the_beat_keeps_the_session() {
+        let mut watch = watching();
+        watch.viewed(A, 2, &[]);
+        watch.later(BEAT / 2);
+        let changed = in_session(A, "session_view_changed", json!({"revision": 3}));
+        assert_eq!(watch.event(changed), view_of(A));
+        assert!(watch.viewed(A, 3, &["block:4"]).is_empty());
+        assert!(watch.later(BEAT).is_empty());
+        assert_eq!(watch.server.next(), None);
+    }
+
+    #[test]
+    fn a_session_the_server_would_not_show_starts_over() {
+        let mut watch = watching();
+        watch.viewed(A, 2, &[]);
+        assert_eq!(watch.later(BEAT), view_of(A));
+        watch.take(Input::Unread(A));
+        assert!(watch.later(BEAT).is_empty());
+        assert!(watch.viewed(A, 2, &[]).is_empty());
+        let other = view(B, 2, &[]);
+        watch.now += BEAT;
+        assert!(watch
+            .take(Input::Viewed {
+                id: A,
+                view: &other,
+                seq: 0
+            })
+            .is_empty());
+        assert!(watch.later(BEAT).is_empty());
+    }
+
+    #[test]
+    fn every_session_empty_on_connecting_ends_a_beat_later() {
+        let mut watch = watching();
+        let list = json!({"sessions": [
+            {"session_id": A, "label": "one"},
+            {"session_id": B, "label": "two"},
+        ]});
+        watch.take(Input::Listed {
+            list: &list,
+            seq: 0,
+        });
+        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
+        assert!(watch.viewed(B, 2, &[]).is_empty());
+        // Not followed, yet waited on: a window in time keeps it.
+        let changed = in_session(B, "session_view_changed", json!({"revision": 3}));
+        assert_eq!(watch.event(changed), view_of(B));
+        assert!(watch.viewed(B, 3, &[]).is_empty());
+        assert_eq!(watch.later(BEAT), view_of(B));
+        assert_eq!(watch.viewed(B, 3, &[]), [Effect::End(B.into())]);
+    }
+
+    #[test]
+    fn a_session_no_longer_followed_is_read_for_a_beat_more() {
+        let mut watch = watching();
+        assert_eq!(watch.take(Input::Watch(&[])), view_of(A));
+        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
+        assert!(watch.server.seen().sessions.is_empty());
+        // Its last window closes after the compositor let go of it.
+        let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
+        watch.now += BEAT / 2;
+        assert_eq!(watch.event(changed), view_of(A));
+        assert!(watch.viewed(A, 2, &[]).is_empty());
+        assert_eq!(watch.later(BEAT / 2), view_of(A));
+        assert!(watch.viewed(A, 2, &[]).is_empty());
+        assert_eq!(watch.later(BEAT / 2), view_of(A));
+        assert_eq!(watch.viewed(A, 2, &[]), [Effect::End(A.into())]);
+
+        let mut watch = watching();
+        watch.take(Input::Watch(&[]));
+        watch.viewed(A, 1, &["block:1"]);
+        assert_eq!(watch.later(BEAT), view_of(A));
+        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
+        assert_eq!(watch.server.next(), None);
+        let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
+        assert!(watch.event(changed).is_empty());
+    }
+
+    #[test]
+    fn a_session_the_server_no_longer_has_is_gone_until_it_is_back() {
+        let mut watch = watching();
+        watch.take(Input::Gone(A));
+        assert_eq!(watch.server.seen().sessions, [(A.to_owned(), None)]);
+        let created = json!({"type": "session_created", "payload": {
+            "session": {"session_id": A, "label": "one"},
+        }});
+        let effects = watch.event(created);
+        assert_eq!(effects, [Effect::View(A.into()), Effect::Clients(A.into())]);
+        watch.viewed(A, 9, &["block:1"]);
+        watch.clients(A, &[]);
+        assert_eq!(
+            watch.server.seen().sessions,
+            [(A.to_owned(), Some(Vec::new()))]
+        );
+    }
+}
