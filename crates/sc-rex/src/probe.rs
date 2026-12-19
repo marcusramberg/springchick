@@ -24,7 +24,7 @@ pub struct Server {
     pub label: String,
     /// Where a server could answer, in the order to try them.
     pub endpoints: Vec<String>,
-    /// Asked on every search: this machine's own, or one the config names.
+    /// Asked on every search: this machine's own, or one in its host list.
     pub always: bool,
 }
 
@@ -154,8 +154,8 @@ impl Memory {
     }
 }
 
-/// A `[rex] hosts` entry: `https://NAME:PORT` (or `wss://`), 443 without a
-/// port; `NAME:PORT`, which means https; or a bare `NAME`, tried on 443 and
+/// A server as a host list's endpoint or the omnibar spells it:
+/// `https://NAME:PORT` (or `wss://`), 443 without a port; `NAME:PORT`, which means https; or a bare `NAME`, tried on 443 and
 /// then on [`tailnet::PORT`], as Rex's own CLI does. `None` for anything
 /// else.
 pub fn configured(entry: &str) -> Option<Server> {

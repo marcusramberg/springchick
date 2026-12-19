@@ -10,6 +10,7 @@
 pub mod empty;
 #[cfg(test)]
 mod fake;
+pub mod hosts;
 pub mod input;
 mod io;
 pub mod link;
