@@ -16,6 +16,7 @@ pub mod link;
 pub mod open;
 pub mod probe;
 pub mod proto;
+pub mod sessions;
 pub mod tailnet;
 pub mod term;
 mod transport;
