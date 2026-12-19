@@ -5,11 +5,10 @@ A terminal for [Rex](https://superlogical.com/rex) sessions in
 Rex terminal window, talks to the Rex server directly, and uses Ghostty's
 terminal core (libghostty-vt).
 
-It replaces the `ghostty` and `sc-rex-attach` pair that springchick starts for
-each Rex terminal today.
+It is the only terminal springchick shows Rex blocks in. It replaced a `ghostty`
+running `sc-rex-attach` for each of them.
 
-**Status:** it works by hand and over springchick's socket, and is not yet in daily
-use. See [SPEC.md](SPEC.md) for what is meant to be there.
+See [SPEC.md](SPEC.md) for what is meant to be there.
 
 ## Trying it
 

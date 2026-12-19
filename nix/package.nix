@@ -184,8 +184,6 @@ rustPlatform.buildRustPackage {
     "-p"
     "sc-osk"
     "-p"
-    "sc-rex-attach"
-    "-p"
     "sc-lock"
     "-p"
     "sc-enrol"
@@ -218,7 +216,7 @@ rustPlatform.buildRustPackage {
   cargoTestFlags = [ "--workspace" ];
 
   postInstall = ''
-    # `$out/bin` on PATH so the compositor can spawn `sc-rex-attach`;
+    # `$out/bin` on PATH for the programs the compositor starts by name;
     # gsettings for `wallpaper_light`.
     wrapProgram $out/bin/springchick \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \

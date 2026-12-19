@@ -4,15 +4,15 @@ Draft, 15 December 2026.
 
 ## Why
 
-Springchick shows each Rex terminal (a *block*) by starting a `ghostty` whose
-command is `sc-rex-attach`:
+Springchick showed each Rex terminal (a *block*) by starting a `ghostty` whose
+command was `sc-rex-attach`, a program that is gone now:
 
 ```
-now:      rex server ══ sc-rex-attach ── pty ── ghostty ── springchick     (per terminal)
+before:  rex server ══ sc-rex-attach ── pty ── ghostty ── springchick     (per terminal)
 termxy:  rex server ══ termxy ── springchick                             (one for all)
 ```
 
-That works, but has three costs:
+That worked, but had three costs:
 
 - **Memory.** Each ghostty holds 61–65 MB (PSS), measured with eight open.
 - **Restore.** `sc-rex-attach` throws away the saved screen Rex sends and asks
@@ -149,9 +149,9 @@ systemd, which listens.
 - Offer `xdg_toplevel_tag_v1`. The pinned smithay already implements it.
 - Connect to `term.sock`, and send the list from the sessions in `rex.rs`.
 - Fill `rex_windows` from the tag instead of from the launch.
-- Count `termxy` as one of our own in `link::others`, as `sc-rex-attach` is now.
-- Choose between the two with `[rex] terminal = "termxy"` or `"ghostty"`. Keep
-  the current path as the fallback.
+- Count `termxy` as one of our own in `link::others`.
+- No other terminal shows a block, and there is nothing to fall back to: a
+  termxy that goes is started again by its socket, and is sent the list.
 
 Background throttling needs no change: it applies only to scopes, and termxy is a
 service.
@@ -281,7 +281,7 @@ lines of scrollback and an image. If this fails, stop and rethink.
 *Done when* vim, htop and Claude Code are usable in it, and restarting the window
 during heavy output loses nothing.
 
-**2. All windows, from springchick.** The socket, tags, visibility and fallback.
+**2. All windows, from springchick.** The socket, tags and visibility.
 *Done when* killing termxy brings eight windows back to the right places within a
 second, and they use under 200 MB together.
 
@@ -289,8 +289,8 @@ second, and they use under 200 MB together.
 notifications, images and touch.
 *Done when* it has been the only Rex terminal on the laptop and the phone for a week.
 
-**4. Default.** Switch `[rex] terminal` over. Remove `sc-rex-attach` once the fallback
-has gone unused for a while.
+**4. The only one.** `[rex] terminal`, `sc-rex-attach` and the fallback to them are
+removed.
 
 Test against a separate Rex server with its own socket and state, never the live one.
 
