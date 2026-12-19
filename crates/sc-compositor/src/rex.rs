@@ -815,7 +815,7 @@ fn beat(
             calls += 1;
             match control.call("session.view", json!({"session_id": id})) {
                 Ok((view, _)) => {
-                    empty.push((id.clone(), sc_rex::view::is_empty(&view)));
+                    empty.push((id.clone(), sc_rex::view::is_empty(&view, id)));
                     blocks.insert(id.clone(), sc_rex::view::terminals(&view));
                 }
                 Err(sc_rex::Error::Rpc(_)) => {}
@@ -890,7 +890,10 @@ fn end_empty(
             continue;
         }
         match control.call("session.view", json!({"session_id": id})) {
-            Ok((view, _)) => read.push((id, sc_rex::view::is_empty(&view))),
+            Ok((view, _)) => {
+                let empty = sc_rex::view::is_empty(&view, &id);
+                read.push((id, empty));
+            }
             Err(sc_rex::Error::Rpc(_)) => {}
             Err(e) => return Err(e),
         }
@@ -947,7 +950,7 @@ fn move_block(
         Err(_) => String::new(),
     });
     let ended = match control.call("session.view", at) {
-        Ok((left, _)) if sc_rex::view::is_empty(&left) => end(control, session, false)
+        Ok((left, _)) if sc_rex::view::is_empty(&left, session) => end(control, session, false)
             .map_err(|e| debug!(%e, session, "the Rex session a block left did not end"))
             .is_ok(),
         Ok(_) => false,
