@@ -276,6 +276,9 @@ pub(crate) struct Rex {
     attached: Sessions,
     /// By endpoint.
     watches: HashMap<String, Watch>,
+    /// The session and block of each window, here or on its way, that the
+    /// sessions are yet to be told went.
+    open: HashSet<(String, String)>,
     /// The block that refused a key, and when.
     shake: Option<(ToplevelId, Instant)>,
     /// What the last frame was told to draw.
@@ -1112,11 +1115,9 @@ impl State {
         }
     }
 
-    /// Takes what a Rex thread said, when it says it. What the sessions
-    /// have no window for is forgotten first.
+    /// Takes what a Rex thread said, when it says it.
     pub(crate) fn rex_news(&mut self, news: RexNews) {
         let now = Instant::now();
-        self.rex_settle(now);
         let searching = |id: u64| self.rex.search.is_some_and(|(search, _)| search == id);
         match news {
             RexNews::Answers { search, answers } if searching(search) => {
@@ -1154,13 +1155,13 @@ impl State {
     }
 
     /// Once per loop turn: what only time or the windows change. The
-    /// sessions settle, and a frame is asked for when what they show has
-    /// changed. An open omnibar follows too.
+    /// sessions are told which windows went, and a frame is asked for when
+    /// what they show has changed. An open omnibar follows too.
     pub(crate) fn poll_rex(&mut self) {
         self.rex_restore();
         let now = Instant::now();
         self.poll_term(now);
-        self.rex_settle(now);
+        self.rex_closed(now);
         let view = self.rex_view(now);
         let marks = self.rex_marks(now);
         if view != self.rex.drawn || marks != self.rex.marked {
@@ -1320,7 +1321,11 @@ impl State {
     fn rex_take_at(&mut self, event: Event, now: Instant) {
         let open: Vec<(String, String)> = self.rex_open().cloned().collect();
         let effects = self.rex.attached.transition(event, &open, now);
+        let attached = &self.rex.attached;
+        self.rex.homes.retain(|id, _| attached.contains_key(id));
         self.rex_run(effects);
+        let open: Vec<(String, String)> = self.rex_open().cloned().collect();
+        self.rex.open.extend(open);
     }
 
     /// Turns what the sessions say into windows, workspaces and asks.
@@ -1402,17 +1407,17 @@ impl State {
         }
     }
 
-    /// Has the sessions forget what has no window left, and ask the watches
-    /// what to follow.
-    fn rex_settle(&mut self, now: Instant) {
-        if self.rex.attached.is_idle() {
-            return;
+    /// Tells the sessions of each window, here or on its way, that went
+    /// since they were last told: a session is detached with its last.
+    /// Windows go in many places, so they are found here, by what is left.
+    fn rex_closed(&mut self, now: Instant) {
+        let open: HashSet<(String, String)> = self.rex_open().cloned().collect();
+        let known = std::mem::replace(&mut self.rex.open, open);
+        let mut gone: Vec<_> = known.difference(&self.rex.open).cloned().collect();
+        gone.sort();
+        for (session, block) in gone {
+            self.rex_take_at(Event::Closed { session, block }, now);
         }
-        let open: Vec<(String, String)> = self.rex_open().cloned().collect();
-        let effects = self.rex.attached.transition(Event::Settle, &open, now);
-        let attached = &self.rex.attached;
-        self.rex.homes.retain(|id, _| attached.contains_key(id));
-        self.rex_run(effects);
     }
 
     /// Takes what the server's watch `watch` told, unless the watch is one
@@ -1448,11 +1453,7 @@ impl State {
                 return;
             }
         };
-        let seen = matches!(event, Event::Seen { .. });
         self.rex_take_at(event, now);
-        if seen {
-            self.rex_take_at(Event::Arrive, now);
-        }
     }
 
     /// A session's workspace renamed here renames the session on its
@@ -2219,6 +2220,8 @@ impl State {
             return;
         }
         self.launch_block(session, endpoint, block, label, beside);
+        // Should nothing have started, it is told as a window that went.
+        self.rex.open.insert((session.to_owned(), block.to_owned()));
     }
 
     /// Opens a block in a terminal of its own after termxy couldn't.
