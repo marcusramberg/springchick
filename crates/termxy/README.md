@@ -20,6 +20,10 @@ From the top of the springchick repo:
     cargo run -p termxy -- dump BLOCK     # prints a block's saved screen
     cargo run -p termxy         # waits for springchick's list
 
+termxy links `libghostty-vt.so`, which the dev shell provides. Outside it, anything
+that builds the whole workspace (`cargo build`, `cargo test --workspace`) needs that
+library too; `-p` builds of the other crates don't.
+
 A block belongs to one client at a time: a window opened by hand takes it from the one
 that shows it now.
 

@@ -109,6 +109,19 @@ impl Win {
     }
 }
 
+/// What to run, and the `rex open` request to answer once it has started.
+pub struct Launch {
+    command: Vec<String>,
+    asked: Option<(String, Value)>,
+}
+
+/// The block a `client_perform_requested` is for, when the asker named one.
+fn asking(request: &Value) -> Option<&str> {
+    request["block_id"]
+        .as_str()
+        .filter(|block| !block.is_empty())
+}
+
 pub struct App {
     pub conn: Connection,
     pub qh: QueueHandle<App>,
@@ -560,26 +573,44 @@ impl App {
     }
 
     fn launch(&self, block: &str, pattern: usize, text: &str) {
-        self.launch_from(block, self.hints.command(pattern, text));
+        let launch = Launch {
+            command: self.hints.command(pattern, text),
+            asked: None,
+        };
+        self.launch_from(Some(block), launch);
     }
 
-    /// Runs `command` once the compositor has made a token for `block`'s
+    /// Runs `launch` once the compositor has made a token for `block`'s
     /// window, so that what it opens comes beside that window; at once
     /// without the window or the protocol.
-    fn launch_from(&self, block: &str, command: Vec<String>) {
-        let win = self.windows.iter().find(|w| w.block == block);
+    fn launch_from(&self, block: Option<&str>, launch: Launch) {
+        let win = block.and_then(|block| self.windows.iter().find(|w| w.block == block));
         if let (Some(win), Some(activation)) = (win, &self.activation) {
             let request = RequestData {
                 app_id: None,
                 seat_and_serial: self.seat.as_ref().map(Seat::with_serial),
                 surface: Some(win.window.wl_surface().clone()),
-                udata: command,
+                udata: launch,
             };
             activation.request_token(&self.qh, request);
             return;
         }
-        if let Err(e) = open::launch(&command, None) {
-            eprintln!("termxy: {e:?}");
+        self.run(&launch, None);
+    }
+
+    fn run(&self, launch: &Launch, token: Option<&str>) {
+        let done = open::launch(&launch.command, token);
+        match &launch.asked {
+            Some((endpoint, request)) => {
+                if let Some(server) = self.servers.get(endpoint) {
+                    server.send(Request::Reply(open::reply(request, done)));
+                }
+            }
+            None => {
+                if let Err(e) = done {
+                    eprintln!("termxy: {e:?}");
+                }
+            }
         }
     }
 
@@ -645,13 +676,14 @@ impl App {
         let name = endpoint.split("://").last().unwrap_or(endpoint);
         let uid = rustix::process::getuid().as_raw();
         let done = match open::judge(request, (!local).then_some(name), uid) {
-            Ok(Verdict::Open(url)) => match self.focus.clone() {
-                Some(block) => {
-                    self.launch_from(&block, vec!["xdg-open".to_owned(), url]);
-                    Ok(())
-                }
-                None => open::open(&url, None),
-            },
+            Ok(Verdict::Open(url)) => {
+                let launch = Launch {
+                    command: vec!["xdg-open".to_owned(), url],
+                    asked: Some((endpoint.to_owned(), request.clone())),
+                };
+                self.launch_from(asking(request).or(self.focus.as_deref()), launch);
+                return;
+            }
             Ok(Verdict::Ask { url, from }) => {
                 let title = format!("{from} wants to open a link");
                 if let Some(notices) = &mut self.notices {
@@ -997,11 +1029,9 @@ impl OutputHandler for App {
 }
 
 impl ActivationHandler for App {
-    type RequestUdata = Vec<String>;
-    fn new_token(&mut self, token: String, data: &RequestData<Vec<String>>) {
-        if let Err(e) = open::launch(&data.udata, Some(&token)) {
-            eprintln!("termxy: {e:?}");
-        }
+    type RequestUdata = Launch;
+    fn new_token(&mut self, token: String, data: &RequestData<Launch>) {
+        self.run(&data.udata, Some(&token));
     }
 }
 

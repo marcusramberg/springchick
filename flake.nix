@@ -6,6 +6,7 @@
     flake-utils.url = "github:numtide/flake-utils";
     # vt-1.1.0, what libghostty-rs's bindings (termxy) were made from.
     ghostty.url = "github:ghostty-org/ghostty/58deb5fb92503433c9da25047f9e7932b0ef1a2c";
+    ghostty.inputs.nixpkgs.follows = "nixpkgs";
   };
   outputs =
     {

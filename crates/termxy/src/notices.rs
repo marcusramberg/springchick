@@ -134,7 +134,8 @@ impl Notices {
                         let _ = self.events.send(Event::Raise { block, token });
                     }
                     Some(Click::Open(url)) => {
-                        if let Err(e) = open::open(&url, None) {
+                        let token = token.as_ref().map(|(_, token)| token.as_str());
+                        if let Err(e) = open::open(&url, token) {
                             eprintln!("termxy: {e:?}");
                         }
                     }
