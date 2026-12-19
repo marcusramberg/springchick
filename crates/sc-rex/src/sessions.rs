@@ -3,9 +3,13 @@
 //! what happened and gives what to do about it, in windows and in asks to
 //! the watches.
 //!
-//! A turn feeds it in this order: what the watches told of themselves
-//! ([`Event::Heard`], [`Event::Labelled`], [`Event::Seen`]),
-//! [`Event::Settle`], the watches' answers, [`Event::Arrive`].
+//! It takes one thing at a time, as each comes. A watch tells in the order
+//! things came about, and each [`Event::Seen`] and [`Event::Labelled`]
+//! carries the `seq` its server was at, so that what was read earlier does
+//! not take the place of what was read later. Two steps are not news and
+//! are still fed: [`Event::Settle`] before anything else once the windows
+//! changed or something was taken, and [`Event::Arrive`] after each
+//! [`Event::Seen`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -39,9 +43,41 @@ pub struct Attached {
     pub others: Vec<String>,
     /// The server said it is gone; blocks are closing.
     pub ended: bool,
-    /// Labels asked for here that the watch has not yet sent: until then it
-    /// may still tell the old one.
-    pub labelling: u32,
+    pub labelling: Labelling,
+}
+
+/// Which of what a watch tells may name a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Labelling {
+    /// None of it: this many labels asked for here are on their way.
+    Asked(u32),
+    /// What was read at this `seq` or later: the last one asked for here
+    /// was answered then.
+    Since(u64),
+}
+
+impl Default for Labelling {
+    fn default() -> Self {
+        Labelling::Since(0)
+    }
+}
+
+impl Labelling {
+    fn asked(self) -> Labelling {
+        match self {
+            Labelling::Asked(n) => Labelling::Asked(n + 1),
+            Labelling::Since(_) => Labelling::Asked(1),
+        }
+    }
+
+    /// One asked for was answered at `seq`.
+    fn answered(self, seq: u64) -> Labelling {
+        match self {
+            Labelling::Asked(n) if n > 1 => Labelling::Asked(n - 1),
+            Labelling::Asked(_) => Labelling::Since(seq),
+            since => since,
+        }
+    }
 }
 
 /// What a watch is asked.
@@ -89,12 +125,21 @@ pub enum Event {
         rtt: Duration,
         clock: String,
     },
-    /// The followed sessions as the server has them.
-    Seen { endpoint: String, seen: Seen },
-    /// The label asked for the session went to its server, or failed to.
-    Labelled { endpoint: String, session: String },
-    /// Every watch has told: what has no window left is forgotten, and the
-    /// watches are asked what to follow.
+    /// The followed sessions as the server had them at `seq`.
+    Seen {
+        endpoint: String,
+        seen: Seen,
+        seq: u64,
+    },
+    /// The label asked for the session went to its server, or failed to,
+    /// at `seq`.
+    Labelled {
+        endpoint: String,
+        session: String,
+        seq: u64,
+    },
+    /// What has no window left is forgotten, and the watches are asked what
+    /// to follow.
     Settle,
     /// The session asked to end did, or why not.
     Ended {
@@ -115,7 +160,7 @@ pub enum Event {
         block: String,
         found: Result<Option<(String, String)>, String>,
     },
-    /// The answers are taken: what the watches saw arrive takes its place.
+    /// What the last [`Event::Seen`] saw arrive takes its place.
     Arrive,
     /// The server made the blocks, asked for here, in the session.
     Made {
@@ -205,6 +250,8 @@ struct Moving {
 #[derive(Debug)]
 struct Watched {
     asked: Vec<String>,
+    /// The `seq` of the last [`Event::Seen`] taken.
+    seen: u64,
     heard: Instant,
     clock: String,
     rtt: Duration,
@@ -258,10 +305,11 @@ fn unknown_blocks(known: &[Block], seen: Vec<Block>) -> Vec<Block> {
         .collect()
 }
 
-/// Whether a watch's `label` renames the session: none of ours is on its way.
-fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
+/// Whether a watch's `label`, read at `seq`, renames the session: none of
+/// ours is on its way, or was answered since.
+fn takes_label(session: &Attached, endpoint: &str, label: &str, seq: u64) -> bool {
     session.endpoint == endpoint
-        && session.labelling == 0
+        && matches!(session.labelling, Labelling::Since(at) if seq >= at)
         && !label.is_empty()
         && label != session.name
 }
@@ -290,6 +338,7 @@ impl Sessions {
             Event::Watching { endpoint, clock } => {
                 let watch = Watched {
                     asked: Vec::new(),
+                    seen: 0,
                     heard: now,
                     clock,
                     rtt: Duration::ZERO,
@@ -307,11 +356,19 @@ impl Sessions {
                 }
                 Vec::new()
             }
-            Event::Seen { endpoint, seen } => self.seen(&endpoint, seen, open),
-            Event::Labelled { endpoint, session } => {
+            Event::Seen {
+                endpoint,
+                seen,
+                seq,
+            } => self.seen(&endpoint, seen, seq, open),
+            Event::Labelled {
+                endpoint,
+                session,
+                seq,
+            } => {
                 let session = self.attached.get_mut(&session);
                 if let Some(session) = session.filter(|s| s.endpoint == endpoint) {
-                    session.labelling = session.labelling.saturating_sub(1);
+                    session.labelling = session.labelling.answered(seq);
                 }
                 Vec::new()
             }
@@ -445,7 +502,7 @@ impl Sessions {
         let about = Attached {
             others: Vec::new(),
             ended: false,
-            labelling: 0,
+            labelling: Labelling::default(),
             ..about
         };
         let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
@@ -478,7 +535,19 @@ impl Sessions {
         effects
     }
 
-    fn seen(&mut self, endpoint: &str, seen: Seen, open: &[(String, String)]) -> Vec<Effect> {
+    fn seen(
+        &mut self,
+        endpoint: &str,
+        seen: Seen,
+        seq: u64,
+        open: &[(String, String)],
+    ) -> Vec<Effect> {
+        if let Some(watch) = self.watches.get_mut(endpoint) {
+            if seq < watch.seen {
+                return Vec::new();
+            }
+            watch.seen = seq;
+        }
         let open_in = self.open_in(open);
         let mut effects = Vec::new();
         for (id, others) in seen.sessions {
@@ -545,7 +614,7 @@ impl Sessions {
             let Some(session) = self.attached.get_mut(&id) else {
                 continue;
             };
-            if takes_label(session, endpoint, &label) {
+            if takes_label(session, endpoint, &label, seq) {
                 session.name.clone_from(&label);
                 self.arriving.relabelled.push((id, label));
             }
@@ -686,7 +755,7 @@ impl Sessions {
             blocks: Vec::new(),
             others: Vec::new(),
             ended: false,
-            labelling: 0,
+            labelling: Labelling::default(),
         };
         self.attached.insert(session.to_owned(), about);
     }
@@ -786,7 +855,7 @@ impl Sessions {
         if !self.watches.contains_key(&about.endpoint) {
             return Vec::new();
         }
-        about.labelling += 1;
+        about.labelling = about.labelling.asked();
         vec![Effect::Ask {
             endpoint: about.endpoint.clone(),
             ask: Ask::Label { session, label },
@@ -842,7 +911,7 @@ impl Sessions {
         match ask {
             Ask::Label { session, .. } => {
                 if let Some(about) = self.attached.get_mut(&session) {
-                    about.labelling = about.labelling.saturating_sub(1);
+                    about.labelling = about.labelling.answered(0);
                 }
                 Vec::new()
             }
@@ -886,7 +955,7 @@ mod tests {
             blocks: blocks.iter().map(|b| block(b)).collect(),
             others: Vec::new(),
             ended: false,
-            labelling: 0,
+            labelling: Labelling::default(),
         }
     }
 
@@ -990,6 +1059,15 @@ mod tests {
         }
 
         fn seen(&mut self, endpoint: &str, sessions: &[(&str, &[&str])]) -> Vec<Effect> {
+            self.seen_at(endpoint, sessions, 0)
+        }
+
+        fn seen_at(
+            &mut self,
+            endpoint: &str,
+            sessions: &[(&str, &[&str])],
+            seq: u64,
+        ) -> Vec<Effect> {
             let mut seen = Seen::default();
             for (id, blocks) in sessions {
                 seen.sessions.push(((*id).to_owned(), Some(Vec::new())));
@@ -997,7 +1075,11 @@ mod tests {
                 seen.blocks.insert((*id).to_owned(), blocks);
             }
             let endpoint = endpoint.to_owned();
-            self.take(Event::Seen { endpoint, seen })
+            self.take(Event::Seen {
+                endpoint,
+                seen,
+                seq,
+            })
         }
 
         fn closed(&mut self, block: &str) {
@@ -1215,6 +1297,7 @@ mod tests {
             Event::Seen {
                 endpoint: FOX.into(),
                 seen,
+                seq: 0,
             }
         };
         assert_eq!(desk.take(gone()), [news("one was ended on fox")]);
@@ -1231,6 +1314,7 @@ mod tests {
         let seen = Event::Seen {
             endpoint: FOX.into(),
             seen,
+            seq: 0,
         };
         assert!(desk.take(seen).is_empty());
         let others = vec!["studio".to_owned()];
@@ -1491,6 +1575,7 @@ mod tests {
         let seen = Event::Seen {
             endpoint: FOX.into(),
             seen,
+            seq: 0,
         };
         desk.take(seen);
         assert_eq!(
@@ -1519,11 +1604,36 @@ mod tests {
     }
 
     fn labelled(desk: &mut Desk, id: &str, label: &str) -> Vec<Effect> {
+        labelled_at(desk, id, label, 0)
+    }
+
+    fn labelled_at(desk: &mut Desk, id: &str, label: &str, seq: u64) -> Vec<Effect> {
         let mut seen = Seen::default();
         seen.labels.insert(id.to_owned(), label.to_owned());
         let endpoint = FOX.to_owned();
-        desk.take(Event::Seen { endpoint, seen });
+        desk.take(Event::Seen {
+            endpoint,
+            seen,
+            seq,
+        });
         desk.take(Event::Arrive)
+    }
+
+    fn relabel(desk: &mut Desk, id: &str, label: &str) {
+        let relabel = Event::Relabel {
+            session: id.into(),
+            label: label.into(),
+        };
+        desk.take(relabel);
+    }
+
+    fn answered(desk: &mut Desk, id: &str, seq: u64) {
+        let sent = Event::Labelled {
+            endpoint: FOX.into(),
+            session: id.into(),
+            seq,
+        };
+        desk.take(sent);
     }
 
     #[test]
@@ -1558,23 +1668,74 @@ mod tests {
             "the watch is behind"
         );
         assert_eq!(desk.sessions.get(A).unwrap().name, "work");
-        let sent = Event::Labelled {
-            endpoint: FOX.into(),
-            session: A.into(),
-        };
-        desk.take(sent);
+        answered(&mut desk, A, 0);
         assert_eq!(labelled(&mut desk, A, "quiet-meadow").len(), 1);
+    }
+
+    #[test]
+    fn a_label_read_before_ours_was_answered_is_not_taken_back_whenever_it_comes() {
+        let mut desk = desk();
+        relabel(&mut desk, A, "work");
+        answered(&mut desk, A, 7);
+        assert!(labelled_at(&mut desk, A, "one", 6).is_empty());
+        assert_eq!(desk.sessions.get(A).unwrap().name, "work");
+        assert_eq!(labelled_at(&mut desk, A, "quiet-meadow", 7).len(), 1);
+    }
+
+    #[test]
+    fn a_label_asked_for_twice_waits_for_both_answers() {
+        let mut desk = desk();
+        relabel(&mut desk, A, "work");
+        relabel(&mut desk, A, "play");
+        answered(&mut desk, A, 3);
+        assert!(labelled_at(&mut desk, A, "work", 4).is_empty());
+        answered(&mut desk, A, 5);
+        assert!(labelled_at(&mut desk, A, "work", 4).is_empty());
+        assert_eq!(labelled_at(&mut desk, A, "work", 5).len(), 1);
+    }
+
+    #[test]
+    fn an_answer_to_a_label_nobody_asked_for_changes_nothing() {
+        let mut desk = desk();
+        answered(&mut desk, A, 9);
+        assert_eq!(labelled_at(&mut desk, A, "play", 1).len(), 1);
+    }
+
+    #[test]
+    fn what_a_watch_read_earlier_does_not_take_the_place_of_what_it_read_later() {
+        let mut desk = desk();
+        let both: &[(&str, &[&str])] = &[(A, &["block:1", "block:2"]), (B, &["block:3"])];
+        assert!(desk.seen_at(FOX, both, 5).is_empty());
+        assert!(desk.seen_at(FOX, &[(A, &["block:1"])], 4).is_empty());
+        let find = ask(FOX, Ask::Find("block:2".into()));
+        assert_eq!(desk.seen_at(FOX, &[(A, &["block:1"])], 5), [find]);
+    }
+
+    #[test]
+    fn a_new_watch_s_news_counts_from_nought() {
+        let mut desk = desk();
+        assert!(desk
+            .seen_at(FOX, &[(A, &["block:1", "block:2"])], 5)
+            .is_empty());
+        desk.open.clear();
+        desk.take(Event::Settle);
+        desk.attach(A, about("one", FOX, &["block:1", "block:2"]), true);
+        let find = ask(FOX, Ask::Find("block:2".into()));
+        assert_eq!(desk.seen_at(FOX, &[(A, &["block:1"])], 0), [find]);
     }
 
     #[test]
     fn a_label_renames_only_its_own_server_s_session_once_ours_has_gone() {
         let mut session = about("work", FOX, &[]);
-        assert!(takes_label(&session, FOX, "play"));
-        assert!(!takes_label(&session, SOCK, "play"));
-        assert!(!takes_label(&session, FOX, "work"));
-        assert!(!takes_label(&session, FOX, ""));
-        session.labelling = 1;
-        assert!(!takes_label(&session, FOX, "play"));
+        assert!(takes_label(&session, FOX, "play", 0));
+        assert!(!takes_label(&session, SOCK, "play", 0));
+        assert!(!takes_label(&session, FOX, "work", 0));
+        assert!(!takes_label(&session, FOX, "", 0));
+        session.labelling = Labelling::Asked(1);
+        assert!(!takes_label(&session, FOX, "play", 9));
+        session.labelling = Labelling::Since(4);
+        assert!(!takes_label(&session, FOX, "play", 3));
+        assert!(takes_label(&session, FOX, "play", 4));
     }
 
     #[test]
@@ -1670,7 +1831,7 @@ mod tests {
             panic!("no ask");
         };
         desk.take(unsent(label));
-        assert_eq!(desk.sessions.get(A).unwrap().labelling, 0);
+        assert_eq!(desk.sessions.get(A).unwrap().labelling, Labelling::Since(0));
 
         assert_eq!(
             desk.take(unsent(Ask::End(A.into()))),

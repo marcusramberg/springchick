@@ -7,12 +7,16 @@
 //! on a thread ([`search`]); the compositor only reads the last answer.
 //! A thread per attached server ([`watch_server`]) reads its sessions once
 //! and then takes the server's events, and ends a session.
+//!
+//! Everything those threads say comes as [`RexNews`] on one channel the
+//! event loop waits on, and [`State::rex_news`] takes each as it comes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, SendError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,7 +31,7 @@ use sc_rex::place::{
 };
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
-use sc_rex::sessions::{self, Attached, Event, Sessions, HERE};
+use sc_rex::sessions::{self, Attached, Event, Labelling, Sessions, HERE};
 use sc_rex::verbs::{self, Went};
 use sc_rex::watch::{Effect as Call, Input, Seen};
 use sc_rex::Control;
@@ -77,7 +81,7 @@ const GIVE_UP: Duration = Duration::from_secs(60);
 
 /// A session some server reported, and what attaching it takes.
 #[derive(Clone)]
-struct Found {
+pub(crate) struct Found {
     session: Session,
     /// For [`sc_rex::connect`].
     endpoint: String,
@@ -87,7 +91,6 @@ struct Found {
 
 /// A session being made for the terminal key, or from the omnibar.
 struct Creating {
-    made: Receiver<Created>,
     /// Runs instead when no session comes: the terminal key's own command.
     cmd: Option<String>,
     /// The workspace it was asked on, when that was empty.
@@ -108,20 +111,20 @@ struct Named {
 
 /// A server as the last search left it, and where it answered.
 #[derive(Clone, Debug, PartialEq)]
-struct Reached {
+pub(crate) struct Reached {
     host: Host,
     endpoint: Option<String>,
 }
 
 /// What a search found: the sessions, and the servers to start one on.
 #[derive(Default)]
-struct Answers {
+pub(crate) struct Answers {
     sessions: Vec<Found>,
     hosts: Vec<Reached>,
 }
 
 /// How making a session went.
-enum Created {
+pub(crate) enum Created {
     Session(Found),
     /// Nothing answered as a Rex server.
     NoServer(String),
@@ -133,17 +136,14 @@ enum Created {
 enum Ask {
     /// What the sessions ask of their server.
     Session(sessions::Ask),
-    /// A new shell block in the session, answered through `reply`: made on
-    /// the watch's connection, which is already attached and spared the
-    /// dial-and-handshake a fresh one costs.
-    NewBlock {
-        session: String,
-        reply: Sender<Made>,
-    },
+    /// A new shell block in the session: made on the watch's connection,
+    /// which is already attached and spared the dial-and-handshake a fresh
+    /// one costs.
+    NewBlock(String),
 }
 
 /// What a watch tells. A failure comes as the words to say.
-enum Told {
+pub(crate) enum Told {
     /// The server answered a beat, this fast.
     Heard(Duration),
     /// The followed sessions: on each beat, and when an event changed them.
@@ -158,6 +158,77 @@ enum Told {
     Moved(String, Result<Went, String>),
     /// The session that holds the block, with its label; `None` when none does.
     Found(String, Result<Option<(String, String)>, String>),
+    /// The blocks asked for in a session, or why none came.
+    Made(Made),
+}
+
+/// Everything a Rex thread tells the compositor.
+pub(crate) enum RexNews {
+    /// What search `search` has heard so far.
+    Answers { search: u64, answers: Answers },
+    /// Search `search` is over.
+    Searched(u64),
+    /// This machine's sessions, asked for on start.
+    Restored(Vec<Found>),
+    /// How making the session asked for as `ask` went.
+    Created { ask: u64, created: Created },
+    /// What the server's watch `watch` tells, read at `seq`: the server's,
+    /// counted on from one connection of the watch to the next.
+    Watch {
+        endpoint: String,
+        watch: u64,
+        seq: u64,
+        told: Told,
+    },
+}
+
+/// The channel the Rex threads tell on. Each sends on a clone of `tell`,
+/// and the event loop takes `told`.
+pub(crate) struct News {
+    tell: calloop::channel::Sender<RexNews>,
+    told: Option<calloop::channel::Channel<RexNews>>,
+}
+
+impl Default for News {
+    fn default() -> Self {
+        let (tell, told) = calloop::channel::channel();
+        News {
+            tell,
+            told: Some(told),
+        }
+    }
+}
+
+/// A watch's end of the channel.
+struct Teller {
+    news: calloop::channel::Sender<RexNews>,
+    endpoint: String,
+    watch: u64,
+    /// What the connections before this one counted to.
+    before: u64,
+    /// The last `seq` told.
+    seq: u64,
+}
+
+impl Teller {
+    /// A new connection counts from nought: its `seq`s go on from the last.
+    fn joined(&mut self) {
+        self.before = self.seq + 1;
+    }
+
+    /// Tells `told`, read at the connection's `seq`, or with no connection
+    /// at the last one told.
+    fn tell(&mut self, seq: Option<u64>, told: Told) {
+        if let Some(seq) = seq {
+            self.seq = self.seq.max(self.before + seq);
+        }
+        let _ = self.news.send(RexNews::Watch {
+            endpoint: self.endpoint.clone(),
+            watch: self.watch,
+            seq: self.seq,
+            told,
+        });
+    }
 }
 
 /// What a watch thread is asked. A byte on `wake` has it look.
@@ -178,19 +249,23 @@ impl Asks {
 struct Watch {
     /// The sessions to follow, and anything else. Dropped, the thread ends.
     ask: Asks,
-    told: Receiver<Told>,
+    /// What it tells is marked with; a watch before it may still be telling.
+    id: u64,
 }
 
 /// What making a block came to: the session and the new blocks' ids.
-type Made = Result<(String, Vec<String>), String>;
+pub(crate) type Made = Result<(String, Vec<String>), String>;
 
 #[derive(Default)]
 pub(crate) struct Rex {
     found: Vec<Found>,
     /// The servers the last search reached, or knew of.
     reached: Vec<Reached>,
+    news: News,
+    /// The last number given to a search, an ask or a watch.
+    numbered: u64,
     /// The search in flight, and when it went out.
-    search: Option<(Receiver<Answers>, Instant)>,
+    search: Option<(u64, Instant)>,
     /// A host was added while a search was out: another goes when it ends.
     search_again: bool,
     /// `[rex] hosts`, then the hosts added from the omnibar, asked on every
@@ -200,20 +275,18 @@ pub(crate) struct Rex {
     added_hosts: Vec<String>,
     /// What each server answered; only search threads lock it.
     memory: Arc<Mutex<Memory>>,
-    /// The blocks being made on a server, one receiver per ask.
-    making: Vec<Receiver<Made>>,
     /// The terminal key makes a session on this machine's server.
     local_terminals: bool,
     /// `[rex] terminal`: termxy shows the blocks.
     pub(crate) use_term: bool,
     pub(crate) term: crate::term_link::TermLink,
-    creating: Vec<Creating>,
+    /// By the number each was asked as.
+    creating: HashMap<u64, Creating>,
     /// By session id: the empty workspace it was made on.
     homes: HashMap<String, RowId>,
     /// That no server answers here was said, and none has since.
     said_no_server: bool,
-    /// This machine's sessions, asked for once on start.
-    restoring: Option<Receiver<Vec<Found>>>,
+    /// This machine's sessions were asked for, once on start.
     restore_asked: bool,
     /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
@@ -222,6 +295,10 @@ pub(crate) struct Rex {
     attached: Sessions,
     /// By endpoint.
     watches: HashMap<String, Watch>,
+    /// The sessions took something since they last settled.
+    unsettled: bool,
+    /// The windows they last settled with, sorted.
+    settled: Vec<(String, String)>,
     /// The block that refused a key, and when.
     shake: Option<(ToplevelId, Instant)>,
     /// What the last frame was told to draw.
@@ -243,6 +320,16 @@ impl Rex {
         self.use_term = config.terminal == sc_config::RexTerminal::Termxy;
         self.config_hosts = config.hosts.clone();
         self.name_hosts();
+    }
+
+    /// The threads' news, for the event loop to wait on; once.
+    pub(crate) fn take_news(&mut self) -> Option<calloop::channel::Channel<RexNews>> {
+        self.news.told.take()
+    }
+
+    fn number(&mut self) -> u64 {
+        self.numbered += 1;
+        self.numbered
     }
 
     /// The hosts added from the omnibar, as `state.toml` keeps them.
@@ -526,7 +613,7 @@ fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
 /// they answered: as soon as this machine's has, again as each server known
 /// to be there does, and once more at the end. This machine's comes first,
 /// so a session it also serves over the tailnet is listed once, as `here`.
-fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &Sender<Answers>) {
+fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn Fn(Answers)) {
     let start = Instant::now();
     let mut always = Vec::new();
     let local = sc_rex::local_socket();
@@ -607,7 +694,7 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &Sender<Answers>)
     drop(tx);
 
     let send = |answers: &[(usize, Vec<Found>)], asked: &[Asked]| {
-        let _ = out.send(Answers {
+        out(Answers {
             sessions: merge(answers),
             hosts: asked.iter().filter_map(Asked::reached).collect(),
         });
@@ -706,7 +793,7 @@ impl Joined {
     }
 
     /// Makes one call and tells the sessions its answer.
-    fn make(&mut self, call: Call, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
+    fn make(&mut self, call: Call, told: &mut Teller) -> Result<(), sc_rex::Error> {
         let now = Instant::now();
         match call {
             Call::List => {
@@ -744,7 +831,7 @@ impl Joined {
                 Ok(()) => {
                     info!(id, "ended a Rex session with no window left");
                     self.take(Input::Ended(&id), now);
-                    let _ = told.send(Told::Emptied(id));
+                    told.tell(Some(self.control.seq()), Told::Emptied(id));
                 }
                 Err(e @ sc_rex::Error::Rpc(_)) => {
                     if verbs::gone(&e) {
@@ -761,7 +848,7 @@ impl Joined {
     }
 
     /// Takes the events and makes the calls they ask for, until none is left.
-    fn settle(&mut self, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
+    fn settle(&mut self, told: &mut Teller) -> Result<(), sc_rex::Error> {
         loop {
             self.drain()?;
             let Some(call) = self.calls.pop_front() else {
@@ -772,11 +859,11 @@ impl Joined {
     }
 
     /// Tells the sessions when they changed, or `again`.
-    fn tell(&mut self, told: &Sender<Told>, again: bool) {
+    fn tell(&mut self, told: &mut Teller, again: bool) {
         let seen = self.sessions.seen();
         if again || self.told.as_ref() != Some(&seen) {
             self.told = Some(seen.clone());
-            let _ = told.send(Told::Seen(seen));
+            told.tell(Some(self.control.seq()), Told::Seen(seen));
         }
     }
 }
@@ -809,8 +896,9 @@ fn why(e: sc_rex::Error) -> String {
 /// asks whether it still answers. Ends a session with no window for a beat
 /// ([`sc_rex::watch`]), and runs what else is asked. Lasts until `asked` is
 /// dropped and the sessions it followed last have a window, or ended. A
-/// silent server is rejoined on the next beat.
-fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Sender<Told>) {
+/// silent server is rejoined on the next beat. What it tells goes out in the
+/// order it came about, each with the `seq` its server was at.
+fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, mut told: Teller) {
     use sessions::Ask as Asked;
     let mut sessions: Vec<String> = Vec::new();
     let mut server: Option<Joined> = None;
@@ -849,7 +937,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                     }
                     None
                 }
-                Ask::NewBlock { session, reply } => {
+                Ask::NewBlock(session) => {
                     let made = match &mut server {
                         None => Err("the server is not answering".to_string()),
                         Some(joined) => {
@@ -860,8 +948,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                             })
                         }
                     };
-                    let _ = reply.send(made.map(|blocks| (session, blocks)));
-                    None
+                    Some(Told::Made(made.map(|blocks| (session, blocks))))
                 }
                 Ask::Session(Asked::Label { session, label }) => {
                     if let Some(joined) = &mut server {
@@ -917,7 +1004,8 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 }
             };
             if let Some(answer) = answer {
-                let _ = told.send(answer);
+                let seq = server.as_ref().map(|joined| joined.control.seq());
+                told.tell(seq, answer);
             }
             if dead && server.take().is_some() {
                 debug!(endpoint, "the Rex server stopped answering");
@@ -948,6 +1036,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 };
                 joined.take(Input::Watch(&sessions), now);
                 joined.take(Input::Listed { list: &list, seq }, now);
+                told.joined();
                 Some(joined)
             });
         }
@@ -959,13 +1048,13 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
             };
             let settled = heard.and_then(|rtt| {
                 if let Some(rtt) = rtt {
-                    let _ = told.send(Told::Heard(rtt));
+                    told.tell(Some(joined.control.seq()), Told::Heard(rtt));
                 }
                 joined.take(Input::Tick, Instant::now());
-                joined.settle(&told)
+                joined.settle(&mut told)
             });
             match settled {
-                Ok(()) => joined.tell(&told, due),
+                Ok(()) => joined.tell(&mut told, due),
                 Err(e) => {
                     debug!(%e, endpoint, "the Rex server stopped answering");
                     server = None;
@@ -985,9 +1074,15 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
     }
 }
 
-fn watch(endpoint: &str) -> Option<Watch> {
+fn watch(endpoint: &str, id: u64, news: calloop::channel::Sender<RexNews>) -> Option<Watch> {
     let (asks, asked) = channel();
-    let (tell, told) = channel();
+    let told = Teller {
+        news,
+        endpoint: endpoint.to_owned(),
+        watch: id,
+        before: 0,
+        seq: 0,
+    };
     let server = endpoint.to_owned();
     let wake = UnixStream::pair().and_then(|(ours, theirs)| {
         ours.set_nonblocking(true)?;
@@ -999,12 +1094,12 @@ fn watch(endpoint: &str) -> Option<Watch> {
         .ok()?;
     std::thread::Builder::new()
         .name("rex-watch".into())
-        .spawn(move || watch_server(&server, asked, woken, tell))
+        .spawn(move || watch_server(&server, asked, woken, told))
         .map_err(|e| warn!(%e, endpoint, "cannot start the Rex watch"))
         .ok()?;
     Some(Watch {
         ask: Asks { asks, wake },
-        told,
+        id,
     })
 }
 
@@ -1036,30 +1131,78 @@ impl State {
             return;
         }
         self.rex.search_again = false;
-        let (tx, rx) = channel();
+        let (id, tx) = (self.rex.number(), self.rex.news.tell.clone());
         let (hosts, memory) = (self.rex.hosts.clone(), self.rex.memory.clone());
         let spawned = std::thread::Builder::new()
             .name("rex-search".into())
             .spawn(move || {
-                search(hosts, &memory, &tx);
+                let tell = |answers| {
+                    drop(tx.send(RexNews::Answers {
+                        search: id,
+                        answers,
+                    }))
+                };
+                // Over however it ended, so that the next one can go.
+                let ended = AssertUnwindSafe(|| search(hosts, &memory, &tell));
+                let _ = catch_unwind(ended);
+                let _ = tx.send(RexNews::Searched(id));
             });
         match spawned {
-            Ok(_) => self.rex.search = Some((rx, Instant::now())),
+            Ok(_) => self.rex.search = Some((id, Instant::now())),
             Err(e) => warn!(%e, "cannot start the Rex search"),
         }
     }
 
-    /// Once per loop turn: takes what the threads have answered, and asks
-    /// for a frame when what the sessions show has changed. An open omnibar
-    /// follows too.
+    /// Takes what a Rex thread said, when it says it. What the sessions
+    /// have no window for is forgotten first.
+    pub(crate) fn rex_news(&mut self, news: RexNews) {
+        let now = Instant::now();
+        self.rex_settle(now);
+        let searching = |id: u64| self.rex.search.is_some_and(|(search, _)| search == id);
+        match news {
+            RexNews::Answers { search, answers } if searching(search) => {
+                self.rex.found = answers.sessions;
+                self.rex.reached = answers.hosts;
+            }
+            RexNews::Searched(search) if searching(search) => {
+                self.rex.search = None;
+                if self.rex.search_again {
+                    self.rex_search();
+                }
+            }
+            // From a search given up on.
+            RexNews::Answers { .. } | RexNews::Searched(_) => {}
+            RexNews::Restored(found) => self.rex_restored(found),
+            RexNews::Created { ask, created } => self.rex_created(ask, created),
+            RexNews::Watch {
+                endpoint,
+                watch,
+                seq,
+                told,
+            } => self.rex_told(endpoint, watch, seq, told, now),
+        }
+    }
+
+    /// Takes the news that has come, for a backend with no event loop to
+    /// wait on it.
+    pub(crate) fn poll_rex_news(&mut self) {
+        let Some(told) = self.rex.news.told.take() else {
+            return;
+        };
+        while let Ok(news) = told.try_recv() {
+            self.rex_news(news);
+        }
+        self.rex.news.told = Some(told);
+    }
+
+    /// Once per loop turn: what only time or the windows change. The
+    /// sessions settle, and a frame is asked for when what they show has
+    /// changed. An open omnibar follows too.
     pub(crate) fn poll_rex(&mut self) {
-        self.poll_rex_search();
-        self.poll_rex_making();
-        self.poll_rex_creating();
-        self.poll_rex_restore();
+        self.rex_restore();
         let now = Instant::now();
         self.poll_term(now);
-        self.poll_rex_watches(now);
+        self.rex_settle(now);
         let view = self.rex_view(now);
         let marks = self.rex_marks(now);
         if view != self.rex.drawn || marks != self.rex.marked {
@@ -1081,153 +1224,98 @@ impl State {
         }
     }
 
-    fn poll_rex_search(&mut self) {
-        let Some((search, _)) = &self.rex.search else {
+    /// Opens the session the terminal key or the omnibar asked for as
+    /// `ask`, or the terminal key's plain terminal when none came.
+    fn rex_created(&mut self, ask: u64, created: Created) {
+        let Some(Creating { cmd, home, host }) = self.rex.creating.remove(&ask) else {
             return;
         };
-        loop {
-            match search.try_recv() {
-                Ok(answers) => {
-                    self.rex.found = answers.sessions;
-                    self.rex.reached = answers.hosts;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+        let on = match host.as_str() {
+            HERE => "this machine",
+            host => host,
+        };
+        match created {
+            Created::Session(found) if self.rex.attached.contains_key(&found.session.id) => {
+                self.rex.said_no_server = false;
+                self.show_session(&found.session.id);
             }
-        }
-        self.rex.search = None;
-        if self.rex.search_again {
-            self.rex_search();
+            Created::Session(found) => {
+                self.rex.said_no_server = false;
+                let about = Attached {
+                    name: found.session.name,
+                    host: found.session.host,
+                    endpoint: found.endpoint,
+                    blocks: found.blocks,
+                    others: Vec::new(),
+                    ended: false,
+                    labelling: Labelling::default(),
+                };
+                if let Some(home) = home {
+                    self.rex.homes.insert(found.session.id.clone(), home);
+                }
+                self.open_session(&found.session.id, about, true);
+            }
+            Created::NoServer(e) => match cmd {
+                Some(cmd) => {
+                    debug!(e, "no Rex server here");
+                    self.plain_terminal(&cmd);
+                    self.say_no_server();
+                }
+                None => {
+                    warn!(e, host, "no Rex server to make a session on");
+                    let text = format!("no Rex server answers on {on}");
+                    self.say("rex", Said::News(text));
+                }
+            },
+            Created::Failed(why) => match cmd {
+                Some(cmd) => {
+                    warn!(why, "no Rex session from this machine's server");
+                    self.plain_terminal(&cmd);
+                    let text = format!("no Rex session here · {why} · a plain terminal");
+                    self.say("rex", Said::News(text));
+                }
+                None => {
+                    warn!(why, host, "no Rex session from the server");
+                    let text = format!("no Rex session on {on} · {why}");
+                    self.say("rex", Said::News(text));
+                }
+            },
         }
     }
 
-    /// Opens the windows of blocks a keypress made ([`Self::rex_terminal`]).
-    fn poll_rex_making(&mut self) {
-        let making = std::mem::take(&mut self.rex.making);
-        for rx in making {
-            match rx.try_recv() {
-                Ok(Ok((session, blocks))) => self.open_new_blocks(&session, &blocks),
-                Ok(Err(e)) => {
-                    warn!(e, "the Rex server would not make a block");
-                    self.say("rex", Said::News("no block from the server".into()));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.making.push(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
+    /// Asks for this machine's sessions, once on start: the thread tells
+    /// them when the server answers.
+    fn rex_restore(&mut self) {
+        if std::mem::replace(&mut self.rex.restore_asked, true) || !self.rex.local_terminals {
+            return;
         }
-    }
-
-    /// Opens the sessions the terminal key or the omnibar made, or the
-    /// terminal key's plain terminal when none came.
-    fn poll_rex_creating(&mut self) {
-        let creating = std::mem::take(&mut self.rex.creating);
-        for c in creating {
-            let Creating {
-                made,
-                cmd,
-                home,
-                host,
-            } = &c;
-            let on = match host.as_str() {
-                HERE => "this machine",
-                host => host,
-            };
-            match made.try_recv() {
-                Ok(Created::Session(found))
-                    if self.rex.attached.contains_key(&found.session.id) =>
-                {
-                    self.rex.said_no_server = false;
-                    self.show_session(&found.session.id);
+        let Some(socket) = sc_rex::local_socket() else {
+            return;
+        };
+        let endpoint = socket.to_string_lossy().into_owned();
+        let tx = self.rex.news.tell.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rex-restore".into())
+            .spawn(move || {
+                for _ in 0..RESTORE_TRIES {
+                    match sessions_on(HERE, &endpoint) {
+                        Ok(found) => {
+                            let _ = tx.send(RexNews::Restored(found));
+                            return;
+                        }
+                        Err(e) => debug!(%e, "no Rex server here yet"),
+                    }
+                    std::thread::sleep(RESTORE_EVERY);
                 }
-                Ok(Created::Session(found)) => {
-                    self.rex.said_no_server = false;
-                    let about = Attached {
-                        name: found.session.name,
-                        host: found.session.host,
-                        endpoint: found.endpoint,
-                        blocks: found.blocks,
-                        others: Vec::new(),
-                        ended: false,
-                        labelling: 0,
-                    };
-                    if let Some(home) = home {
-                        self.rex.homes.insert(found.session.id.clone(), *home);
-                    }
-                    self.open_session(&found.session.id, about, true);
-                }
-                Ok(Created::NoServer(e)) => match cmd {
-                    Some(cmd) => {
-                        debug!(e, "no Rex server here");
-                        self.plain_terminal(cmd);
-                        self.say_no_server();
-                    }
-                    None => {
-                        warn!(e, host, "no Rex server to make a session on");
-                        let text = format!("no Rex server answers on {on}");
-                        self.say("rex", Said::News(text));
-                    }
-                },
-                Ok(Created::Failed(why)) => match cmd {
-                    Some(cmd) => {
-                        warn!(why, "no Rex session from this machine's server");
-                        self.plain_terminal(cmd);
-                        let text = format!("no Rex session here · {why} · a plain terminal");
-                        self.say("rex", Said::News(text));
-                    }
-                    None => {
-                        warn!(why, host, "no Rex session from the server");
-                        let text = format!("no Rex session on {on} · {why}");
-                        self.say("rex", Said::News(text));
-                    }
-                },
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.rex.creating.push(c),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    if let Some(cmd) = cmd {
-                        self.plain_terminal(cmd);
-                    }
-                }
-            }
+            });
+        if let Err(e) = spawned {
+            warn!(%e, "cannot ask for this machine's Rex sessions");
         }
     }
 
     /// On start, this machine's sessions come back on their own workspaces.
-    fn poll_rex_restore(&mut self) {
-        if !std::mem::replace(&mut self.rex.restore_asked, true) && self.rex.local_terminals {
-            if let Some(socket) = sc_rex::local_socket() {
-                let endpoint = socket.to_string_lossy().into_owned();
-                let (tx, rx) = channel();
-                let spawned = std::thread::Builder::new()
-                    .name("rex-restore".into())
-                    .spawn(move || {
-                        for _ in 0..RESTORE_TRIES {
-                            match sessions_on(HERE, &endpoint) {
-                                Ok(found) => {
-                                    let _ = tx.send(found);
-                                    return;
-                                }
-                                Err(e) => debug!(%e, "no Rex server here yet"),
-                            }
-                            std::thread::sleep(RESTORE_EVERY);
-                        }
-                    });
-                match spawned {
-                    Ok(_) => self.rex.restoring = Some(rx),
-                    Err(e) => warn!(%e, "cannot ask for this machine's Rex sessions"),
-                }
-            }
-        }
-        let Some(rx) = &self.rex.restoring else {
-            return;
-        };
-        let found = match rx.try_recv() {
-            Ok(found) => {
-                self.rex.said_no_server = false;
-                found
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Vec::new(),
-        };
-        self.rex.restoring = None;
+    fn rex_restored(&mut self, found: Vec<Found>) {
+        self.rex.said_no_server = false;
         if !self.rex.local_terminals {
             return;
         }
@@ -1242,7 +1330,7 @@ impl State {
                 blocks: found.blocks,
                 others: Vec::new(),
                 ended: false,
-                labelling: 0,
+                labelling: Labelling::default(),
             };
             self.open_session(&found.session.id, about, false);
         }
@@ -1266,18 +1354,13 @@ impl State {
         }
     }
 
-    /// Opens windows for blocks the server just made in an attached session.
-    fn open_new_blocks(&mut self, session: &str, blocks: &[String]) {
-        let (session, blocks) = (session.to_owned(), blocks.to_vec());
-        self.rex_take(Event::Made { session, blocks });
-    }
-
     /// Gives the sessions `event`, and does what they say.
     fn rex_take(&mut self, event: Event) {
         self.rex_take_at(event, Instant::now());
     }
 
     fn rex_take_at(&mut self, event: Event, now: Instant) {
+        self.rex.unsettled = true;
         let open: Vec<(String, String)> = self.rex_open().cloned().collect();
         let effects = self.rex.attached.transition(event, &open, now);
         self.rex_run(effects);
@@ -1289,7 +1372,8 @@ impl State {
         for effect in effects {
             match effect {
                 Effect::Watch(endpoint) => {
-                    if let Some(watch) = watch(&endpoint) {
+                    let (id, news) = (self.rex.number(), self.rex.news.tell.clone());
+                    if let Some(watch) = watch(&endpoint, id, news) {
                         self.rex.watches.insert(endpoint.clone(), watch);
                         let clock = clock();
                         self.rex_take(Event::Watching { endpoint, clock });
@@ -1361,69 +1445,82 @@ impl State {
         }
     }
 
-    /// Takes what the watches tell: first what they saw, then, once what
-    /// has no window left is forgotten, their answers, and last what they
-    /// saw arrive.
-    fn poll_rex_watches(&mut self, now: Instant) {
+    /// Has the sessions forget what has no window left and ask the watches
+    /// what to follow, when they took something or the windows changed
+    /// since they last did.
+    fn rex_settle(&mut self, now: Instant) {
         if self.rex.attached.is_idle() {
             return;
         }
-        let open: Vec<(String, String)> = self.rex_open().cloned().collect();
-        let mut effects = Vec::new();
-        let mut answers = Vec::new();
-        for (endpoint, watch) in &self.rex.watches {
-            while let Ok(told) = watch.told.try_recv() {
-                let endpoint = endpoint.clone();
-                let event = match told {
-                    Told::Heard(rtt) => Event::Heard {
-                        endpoint,
-                        rtt,
-                        clock: clock(),
-                    },
-                    Told::Seen(seen) => Event::Seen { endpoint, seen },
-                    Told::Labelled(session) => Event::Labelled { endpoint, session },
-                    Told::Ended(session, how) => {
-                        answers.push(Event::Ended { session, how });
-                        continue;
-                    }
-                    Told::Emptied(session) => {
-                        answers.push(Event::Emptied(session));
-                        continue;
-                    }
-                    Told::Moved(block, went) => {
-                        if let Err(why) = &went {
-                            debug!(block, why, "the Rex block did not move");
-                        }
-                        answers.push(Event::Moved {
-                            endpoint,
-                            block,
-                            went,
-                        });
-                        continue;
-                    }
-                    Told::Found(block, found) => {
-                        if let Err(why) = &found {
-                            debug!(block, why, "no Rex session was found for a block");
-                        }
-                        answers.push(Event::Found {
-                            endpoint,
-                            block,
-                            found,
-                        });
-                        continue;
-                    }
-                };
-                effects.extend(self.rex.attached.transition(event, &open, now));
-            }
+        let mut open: Vec<(String, String)> = self.rex_open().cloned().collect();
+        open.sort();
+        if !self.rex.unsettled && open == self.rex.settled {
+            return;
         }
-        effects.extend(self.rex.attached.transition(Event::Settle, &open, now));
+        self.rex.unsettled = false;
+        let effects = self.rex.attached.transition(Event::Settle, &open, now);
+        self.rex.settled = open;
         let attached = &self.rex.attached;
         self.rex.homes.retain(|id, _| attached.contains_key(id));
         self.rex_run(effects);
-        for answer in answers {
-            self.rex_take_at(answer, now);
+    }
+
+    /// Takes what the server's watch `watch` told, read at `seq`, unless
+    /// the watch is one dropped since.
+    fn rex_told(&mut self, endpoint: String, watch: u64, seq: u64, told: Told, now: Instant) {
+        if self.rex.watches.get(&endpoint).map(|w| w.id) != Some(watch) {
+            return;
         }
-        self.rex_take_at(Event::Arrive, now);
+        let event = match told {
+            Told::Heard(rtt) => Event::Heard {
+                endpoint,
+                rtt,
+                clock: clock(),
+            },
+            Told::Seen(seen) => Event::Seen {
+                endpoint,
+                seen,
+                seq,
+            },
+            Told::Labelled(session) => Event::Labelled {
+                endpoint,
+                session,
+                seq,
+            },
+            Told::Ended(session, how) => Event::Ended { session, how },
+            Told::Emptied(session) => Event::Emptied(session),
+            Told::Moved(block, went) => {
+                if let Err(why) = &went {
+                    debug!(block, why, "the Rex block did not move");
+                }
+                Event::Moved {
+                    endpoint,
+                    block,
+                    went,
+                }
+            }
+            Told::Found(block, found) => {
+                if let Err(why) = &found {
+                    debug!(block, why, "no Rex session was found for a block");
+                }
+                Event::Found {
+                    endpoint,
+                    block,
+                    found,
+                }
+            }
+            Told::Made(Ok((session, blocks))) => Event::Made { session, blocks },
+            Told::Made(Err(e)) => {
+                warn!(e, "the Rex server would not make a block");
+                self.say("rex", Said::News("no block from the server".into()));
+                return;
+            }
+        };
+        let seen = matches!(event, Event::Seen { .. });
+        self.rex_take_at(event, now);
+        if seen {
+            self.rex_take_at(Event::Arrive, now);
+        }
     }
 
     /// A session's workspace renamed here renames the session on its
@@ -1995,10 +2092,8 @@ impl State {
             warn!(session, "no watch for the session's server");
             return true;
         };
-        let (tx, rx) = channel();
-        match watch.ask.send(Ask::NewBlock { session, reply: tx }) {
-            Ok(()) => self.rex.making.push(rx),
-            Err(e) => warn!(%e, "the Rex watch is gone"),
+        if let Err(e) = watch.ask.send(Ask::NewBlock(session)) {
+            warn!(%e, "the Rex watch is gone");
         }
         true
     }
@@ -2033,7 +2128,7 @@ impl State {
     }
 
     /// Makes a session on the server at `endpoint`, the one called `host`,
-    /// on a thread; [`Self::poll_rex_creating`] opens it. It takes the
+    /// on a thread; [`Self::rex_created`] opens it. It takes the
     /// workspace in view and its name when that is empty, else one of its
     /// own: no workspace holds two sessions. `cmd` runs instead when none
     /// comes.
@@ -2042,21 +2137,19 @@ impl State {
         let home = self.workspaces.empty_in_view();
         let name = home.map(|_| self.workspaces.names().swap_remove(current));
         let label = name.filter(|n| !n.is_empty());
-        let (tx, rx) = channel();
+        let (ask, tx) = (self.rex.number(), self.rex.news.tell.clone());
         let on = host.clone();
         let spawned = std::thread::Builder::new()
             .name("rex-create".into())
             .spawn(move || {
-                let _ = tx.send(create_session(&on, &endpoint, label.as_deref()));
+                let made = catch_unwind(|| create_session(&on, &endpoint, label.as_deref()));
+                let created = made.unwrap_or_else(|_| Created::Failed("it went wrong".into()));
+                let _ = tx.send(RexNews::Created { ask, created });
             });
         match spawned {
             Ok(_) => {
-                self.rex.creating.push(Creating {
-                    made: rx,
-                    cmd,
-                    home,
-                    host,
-                });
+                let creating = Creating { cmd, home, host };
+                self.rex.creating.insert(ask, creating);
                 true
             }
             Err(e) => {
@@ -2150,7 +2243,7 @@ impl State {
             blocks: found.blocks.clone(),
             others: Vec::new(),
             ended: false,
-            labelling: 0,
+            labelling: Labelling::default(),
         };
         self.open_session(id, about, true);
     }
@@ -2241,6 +2334,32 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watch_s_seq_goes_on_from_one_connection_to_the_next() {
+        let (news, told) = calloop::channel::channel();
+        let mut teller = Teller {
+            news,
+            endpoint: String::new(),
+            watch: 1,
+            before: 0,
+            seq: 0,
+        };
+        let tell = |teller: &mut Teller, seq| {
+            teller.tell(seq, Told::Emptied(String::new()));
+            match told.try_recv() {
+                Ok(RexNews::Watch { seq, .. }) => seq,
+                _ => panic!("nothing told"),
+            }
+        };
+        teller.joined();
+        assert_eq!(tell(&mut teller, Some(4)), 5);
+        assert_eq!(tell(&mut teller, None), 5);
+        teller.joined();
+        assert_eq!(tell(&mut teller, Some(0)), 6);
+        assert_eq!(tell(&mut teller, Some(2)), 8);
+        assert_eq!(tell(&mut teller, Some(1)), 8);
+    }
 
     #[test]
     fn only_a_shell_on_this_machine_is_told_of_the_desktop() {

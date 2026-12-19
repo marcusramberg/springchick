@@ -800,6 +800,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("insert sleep source: {e}"))?;
     }
 
+    // What the Rex threads say, taken as each says it.
+    if let Some(news) = app.state.rex.take_news() {
+        event_loop
+            .handle()
+            .insert_source(news, |event, _, app| {
+                if let calloop::channel::Event::Msg(news) = event {
+                    app.state.rex_news(news);
+                }
+            })
+            .map_err(|e| format!("insert rex news source: {e}"))?;
+    }
+
     // logind's lock requests: `loginctl lock-session`, and other programs'.
     event_loop
         .handle()
