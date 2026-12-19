@@ -100,10 +100,14 @@ pub struct ShellModel {
     /// They come back empty on start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_workspaces: Vec<String>,
-    /// Rex servers added from the omnibar, as `[rex] hosts` spells them:
-    /// asked on every search, after the config's.
+    /// The Rex servers a build from before the Rex server kept the hosts
+    /// added here, until that server's list has them. Nothing adds to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rex_hosts: Vec<String>,
+    /// The entries of an older config's `[rex] hosts` that the Rex server's
+    /// list was given, so that each is given once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rex_hosts_moved: Vec<String>,
 }
 
 /// Occupants shift toward `from`, else the nearest gap. Returns what fell off.
@@ -175,21 +179,34 @@ impl ShellModel {
         self.repack();
     }
 
-    /// Keeps Rex host `entry`; false when it is kept already.
-    pub fn add_rex_host(&mut self, entry: &str) -> bool {
-        let entry = entry.trim();
-        if entry.is_empty() || self.rex_hosts.iter().any(|h| h == entry) {
-            return false;
+    /// The Rex servers the Rex server's host list is still to be given:
+    /// those an older `state.toml` kept, then those of `config`, an older
+    /// config's `[rex] hosts`, each once.
+    pub fn rex_hosts_to_move(&self, config: &[String]) -> Vec<String> {
+        let moved = |entry: &&str| self.rex_hosts_moved.iter().any(|m| m == entry);
+        let kept = self.rex_hosts.iter().map(|h| h.trim());
+        let named = config.iter().map(|h| h.trim()).filter(|h| !moved(h));
+        let mut entries: Vec<String> = Vec::new();
+        for entry in kept.chain(named).filter(|h| !h.is_empty()) {
+            if !entries.iter().any(|e| e == entry) {
+                entries.push(entry.to_owned());
+            }
         }
-        self.rex_hosts.push(entry.to_owned());
-        true
+        entries
     }
 
-    /// Lets Rex host `entry` go; false when it was not kept.
-    pub fn forget_rex_host(&mut self, entry: &str) -> bool {
-        let before = self.rex_hosts.len();
-        self.rex_hosts.retain(|h| h != entry.trim());
-        self.rex_hosts.len() != before
+    /// The list has `entry`, or it is not wanted any more: it is not given
+    /// again, for as long as `config` names it. False when nothing changed.
+    pub fn rex_host_moved(&mut self, entry: &str, config: &[String]) -> bool {
+        let entry = entry.trim();
+        let before = (self.rex_hosts.len(), self.rex_hosts_moved.len());
+        self.rex_hosts.retain(|h| h.trim() != entry);
+        let named = |entry: &str| config.iter().any(|h| h.trim() == entry);
+        self.rex_hosts_moved.retain(|m| named(m));
+        if named(entry) && !self.rex_hosts_moved.iter().any(|m| m == entry) {
+            self.rex_hosts_moved.push(entry.to_owned());
+        }
+        before != (self.rex_hosts.len(), self.rex_hosts_moved.len())
     }
 
     /// No app on any page.
@@ -273,16 +290,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rex_hosts_are_kept_once_in_the_order_added() {
-        let mut m = ShellModel::default();
-        assert!(m.add_rex_host(" fox.x.ts.net "));
-        assert!(m.add_rex_host("mtop:7297"));
-        assert!(!m.add_rex_host("fox.x.ts.net"));
-        assert!(!m.add_rex_host("  "));
-        assert_eq!(m.rex_hosts, ["fox.x.ts.net", "mtop:7297"]);
-        assert!(m.forget_rex_host("fox.x.ts.net"));
-        assert!(!m.forget_rex_host("fox.x.ts.net"));
-        assert_eq!(m.rex_hosts, ["mtop:7297"]);
+    fn older_rex_hosts_are_each_moved_once() {
+        let config = [" fox.x.ts.net ".to_string(), "box:7297".to_string()];
+        let mut m = ShellModel {
+            rex_hosts: vec!["mtop:7297".into(), "fox.x.ts.net".into(), " ".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            m.rex_hosts_to_move(&config),
+            ["mtop:7297", "fox.x.ts.net", "box:7297"]
+        );
+        assert!(m.rex_host_moved("mtop:7297", &config));
+        assert!(!m.rex_host_moved("mtop:7297", &config));
+        assert!(m.rex_host_moved("fox.x.ts.net", &config));
+        assert_eq!(m.rex_hosts, [" "]);
+        assert_eq!(m.rex_hosts_moved, ["fox.x.ts.net"]);
+        assert_eq!(m.rex_hosts_to_move(&config), ["box:7297"]);
+        assert!(m.rex_host_moved("box:7297", &config));
+        assert!(m.rex_hosts_to_move(&config).is_empty());
+        assert!(m.rex_host_moved("box:7297", &config[..1]));
+        assert_eq!(m.rex_hosts_moved, ["fox.x.ts.net"]);
+        assert!(m.rex_hosts_to_move(&[]).is_empty());
     }
 
     #[test]

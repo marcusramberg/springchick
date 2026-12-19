@@ -2,9 +2,11 @@
 //! on a workspace of the session's own. The server keeps the session:
 //! closing the windows detaches from it and ends nothing.
 //!
-//! Servers (this machine's, the tailnet's, `[rex] hosts`, and the hosts
-//! added from the omnibar, kept in `state.toml`) are asked side by side
-//! on a thread ([`search`]); the compositor only reads the last answer.
+//! Servers (this machine's, the hosts in its list, and the tailnet's) are
+//! asked side by side on a thread ([`search`]); the compositor only reads
+//! the last answer. The list is this machine's server's own (`hosts.list`),
+//! read and followed on a thread ([`follow_hosts`]): the omnibar's add and
+//! forget go to that server.
 //! A thread per attached server ([`watch_server`]) reads its sessions once
 //! and then takes the server's events, and ends a session and brings it
 //! back: the server holds an ended session only for the client that ended it.
@@ -22,6 +24,7 @@ use std::time::{Duration, Instant};
 use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::{Host, HostSource, Reach, Session};
+use sc_rex::hosts::{self, Listed, Move};
 use sc_rex::link;
 use sc_rex::place::{
     block_slot, block_target, is_remote_workspace, local_opening, may_move_to, remote_blocks,
@@ -76,6 +79,14 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// next one stops waiting for it.
 const GIVE_UP: Duration = Duration::from_secs(60);
 
+/// How long before this machine's server is asked for its hosts again
+/// after it did not answer, and after it answered as one too old to keep any.
+const HOSTS_RETRY: Duration = Duration::from_secs(5);
+const HOSTS_RETRY_OLD: Duration = Duration::from_secs(60);
+
+/// How long the thread following the hosts sleeps without an event.
+const HOSTS_WAIT: Duration = Duration::from_secs(60);
+
 /// A session some server reported, and what attaching it takes.
 #[derive(Clone)]
 struct Found {
@@ -102,9 +113,38 @@ struct Creating {
 struct Named {
     server: Server,
     source: HostSource,
-    /// What it is known by: the config's or the omnibar's entry, or this
-    /// machine's socket.
+    /// What it is known by: its id in the host list, the entry of an older
+    /// config or `state.toml`, or this machine's socket.
     key: String,
+}
+
+/// What the threads that ask this machine's server about its hosts tell.
+enum HostsTold {
+    /// The list, on joining and each time it changed.
+    Listed(Vec<Listed>),
+    /// The entry the omnibar added, and its key in the list or why not.
+    Added(String, Result<String, String>),
+    /// The label of the host the omnibar could not forget, and why.
+    Kept(String, String),
+    /// How giving the list each older entry went ([`move_hosts`]).
+    Moved(MovedHosts),
+}
+
+/// Why the list was not given an older entry.
+struct Unmoved {
+    why: String,
+    /// The server did not answer: it is tried again when it does.
+    away: bool,
+}
+
+/// Whether the list has been given what an older config and `state.toml` hold.
+#[derive(Default, PartialEq)]
+enum Moving {
+    #[default]
+    Idle,
+    Out,
+    /// Tried, with the server answering: what is left waits for a restart.
+    Tried,
 }
 
 /// A server as the last search left it, and where it answered.
@@ -196,11 +236,19 @@ pub(crate) struct Rex {
     search: Option<(Receiver<Answers>, Instant)>,
     /// A host was added while a search was out: another goes when it ends.
     search_again: bool,
-    /// `[rex] hosts`, then the hosts added from the omnibar, asked on every
-    /// search.
+    /// The hosts in this machine's server's list, then those still to move
+    /// there, asked on every search.
     hosts: Vec<Named>,
-    config_hosts: Vec<String>,
-    added_hosts: Vec<String>,
+    /// This machine's server's host list, as it last gave it.
+    listed: Vec<Listed>,
+    /// An older config's `[rex] hosts`.
+    config_old: Vec<String>,
+    /// What an older config or `state.toml` names that the list lacks.
+    old: Vec<String>,
+    moving: Moving,
+    /// What the threads asking about the hosts tell, and the end they tell on.
+    hosts_told: Option<(Sender<HostsTold>, Receiver<HostsTold>)>,
+    hosts_asked: bool,
     /// What each server answered; only search threads lock it.
     memory: Arc<Mutex<Memory>>,
     /// The blocks being made on a server, one receiver per ask.
@@ -233,8 +281,6 @@ pub(crate) struct Rex {
 }
 
 impl Rex {
-    /// With the servers `[rex] hosts` names; an entry that names none is
-    /// left out, with a warning.
     pub(crate) fn with_config(config: &sc_config::Rex) -> Rex {
         let mut rex = Rex::default();
         rex.set_config(config);
@@ -244,42 +290,47 @@ impl Rex {
     pub(crate) fn set_config(&mut self, config: &sc_config::Rex) {
         self.local_terminals = config.local_terminals;
         self.use_term = config.terminal == sc_config::RexTerminal::Termxy;
-        self.config_hosts = config.hosts.clone();
-        self.name_hosts();
+        if !config.old_hosts.is_empty() && config.old_hosts != self.config_old {
+            warn!("`[rex] hosts` is no longer read: its hosts go to this machine's Rex server's list once; remove it");
+        }
+        self.config_old = config.old_hosts.clone();
     }
 
-    /// The hosts added from the omnibar, as `state.toml` keeps them.
-    pub(crate) fn set_added(&mut self, added: &[String]) {
-        self.added_hosts = added.to_vec();
+    /// What an older config and `model`'s `state.toml` still name is asked
+    /// as before, until this machine's server's list has it.
+    pub(crate) fn set_old(&mut self, model: &sc_shell_model::ShellModel) {
+        self.old = model.rex_hosts_to_move(&self.config_old);
         self.name_hosts();
     }
 
     fn name_hosts(&mut self) {
-        let named = |source: HostSource| {
-            move |entry: &String| {
-                let Some(server) = probe::configured(entry) else {
-                    warn!(entry, "not a Rex server's address, ignored");
-                    return None;
-                };
-                Some(Named {
-                    server,
-                    source,
-                    key: entry.trim().to_owned(),
-                })
-            }
-        };
-        let config = self
-            .config_hosts
-            .iter()
-            .filter_map(named(HostSource::Config));
-        let added = self.added_hosts.iter().filter_map(named(HostSource::Added));
-        self.hosts = config.chain(added).collect();
+        let listed = self.listed.iter().map(|host| Named {
+            server: host.server(),
+            source: HostSource::Listed(host.source.clone()),
+            key: listed_key(host),
+        });
+        let old = self.old.iter().filter_map(|entry| {
+            Some(Named {
+                server: probe::configured(entry)?,
+                source: HostSource::Old,
+                key: entry.clone(),
+            })
+        });
+        self.hosts = listed.chain(old).collect();
         let keys: Vec<&str> = self.hosts.iter().map(|n| n.key.as_str()).collect();
         let named_once = |r: &Reached| {
             matches!(r.host.source, HostSource::Here | HostSource::Tailnet)
                 || keys.contains(&r.host.key.as_str())
         };
         self.reached.retain(named_once);
+    }
+}
+
+/// What the omnibar names a listed host by.
+fn listed_key(host: &Listed) -> String {
+    match host.id.as_str() {
+        "" => host.label.clone(),
+        id => id.to_owned(),
     }
 }
 
@@ -494,7 +545,7 @@ impl Asked {
                 key: self.named.key.clone(),
                 label: self.named.server.label.clone(),
                 names: names.collect(),
-                source: self.named.source,
+                source: self.named.source.clone(),
                 reach: self.reach.clone(),
             },
             endpoint: self.endpoint.clone(),
@@ -642,6 +693,155 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &Sender<Answers>)
     }
     drop(memory);
     send(&answers, &asked);
+}
+
+/// A connection to this machine's server at `endpoint` that joins nothing:
+/// it can ask about the hosts, and is sent `hosts_changed` all the same.
+fn home(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
+    let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
+    link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
+    Control::open(link, "springchick", None)
+}
+
+/// Why this machine's server did not take a change to its hosts, as it is
+/// said.
+fn hosts_why(e: &sc_rex::Error) -> String {
+    match e {
+        e if hosts::unknown(e) => "this machine's Rex server is too old to keep hosts".into(),
+        sc_rex::Error::Rpc(e) => e.message.clone(),
+        _ => "no Rex server answers on this machine".into(),
+    }
+}
+
+/// Reads the host list of this machine's server at `endpoint` and tells it,
+/// then again each time the server says it changed. A server that is not
+/// there, or went, is asked again every [`HOSTS_RETRY`]. Lasts until nothing
+/// listens to `told`.
+fn follow_hosts(endpoint: &str, told: &Sender<HostsTold>) {
+    let follow = || -> Result<(), sc_rex::Error> {
+        let mut control = home(endpoint)?;
+        let socket = control.get_ref().fd().map_err(sc_rex::Error::Io)?;
+        let mut hash: Option<String> = None;
+        loop {
+            if hash.is_none() {
+                let list = hosts::list(&mut control)?;
+                hash = Some(list.hash);
+                if told.send(HostsTold::Listed(list.hosts)).is_err() {
+                    control.close();
+                    return Ok(());
+                }
+            }
+            let link = control.get_ref();
+            link.set_nonblocking(true).map_err(sc_rex::Error::Io)?;
+            let end = loop {
+                match control.poll() {
+                    Ok(Some(Incoming::Event { payload, .. })) => {
+                        let new = hosts::changed(&payload);
+                        if new.is_some_and(|new| Some(new) != hash.as_deref()) {
+                            hash = None;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break Ok(()),
+                    Err(e) => break Err(e),
+                }
+            };
+            let link = control.get_ref();
+            link.set_nonblocking(false).map_err(sc_rex::Error::Io)?;
+            end?;
+            if hash.is_some() {
+                wait(Some(&socket), None, Instant::now() + HOSTS_WAIT);
+            }
+        }
+    };
+    let mut said_old = false;
+    loop {
+        let retry = match follow() {
+            Ok(()) => return,
+            Err(e) if hosts::unknown(&e) => {
+                if !std::mem::replace(&mut said_old, true) {
+                    warn!(%e, "this machine's Rex server is too old to keep hosts");
+                }
+                HOSTS_RETRY_OLD
+            }
+            Err(e) => {
+                debug!(%e, endpoint, "no host list from this machine's Rex server");
+                HOSTS_RETRY
+            }
+        };
+        std::thread::sleep(retry);
+    }
+}
+
+/// Puts the server `entry` names in the host list of the server at
+/// `endpoint`: the host as stored, and the list after.
+fn add_host(endpoint: &str, entry: &str) -> Result<(Listed, Vec<Listed>), String> {
+    let mut control = home(endpoint).map_err(|e| hosts_why(&e))?;
+    let list = hosts::list(&mut control).map_err(|e| hosts_why(&e))?;
+    let host = match hosts::moving(entry, &list.hosts) {
+        Move::Put(host) => host,
+        Move::There => return Err("its machine is in the host list already".into()),
+        Move::NoServer => return Err("it is not a Rex server's address".into()),
+    };
+    let stored = hosts::put(&mut control, host).map_err(|e| hosts_why(&e))?;
+    let list = hosts::list(&mut control).map_err(|e| hosts_why(&e))?;
+    control.close();
+    Ok((stored, list.hosts))
+}
+
+/// Removes host `id` from the host list of the server at `endpoint`: the
+/// list after.
+fn forget_host(endpoint: &str, id: &str) -> Result<Vec<Listed>, String> {
+    let mut control = home(endpoint).map_err(|e| hosts_why(&e))?;
+    hosts::remove(&mut control, id).map_err(|e| hosts_why(&e))?;
+    let list = hosts::list(&mut control).map_err(|e| hosts_why(&e))?;
+    control.close();
+    Ok(list.hosts)
+}
+
+type MovedHosts = Vec<(String, Result<(), Unmoved>)>;
+
+/// Gives the host list of the server at `endpoint` each of `entries`, which
+/// an older config or `state.toml` named, unless it has the machine
+/// already: how each went, and the list after. An entry is done only once
+/// the server has answered for it, so one it could not take is kept.
+fn move_hosts(endpoint: &str, entries: Vec<String>) -> (MovedHosts, Option<Vec<Listed>>) {
+    let unmoved = |e: &sc_rex::Error| Unmoved {
+        why: hosts_why(e),
+        away: !matches!(e, sc_rex::Error::Rpc(_)),
+    };
+    let mut control = match home(endpoint) {
+        Ok(control) => control,
+        Err(e) => {
+            let went = entries.into_iter().map(|entry| (entry, Err(unmoved(&e))));
+            return (went.collect(), None);
+        }
+    };
+    let mut put = |entry: &str| -> Result<(), sc_rex::Error> {
+        let list = hosts::list(&mut control)?;
+        match hosts::moving(entry, &list.hosts) {
+            Move::Put(host) => {
+                let label = hosts::put(&mut control, host)?.label;
+                info!(
+                    entry,
+                    label, "a Rex host moved to this machine's server's list"
+                );
+            }
+            Move::There => debug!(entry, "the Rex host is in the server's list already"),
+            Move::NoServer => warn!(entry, "not a Rex server's address, dropped"),
+        }
+        Ok(())
+    };
+    let went: MovedHosts = entries
+        .into_iter()
+        .map(|entry| {
+            let how = put(&entry).map_err(|e| unmoved(&e));
+            (entry, how)
+        })
+        .collect();
+    let list = hosts::list(&mut control).ok().map(|list| list.hosts);
+    control.close();
+    (went, list)
 }
 
 /// A connection that can ask about every session and is sent their events,
@@ -1064,6 +1264,7 @@ impl State {
     /// for a frame when what the sessions show has changed. An open omnibar
     /// follows too.
     pub(crate) fn poll_rex(&mut self) {
+        self.poll_rex_hosts();
         self.poll_rex_search();
         self.poll_rex_making();
         self.poll_rex_creating();
@@ -1110,6 +1311,148 @@ impl State {
         if self.rex.search_again {
             self.rex_search();
         }
+    }
+
+    /// Starts following this machine's server's hosts, once, and takes what
+    /// the threads asking about them have told.
+    fn poll_rex_hosts(&mut self) {
+        if !std::mem::replace(&mut self.rex.hosts_asked, true) {
+            if let Some(socket) = sc_rex::local_socket() {
+                let endpoint = socket.to_string_lossy().into_owned();
+                let (tx, rx) = channel();
+                let tell = tx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("rex-hosts".into())
+                    .spawn(move || follow_hosts(&endpoint, &tell));
+                match spawned {
+                    Ok(_) => self.rex.hosts_told = Some((tx, rx)),
+                    Err(e) => warn!(%e, "cannot follow the Rex hosts"),
+                }
+            }
+        }
+        loop {
+            let told = match &self.rex.hosts_told {
+                Some((_, told)) => told.try_recv(),
+                None => return,
+            };
+            match told {
+                Ok(told) => self.rex_hosts_told(told),
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn rex_hosts_told(&mut self, told: HostsTold) {
+        match told {
+            HostsTold::Listed(listed) => {
+                if listed != self.rex.listed {
+                    self.rex.listed = listed;
+                    self.rex.name_hosts();
+                    self.rex_hosts_named();
+                }
+                self.rex_move_hosts();
+            }
+            HostsTold::Added(_, Ok(key)) => {
+                if self.omnibar.open {
+                    self.omnibar.model.set_hosts(self.rex_hosts());
+                    self.omnibar.model.added(&key);
+                    self.needs_render = true;
+                }
+            }
+            HostsTold::Added(entry, Err(why)) => {
+                warn!(why, entry, "the Rex host was not added");
+                let text = format!("{entry} was not added · {why}");
+                self.say("rex", Said::News(text));
+            }
+            HostsTold::Kept(label, why) => {
+                warn!(why, label, "the Rex host was not forgotten");
+                let text = format!("{label} was not forgotten · {why}");
+                self.say("rex", Said::News(text));
+            }
+            HostsTold::Moved(went) => {
+                let mut moved = false;
+                let mut kept: Vec<(String, Unmoved)> = Vec::new();
+                for (entry, how) in went {
+                    match how {
+                        Ok(()) => moved |= self.model.rex_host_moved(&entry, &self.rex.config_old),
+                        Err(unmoved) => kept.push((entry, unmoved)),
+                    }
+                }
+                if moved {
+                    self.rex_keep_old();
+                }
+                let away = kept.iter().any(|(_, unmoved)| unmoved.away);
+                self.rex.moving = match away {
+                    true => Moving::Idle,
+                    false => Moving::Tried,
+                };
+                if let Some((entry, unmoved)) = kept.first().filter(|_| !away) {
+                    let why = &unmoved.why;
+                    warn!(why, entry, left = kept.len(), "Rex hosts were not moved");
+                    let text = match kept.len() {
+                        1 => format!("{entry} is not in the Rex host list yet · {why}"),
+                        n => format!("{n} hosts are not in the Rex host list yet · {why}"),
+                    };
+                    self.say("rex", Said::News(text));
+                }
+            }
+        }
+    }
+
+    /// Gives this machine's server's list what an older config and
+    /// `state.toml` still name ([`move_hosts`]), unless that is out or was
+    /// tried.
+    fn rex_move_hosts(&mut self) {
+        if self.rex.old.is_empty() || self.rex.moving != Moving::Idle {
+            return;
+        }
+        let (Some((tell, _)), Some(socket)) = (&self.rex.hosts_told, sc_rex::local_socket()) else {
+            return;
+        };
+        let endpoint = socket.to_string_lossy().into_owned();
+        let (tell, entries) = (tell.clone(), self.rex.old.clone());
+        let spawned = std::thread::Builder::new()
+            .name("rex-hosts-move".into())
+            .spawn(move || {
+                let (went, listed) = move_hosts(&endpoint, entries);
+                if let Some(listed) = listed {
+                    let _ = tell.send(HostsTold::Listed(listed));
+                }
+                let _ = tell.send(HostsTold::Moved(went));
+            });
+        match spawned {
+            Ok(_) => self.rex.moving = Moving::Out,
+            Err(e) => warn!(%e, "cannot move the Rex hosts"),
+        }
+    }
+
+    /// The config was read again: what it names of old is moved too.
+    pub(crate) fn rex_old_hosts_changed(&mut self) {
+        self.rex.set_old(&self.model);
+        if self.rex.moving == Moving::Tried {
+            self.rex.moving = Moving::Idle;
+        }
+        self.rex_move_hosts();
+    }
+
+    /// Saves what is left to move, and asks only that.
+    fn rex_keep_old(&mut self) {
+        let path = sc_shell_model::persist::state_path();
+        if let Err(e) = sc_shell_model::persist::save(&self.model, &path) {
+            warn!(?e, "the Rex hosts left to move could not be kept");
+        }
+        self.rex.set_old(&self.model);
+        self.rex_hosts_named();
+    }
+
+    /// The hosts asked changed: a search that is out, or an open omnibar,
+    /// asks them.
+    fn rex_hosts_named(&mut self) {
+        if self.omnibar.open || self.rex.search.is_some() {
+            self.rex.search_again = true;
+            self.rex_search();
+        }
+        self.needs_render = true;
     }
 
     /// Opens the windows of blocks a keypress made ([`Self::rex_terminal`]).
@@ -2107,56 +2450,90 @@ impl State {
                 key: named.key.clone(),
                 label: named.server.label.clone(),
                 names: names.collect(),
-                source: named.source,
+                source: named.source.clone(),
                 reach: Reach::Asking,
             });
         }
         hosts
     }
 
-    /// Asks the server `entry` names on every search from now on, as a
-    /// `[rex] hosts` entry is, and keeps it in `state.toml`. An open
-    /// omnibar goes to it. `Err` says why not.
+    /// Adds the server `entry` names to this machine's server's host list,
+    /// on a thread: an open omnibar goes to it once it is there, and a
+    /// notice says why when it is not. `Err` says why it was not tried.
     pub(crate) fn rex_add_host(&mut self, entry: &str) -> Result<(), String> {
-        let entry = entry.trim();
-        if probe::configured(entry).is_none() {
+        let entry = entry.trim().to_owned();
+        if probe::configured(&entry).is_none() {
             return Err(format!("{entry} is not a Rex server's address"));
         }
-        if let Some(h) = self.rex_hosts().iter().find(|h| h.is(entry)) {
+        if let Some(h) = self.rex_hosts().iter().find(|h| h.is(&entry)) {
             return Err(format!("{} is known already", h.machine()));
         }
-        if !self.model.add_rex_host(entry) {
-            return Err(format!("{entry} is kept already"));
-        }
-        self.rex_hosts_changed();
-        if self.omnibar.open {
-            self.omnibar.model.set_hosts(self.rex_hosts());
-            self.omnibar.model.added(entry);
-        }
+        let (Some((tell, _)), Some(socket)) = (&self.rex.hosts_told, sc_rex::local_socket()) else {
+            return Err("no Rex server on this machine to keep it".into());
+        };
+        let endpoint = socket.to_string_lossy().into_owned();
+        let tell = tell.clone();
+        std::thread::Builder::new()
+            .name("rex-host-add".into())
+            .spawn(move || {
+                let added = add_host(&endpoint, &entry).map(|(stored, listed)| {
+                    let _ = tell.send(HostsTold::Listed(listed));
+                    listed_key(&stored)
+                });
+                let _ = tell.send(HostsTold::Added(entry, added));
+            })
+            .map_err(|e| format!("cannot ask the Rex server: {e}"))?;
         Ok(())
     }
 
-    /// No longer asks the server added as `entry`. `Err` when it was not.
+    /// Removes the host known as `entry` (its key, its label or its
+    /// address) from this machine's server's host list, on a thread; one
+    /// still to move there is only no longer asked. `Err` says why it was
+    /// not tried: a host the server's configuration declares stays.
     pub(crate) fn rex_forget_host(&mut self, entry: &str) -> Result<(), String> {
-        if !self.model.forget_rex_host(entry) {
-            return Err(format!("{entry} was not added here"));
+        let entry = entry.trim();
+        let hosts = self.rex_hosts();
+        let named = |h: &&Host| h.key == entry || h.label == entry || h.is(entry);
+        let listed = |h: &&Host| matches!(h.source, HostSource::Listed(_) | HostSource::Old);
+        let Some(host) = hosts.iter().filter(listed).find(named) else {
+            return Err(format!("{entry} is not in the host list"));
+        };
+        let label = host.label.clone();
+        match &host.source {
+            HostSource::Old => {
+                self.model.rex_host_moved(&host.key, &self.rex.config_old);
+                self.rex_keep_old();
+                if self.omnibar.open {
+                    self.omnibar.model.set_hosts(self.rex_hosts());
+                }
+                return Ok(());
+            }
+            HostSource::Listed(Some(declared)) => {
+                return Err(format!(
+                    "{label} is declared in the Rex server's {declared}"
+                ));
+            }
+            _ => {}
         }
-        self.rex_hosts_changed();
-        if self.omnibar.open {
-            self.omnibar.model.set_hosts(self.rex_hosts());
-        }
+        let stored = self.rex.listed.iter().find(|h| listed_key(h) == host.key);
+        let Some(id) = stored.map(|h| h.id.clone()).filter(|id| !id.is_empty()) else {
+            return Err(format!("{label} has no id in the host list"));
+        };
+        let (Some((tell, _)), Some(socket)) = (&self.rex.hosts_told, sc_rex::local_socket()) else {
+            return Err("no Rex server on this machine".into());
+        };
+        let endpoint = socket.to_string_lossy().into_owned();
+        let tell = tell.clone();
+        std::thread::Builder::new()
+            .name("rex-host-forget".into())
+            .spawn(move || {
+                let _ = tell.send(match forget_host(&endpoint, &id) {
+                    Ok(listed) => HostsTold::Listed(listed),
+                    Err(why) => HostsTold::Kept(label, why),
+                });
+            })
+            .map_err(|e| format!("cannot ask the Rex server: {e}"))?;
         Ok(())
-    }
-
-    fn rex_hosts_changed(&mut self) {
-        let path = sc_shell_model::persist::state_path();
-        if let Err(e) = sc_shell_model::persist::save(&self.model, &path) {
-            warn!(?e, "the Rex hosts could not be kept");
-        }
-        self.rex.set_added(&self.model.rex_hosts);
-        self.rex.search_again = true;
-        self.rex_search();
-        self.needs_render = true;
     }
 
     /// Opens the session's terminal blocks that aren't open yet, on a
@@ -2303,7 +2680,7 @@ mod tests {
 
     #[test]
     fn a_tailnet_machine_is_listed_only_once_it_answered_as_a_server() {
-        let asked = |source, known, answer: Option<Result<String, Answer>>| {
+        let asked = |source: HostSource, known, answer: Option<Result<String, Answer>>| {
             let server = probe::configured("fox.x.ts.net:7297").unwrap();
             let (reach, endpoint) = answer.map_or((Reach::Asking, None), reach_of);
             Asked {
@@ -2319,28 +2696,31 @@ mod tests {
             .reached()
             .map(|r| (r.host.reach, r.endpoint))
         };
-        let tailnet = HostSource::Tailnet;
+        let tailnet = || HostSource::Tailnet;
         let silent = || Some(Err(Answer::Silent));
-        assert_eq!(asked(tailnet, false, None), None);
-        assert_eq!(asked(tailnet, false, silent()), None);
-        assert_eq!(asked(tailnet, false, Some(Err(Answer::Other))), None);
-        assert_eq!(asked(tailnet, true, silent()), Some((Reach::Silent, None)));
+        assert_eq!(asked(tailnet(), false, None), None);
+        assert_eq!(asked(tailnet(), false, silent()), None);
+        assert_eq!(asked(tailnet(), false, Some(Err(Answer::Other))), None);
+        assert_eq!(
+            asked(tailnet(), true, silent()),
+            Some((Reach::Silent, None))
+        );
         let fox = "https://fox.x.ts.net:7297".to_string();
         assert_eq!(
-            asked(tailnet, false, Some(Ok(fox.clone()))),
+            asked(tailnet(), false, Some(Ok(fox.clone()))),
             Some((Reach::Answering, Some(fox)))
         );
         let no = Some(Err(Answer::Refused("no account".into())));
         assert_eq!(
-            asked(tailnet, false, no),
+            asked(tailnet(), false, no),
             Some((Reach::Refused("no account".into()), None))
         );
         assert_eq!(
-            asked(HostSource::Config, false, silent()),
+            asked(HostSource::Listed(None), false, silent()),
             Some((Reach::Silent, None))
         );
         assert_eq!(
-            asked(HostSource::Added, false, Some(Err(Answer::Other))),
+            asked(HostSource::Old, false, Some(Err(Answer::Other))),
             Some((Reach::NoServer, None))
         );
     }

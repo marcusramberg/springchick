@@ -128,8 +128,8 @@ impl Session {
 /// A Rex server a session can be started on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
-    /// What [`Target::NewSession`] names it by: the entry that added it,
-    /// else where it answers.
+    /// What [`Target::NewSession`] names it by: its id in the host list,
+    /// else the entry that named it or where it answers.
     pub key: String,
     /// What its sessions' `host` says; `here` for this machine.
     pub label: String,
@@ -140,15 +140,25 @@ pub struct Host {
 }
 
 /// How springchick knows of a Rex server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostSource {
     Here,
     /// It answered as one on the tailnet.
     Tailnet,
-    /// `[rex] hosts`.
-    Config,
-    /// Added from the omnibar: it can be forgotten there too.
-    Added,
+    /// In this machine's Rex server's host list, with where that server's
+    /// configuration declares it, such as `init.lua:4`; `None` for one a
+    /// client put there.
+    Listed(Option<String>),
+    /// Named by an older config or `state.toml`, and not in the list yet.
+    Old,
+}
+
+impl HostSource {
+    /// Whether the omnibar can forget the host: a declared one is its
+    /// server's configuration's to remove.
+    pub fn forgettable(&self) -> bool {
+        matches!(self, HostSource::Listed(None) | HostSource::Old)
+    }
 }
 
 /// What a Rex server answered on the last search.
@@ -171,7 +181,7 @@ impl Host {
         }
     }
 
-    /// Whether `entry`, as `[rex] hosts` spells one, names this server.
+    /// Whether `entry`, as the omnibar's add spells one, names this server.
     pub fn is(&self, entry: &str) -> bool {
         let entry = entry.trim();
         if self.key == entry {
@@ -188,11 +198,11 @@ impl Host {
     }
 
     fn meta(&self) -> String {
-        let source = match self.source {
-            HostSource::Here => "",
+        let source = match &self.source {
+            HostSource::Here | HostSource::Listed(None) => "",
             HostSource::Tailnet => "tailnet",
-            HostSource::Config => "config",
-            HostSource::Added => "added",
+            HostSource::Listed(Some(declared)) => declared,
+            HostSource::Old => "not listed yet",
         };
         let reach = match &self.reach {
             Reach::Answering => String::new(),
@@ -811,7 +821,7 @@ impl Omnibar {
                 plan.hints.clear();
             }
             plan.note = Some(note);
-            let added = |h: &&Host| &h.key == key && h.source == HostSource::Added;
+            let added = |h: &&Host| &h.key == key && h.source.forgettable();
             if matches!(r.target, Target::NewSession(_)) && f.hosts.iter().any(|h| added(&h)) {
                 plan.hints.push(("ctrl+d", "forget".into()));
             }
@@ -1159,7 +1169,7 @@ impl Omnibar {
     /// the cursor takes the next one, or the one before when there is none.
     fn dismiss(&mut self, group: bool) -> Option<Outcome> {
         if let Target::NewSession(key) = &self.current()?.target {
-            let added = |h: &Host| &h.key == key && h.source == HostSource::Added;
+            let added = |h: &Host| &h.key == key && h.source.forgettable();
             return match self.facts.hosts.iter().any(added) {
                 true => Some(Outcome::Run(Target::ForgetHost(key.clone()))),
                 false => None,
@@ -1592,7 +1602,10 @@ fn host_note(f: &Facts, target: &Target) -> Note {
     let note = |text: String, warn| Note { text, warn };
     if let Target::AddHost(entry) = target {
         return match sc_rex::probe::configured(entry) {
-            Some(_) => note(format!("Asks {entry} on every search from now on."), false),
+            Some(_) => note(
+                format!("Adds {entry} to the hosts this machine's Rex server keeps."),
+                false,
+            ),
             None => note(
                 "Not a Rex server's address: NAME, NAME:PORT or https://NAME:PORT.".into(),
                 true,
@@ -2573,6 +2586,7 @@ mod tests {
         Host {
             key: match source {
                 HostSource::Tailnet => format!("https://{name}:7297"),
+                HostSource::Listed(_) => format!("host:{label}"),
                 _ => name.clone(),
             },
             label: label.into(),
@@ -2593,8 +2607,13 @@ mod tests {
                     reach: Reach::Answering,
                 },
                 host("fox", HostSource::Tailnet, Reach::Answering),
-                host("mtop", HostSource::Config, Reach::Silent),
-                host("box", HostSource::Added, Reach::Answering),
+                host(
+                    "mtop",
+                    HostSource::Listed(Some("init.lua:4".into())),
+                    Reach::Silent,
+                ),
+                host("box", HostSource::Listed(None), Reach::Answering),
+                host("old", HostSource::Old, Reach::Asking),
             ],
             ..facts()
         }
@@ -2616,8 +2635,9 @@ mod tests {
             [
                 ("hosts", "this machine", ""),
                 ("hosts", "fox", "tailnet"),
-                ("hosts", "mtop", "config · not answering"),
-                ("hosts", "box", "added"),
+                ("hosts", "mtop", "init.lua:4 · not answering"),
+                ("hosts", "box", ""),
+                ("hosts", "old", "not listed yet · asking…"),
             ]
         );
         o.select(1);
@@ -2677,7 +2697,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_host_added_here_is_forgotten_here() {
+    fn a_host_its_server_s_config_declares_is_not_forgotten_here() {
         let mut o = Omnibar::default();
         o.open(with_hosts(), Mode::Hosts, false);
         o.select(2);
@@ -2687,7 +2707,12 @@ mod tests {
         assert!(hints.contains(&("ctrl+d", "forget".into())));
         assert_eq!(
             o.key(Key::Dismiss),
-            Some(Outcome::Run(Target::ForgetHost("box.x.ts.net".into())))
+            Some(Outcome::Run(Target::ForgetHost("host:box".into())))
+        );
+        o.select(4);
+        assert_eq!(
+            o.key(Key::Dismiss),
+            Some(Outcome::Run(Target::ForgetHost("old.x.ts.net".into())))
         );
     }
 
@@ -2699,9 +2724,9 @@ mod tests {
         o.field.fill("ruter");
         o.edited();
         f.hosts
-            .push(host("ruter", HostSource::Added, Reach::Asking));
+            .push(host("ruter", HostSource::Listed(None), Reach::Asking));
         o.set_hosts(f.hosts.clone());
-        o.added("ruter.x.ts.net");
+        o.added("host:ruter");
         assert_eq!(o.current().unwrap().name, "ruter");
         assert_eq!(o.key(Key::Enter), None);
         f.hosts.last_mut().unwrap().reach = Reach::Answering;

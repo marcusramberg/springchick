@@ -776,7 +776,7 @@ impl State {
         let session_lock = session_lock::SessionLock::new(&dh);
 
         let model = persist::load(&persist::state_path()).unwrap_or_default();
-        rex.set_added(&model.rex_hosts);
+        rex.set_old(&model);
         let (app_catalog, icon_cache, entries) = scan_catalog();
 
         let mut model = model;
@@ -1061,6 +1061,7 @@ impl State {
         self.lock_on_blank = config.lock_on_blank;
         self.locker = config.locker.clone();
         self.rex.set_config(&config.rex);
+        self.rex_old_hosts_changed();
         self.show_touches = config.show_touches;
         self.save_screenshots = config.save_screenshots;
         self.rail_status.reduce_motion = config.bar.reduce_motion;

@@ -83,17 +83,34 @@ mod tests {
         m.frecency.record_launch("org.gnome.Maps", 12345);
         m.scales.insert("LG|LG 27UL850|905NTAB1C123".into(), 1.25);
         m.locked_workspaces = vec!["mail".into(), String::new()];
-        m.add_rex_host("fox.x.ts.net:7297");
+        m.rex_hosts_moved = vec!["fox.x.ts.net:7297".into()];
         save(&m, &path).unwrap();
         let back = load(&path).unwrap();
         assert_eq!(back.scales, m.scales);
         assert_eq!(back.locked_workspaces, m.locked_workspaces);
-        assert_eq!(back.rex_hosts, m.rex_hosts);
+        assert_eq!(back.rex_hosts_moved, m.rex_hosts_moved);
         // A file from before there were scales still loads.
         std::fs::write(&path, "dock = []\n").unwrap();
         assert!(load(&path).unwrap().scales.is_empty());
         assert!(load(&path).unwrap().locked_workspaces.is_empty());
-        assert!(load(&path).unwrap().rex_hosts.is_empty());
+        assert!(load(&path).unwrap().rex_hosts_moved.is_empty());
+    }
+
+    #[test]
+    fn an_older_file_s_rex_hosts_stay_until_they_are_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        std::fs::write(&path, "rex_hosts = [\"fox.x.ts.net:7297\", \"mtop\"]\n").unwrap();
+        let mut m = load(&path).unwrap();
+        assert_eq!(m.rex_hosts, ["fox.x.ts.net:7297", "mtop"]);
+        save(&m, &path).unwrap();
+        assert_eq!(load(&path).unwrap().rex_hosts, m.rex_hosts);
+        assert!(m.rex_host_moved("fox.x.ts.net:7297", &[]));
+        assert!(m.rex_host_moved("mtop", &[]));
+        save(&m, &path).unwrap();
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("rex_hosts"));
     }
 
     #[test]

@@ -214,16 +214,16 @@ pub const COMMANDS: &[Command] = &[
         args: &[req(
             "ADDRESS",
             Kind::Text,
-            "NAME, NAME:PORT or https://NAME:PORT, as in [rex] hosts",
+            "NAME, NAME:PORT or https://NAME:PORT",
         )],
-        help: "Ask a Rex server on every search from now on, as the omnibar's add does",
+        help: "Add a Rex server to this machine's Rex server's hosts, as the omnibar's add does",
         examples: &["host-add fox.example.ts.net:7297"],
     },
     Command {
         name: "host-forget",
         group: Group::Shell,
-        args: &[req("ADDRESS", Kind::Text, "As it was added")],
-        help: "Stop asking a Rex server added with host-add or the omnibar",
+        args: &[req("HOST", Kind::Text, "Its KEY or LABEL in hosts, or its address")],
+        help: "Remove a Rex server from this machine's Rex server's hosts",
         examples: &["host-forget fox.example.ts.net:7297"],
     },
     Command {

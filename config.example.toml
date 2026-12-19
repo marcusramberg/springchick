@@ -185,14 +185,12 @@ repeat_rate = 25   # repeats per second; 0 turns repeat off
 dictionaries = [] # e.g. ["nb", "en_US"]
 
 # Rex servers (superlogical.com/rex), whose sessions the omnibar lists beside
-# this machine's own. Every computer on the tailnet is asked without being
-# named here: a device named `rex`, `rex-NAME` or `NAME-rex` on port 443, any
-# other on 7297. One that turns out to run no server is left alone for an
-# hour. Name a server the tailnet doesn't show, or one on another port:
-#   hosts  asked on every search. "https://NAME:PORT", 443 without a port;
-#          "NAME:PORT", which means https; or a bare "NAME", tried on 443 and
-#          then on 7297. NAME is the one on the server's certificate, such as
-#          its full MagicDNS name
+# this machine's own. The servers asked are the hosts this machine's Rex
+# server keeps (`rex hosts`, or `rex.host` in its init.lua): the omnibar's
+# hosts add to that list and forget from it. Every computer on the tailnet
+# is asked too, without being in the list: a device named `rex`, `rex-NAME`
+# or `NAME-rex` on port 443, any other on 7297. One that turns out to run no
+# server is left alone for an hour.
 #   local_terminals  the terminal key makes a Rex session on this machine,
 #          named after the workspace it opens on, instead of a plain
 #          terminal. Without a server answering here it opens a plain one.
@@ -205,7 +203,6 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          for all of them (crates/termxy), started by its socket unit,
 #          termxy.socket. A terminal it can't show opens in ghostty.
 [rex]
-hosts = [] # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true
 terminal = "ghostty"
 
