@@ -1,4 +1,4 @@
-# springchick config. Every option is shown at its built-in default.
+# springchick config options
 #
 # Lookup, first found wins: $SPRINGCHICK_CONFIG,
 # $XDG_CONFIG_HOME/springchick/config.toml (or ~/.config/...),
@@ -9,134 +9,93 @@
 # `uclamp_min`, `gpu_min_mhz`, `vrr` (restart) and `prefer_no_csd` (new
 # windows only).
 #
-# include: other TOML files to merge, e.g. a theme. Must precede the first
-# [section]. Relative paths resolve against the including file; includes nest.
-# Later files override earlier ones, and this file overrides them all.
-# [[keybinds.binding]] entries accumulate instead: for the same key, mods and
-# press the last wins; for a chord, the most keys, then the last. A missing or
-# broken include is skipped with a warning, as is any past the 256th.
+# Add include files, must be specified before the sections. unknown
+# files are skipped with a warning.
 # include = ["themes/nord.toml", "keybinds.toml"]
 
 [main]
-# Shell commands, run via `sh -c` once the Wayland socket exists.
+# These are executed once wayland is available via 'sh'
 # startup = [
 #   "wvkbd-mobintl --hidden",
 #   "mako",
 # ]
 
-# Output scale advertised to clients. May be fractional (e.g. 2.5). This is
-# the scale of a screen springchick hasn't seen before; one set from the
-# Displays drawer (or any wlr-output-management client) is remembered for
-# that screen, by its EDID, in state.toml.
+# Default dpi for new displays. Displays control takes presedence
 dpi = 3
 
 # Idle seconds before the panel blanks. 0 disables.
 idle_blank_secs = 600
 
-# Corner radius (physical px) of shrunken app cards; other radii scale from
-# it. "auto": the panel's corner radius from gmobile's device database
-# (see `GMOBILE_DT_COMPATIBLES`), else 120.
+# Corner radius in px of app cards; other radii scale from it. "auto": the 
+# panel's corner radius from gmobile's device database (see `GMOBILE_DT_COMPATIBLES`), 
+# else 120. Set 0 on desktop to avoid rounded corners. 
 card_radius = "auto"
 
-# Time (ms) the accelerometer must hold an orientation before a fullscreen
-# app turns. Debounces a wobble past the diagonal. 0 turns at once.
+# ms the accelerometer must hold an orientation before a app turns. 0 turns at once.
 rotation_settle_ms = 400
 
-# Half-duration (ms) of the fade to black around a rotation. 0 swaps instantly.
+# Adds a fade to the rotation for a smoother feeling. 0 disables
 rotation_fade_ms = 130
 
-# Rotate Home and ordinary windows with the device, as fullscreen apps do.
-# Holds an accelerometer claim whenever the screen is lit (otherwise only in
-# fullscreen apps). `springchick ipc rotation enable|disable` overrides this
-# until the next reload.
+# Rotate everything not just fullscreen apps; can be enabled in Switches contrals as well as ipc
 rotate_ui = false
 
 # PNG, JPEG or WebP behind Home and the lock screen, scaled to cover the
 # screen. Absolute path or ~/... Unset: the [theme] background colour.
 # wallpaper = "~/Pictures/wallpaper.jpg"
 
-# Replaces `wallpaper` in light mode: whenever the GNOME colour scheme
-# (the Switches drawer's dark mode, `gsettings`) is not prefer-dark.
+# Override wallpaper in light mode. (Set through switches)
 # wallpaper_light = "~/Pictures/wallpaper-light.jpg"
 
 # Wide outputs: draw the wallpaper in the gaps around and between the window
-# columns, instead of the [theme] background colour. No effect on fullscreen
-# apps or phone-width layouts.
+# columns, instead of the [theme] background colour. 
 wallpaper_behind_windows = false
 
 # Draw a marker under each touch/pointer contact, for demo recordings.
 show_touches = false
 
-# Save each screenshot to Screenshots/ in XDG_PICTURES_DIR (else ~/Pictures),
+# Save screenshot to Screenshots/ in XDG_PICTURES_DIR (or ~/Pictures),
 # in addition to the clipboard.
 save_screenshots = true
 
 # Touchpad content follows the fingers.
 natural_scroll = true
 
-# The same for mouse wheels: rolling the wheel down moves the content down.
+# rolling the wheel down moves the content down.
 mouse_natural_scroll = false
 
-# Swap the primary and secondary buttons, for the left hand. A touchpad's
-# taps stay as they are; its physical buttons, or a clickpad's button areas,
-# swap. "mouse" is anything else that points: trackballs, pointing sticks.
+# Leftie support. Swap buttons
 touchpad_left_handed = false
 mouse_left_handed = false
 
-# With columns, a touchpad swipe with this many fingers (3 to 5) drags the
-# view: sideways through the columns, or up and down between workspaces,
-# whichever way the fingers set out. Past the last column or workspace it
-# gives only a little, against resistance. swipe_speed scales how far the
-# view moves for the fingers' travel; the same travel moves it the same
-# distance however fast. Letting go once the view has moved swipe_threshold
-# logical px, or while the fingers are still moving quickly, goes on that
-# way, to the next column at least or the next workspace; otherwise the view
-# springs back. natural_scroll decides whether the content or the view
-# follows the fingers.
+# Multitouch swipe gestures for column view navigaation.
 swipe_fingers = 3
 swipe_speed = 1.0
 swipe_threshold = 40
 
-# Edge holding the switcher's front card, close button and workspace dots:
-# "right" or "left". "left" mirrors the whole deck for left-handed use.
+# Switcher alignment "right" or "left". "left" mirrors the whole deck for left-handed use.
 side = "right"
 
-# How an app level shows a workspace.
+
 #   "deck"     one window at a time, as on a phone
 #   "columns"  windows tiled side by side, each a third, half, two thirds or
 #              all of the width, beside a rail with the workspace dots
 #   "auto"     columns on a panel whose height is at most 70% of its width as
 #              mounted, so not on a phone turned on its side
-# Without columns the rail is a bar along the top, with the clock and the
-# status. Home then stands on a foot where the omnibar rests, a tap away, and
-# the recents on a toolbar of the rail's icons, whose drawers open over it.
 layout = "auto"
 
-# Columns: keep the focused column centred in the view. Off: scroll only far
-# enough to show it.
+# if disabled, only move columns into view
 center_focused_column = false
 
-# Show workspace names beside the minimap's strips. A remote Rex session's
-# machine is named right after its strip either way, with "· offline" and
-# fainter marks while its link is down.
+# Show workspace names and remote session hosts in minimap
 minimap_names = true
 
-# Lock the session whenever the screen goes dark (power key, idle, suspend).
-# The lock screen is sc-lock: a keyboard types any password into it, its pad
-# on a touchscreen only digits, and a finger enrolled with fprintd unlocks
-# too. So on a phone without a keyboard leave this off unless your password
-# is a PIN or a finger is enrolled. Recover with `loginctl unlock-session`
-# over ssh.
 lock_on_blank = false
 
-# A lock screen of your own, in sc-lock's place: an ext-session-lock-v1
-# client run via `sh -c` whenever logind asks the session to lock (`loginctl
-# lock-session`), for lock_on_blank and for the `lock` action. e.g.
-# "swaylock -f".
+# Override built in locker with your own command
 locker = ""
 
-# Ask toplevels to drop their titlebars. Dialogs keep theirs, so GTK file
-# choosers still show Open/Cancel.
+# Ask apps to not decorate their windows
 prefer_no_csd = true
 
 # Scheduler util_min floor (0..=1024) on the render thread while drawing.
@@ -145,14 +104,12 @@ prefer_no_csd = true
 #   "auto"  just above the little cluster's cpu_capacity, raised while frames
 #           miss the refresh interval; off on symmetric CPUs. Also raises the
 #           big clusters' cpufreq scaling_min_freq when that is writable
-#           (the NixOS module makes it so for the video group)
 #   "off"   no floor (same as 0)
 #   <n>     explicit, e.g. 450 on the FP5 (little cluster is 382)
 uclamp_min = "auto"
 
 # GPU devfreq min_freq while drawing, so a gesture's first frames don't wait
 # for the governor. Thermal limits still cap it. Requires a writable min_freq
-# (the NixOS module adds a udev rule for the video group).
 #   "auto"  the lowest clock at or above half the top one
 #   "off"   no floor (same as 0)
 #   <n>     MHz
@@ -162,81 +119,47 @@ gpu_min_mhz = "auto"
 # applies when the log shows "connector supports VRR" at startup.
 vrr = true
 
-# Seat keymap, applied live on reload. Empty fields fall back to the
-# XKB_DEFAULT_* environment, then "us". Several layouts switch with a grp:
-# option; the on-screen keyboard then gains a "lang" key cycling the same
-# groups, with labels and long-press accents from the active one. xkb drops
-# layouts past the fourth.
+# Seat keymap, applied live on reload. default `to the XKB_DEFAULT_* environment, 
+# then "us".  If multiple layouts are set with a ','
+# the on-screen keyboard then gains a "lang" key cycling the same
+# groups, with labels and long-press accents from the active one. 
 [xkb]
 model = ""
-layout = ""  # e.g. "no,us"
+layout = ""        # e.g. "no,us"
 variant = ""
-options = "" # e.g. "grp:win_space_toggle"
+options = ""       # e.g. "grp:win_space_toggle"
 repeat_delay = 500 # ms a key is held before it repeats
 repeat_rate = 25   # repeats per second; 0 turns repeat off
 
-# On-screen keyboard word completion. Words you have typed, and the pairs they
-# come in, are learned and always completed. Word lists rank everything else
-# by frequency: `springchick/predict/NAME.txt` in the XDG data dirs. The
-# package ships every AOSP LatinIME list ("nb", "en_US", "de", "fr", "sv", ...)
+# On-screen keyboard word completion. Will remember and prefer your history
+# Dictionaries by frequency: `springchick/predict/NAME.txt` in the XDG data dirs. 
+# The package ships every AOSP LatinIME list ("nb", "en_US", "de", "fr", "sv", ...)
 # via scripts/predict-lists.sh; a list of your own in ~/.local/share wins.
 # With several lists, one layout completes either language, as a phone does.
 [predict]
-dictionaries = [] # e.g. ["nb", "en_US"]
 
-# Rex servers (superlogical.com/rex), whose sessions the omnibar lists beside
-# this machine's own. The servers asked are the hosts this machine's Rex
-# server keeps (`rex hosts`, or `rex.host` in its init.lua): the omnibar's
-# hosts add to that list and forget from it. Every computer on the tailnet
-# is asked too, without being in the list: a device named `rex`, `rex-NAME`
-# or `NAME-rex` on port 443, any other on 7297. One that turns out to run no
-# server is left alone for an hour.
-#   local_terminals  the terminal key makes a Rex session on this machine,
-#          named after the workspace it opens on, instead of a plain
-#          terminal. Without a server answering here it opens a plain one.
-#          On start, every session on this machine comes back as a workspace
-#          of its own. Closing the last block of one ends it. Terminal apps
-#          (Terminal=true) open the same way, in a block of their own in the
-#          session in view, or a new one, labelled with the app's id; opening
-#          the app again goes to that block. False: plain terminals and
-#          nothing comes back.
-# The sessions' terminals are termxy's windows (crates/termxy), one program
-# for all of them, started by its socket unit, termxy.socket. While termxy
-# isn't there the terminal key opens a plain terminal, as it does with
-# local_terminals off.
+
+# Specify hosts to look for rex sessions. Will also attempt auto detection on your tailnet
+# terminal can be ghostty or termxy
 [rex]
+
+hosts = []             # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true
 
-# The drawer under the rail's clock: the time with its seconds and this
-# month's calendar, whose weeks start on LC_TIME's first_weekday.
-#   zones  other places to tell the time of under the calendar, in this
-#          order, each by its name in the tz database
-#   names  what to call them, by that name; without one a zone goes by its
-#          city, as "New York"
+# Work clock support, zones to show in time control.
 [clock]
+
 zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 # names = { "America/New_York" = "the office" }
-
-# The rail.
-#   reduce_motion  the rail's charging battery dot stays solid instead of
-#                  fading, and the other rail icons hold still
-#   rail           the icons at the rail's foot, top to bottom: assistant,
-#                  agents, tailscale, switches, displays, sound, bluetooth,
-#                  cellular, wifi, battery. Leave one out to hide it. Unset
-#                  shows every one this machine has (no battery icon without
-#                  a battery, no displays icon with one screen and no
-#                  backlight, no agents' robot without an agent listed, no
-#                  switches without anything to switch); agents listed
-#                  here shows the robot as a ghost when there are none. A
-#                  phone has those of cellular, wifi and battery on its bar,
-#                  and the others, with wifi and battery, on the recents'
-#                  toolbar
 [bar]
-reduce_motion = false
-# rail = ["tailscale", "displays", "sound", "bluetooth"]
 
+
+#   charging battery dot stays solid instead of fading, and the other rail icons hold still
+reduce_motion = false
+#   assistant, agents, tailscale, displays, sound, bluetooth, cellular,
+#  wifi, battery. Unset shows every all the relevant ones
+# rail = ["tailscale", "displays", "sound", "bluetooth"]
 # Shell colours, "#rrggbb". Fixed: shadows, dims, the pointer, and the
-# camera-flash pop and stars. The keyboard uses [osk] instead, read only
 # when it starts.
 [theme]
 background = "#141210" # behind Home and windows, the omnibar's sheet
@@ -264,7 +187,7 @@ latched = "#e5e5ea"        # shift / modifier held
 ink = "#ffffff"            # labels and icons
 ink_on_latched = "#000000"
 # selected = "#0a84ff"     # the chosen accent in a long-press popup; unset: [theme] accent
-haptics = false # vibrate on key down, via feedbackd
+haptics = true # vibrate on key down, via feedbackd
 
 # Per-app resource limits, set on each app's systemd scope on focus change.
 # Requires the cpu (and memory) controllers delegated to user@.service:
@@ -321,22 +244,15 @@ freeze_wake_for_secs = 3
 # "Waydroid" = "ignore"
 
 [keybinds]
-# Hold time (ms) after which a "long" binding fires instead of "short".
-long_press_ms = 800
 
-# The bindings below are built in. Yours layer over them: one on the same
-# trigger (key, mods and press; a chord's keys in any order) replaces the
-# built-in, `action = "none"` frees it, and every other built-in stays.
-#
-# Binding fields: `key` (xkb keysym); `press`, "short" (default) or "long";
-# one of `action` or `command` (run via `sh -c`); optional `mods`, any of
-# "Ctrl", "Alt", "Shift", "Super".
+# ms to press a button to trigger long press.
+long_press_ms = 800
+# To disable a built-in binding set it's action to "none"
 #
 # Chords: `with` lists keys held together with `key`, in any order. A chord
 # fires when its last key goes down and suppresses the short and long actions
 # of every key in it. Its keys are always kept from clients.
 #
-# Actions: close-app, home, toggle-display, volume-up, volume-down,
 # volume-mute, brightness-up, brightness-down, media-play-pause,
 # media-next, media-previous, toggle-fullscreen, search,
 # switcher-next, switcher-prev,
@@ -369,22 +285,9 @@ long_press_ms = 800
 # way: by its id, such as drawer:org.example.mpd, or its short name; and
 # drawer:clock, the one under the rail's clock),
 # none (frees a built-in trigger).
+# Use springchick ipc action autocomplete to see currently supported actions
 #
-# `springchick run NAME` runs one by the same name, and the omnibar
-# lists the ones that make sense off a key, beside the keys bound to them.
-# There, logout, restart and power-off take Enter twice.
-#
-# Bind switcher-next/prev with Super: each press steps the deck, and
-# releasing Super opens the focused card.
-#
-# A `command` that is nothing but a terminal emulator (e.g. "foot"), pressed
-# on a Rex session's workspace, opens a new shell block in that session, on
-# its machine, instead of a local terminal. A remote session's workspace
-# holds only its blocks: any other window launched there opens on a new
-# workspace at the bottom. This machine's sessions share theirs.
-#
-# Shift is only a modifier: `key` names the plain key ("p", never "P"),
-# with "Shift" listed in `mods`.
+# Note that terminal commands will be replaced by rex blocks as appropriate
 
 [[keybinds.binding]]
 key = "XF86AudioRaiseVolume"
@@ -408,7 +311,6 @@ command = "pkill -SIGRTMIN 'sc-osk|wvkbd-mobintl'"
 key = "XF86PowerOff"
 action = "toggle-display"
 
-# Labelled keyboard keys do what their label says.
 [[keybinds.binding]]
 key = "XF86AudioMute"
 action = "volume-mute"
