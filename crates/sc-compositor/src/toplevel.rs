@@ -211,7 +211,8 @@ impl State {
     }
 
     /// Activation token for this surface first, then process ancestry (which
-    /// survives wrappers that drop the token). Removing the entry stops the
+    /// survives wrappers that drop the token), then a launch handed off to
+    /// the running app the window's client is. Removing the entry stops the
     /// pulse and prevents a second window claiming it.
     fn claim_launch(&mut self, surface: &WlSurface) -> Option<Launching> {
         if let Some(token) = self.pending_activation.remove(surface) {
@@ -222,7 +223,18 @@ impl State {
         let pid = surface.client()?.get_credentials(&self.dh).ok()?.pid;
         let chain = provenance::ancestry(pid.try_into().ok()?);
         let pids: Vec<u32> = self.launching.iter().map(|l| l.pid).collect();
-        let i = provenance::match_ancestry(&pids, &chain)?;
+        if let Some(i) = provenance::match_ancestry(&pids, &chain) {
+            return Some(self.launching.remove(i));
+        }
+        let app_id = &self
+            .toplevels
+            .get(self.origin_of(surface)?)?
+            .as_ref()?
+            .app_id;
+        let i = self.launching.iter_mut().position(|l| {
+            &l.app_id == app_id
+                && provenance::Child::of(&mut l.child) == provenance::Child::HandedOff
+        })?;
         Some(self.launching.remove(i))
     }
 
@@ -243,8 +255,8 @@ impl State {
 
         let mut done = Vec::new();
         for (i, l) in self.launching.iter_mut().enumerate() {
-            let exited = matches!(l.child.try_wait(), Ok(Some(_)) | Err(_));
-            let wait = provenance::wait(l.started.elapsed(), exited, l.rex.is_some());
+            let child = provenance::Child::of(&mut l.child);
+            let wait = provenance::wait(l.started.elapsed(), child, l.rex.is_some());
             if wait == provenance::Wait::Over {
                 done.push(i);
             }

@@ -94,8 +94,7 @@ pub(crate) struct Launching {
     pub token: String,
     pub started: std::time::Instant,
     /// Shift+Enter in the omnibar: the window that was focused then, which
-    /// this one opens left of. A single-instance app that passes the launch
-    /// to its running process opens an unclaimed window, to the right.
+    /// this one opens left of.
     pub left_of: Option<usize>,
     /// The Rex session and block the window will show; see [`crate::rex`].
     pub rex: Option<(String, String)>,
