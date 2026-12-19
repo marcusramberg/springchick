@@ -104,8 +104,12 @@ pub(crate) struct Launching {
     pub beside: bool,
 }
 
-/// A daemonizing or hung launcher may never map a window.
-pub(crate) const LAUNCH_PULSE_TIMEOUT: Duration = Duration::from_secs(10);
+impl Launching {
+    /// Whether its icon still pulses ([`crate::provenance::wait`]).
+    pub(crate) fn pulsing(&self) -> bool {
+        self.started.elapsed() < crate::provenance::PULSE
+    }
+}
 
 /// Per-app icon overlays for the home pass. Refilled in place each frame:
 /// rebuilding cost ~30 `String` allocations per frame at 90 Hz.

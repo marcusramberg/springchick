@@ -60,9 +60,57 @@ pub fn rehome(
     moves.then(|| (!forward).then_some(origin))
 }
 
+/// How long a launch's icon pulses for a window that hasn't come.
+pub const PULSE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a Rex block's launch may claim its window: at login a
+/// terminal's cold start outlasts the pulse.
+pub const REX_CLAIM: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A launch whose window hasn't mapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// Its icon pulses.
+    Pulsing,
+    /// Nothing shows, and its window is still claimed when it comes.
+    Quiet,
+    /// Given up on.
+    Over,
+}
+
+/// What a launch started `age` ago is waiting as: `exited` once its child
+/// has, `rex` when its window is to show a Rex block.
+pub fn wait(age: std::time::Duration, exited: bool, rex: bool) -> Wait {
+    match () {
+        () if exited => Wait::Over,
+        () if age < PULSE => Wait::Pulsing,
+        () if rex && age < REX_CLAIM => Wait::Quiet,
+        () => Wait::Over,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_pulses_for_a_while_and_a_rex_block_s_is_claimed_long_after() {
+        let second = std::time::Duration::from_secs(1);
+        assert_eq!(wait(second, false, false), Wait::Pulsing);
+        assert_eq!(wait(second, false, true), Wait::Pulsing);
+        assert_eq!(wait(PULSE, false, false), Wait::Over);
+        assert_eq!(wait(PULSE, false, true), Wait::Quiet);
+        assert_eq!(wait(REX_CLAIM - second, false, true), Wait::Quiet);
+        assert_eq!(wait(REX_CLAIM, false, true), Wait::Over);
+    }
+
+    #[test]
+    fn a_launch_whose_child_exited_is_over() {
+        let second = std::time::Duration::from_secs(1);
+        assert_eq!(wait(second, true, false), Wait::Over);
+        assert_eq!(wait(second, true, true), Wait::Over);
+        assert_eq!(wait(PULSE + second, true, true), Wait::Over);
+    }
 
     #[test]
     fn a_client_s_own_window_comes_before_its_block_and_parents() {

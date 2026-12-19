@@ -62,10 +62,11 @@ fn sync_running_apps(out: &mut HashSet<String>, toplevels: &[Option<AppToplevel>
     }
 }
 
-/// `(app_id, seconds since spawn)` per pending launch. Positional, in place.
+/// `(app_id, seconds since spawn)` per launch still pulsing. Positional, in place.
 fn sync_launch_pulses(out: &mut Vec<(String, f32)>, launching: &[Launching]) {
-    out.truncate(launching.len());
-    for (i, l) in launching.iter().enumerate() {
+    let pulsing = || launching.iter().filter(|l| l.pulsing());
+    out.truncate(pulsing().count());
+    for (i, l) in pulsing().enumerate() {
         let elapsed = l.started.elapsed().as_secs_f32();
         match out.get_mut(i) {
             Some(slot) => {
@@ -425,7 +426,7 @@ impl State {
             };
         let terms = [
             (self.ui.needs_animation(), "ui"),
-            (!self.launching.is_empty(), "launching"),
+            (self.launching.iter().any(Launching::pulsing), "launching"),
             (self.osd.is_active(now), "osd"),
             (self.omnibar.is_moving(now), "omnibar"),
             (self.drawer.is_moving(), "drawer"),

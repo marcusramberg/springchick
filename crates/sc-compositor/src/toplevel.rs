@@ -18,7 +18,7 @@ use sc_shell_model::persist;
 use tracing::{info, warn};
 
 use crate::launcher::spawn_app;
-use crate::state::{AppToplevel, Launching, State, LAUNCH_PULSE_TIMEOUT};
+use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
@@ -226,8 +226,8 @@ impl State {
         Some(self.launching.remove(i))
     }
 
-    /// Reaps failed launches and gives up after [`LAUNCH_PULSE_TIMEOUT`]. Mapped
-    /// windows are handled in `register_toplevel`.
+    /// Reaps failed launches and gives up on those [`provenance::wait`] says
+    /// are over. Mapped windows are handled in `register_toplevel`.
     pub(crate) fn poll_launching(&mut self) {
         // Every launch outcome funnels through here, so reap here.
         keybinds::reap(&mut self.children);
@@ -244,8 +244,8 @@ impl State {
         let mut done = Vec::new();
         for (i, l) in self.launching.iter_mut().enumerate() {
             let exited = matches!(l.child.try_wait(), Ok(Some(_)) | Err(_));
-            let timed_out = l.started.elapsed() >= LAUNCH_PULSE_TIMEOUT;
-            if exited || timed_out {
+            let wait = provenance::wait(l.started.elapsed(), exited, l.rex.is_some());
+            if wait == provenance::Wait::Over {
                 done.push(i);
             }
         }
@@ -366,7 +366,7 @@ impl State {
         let claimed = (!from_term)
             .then(|| self.claim_launch(surface.wl_surface()))
             .flatten();
-        let asked = !self.launching.is_empty();
+        let asked = self.launching.iter().any(Launching::pulsing);
         let after = (!from_term && claimed.is_none() && !asked)
             .then(|| token_origin.or_else(|| self.origin_of(surface.wl_surface())))
             .flatten()
