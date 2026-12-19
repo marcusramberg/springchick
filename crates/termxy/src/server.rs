@@ -19,9 +19,17 @@ use crate::event::{Event, Why};
 use crate::rex;
 use crate::term;
 
-const TICK: Duration = Duration::from_secs(2);
-/// A server silent this long, pings unanswered, is away.
-const SILENCE: Duration = Duration::from_secs(6);
+#[derive(Clone, Copy)]
+struct Pace {
+    tick: Duration,
+    /// A server silent this long, pings unanswered, is away.
+    silence: Duration,
+}
+
+const PACE: Pace = Pace {
+    tick: Duration::from_secs(2),
+    silence: Duration::from_secs(6),
+};
 /// How often a block that moves on while it is followed is followed again.
 const FOLLOWS: usize = 3;
 /// JSON escaping can grow text sixfold, and every server takes 64 KiB.
@@ -103,12 +111,21 @@ pub struct Server {
 
 impl Server {
     pub fn spawn(endpoint: String, theme: Value, events: Sender<Event>) -> std::io::Result<Server> {
+        Server::paced(endpoint, theme, events, PACE)
+    }
+
+    fn paced(
+        endpoint: String,
+        theme: Value,
+        events: Sender<Event>,
+        pace: Pace,
+    ) -> std::io::Result<Server> {
         let (requests, rx) = channel();
         let own = requests.clone();
         let thread = std::thread::Builder::new()
             .name("rex".into())
             .spawn(move || {
-                if let Err(e) = run(endpoint.clone(), theme, events, own, rx) {
+                if let Err(e) = run(endpoint.clone(), theme, events, pace, own, rx) {
                     eprintln!("termxy: {endpoint}: {e}");
                 }
             })?;
@@ -194,6 +211,7 @@ struct State {
     endpoint: String,
     theme: Value,
     events: Sender<Event>,
+    pace: Pace,
     own: Sender<Request>,
     handle: LoopHandle<'static, State>,
     signal: LoopSignal,
@@ -210,6 +228,7 @@ fn run(
     endpoint: String,
     theme: Value,
     events: Sender<Event>,
+    pace: Pace,
     own: Sender<Request>,
     rx: Channel<Request>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -219,6 +238,7 @@ fn run(
         endpoint,
         theme,
         events,
+        pace,
         own,
         handle: handle.clone(),
         signal: event_loop.get_signal(),
@@ -237,10 +257,13 @@ fn run(
         })
         .map_err(|e| e.error)?;
     handle
-        .insert_source(Timer::from_duration(TICK), |_, _, state: &mut State| {
-            state.tick();
-            TimeoutAction::ToDuration(TICK)
-        })
+        .insert_source(
+            Timer::from_duration(pace.tick),
+            |_, _, state: &mut State| {
+                state.tick();
+                TimeoutAction::ToDuration(state.pace.tick)
+            },
+        )
         .map_err(|e| e.error)?;
     event_loop.run(None, &mut state, |_| {})?;
     for block in state.blocks.values() {
@@ -278,7 +301,7 @@ impl State {
                 );
                 if self.live.is_some() {
                     self.open(&block);
-                } else if self.tried.is_none_or(|at| at.elapsed() > TICK) {
+                } else if self.tried.is_none_or(|at| at.elapsed() > self.pace.tick) {
                     self.up();
                 }
             }
@@ -482,7 +505,7 @@ impl State {
             }
             return;
         };
-        if live.control.heard().elapsed() > SILENCE || live.control.ping().is_err() {
+        if live.control.heard().elapsed() > self.pace.silence || live.control.ping().is_err() {
             return self.down();
         }
         let waiting: Vec<String> = self
@@ -727,4 +750,717 @@ fn read(
             })));
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use sc_rex::proto::terminal::CREATOR;
+    use tungstenite::handshake::server::{Request as Asked, Response};
+    use tungstenite::{Message, WebSocket};
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+    const TICKET: &str = "AAECAwQFBgcICQoLDA0ODw";
+    const SIZE: Size = Size {
+        cols: 80,
+        rows: 24,
+        cell_width: 9,
+        cell_height: 18,
+    };
+    const QUICK: Pace = Pace {
+        tick: Duration::from_millis(50),
+        silence: PACE.silence,
+    };
+
+    type Socket = WebSocket<UnixStream>;
+
+    struct Rex {
+        dir: tempfile::TempDir,
+        listener: UnixListener,
+    }
+
+    impl Rex {
+        fn new() -> Rex {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = listen(&dir);
+            Rex { dir, listener }
+        }
+
+        fn endpoint(&self) -> String {
+            endpoint(&self.dir)
+        }
+
+        fn accept(&self, path: &str) -> Socket {
+            let started = Instant::now();
+            let stream = loop {
+                match self.listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if started.elapsed() < WAIT => {
+                        std::thread::sleep(Duration::from_millis(2))
+                    }
+                    Err(e) => panic!("nothing connected for {path}: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let mut asked = String::new();
+            let ws = tungstenite::accept_hdr(stream, |request: &Asked, mut response: Response| {
+                asked = request.uri().path().to_owned();
+                let protocol = request.headers()["Sec-WebSocket-Protocol"].clone();
+                response
+                    .headers_mut()
+                    .insert("Sec-WebSocket-Protocol", protocol);
+                Ok(response)
+            })
+            .unwrap();
+            assert_eq!(asked, path);
+            ws
+        }
+
+        fn control(&self, client: Value) -> Peer {
+            let mut ws = self.accept("/api/control");
+            let Message::Text(hello) = ws.read().unwrap() else {
+                panic!("no hello");
+            };
+            let hello: Value = serde_json::from_str(hello.as_str()).unwrap();
+            assert_eq!(hello["type"], "hello");
+            assert_eq!(hello["client"]["name"], "termxy");
+            let welcome = json!({
+                "type": "welcome",
+                "protocol": proto::CONTROL,
+                "limits": {"max_message_bytes": 65536},
+                "client": client,
+            });
+            ws.send(Message::text(welcome.to_string())).unwrap();
+            Peer { ws, hello, seq: 0 }
+        }
+
+        fn data(&self) -> (Vec<u8>, Socket) {
+            let mut ws = self.accept("/api/data");
+            let Message::Binary(first) = ws.read().unwrap() else {
+                panic!("no data handshake");
+            };
+            (first.to_vec(), ws)
+        }
+
+        fn opens(&self, peer: &mut Peer, session: &str, block: &str, attach: bool) -> Socket {
+            if attach {
+                assert_eq!(peer.take("session.attach"), json!({"session_id": session}));
+            }
+            self.claims(peer, session, block);
+            let (id, asked) = peer.expect("data.connect");
+            assert_eq!(
+                asked,
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                    "data_ref_id": "terminal",
+                    "subprotocol": proto::TERMINAL,
+                })
+            );
+            peer.answer(&id, json!({"ticket": TICKET}));
+            let (hello, mut data) = self.data();
+            assert_eq!(hello[0], 0x01);
+            assert_eq!(hello[1..], (0..16).collect::<Vec<u8>>()[..]);
+            data.send(Message::binary(welcome([1; 16], 7))).unwrap();
+            data
+        }
+
+        fn claims(&self, peer: &mut Peer, session: &str, block: &str) {
+            assert_eq!(
+                peer.take("session.own_block"),
+                json!({"session_id": session, "block_ids": [block]})
+            );
+            assert_eq!(
+                peer.take(RESIZE),
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                    "args": {
+                        "columns": 80,
+                        "rows": 24,
+                        "cell_width_px": 9,
+                        "cell_height_px": 18,
+                    },
+                })
+            );
+            assert_eq!(
+                peer.take(SET_THEME),
+                json!({"session_id": session, "block_id": block, "args": {"dark": true}})
+            );
+        }
+    }
+
+    fn endpoint(dir: &tempfile::TempDir) -> String {
+        dir.path().join("rex.sock").to_str().unwrap().to_owned()
+    }
+
+    fn listen(dir: &tempfile::TempDir) -> UnixListener {
+        let listener = UnixListener::bind(endpoint(dir)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        listener
+    }
+
+    fn welcome(token: [u8; 16], nonce: u64) -> Vec<u8> {
+        let mut welcome = vec![0x81];
+        welcome.extend(token);
+        welcome.extend([0; 3]);
+        welcome.extend(60_000u32.to_le_bytes());
+        welcome.extend(nonce.to_le_bytes());
+        welcome
+    }
+
+    fn first() -> Value {
+        json!({"reconnect_token": "token:1", "resumed": false})
+    }
+
+    struct Peer {
+        ws: Socket,
+        hello: Value,
+        seq: u64,
+    }
+
+    impl Peer {
+        fn next(&mut self) -> (String, String, Value) {
+            loop {
+                if let Message::Text(text) = self.ws.read().unwrap() {
+                    let mut msg: Value = serde_json::from_str(text.as_str()).unwrap();
+                    assert_eq!(msg["type"], "request");
+                    let id = msg["id"].as_str().unwrap().to_owned();
+                    let method = msg["method"].as_str().unwrap().to_owned();
+                    return (id, method, msg["payload"].take());
+                }
+            }
+        }
+
+        fn expect(&mut self, method: &str) -> (String, Value) {
+            let (id, asked, payload) = self.next();
+            assert_eq!(asked, method, "{payload}");
+            (id, payload)
+        }
+
+        fn take(&mut self, method: &str) -> Value {
+            let (id, payload) = self.expect(method);
+            self.answer(&id, json!({}));
+            payload
+        }
+
+        fn say(&mut self, mut msg: Value) {
+            self.seq += 1;
+            msg["seq"] = self.seq.into();
+            self.ws.send(Message::text(msg.to_string())).unwrap();
+        }
+
+        fn answer(&mut self, id: &str, payload: Value) {
+            self.say(json!({"type": "response", "id": id, "payload": payload}));
+        }
+
+        fn refuse(&mut self, id: &str) {
+            let error = json!({"code": "not_found", "message": "block not found", "status": 404});
+            self.say(json!({"type": "response", "id": id, "error": error}));
+        }
+
+        fn event(&mut self, payload: Value) {
+            self.say(json!({"type": "event", "payload": payload}));
+        }
+
+        fn closed(mut self) -> bool {
+            loop {
+                match self.ws.read() {
+                    Ok(Message::Close(_)) => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+    }
+
+    struct Client {
+        server: Server,
+        events: Channel<Event>,
+    }
+
+    impl Client {
+        fn new(endpoint: String, pace: Pace) -> Client {
+            let (tx, events) = channel();
+            let server = Server::paced(endpoint, json!({"dark": true}), tx, pace).unwrap();
+            Client { server, events }
+        }
+
+        fn add(&self, block: &str, session: &str) -> crossbeam_channel::Receiver<term::Piece> {
+            let (stream, pieces) = crossbeam_channel::unbounded();
+            self.server.send(Request::Add {
+                block: block.to_owned(),
+                session: session.to_owned(),
+                size: SIZE,
+                stream,
+            });
+            pieces
+        }
+
+        fn mark(&self, peer: &mut Peer, mark: &str) {
+            self.server.send(Request::Reply(json!(mark)));
+            assert_eq!(peer.take("client.reply"), json!(mark));
+        }
+
+        fn told(&self) -> String {
+            let started = Instant::now();
+            loop {
+                match self.events.try_recv() {
+                    Ok(Event::Link { block, up }) => {
+                        return format!("{block} {}", if up { "up" } else { "down" });
+                    }
+                    Ok(Event::Closed { block, why }) => return format!("{block} closed {why:?}"),
+                    Ok(Event::Asked { request, .. }) => return format!("asked {request}"),
+                    Ok(_) => return "something else".to_owned(),
+                    Err(_) if started.elapsed() < WAIT => {
+                        std::thread::sleep(Duration::from_millis(2))
+                    }
+                    Err(_) => panic!("no event"),
+                }
+            }
+        }
+    }
+
+    fn start() -> (Rex, Client) {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), PACE);
+        (rex, client)
+    }
+
+    fn shown(pieces: &crossbeam_channel::Receiver<term::Piece>) -> String {
+        match pieces.recv_timeout(WAIT).unwrap() {
+            term::Piece::Start(nonce) => format!("start {nonce}"),
+            term::Piece::Chunk(chunk) => String::from_utf8(chunk).unwrap(),
+            term::Piece::Then(then) => {
+                then();
+                "then".to_owned()
+            }
+        }
+    }
+
+    fn write(client: &Client, block: &str, text: &str) {
+        client.server.send(Request::Write {
+            block: block.to_owned(),
+            text: text.to_owned(),
+        });
+    }
+
+    fn written(peer: &mut Peer) -> (String, String) {
+        let (id, payload) = peer.expect(WRITE);
+        (id, payload["args"]["data"].as_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn a_block_added_is_attached_claimed_sized_themed_and_streamed() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        assert!(peer.hello.get("reconnect_token").is_none());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+        data.send(Message::binary(b"hello".to_vec())).unwrap();
+        assert_eq!(shown(&pieces), "hello");
+    }
+
+    #[test]
+    fn a_session_is_attached_once_for_all_its_blocks() {
+        let (rex, client) = start();
+        let _one = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        let _two = client.add("block:2", "session:1");
+        let _data = rex.opens(&mut peer, "session:1", "block:2", false);
+        let _three = client.add("block:3", "session:2");
+        let _data = rex.opens(&mut peer, "session:2", "block:3", true);
+        let said: Vec<String> = (0..3).map(|_| client.told()).collect();
+        assert_eq!(said, ["block:1 up", "block:2 up", "block:3 up"]);
+    }
+
+    #[test]
+    fn a_server_that_is_not_there_yet_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(endpoint(&dir), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        std::thread::sleep(QUICK.tick * 2);
+        let rex = Rex {
+            listener: listen(&dir),
+            dir,
+        };
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+    }
+
+    #[test]
+    fn what_is_done_in_a_block_goes_to_its_session() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        let block = || "block:1".to_owned();
+
+        client.server.send(Request::Key {
+            block: block(),
+            key: json!({"key": "a"}),
+        });
+        assert_eq!(
+            peer.take("client.key"),
+            json!({"session_id": "session:1", "block_id": "block:1", "key": {"key": "a"}})
+        );
+
+        client.server.send(Request::Paste {
+            block: block(),
+            text: "ls".to_owned(),
+        });
+        let event = |kind: &str, payload: Value| {
+            json!({
+                "session_id": "session:1",
+                "block_id": "block:1",
+                "event": {"type": kind, "payload": payload},
+            })
+        };
+        assert_eq!(
+            peer.take("block.event"),
+            event("paste", json!({"text": "ls"}))
+        );
+
+        for (focused, action) in [(true, "in"), (false, "out")] {
+            client.server.send(Request::Focus {
+                block: block(),
+                focused,
+            });
+            assert_eq!(
+                peer.take("block.event"),
+                event("focus", json!({"action": action}))
+            );
+        }
+
+        let size = Size { cols: 100, ..SIZE };
+        client.server.send(Request::Resize {
+            block: block(),
+            size,
+        });
+        assert_eq!(peer.take(RESIZE)["args"]["columns"], 100);
+    }
+
+    #[test]
+    fn nothing_is_sent_for_a_block_that_was_never_added() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        let block = || "block:9".to_owned();
+        client.server.send(Request::Key {
+            block: block(),
+            key: json!({}),
+        });
+        client.server.send(Request::Paste {
+            block: block(),
+            text: "ls".to_owned(),
+        });
+        client.server.send(Request::Focus {
+            block: block(),
+            focused: true,
+        });
+        client.server.send(Request::Resize {
+            block: block(),
+            size: SIZE,
+        });
+        write(&client, "block:9", "ls");
+        client.server.send(Request::Remove { block: block() });
+        client.mark(&mut peer, "nothing before this");
+    }
+
+    #[test]
+    fn writes_go_out_a_chunk_at_a_time_each_after_the_last_is_answered() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+
+        let long = "a".repeat(TEXT_CHUNK - 1) + "éb";
+        write(&client, "block:1", &long);
+        let (id, text) = written(&mut peer);
+        assert_eq!(text, "a".repeat(TEXT_CHUNK - 1));
+        write(&client, "block:1", "c");
+        client.mark(&mut peer, "nothing before the answer");
+        peer.answer(&id, json!({}));
+        let (id, text) = written(&mut peer);
+        assert_eq!(text, "ébc");
+        peer.answer(&id, json!({}));
+        client.mark(&mut peer, "nothing left");
+    }
+
+    #[test]
+    fn an_answer_that_comes_while_a_block_opens_is_not_lost() {
+        let (rex, client) = start();
+        let _one = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+
+        write(&client, "block:1", "a");
+        let (id, _) = written(&mut peer);
+        let _two = client.add("block:2", "session:1");
+        peer.answer(&id, json!({}));
+        let _data = rex.opens(&mut peer, "session:1", "block:2", false);
+        write(&client, "block:1", "b");
+        assert_eq!(written(&mut peer).1, "b");
+    }
+
+    #[test]
+    fn a_removed_block_is_disowned_and_its_stream_hung_up() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+
+        client.server.send(Request::Remove {
+            block: "block:1".to_owned(),
+        });
+        assert_eq!(
+            peer.take("session.disown_block"),
+            json!({"session_id": "session:1", "block_ids": ["block:1"]})
+        );
+        assert!(data.read().is_err());
+        assert_eq!(shown(&pieces), "then");
+        client.server.send(Request::Key {
+            block: "block:1".to_owned(),
+            key: json!({}),
+        });
+        client.mark(&mut peer, "it is not opened again");
+    }
+
+    #[test]
+    fn a_moved_block_opens_again_on_its_new_session() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let mut old = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+
+        let moved = |session: &str| {
+            client.server.send(Request::Move {
+                block: "block:1".to_owned(),
+                session: session.to_owned(),
+            })
+        };
+        moved("session:1");
+        client.mark(&mut peer, "it is there already");
+
+        moved("session:2");
+        let mut data = rex.opens(&mut peer, "session:2", "block:1", true);
+        assert!(old.read().is_err());
+        assert_eq!(client.told(), "block:1 up");
+        let mut both = [shown(&pieces), shown(&pieces)];
+        both.sort();
+        assert_eq!(both, ["start 7", "then"]);
+        client.mark(&mut peer, "the old stream's end opens nothing");
+        data.send(Message::binary(b"moved".to_vec())).unwrap();
+        assert_eq!(shown(&pieces), "moved");
+    }
+
+    #[test]
+    fn a_block_no_session_holds_is_closed_as_gone() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        peer.take("session.attach");
+        let (id, _) = peer.expect("session.own_block");
+        peer.refuse(&id);
+
+        let mut asker = rex.control(json!({}));
+        assert!(asker.hello.get("reconnect_token").is_none());
+        let (id, _) = asker.expect("session.attach_all");
+        asker.answer(&id, json!({"sessions": []}));
+        assert!(asker.closed());
+
+        assert_eq!(client.told(), "block:1 closed Gone");
+        client.server.send(Request::Key {
+            block: "block:1".to_owned(),
+            key: json!({}),
+        });
+        client.mark(&mut peer, "it is forgotten");
+    }
+
+    #[test]
+    fn a_block_that_moved_on_is_followed_to_the_session_that_holds_it() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let (id, _) = peer.expect("session.attach");
+        peer.refuse(&id);
+
+        let mut asker = rex.control(json!({}));
+        let (id, _) = asker.expect("session.attach_all");
+        let session = |id: &str| json!({"session_id": id, "label": id});
+        asker.answer(
+            &id,
+            json!({"sessions": [session("session:2"), session("session:3")]}),
+        );
+        let (id, asked) = asker.expect("session.view");
+        assert_eq!(asked, json!({"session_id": "session:2"}));
+        asker.answer(&id, json!({"windows": []}));
+        let (id, asked) = asker.expect("session.view");
+        assert_eq!(asked, json!({"session_id": "session:3"}));
+        let block = json!({"block_id": "block:1", "creator_name": CREATOR, "label": "sh"});
+        asker.answer(&id, json!({"windows": [{"layers": [{"blocks": [block]}]}]}));
+        assert!(asker.closed());
+
+        let _data = rex.opens(&mut peer, "session:3", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+        client.server.send(Request::Key {
+            block: "block:1".to_owned(),
+            key: json!({}),
+        });
+        assert_eq!(peer.take("client.key")["session_id"], "session:3");
+    }
+
+    #[test]
+    fn a_stream_that_ended_is_asked_for_again() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+
+        data.send(Message::binary(b"bye".to_vec())).unwrap();
+        data.close(None).unwrap();
+        assert_eq!(shown(&pieces), "bye");
+        assert_eq!(shown(&pieces), "then");
+        let (id, _) = peer.expect("session.own_block");
+        peer.refuse(&id);
+        let mut asker = rex.control(json!({}));
+        let (id, _) = asker.expect("session.attach_all");
+        asker.answer(&id, json!({"sessions": []}));
+        assert_eq!(client.told(), "block:1 closed Gone");
+    }
+
+    #[test]
+    fn a_program_s_ask_is_passed_on() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
+        peer.event(json!({"type": "session_created", "payload": {}}));
+        peer.event(json!({"type": "client_perform_requested", "payload": {"action": "open"}}));
+        assert_eq!(client.told(), r#"asked {"action":"open"}"#);
+    }
+
+    fn reconnected(
+        rex: &Rex,
+        client: &Client,
+        pieces: &crossbeam_channel::Receiver<term::Piece>,
+        again: Value,
+    ) -> Peer {
+        let mut peer = rex.control(first());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+        data.send(Message::binary(b"hello".to_vec())).unwrap();
+        assert_eq!(shown(pieces), "hello");
+        write(client, "block:1", "typed");
+        written(&mut peer);
+        write(client, "block:1", "and not sent");
+
+        drop(peer);
+        assert_eq!(client.told(), "block:1 down");
+        assert!(data.read().is_err());
+        assert_eq!(shown(pieces), "then");
+        let peer = rex.control(again);
+        assert_eq!(peer.hello["reconnect_token"], "token:1");
+        peer
+    }
+
+    #[test]
+    fn a_dropped_connection_comes_back_with_its_token_and_resumes_the_streams() {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        let again = json!({"reconnect_token": "token:2", "resumed": true});
+        let mut peer = reconnected(&rex, &client, &pieces, again);
+
+        rex.claims(&mut peer, "session:1", "block:1");
+        let (resume, mut data) = rex.data();
+        assert_eq!(resume, proto::data_resume(&[1; 16], 5));
+        data.send(Message::binary(welcome([2; 16], 7))).unwrap();
+        assert_eq!(client.told(), "block:1 up");
+        data.send(Message::binary(b" again".to_vec())).unwrap();
+        assert_eq!(shown(&pieces), " again");
+
+        write(&client, "block:1", "new");
+        assert_eq!(written(&mut peer).1, "new");
+    }
+
+    #[test]
+    fn a_stream_the_server_no_longer_keeps_is_opened_anew() {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        let again = json!({"reconnect_token": "token:2", "resumed": true});
+        let mut peer = reconnected(&rex, &client, &pieces, again);
+
+        rex.claims(&mut peer, "session:1", "block:1");
+        let (resume, mut data) = rex.data();
+        assert_eq!(resume[0], 0x02);
+        data.send(Message::binary(vec![0x82, 0x01])).unwrap();
+        let (id, _) = peer.expect("data.connect");
+        peer.answer(&id, json!({"ticket": TICKET}));
+        let (hello, mut data) = rex.data();
+        assert_eq!(hello[0], 0x01);
+        data.send(Message::binary(welcome([3; 16], 8))).unwrap();
+        assert_eq!(shown(&pieces), "start 8");
+        assert_eq!(client.told(), "block:1 up");
+    }
+
+    #[test]
+    fn a_client_the_server_forgot_attaches_its_sessions_again() {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        let again = json!({"reconnect_token": "token:2", "resumed": false});
+        let mut peer = reconnected(&rex, &client, &pieces, again);
+        assert_eq!(
+            peer.take("session.attach"),
+            json!({"session_id": "session:1"})
+        );
+        rex.claims(&mut peer, "session:1", "block:1");
+    }
+
+    #[test]
+    fn a_server_that_stops_answering_is_away() {
+        let rex = Rex::new();
+        let pace = Pace {
+            tick: Duration::from_millis(50),
+            silence: Duration::from_millis(300),
+        };
+        let client = Client::new(rex.endpoint(), pace);
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
+        assert_eq!(client.told(), "block:1 down");
+    }
+
+    #[test]
+    fn leaving_closes_the_connection_and_hangs_up_the_streams() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
+        client.server.leave();
+        assert!(peer.closed());
+        assert!(data.read().is_err());
+    }
 }
