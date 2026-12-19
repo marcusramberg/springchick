@@ -100,6 +100,12 @@ impl XdgToplevelTagHandler for State {
         if self.is_from_term(surface.wl_surface())
             && self.toplevel_id(surface.wl_surface()).is_none()
         {
+            // From a list sent before the wait for the block ran out.
+            if self.is_stray_of_term(surface.wl_surface()) {
+                info!("termxy opened a window late, for a block that opened without it");
+                surface.send_close();
+                return;
+            }
             self.register_toplevel(surface.clone());
             self.configure_maximized(&surface);
         }

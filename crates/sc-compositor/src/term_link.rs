@@ -178,6 +178,12 @@ impl TermLink {
         (now.saturating_duration_since(*at) < FRONT_FOR).then_some(block)
     }
 
+    /// Whether a window of its own tagged `tag` shows a block that isn't on
+    /// its way: it was waited for too long, and opened the old way since.
+    fn stray(&self, tag: &str) -> bool {
+        tagged(tag).is_some_and(|block| !self.coming.iter().any(|c| c.block.1 == block))
+    }
+
     fn take_coming(&mut self, block: &str) -> Option<Coming> {
         let at = self.coming.iter().position(|c| c.block.1 == block)?;
         Some(self.coming.remove(at))
@@ -187,6 +193,12 @@ impl TermLink {
 /// The block a tag names.
 fn tagged(tag: &str) -> Option<&str> {
     tag.strip_prefix(TAG).filter(|block| !block.is_empty())
+}
+
+fn tag_of(surface: &WlSurface) -> Option<std::sync::Arc<str>> {
+    with_states(surface, |states| {
+        states.data_map.get::<XdgToplevelTagSurfaceData>()?.tag()
+    })
 }
 
 fn place(rows: &[Vec<ToplevelId>], id: ToplevelId) -> Option<(usize, usize)> {
@@ -218,14 +230,18 @@ impl State {
         pid.is_some() && pid == self.rex.term.pid
     }
 
+    /// Whether a new window of termxy's is one to turn away
+    /// ([`TermLink::stray`]): its block has, or will have, another window.
+    pub(crate) fn is_stray_of_term(&self, surface: &WlSurface) -> bool {
+        tag_of(surface).is_some_and(|tag| self.rex.term.stray(&tag))
+    }
+
     /// The block a new window of termxy's shows.
     pub(crate) fn claim_coming(&mut self, surface: &WlSurface) -> Option<Coming> {
         if !self.is_from_term(surface) {
             return None;
         }
-        let tag = with_states(surface, |states| {
-            states.data_map.get::<XdgToplevelTagSurfaceData>()?.tag()
-        })?;
+        let tag = tag_of(surface)?;
         let block = tagged(&tag)?;
         let coming = self.rex.term.take_coming(block)?;
         self.rex.term.closed.remove(block);
@@ -447,6 +463,17 @@ mod tests {
         assert!(term.take_coming("block:2").is_some_and(|c| c.beside));
         assert!(term.take_coming("block:2").is_none());
         assert_eq!(term.coming.len(), 1);
+    }
+
+    #[test]
+    fn a_window_for_a_block_that_is_not_on_its_way_is_a_stray() {
+        let mut term = TermLink::default();
+        term.coming.push(Coming::new(block("block:1"), false));
+        assert!(!term.stray("rex:block:1"));
+        assert!(term.stray("rex:block:2"));
+        assert!(!term.stray("main"));
+        term.take_coming("block:1");
+        assert!(term.stray("rex:block:1"));
     }
 
     #[test]
