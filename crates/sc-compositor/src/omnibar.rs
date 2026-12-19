@@ -165,7 +165,7 @@ impl State {
         if !self.omnibar.open {
             self.close_drawer();
             // The sheet opens on the last search's answer and takes the new
-            // one when it lands (`poll_rex`).
+            // one when it lands (`rex_news`).
             self.rex_search();
             let facts = self.omnibar_facts();
             let shift = self.keyboard.modifier_state().shift;

@@ -3,9 +3,10 @@
 //! what happened and gives what to do about it, in windows and in asks to
 //! the watches.
 //!
-//! A turn feeds it in this order: what the watches told of themselves
-//! ([`Event::Heard`], [`Event::Labelled`], [`Event::Seen`]),
-//! [`Event::Settle`], the watches' answers, [`Event::Arrive`].
+//! It takes one thing at a time: what a watch tells, in the order the
+//! watch told it. Two steps are fed beside the news: [`Event::Settle`]
+//! before each thing a thread tells and once a turn, and [`Event::Arrive`]
+//! after each [`Event::Seen`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -93,8 +94,8 @@ pub enum Event {
     Seen { endpoint: String, seen: Seen },
     /// The label asked for the session went to its server, or failed to.
     Labelled { endpoint: String, session: String },
-    /// Every watch has told: what has no window left is forgotten, and the
-    /// watches are asked what to follow.
+    /// What has no window left is forgotten, and the watches are asked what
+    /// to follow.
     Settle,
     /// The session asked to end did, or why not.
     Ended {
@@ -115,7 +116,7 @@ pub enum Event {
         block: String,
         found: Result<Option<(String, String)>, String>,
     },
-    /// The answers are taken: what the watches saw arrive takes its place.
+    /// What the last [`Event::Seen`] saw arrive takes its place.
     Arrive,
     /// The server made the blocks, asked for here, in the session.
     Made {
