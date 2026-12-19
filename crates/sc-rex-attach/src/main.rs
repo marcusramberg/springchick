@@ -25,7 +25,7 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use rustix::termios::{tcgetattr, tcgetwinsize, tcsetattr, OptionalActions, Termios};
 use sc_rex::input::Input;
-use sc_rex::proto::terminal::{TITLE, WRITE};
+use sc_rex::proto::terminal::{RESIZE, TITLE, WRITE};
 use sc_rex::proto::{self, Incoming};
 use sc_rex::term::{Item, Splitter};
 use sc_rex::{Control, Data, Hangup, Link};
@@ -394,8 +394,6 @@ fn read(
 fn is_local(server: &str) -> bool {
     !["https://", "wss://"].iter().any(|s| server.starts_with(s))
 }
-
-const RESIZE: &str = "com.superlogical.terminal.resize";
 
 /// The child's exit code as ours; one that doesn't fit is still a failure.
 fn exit_status(code: &Value) -> u8 {

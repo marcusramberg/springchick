@@ -14,7 +14,6 @@ mod keyboard;
 mod keys;
 mod links;
 mod notices;
-mod open;
 mod rex;
 mod server;
 mod shell;

@@ -1,7 +1,6 @@
 //! The socket springchick says on which blocks to show. Lines of JSON.
 
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -10,8 +9,6 @@ use serde_json::{Value, json};
 use crate::event::Why;
 
 const MAX_LINE: usize = 1024 * 1024;
-/// The first descriptor systemd passes.
-const LISTEN_FD: RawFd = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
@@ -23,29 +20,24 @@ pub struct Wanted {
 
 /// systemd's socket, or one of our own when started by hand.
 pub fn listen() -> std::io::Result<UnixListener> {
-    let passed = std::env::var("LISTEN_PID").is_ok_and(|p| p == std::process::id().to_string())
-        && std::env::var("LISTEN_FDS").is_ok_and(|n| n == "1");
-    let listener = if passed {
-        // SAFETY: systemd opened it for this process, and nothing else takes it.
-        #[allow(unsafe_code)]
-        unsafe {
-            UnixListener::from_raw_fd(LISTEN_FD)
+    let listener = match listenfd::ListenFd::from_env().take_unix_listener(0)? {
+        Some(listener) => listener,
+        None => {
+            let dir = sc_env::runtime_dir(std::env::var_os).ok_or(ErrorKind::NotFound)?;
+            let dir = dir.join("springchick");
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join("term.sock");
+            if UnixStream::connect(&path).is_ok() {
+                return Err(std::io::Error::new(
+                    ErrorKind::AddrInUse,
+                    "another termxy is running",
+                ));
+            }
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            listener
         }
-    } else {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or(ErrorKind::NotFound)?;
-        let dir = std::path::Path::new(&dir).join("springchick");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("term.sock");
-        if UnixStream::connect(&path).is_ok() {
-            return Err(std::io::Error::new(
-                ErrorKind::AddrInUse,
-                "another termxy is running",
-            ));
-        }
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        listener
     };
     listener.set_nonblocking(true)?;
     Ok(listener)

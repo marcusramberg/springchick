@@ -88,7 +88,7 @@ impl Cell {
     }
 }
 
-const KAPPA: f32 = 0.552_284_75;
+const KAPPA: f32 = 0.552_284_8;
 
 // (left, up, right, down) weights per char; 0 none, 1 light, 2 heavy, 3 double
 const ROWS: [&str; 8] = [
@@ -363,7 +363,7 @@ fn braille(c: &Cell, bits: u32) -> Vec<Shape> {
         (0, 3),
         (1, 3),
     ];
-    let xb = |i: u32| (c.w * i + 1) / 2;
+    let xb = |i: u32| (c.w * i).div_ceil(2);
     let yb = |i: u32| (c.h * i + 2) / 4;
     let mut out = Vec::new();
     for (i, (col, row)) in DOTS.into_iter().enumerate() {
@@ -387,7 +387,7 @@ fn sextant(c: &Cell, u: u32) -> Vec<Shape> {
     if n >= 42 {
         n += 1;
     }
-    let xs = [0, (c.w + 1) / 2, c.w];
+    let xs = [0, c.w.div_ceil(2), c.w];
     let ys = [0, (2 * c.h + 3) / 6, (4 * c.h + 3) / 6, c.h];
     let mut out = Vec::new();
     for i in 0..6usize {

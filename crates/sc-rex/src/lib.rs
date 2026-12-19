@@ -10,6 +10,7 @@
 pub mod input;
 mod io;
 pub mod link;
+pub mod open;
 pub mod probe;
 pub mod proto;
 pub mod tailnet;

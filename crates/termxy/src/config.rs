@@ -149,17 +149,17 @@ fn nonempty(s: Option<String>) -> Option<String> {
 }
 
 fn home_from(xdg_config_home: Option<String>, home: Option<String>) -> PathBuf {
-    match (nonempty(xdg_config_home), nonempty(home)) {
-        (Some(x), _) => PathBuf::from(x),
-        (None, Some(h)) => PathBuf::from(h).join(".config"),
-        _ => PathBuf::from(".config"),
-    }
+    let var = |key| match key {
+        "XDG_CONFIG_HOME" => xdg_config_home.clone(),
+        "HOME" => home.clone(),
+        _ => None,
+    };
+    sc_env::config_home(var).unwrap_or_else(|| ".config".into())
 }
 
 /// Where programs' settings are.
 pub fn home() -> PathBuf {
-    let var = |k: &str| std::env::var(k).ok();
-    home_from(var("XDG_CONFIG_HOME"), var("HOME"))
+    sc_env::config_home(std::env::var_os).unwrap_or_else(|| ".config".into())
 }
 
 struct Env {
@@ -207,10 +207,6 @@ pub fn load() -> (Config, Vec<PathBuf>) {
         env.config_dir.join("config.ghostty"),
     ];
     load_roots(&roots, &env)
-}
-
-pub fn load_from(path: &Path) -> (Config, Vec<PathBuf>) {
-    load_roots(&[path.to_path_buf()], &Env::real())
 }
 
 type Lines = Vec<(String, String)>;
@@ -699,13 +695,10 @@ fn apply_keybind(cfg: &mut Config, base: &Config, v: &str) {
         return;
     }
     let mut s = v;
-    loop {
-        let Some(rest) = ["all:", "global:", "unconsumed:", "performable:"]
-            .iter()
-            .find_map(|p| s.strip_prefix(p))
-        else {
-            break;
-        };
+    while let Some(rest) = ["all:", "global:", "unconsumed:", "performable:"]
+        .iter()
+        .find_map(|p| s.strip_prefix(p))
+    {
         s = rest;
     }
     let Some(i) = find_sep(s) else { return };
@@ -884,7 +877,7 @@ mod tests {
             "config",
             "config-file = sub/inc.conf\nconfig-file = ?missing.conf\nconfig-file = ?other.conf\nfont-size = 10\nbackground = #222222\n",
         );
-        let (cfg, files) = load_roots(&[main.clone()], &env(&d));
+        let (cfg, files) = load_roots(std::slice::from_ref(&main), &env(&d));
         assert_eq!(cfg.font_size, 16.0);
         assert_eq!(cfg.background, c(0x11, 0x11, 0x11));
         assert_eq!(

@@ -1,12 +1,13 @@
-//! Opening what a program asks for with `rex open`, or what was clicked.
-//! This runs on the desktop, where a block's shell doesn't.
+//! `client.url.open`: what a program in a block asks for with `rex open`.
+//! The server asks the client that owns the block, which runs on the
+//! desktop, where the block's shell doesn't.
 
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-const ACTION: &str = "client.url.open";
+pub const ACTION: &str = "client.url.open";
 const SCHEMES: [&str; 4] = ["http", "https", "mailto", "file"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,17 +16,27 @@ pub struct Refusal {
     message: String,
 }
 
+impl Refusal {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Refusal {
+        Refusal {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
 fn refuse<T>(code: &'static str, message: impl Into<String>) -> Result<T, Refusal> {
-    Err(Refusal {
-        code,
-        message: message.into(),
-    })
+    Err(Refusal::new(code, message))
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Open(String),
-    /// From another machine, named here: the person decides.
+    /// From another machine, or another user, named here: the person decides.
     Ask {
         url: String,
         from: String,
@@ -33,7 +44,8 @@ pub enum Verdict {
 }
 
 /// What to do with a `client_perform_requested`. `server` is the remote
-/// server's name, if it isn't on this machine.
+/// server's name, if it isn't on this machine; only a process of `uid` on
+/// this machine is trusted.
 pub fn judge(request: &Value, server: Option<&str>, uid: u32) -> Result<Verdict, Refusal> {
     if request["action"] != ACTION {
         return refuse("not_supported", "this client only opens links and files");
@@ -85,13 +97,14 @@ pub fn reply(request: &Value, result: Result<(), Refusal>) -> Value {
     }
 }
 
-pub fn open(url: &str) -> Result<(), Refusal> {
-    launch(&["xdg-open".to_owned(), url.to_owned()], None)
+pub fn open(url: &str, token: Option<&str>) -> Result<(), Refusal> {
+    launch(&["xdg-open".to_owned(), url.to_owned()], token)
 }
 
-/// In a scope of its own, so that an app this starts outlives the terminal.
-/// With `token` as `XDG_ACTIVATION_TOKEN`, what it opens can come to the
-/// window the token was made for.
+/// In a scope of its own, so that an app this starts outlives the terminal
+/// and isn't throttled with it, and out of its process group, so it isn't
+/// hung up with it. With `token` as `XDG_ACTIVATION_TOKEN`, what it opens
+/// can come to the window the token was made for.
 pub fn launch(command: &[String], token: Option<&str>) -> Result<(), Refusal> {
     let Some((program, args)) = command.split_first() else {
         return refuse("internal", "no command to run");
@@ -104,16 +117,12 @@ pub fn launch(command: &[String], token: Option<&str>) -> Result<(), Refusal> {
     let mut plain = Command::new(program);
     plain.args(args);
     match spawn(&mut scoped, token).or_else(|_| spawn(&mut plain, token)) {
-        Ok(child) => {
-            reap(child);
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
             Ok(())
         }
         Err(e) => refuse("internal", format!("cannot run {program}: {e}")),
     }
-}
-
-fn reap(mut child: Child) {
-    std::thread::spawn(move || child.wait());
 }
 
 fn spawn(command: &mut Command, token: Option<&str>) -> std::io::Result<Child> {
@@ -126,6 +135,7 @@ fn spawn(command: &mut Command, token: Option<&str>) -> std::io::Result<Child> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
+        // The terminal's own launch used these.
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID");
     if let Some(token) = token {
@@ -152,6 +162,7 @@ mod tests {
         for url in [
             "https://a.example/login",
             "HTTP://localhost:99/x",
+            "mailto:a@example.com",
             "file:///tmp/a.pdf",
         ] {
             let verdict = judge(&request(url), None, 1000);
@@ -170,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn another_machine_is_named_and_asked_about() {
+    fn another_machine_or_user_is_named_and_asked_about() {
         let url = "https://a.example";
         let ask = |from: &str| {
             Ok(Verdict::Ask {
@@ -179,6 +190,7 @@ mod tests {
             })
         };
         assert_eq!(judge(&request(url), Some("fox"), 1000), ask("fox"));
+        assert_eq!(judge(&request(url), None, 1001), ask("Someone else"));
         let mut tailnet = request(url);
         tailnet["requester"]["principal"] = json!({"kind": "tailscale", "node": "owl"});
         assert_eq!(judge(&tailnet, None, 1000), ask("owl"));

@@ -10,12 +10,13 @@ use calloop::channel::{Channel, Event as ChannelEvent, Sender, channel};
 use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken};
-use sc_rex::proto::Incoming;
+use sc_rex::proto::terminal::{RESIZE, WRITE};
+use sc_rex::proto::{self, Incoming};
 use sc_rex::{Control, Data, Error, Hangup, Link};
 use serde_json::{Value, json};
 
 use crate::event::{Event, Why};
-use crate::rex::{self, block_payload};
+use crate::rex;
 use crate::term;
 
 const TICK: Duration = Duration::from_secs(2);
@@ -26,9 +27,7 @@ const FOLLOWS: usize = 3;
 /// JSON escaping can grow text sixfold, and every server takes 64 KiB.
 pub const TEXT_CHUNK: usize = 8 * 1024;
 
-const RESIZE: &str = "com.superlogical.terminal.resize";
 const SET_THEME: &str = "com.superlogical.terminal.set_theme";
-const WRITE: &str = "com.superlogical.terminal.write";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Size {
@@ -86,8 +85,6 @@ pub enum Request {
         block: String,
         text: String,
     },
-    /// `set_theme`'s arguments, for every block.
-    Theme(Value),
     /// The payload for `client.reply`.
     Reply(Value),
     Stopped {
@@ -308,7 +305,7 @@ impl State {
             Request::Resize { block, size } => {
                 if let Some(b) = self.blocks.get_mut(&block) {
                     b.size = size;
-                    let payload = block_payload(&b.session, &block, size.args());
+                    let payload = proto::block(&b.session, &block, size.args());
                     self.send(RESIZE, payload);
                 }
             }
@@ -331,17 +328,6 @@ impl State {
                 {
                     b.unwritten.push_str(&text);
                     self.write_more(&block);
-                }
-            }
-            Request::Theme(theme) => {
-                self.theme = theme;
-                let payloads: Vec<_> = self
-                    .blocks
-                    .iter()
-                    .map(|(id, b)| block_payload(&b.session, id, self.theme.clone()))
-                    .collect();
-                for payload in payloads {
-                    self.send(SET_THEME, payload);
                 }
             }
             Request::Reply(reply) => {
@@ -396,7 +382,7 @@ impl State {
         }
         let n = b.unwritten.floor_char_boundary(TEXT_CHUNK);
         let text: String = b.unwritten.drain(..n).collect();
-        let payload = block_payload(&b.session, block, json!({"data": text}));
+        let payload = proto::block(&b.session, block, json!({"data": text}));
         let id = self.send(WRITE, payload);
         if let Some(b) = self.blocks.get_mut(block) {
             b.writing = id;
@@ -627,10 +613,10 @@ impl State {
                 "session.own_block",
                 json!({"session_id": b.session, "block_ids": [block]}),
             )?;
-            control.call(RESIZE, block_payload(&b.session, block, b.size.args()))?;
+            control.call(RESIZE, proto::block(&b.session, block, b.size.args()))?;
             control.call(
                 SET_THEME,
-                block_payload(&b.session, block, self.theme.clone()),
+                proto::block(&b.session, block, self.theme.clone()),
             )?;
             Ok(())
         };

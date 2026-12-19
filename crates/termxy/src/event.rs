@@ -24,7 +24,6 @@ pub enum Event {
     },
     /// The program set the clipboard, or a selection was made.
     Copy {
-        block: String,
         text: String,
         to: Clipboard,
     },

@@ -48,10 +48,10 @@ use crate::gl::{Gl, Target};
 use crate::hints::{self, Shown, Then};
 use crate::input::Seat;
 use crate::notices::{Click, Notices};
-use crate::open::{self, Verdict};
 use crate::server::{Request, Server, Size};
 use crate::shell::{self, Shell, Wanted};
 use crate::term::{self, Command, Options, View};
+use sc_rex::open::{self, Verdict};
 
 const APP_ID: &str = "rex";
 const DEFAULT_SIZE: (u32, u32) = (800, 600);
@@ -514,7 +514,7 @@ impl App {
                     win.window.set_title(title);
                 }
             }
-            Event::Copy { text, to, .. } => self.copy(text, to),
+            Event::Copy { text, to } => self.copy(text, to),
             Event::Pasted { block, text } => {
                 if let Some(win) = self.windows.iter().find(|w| w.block == block) {
                     win.tell(Command::Paste(text));
@@ -650,7 +650,7 @@ impl App {
                     self.launch_from(&block, vec!["xdg-open".to_owned(), url]);
                     Ok(())
                 }
-                None => open::open(&url),
+                None => open::open(&url, None),
             },
             Ok(Verdict::Ask { url, from }) => {
                 let title = format!("{from} wants to open a link");

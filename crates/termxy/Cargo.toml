@@ -11,9 +11,11 @@ calloop-wayland-source = "0.4"
 crossbeam-channel = "0.5"
 khronos-egl = { version = "6", features = ["dynamic"] }
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["link-dynamic", "png"] }
+listenfd = "1"
 regex = "1"
 rustix = { version = "1", features = ["event", "net", "process"] }
 rustybuzz = "0.18"
+sc-env = { path = "../sc-env" }
 sc-rex = { path = "../sc-rex" }
 serde_json = "1"
 skia-safe = { version = "0.158", features = ["gl"] }

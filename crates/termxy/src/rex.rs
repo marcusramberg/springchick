@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sc_rex::{Control, Data, Error, Link};
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub const NAME: &str = "termxy";
 pub const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -25,22 +25,9 @@ pub fn data(
     control.terminal(link, session, block)
 }
 
-pub fn block_payload(session: &str, block: &str, args: Value) -> Value {
-    json!({"session_id": session, "block_id": block, "args": args})
-}
-
 /// The session that holds `block`, if any does.
 pub fn holder(control: &mut Control<Link>, block: &str) -> Result<Option<String>, Error> {
     let (all, _) = control.call("session.attach_all", json!({"event_scope": "session"}))?;
     let sessions = all["sessions"].as_array().into_iter().flatten();
-    for id in sessions.filter_map(|s| s["session_id"].as_str()) {
-        match control.call("session.view", json!({"session_id": id})) {
-            Ok((view, _)) if sc_rex::view::terminals(&view).iter().any(|b| b.id == block) => {
-                return Ok(Some(id.to_owned()));
-            }
-            Ok(_) | Err(Error::Rpc(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(None)
+    control.holder(sessions.filter_map(|s| s["session_id"].as_str()), block)
 }

@@ -83,7 +83,7 @@ impl Fonts {
             },
         );
         let symbols = SYMBOLS
-            .and_then(|path| Data::from_filename(path))
+            .and_then(Data::from_filename)
             .and_then(|data| manager.new_from_data(data, None));
         let mut fonts = Fonts {
             manager,

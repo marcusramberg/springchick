@@ -12,7 +12,7 @@ use dbus::channel::{BusType, Channel};
 
 use crate::app::App;
 use crate::event::Event;
-use crate::open;
+use sc_rex::open;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -134,7 +134,7 @@ impl Notices {
                         let _ = self.events.send(Event::Raise { block, token });
                     }
                     Some(Click::Open(url)) => {
-                        if let Err(e) = open::open(&url) {
+                        if let Err(e) = open::open(&url, None) {
                             eprintln!("termxy: {e:?}");
                         }
                     }

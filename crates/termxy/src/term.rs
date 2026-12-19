@@ -271,11 +271,7 @@ impl OnClipboardWrite for Host {
         };
         let result = match text {
             Some(text) => {
-                let _ = self.events.send(Event::Copy {
-                    block: self.block.clone(),
-                    text,
-                    to,
-                });
+                let _ = self.events.send(Event::Copy { text, to });
                 Ok(())
             }
             None => Err(ClipboardWriteError::Unsupported),
@@ -615,11 +611,7 @@ impl Block {
     fn copy(&mut self, to: Clipboard) {
         let text = self.terminal.as_ref().and_then(selected);
         if let Some(text) = text {
-            let _ = self.events.send(Event::Copy {
-                block: self.id.clone(),
-                text,
-                to,
-            });
+            let _ = self.events.send(Event::Copy { text, to });
         }
     }
 
