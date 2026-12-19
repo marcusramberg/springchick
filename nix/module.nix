@@ -9,7 +9,6 @@
 let
   cfg = config.programs.springchick;
   toml = pkgs.formats.toml { };
-  termxy = (cfg.settings.rex.terminal or null) == "termxy";
 in
 {
   options.programs.springchick = {
@@ -42,7 +41,6 @@ in
         does not touch /etc. config.example.toml documents every option;
         a `keybinds.binding` list layers over the built-in bindings: one on
         the same trigger replaces it, `action = "none"` frees it.
-        `rex.terminal = "termxy"` also turns on termxy's socket unit.
       '';
     };
 
@@ -279,7 +277,7 @@ in
     # One of each tool per user, started the first time something connects
     # to its socket in $XDG_RUNTIME_DIR/springchick/controls. The units are
     # the package's own, as termxy's are.
-    systemd.packages = lib.mkIf (cfg.controls.enable || termxy) [ cfg.package ];
+    systemd.packages = [ cfg.package ];
     systemd.user.sockets = lib.mkMerge [
       (lib.mkIf cfg.controls.enable {
         sc-controls-wifi.wantedBy = [ "sockets.target" ];
@@ -291,8 +289,9 @@ in
         sc-controls-displays.wantedBy = [ "sockets.target" ];
         sc-controls-switches.wantedBy = [ "sockets.target" ];
       })
-      # The compositor reaches termxy over this socket, which starts it.
-      (lib.mkIf termxy { termxy.wantedBy = [ "sockets.target" ]; })
+      # The compositor reaches termxy, which shows the Rex blocks, over
+      # this socket, which starts it.
+      { termxy.wantedBy = [ "sockets.target" ]; }
     ];
 
     # The Bluetooth tool pairs keyboards, and a keyboard can type into the
@@ -309,7 +308,11 @@ in
           is false, so a Bluetooth keyboard that never paired can type into the
           session (CVE-2023-45866). The Bluetooth drawer pairs keyboards; set it
           back to true.
-        '';
+        ''
+      ++ lib.optional (cfg.settings ? rex && cfg.settings.rex ? terminal) ''
+        programs.springchick.settings.rex.terminal is no longer read: termxy
+        shows every Rex block, and its socket unit is always on. Remove it.
+      '';
 
     services.tailscale.extraSetFlags =
       lib.mkIf (cfg.controls.enable && cfg.controls.tailscale.operator != null)

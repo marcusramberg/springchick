@@ -38,7 +38,16 @@ for stub in tailscale systemctl dbus-update-activation-environment; do
 done
 export XDG_CONFIG_HOME=$dir/config XDG_STATE_HOME=$dir/state-home XDG_DATA_HOME=$dir/data
 mkdir -p "$XDG_CONFIG_HOME/springchick" "$XDG_STATE_HOME" "$XDG_DATA_HOME"
-printf '[rex]\nterminal = "'"${SHOWS:-termxy}"'"\n' >"$XDG_CONFIG_HOME/springchick/config.toml"
+printf '[[keybinds.binding]]\nkey = "F9"\ncommand = "foot"\n' >"$XDG_CONFIG_HOME/springchick/config.toml"
+printf '#!/bin/sh\necho plain >>%s/plain\n' "$dir" >"$dir/bin/foot"
+# termxy, or while $dir/crash is there, one that takes the connection and dies.
+cat >"$dir/bin/term" <<END
+#!/bin/sh
+echo start >>$dir/starts
+[ -e $dir/crash ] && exec python3 -c 'import socket; socket.socket(fileno=3).accept()'
+exec $bin "\$@"
+END
+chmod +x "$dir/bin/foot" "$dir/bin/term"
 
 serve
 MODE=1600x900 stage
@@ -64,7 +73,7 @@ until_ok sh -c "ls $dir/run/springchick-*.lock >/dev/null 2>&1"
 inner=$(basename "$(ls "$dir"/run/springchick-*.lock | head -1)" .lock)
 
 WAYLAND_DISPLAY=$inner python3 "$(dirname "$0")/activate.py" "$dir/run/springchick/term.sock" \
-    "$dir/pid" "$bin" >>"$dir/out" 2>&1 &
+    "$dir/pid" "$dir/bin/term" >>"$dir/out" 2>&1 &
 started+=($!)
 
 ipc() { SPRINGCHICK_IPC_SOCK=$dir/run/springchick-ipc.sock "$shell/springchick" ipc "$@"; }
@@ -73,12 +82,6 @@ rows() { ipc windows | sed 's/^ok //; s/ | /\n/g' | sed 's/^\*\{0,1\}[0-9]* //';
 shown() { [ "$(ipc windows | grep -o 'rex' | wc -l)" = "$1" ]; }
 until_ok test -S "$dir/run/springchick-ipc.sock"
 check "eight windows open" until_ok shown 8
-attached() { grep -c 'launching app.*sc-rex-attach' "$dir/springchick.log" || true; }
-if [ "${SHOWS:-}" = ghostty ]; then
-    check "each in a ghostty" test "$(attached)" = 8
-    exit $failed
-fi
-check "all termxy's" test "$(attached)" = 0
 sleep 2
 rows | tee "$dir/before"
 WAYLAND_DISPLAY=$outer shot springchick
@@ -96,6 +99,18 @@ ipc action close-app >/dev/null
 check "closing a window closes only it" until_ok shown 7
 sleep 1
 check "for good" shown 7
+sessions() { r api call session.attach_all '{"event_scope":"session"}' | grep -o '"session_id"' | wc -l; }
+had=$(sessions)
+: >"$dir/crash" >"$dir/starts"
+kill -9 "$(cat "$dir/pid")"
+check "a termxy that keeps dying is said to be away" until_ok grep -q "termxy isn't answering" "$dir/springchick.log"
+ipc key F9 >/dev/null
+check "the terminal key opens a plain terminal" until_ok test -s "$dir/plain"
+sleep 4
+check "and makes no session" test "$(sessions)" = "$had"
+check "it is left alone longer each time" test "$(wc -l <"$dir/starts")" -le 4
+rm "$dir/crash"
+check "its windows come back when it does" until_ok shown 7
 grep -iE 'warn|error' "$dir/springchick.log" | grep -iE 'term|rex' | head
 [ -s "$dir/out" ] && sed 's/^/     /' "$dir/out" | head
 exit $failed

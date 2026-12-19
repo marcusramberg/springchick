@@ -663,10 +663,11 @@ impl App {
         if let Why::Snapshot(message) = why {
             eprintln!("termxy: {block}: can't read the saved screen: {message}");
         }
+        // Untold, it is opened again by the next list, and told then.
         if let Some((shell, _)) = &mut self.shell {
             shell.tell(block, why);
+            self.closed.insert(block.to_owned());
         }
-        self.closed.insert(block.to_owned());
         self.close(block, !matches!(why, Why::Gone));
     }
 

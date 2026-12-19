@@ -100,9 +100,9 @@ impl XdgToplevelTagHandler for State {
         if self.is_from_term(surface.wl_surface())
             && self.toplevel_id(surface.wl_surface()).is_none()
         {
-            // From a list sent before the wait for the block ran out.
+            // From a list sent before the block stopped being waited for.
             if self.is_stray_of_term(surface.wl_surface()) {
-                info!("termxy opened a window late, for a block that opened without it");
+                info!("termxy opened a window for a block no longer waited for");
                 surface.send_close();
                 return;
             }

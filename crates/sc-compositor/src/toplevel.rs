@@ -168,19 +168,12 @@ impl State {
         for unit in units {
             self.freezer.thaw(&unit.unit, &self.resources);
         }
-        self.launch(&entry, app_id, side, None, false);
+        self.launch(&entry, app_id, side);
     }
 
     /// Spawns `entry` as a launch of `app_id`, which its window will be
     /// attributed to.
-    pub(crate) fn launch(
-        &mut self,
-        entry: &sc_catalog::AppEntry,
-        app_id: &str,
-        side: Side,
-        rex: Option<(String, String)>,
-        beside: bool,
-    ) {
+    pub(crate) fn launch(&mut self, entry: &sc_catalog::AppEntry, app_id: &str, side: Side) {
         let token = self.mint_activation_token(app_id);
         let scope = crate::launcher::next_scope(app_id);
         if let Some(child) = spawn_app(entry, &self.wayland_socket, &token, scope.as_deref()) {
@@ -194,8 +187,6 @@ impl State {
                     Side::Left => self.workspaces.focused(),
                     Side::Right => None,
                 },
-                rex,
-                beside,
             });
         }
     }
@@ -238,7 +229,7 @@ impl State {
         Some(self.launching.remove(i))
     }
 
-    /// Reaps failed launches and gives up on those [`provenance::wait`] says
+    /// Reaps failed launches and gives up on those [`provenance::over`] says
     /// are over. Mapped windows are handled in `register_toplevel`.
     pub(crate) fn poll_launching(&mut self) {
         // Every launch outcome funnels through here, so reap here.
@@ -256,8 +247,7 @@ impl State {
         let mut done = Vec::new();
         for (i, l) in self.launching.iter_mut().enumerate() {
             let child = provenance::Child::of(&mut l.child);
-            let wait = provenance::wait(l.started.elapsed(), child, l.rex.is_some());
-            if wait == provenance::Wait::Over {
+            if provenance::over(l.started.elapsed(), child) {
                 done.push(i);
             }
         }
@@ -384,9 +374,8 @@ impl State {
             .flatten()
             .filter(|&origin| !self.comes_forward_from(origin));
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
-        let beside =
-            claimed.as_ref().is_some_and(|l| l.beside) || coming.as_ref().is_some_and(|c| c.beside);
-        let (claimed_app_id, rex) = claimed
+        let beside = coming.as_ref().is_some_and(|c| c.beside);
+        let claimed_app_id = claimed
             .map(|l| {
                 info!(
                     toplevel = self.toplevels.len(),
@@ -395,12 +384,10 @@ impl State {
                 );
                 self.forget_token(&l.token);
                 self.children.push(l.child);
-                (l.app_id, l.rex)
+                l.app_id
             })
-            .unzip();
-        let claimed_app_id =
-            claimed_app_id.or_else(|| from_term.then(|| crate::rex::REX_APP_ID.to_owned()));
-        let rex = rex.flatten().or(coming.map(|c| c.block));
+            .or_else(|| from_term.then(|| crate::rex::REX_APP_ID.to_owned()));
+        let rex = coming.map(|c| c.block);
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if let Some(id) = claimed_app_id {
             id
@@ -615,10 +602,7 @@ impl State {
             return;
         }
         let (rows, current) = self.workspaces.layout();
-        let front = self.rex.term.front(std::time::Instant::now());
-        let was_front = |w: &&ToplevelId| front.is_some() && self.rex_windows.get(w) == front;
-        let row = rows[current];
-        if let Some(&land) = row.iter().find(was_front).or(row.first()) {
+        if let Some(&land) = rows[current].first() {
             self.raise_toplevel_centered(land, true);
         }
     }

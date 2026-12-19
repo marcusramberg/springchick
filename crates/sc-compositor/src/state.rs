@@ -96,15 +96,10 @@ pub(crate) struct Launching {
     /// Shift+Enter in the omnibar: the window that was focused then, which
     /// this one opens left of.
     pub left_of: Option<usize>,
-    /// The Rex session and block the window will show; see [`crate::rex`].
-    pub rex: Option<(String, String)>,
-    /// A Rex block's window that opens beside the focused window instead of
-    /// where its session's order has it.
-    pub beside: bool,
 }
 
 impl Launching {
-    /// Whether its icon still pulses ([`crate::provenance::wait`]).
+    /// Whether its icon still pulses ([`crate::provenance::over`]).
     pub(crate) fn pulsing(&self) -> bool {
         self.started.elapsed() < crate::provenance::PULSE
     }

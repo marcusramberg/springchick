@@ -3,6 +3,14 @@ Description=Rex terminal windows
 Documentation=https://code.bas.es/marcus/springchick
 PartOf=graphical-session.target
 After=graphical-session.target
+# systemd's defaults, kept on purpose. Springchick waits a second, then two,
+# and so on before it connects again to a termxy that showed no window, which
+# stays under this. One that dies before it takes the connection, or shows
+# windows and dies, five times in ten seconds is stopped here, with its
+# socket, until `systemctl --user reset-failed termxy.socket termxy.service`;
+# springchick then opens plain terminals.
+StartLimitIntervalSec=10
+StartLimitBurst=5
 
 [Service]
 ExecStart=@bin@/termxy

@@ -510,24 +510,12 @@ pub struct Rex {
     /// The terminal key makes a session on this machine's server rather
     /// than a plain terminal, and that server's sessions come back on start.
     pub local_terminals: bool,
-    pub terminal: RexTerminal,
-}
-
-/// What shows Rex blocks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RexTerminal {
-    /// A terminal of its own for each, running `sc-rex-attach`.
-    #[default]
-    Ghostty,
-    /// One process for all of them.
-    Termxy,
 }
 
 impl Default for Rex {
     fn default() -> Self {
         Self {
             local_terminals: true,
-            terminal: RexTerminal::default(),
         }
     }
 }
@@ -1172,7 +1160,6 @@ struct RawPredict {
 #[derive(Deserialize, Default)]
 struct RawRex {
     local_terminals: Option<bool>,
-    terminal: Option<String>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1408,10 +1395,6 @@ impl Config {
         });
         let rex = file.rex.map_or_else(Rex::default, |r| Rex {
             local_terminals: r.local_terminals.unwrap_or(true),
-            terminal: match r.terminal.as_deref() {
-                Some("termxy") => RexTerminal::Termxy,
-                _ => RexTerminal::Ghostty,
-            },
         });
         let clock = file.clock.map_or_else(Clock::default, |c| {
             let mut names = c.names.unwrap_or_default();
@@ -2485,11 +2468,13 @@ mod tests {
     }
 
     #[test]
-    fn rex_terminal_is_ghostty_unless_it_names_termxy() {
-        let of = |text| Config::parse(text).rex.terminal;
-        assert_eq!(of(""), RexTerminal::Ghostty);
-        assert_eq!(of("[rex]\nterminal = \"termxy\"\n"), RexTerminal::Termxy);
-        assert_eq!(of("[rex]\nterminal = \"xterm\"\n"), RexTerminal::Ghostty);
+    fn rex_terminal_is_a_key_no_longer_known_and_the_rest_still_reads() {
+        let text = "[rex]\nterminal = \"ghostty\"\nlocal_terminals = false\n";
+        assert_eq!(
+            unknown_keys(&toml::from_str(text).unwrap()),
+            ["rex.terminal"]
+        );
+        assert!(!Config::parse(text).rex.local_terminals);
     }
 
     #[test]

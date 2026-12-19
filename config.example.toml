@@ -197,13 +197,12 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          On start, every session on this machine comes back as a workspace
 #          of its own. Closing the last block of one ends it. False: plain
 #          terminals and nothing comes back.
-#   terminal  what shows the sessions' terminals. "ghostty": a terminal window
-#          of its own for each, running sc-rex-attach. "termxy": one program
-#          for all of them (crates/termxy), started by its socket unit,
-#          termxy.socket. A terminal it can't show opens in ghostty.
+# The sessions' terminals are termxy's windows (crates/termxy), one program
+# for all of them, started by its socket unit, termxy.socket. While termxy
+# isn't there the terminal key opens a plain terminal, as it does with
+# local_terminals off.
 [rex]
 local_terminals = true
-terminal = "ghostty"
 
 # The drawer under the rail's clock: the time with its seconds and this
 # month's calendar, whose weeks start on LC_TIME's first_weekday.

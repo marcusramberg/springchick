@@ -148,9 +148,7 @@ pub enum Effect {
     /// the focused window with `beside`, else where the session has it.
     Open {
         session: String,
-        endpoint: String,
         block: String,
-        label: String,
         beside: bool,
     },
     /// Go to the session's windows.
@@ -453,9 +451,7 @@ impl Sessions {
         }
         effects.extend(blocks.into_iter().map(|block| Effect::Open {
             session: id.to_owned(),
-            endpoint: endpoint.clone(),
             block: block.id,
-            label: block.label,
             beside: false,
         }));
         effects
@@ -511,15 +507,9 @@ impl Sessions {
                 }
                 // Made elsewhere (`rex run`).
                 self.aside.insert((id.clone(), block.id.clone()));
-                let label = match block.label.is_empty() {
-                    true => SHELL.to_owned(),
-                    false => block.label,
-                };
                 effects.push(Effect::Open {
-                    endpoint: endpoint.to_owned(),
                     session: id.clone(),
                     block: block.id,
-                    label,
                     beside: false,
                 });
             }
@@ -697,9 +687,7 @@ impl Sessions {
         about.blocks.extend(new);
         let open = |block: &String| Effect::Open {
             session: session.to_owned(),
-            endpoint: about.endpoint.clone(),
             block: block.clone(),
-            label: SHELL.into(),
             beside: true,
         };
         blocks.iter().map(open).collect()
@@ -832,12 +820,10 @@ mod tests {
         )
     }
 
-    fn opens(session: &str, endpoint: &str, block: &str, beside: bool) -> Effect {
+    fn opens(session: &str, _endpoint: &str, block: &str, beside: bool) -> Effect {
         Effect::Open {
             session: session.into(),
-            endpoint: endpoint.into(),
             block: block.into(),
-            label: "shell".into(),
             beside,
         }
     }
