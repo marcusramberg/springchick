@@ -100,10 +100,6 @@ pub struct ShellModel {
     /// They come back empty on start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_workspaces: Vec<String>,
-    /// Rex servers added from the omnibar, as `[rex] hosts` spells them:
-    /// asked on every search, after the config's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rex_hosts: Vec<String>,
 }
 
 /// Occupants shift toward `from`, else the nearest gap. Returns what fell off.
@@ -173,23 +169,6 @@ impl ShellModel {
         }
         // A persisted state.toml may break PAGE_CAP, hiding icons past the 24th.
         self.repack();
-    }
-
-    /// Keeps Rex host `entry`; false when it is kept already.
-    pub fn add_rex_host(&mut self, entry: &str) -> bool {
-        let entry = entry.trim();
-        if entry.is_empty() || self.rex_hosts.iter().any(|h| h == entry) {
-            return false;
-        }
-        self.rex_hosts.push(entry.to_owned());
-        true
-    }
-
-    /// Lets Rex host `entry` go; false when it was not kept.
-    pub fn forget_rex_host(&mut self, entry: &str) -> bool {
-        let before = self.rex_hosts.len();
-        self.rex_hosts.retain(|h| h != entry.trim());
-        self.rex_hosts.len() != before
     }
 
     /// No app on any page.
@@ -271,19 +250,6 @@ impl ShellModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rex_hosts_are_kept_once_in_the_order_added() {
-        let mut m = ShellModel::default();
-        assert!(m.add_rex_host(" fox.x.ts.net "));
-        assert!(m.add_rex_host("mtop:7297"));
-        assert!(!m.add_rex_host("fox.x.ts.net"));
-        assert!(!m.add_rex_host("  "));
-        assert_eq!(m.rex_hosts, ["fox.x.ts.net", "mtop:7297"]);
-        assert!(m.forget_rex_host("fox.x.ts.net"));
-        assert!(!m.forget_rex_host("fox.x.ts.net"));
-        assert_eq!(m.rex_hosts, ["mtop:7297"]);
-    }
 
     #[test]
     fn place_fills_pages_then_overflows() {

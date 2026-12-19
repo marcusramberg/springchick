@@ -1156,11 +1156,11 @@ pub fn hosts_dump(hosts: &[sc_omnibar::Host]) -> String {
     let hosts: Vec<String> = hosts
         .iter()
         .map(|h| {
-            let source = match h.source {
+            let source = match &h.source {
                 HostSource::Here => "here",
                 HostSource::Tailnet => "tailnet",
-                HostSource::Config => "config",
-                HostSource::Added => "added",
+                HostSource::Listed(None) => "listed",
+                HostSource::Listed(Some(declared)) => declared,
             };
             let state = match &h.reach {
                 Reach::Answering => "answering".to_string(),

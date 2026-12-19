@@ -638,7 +638,7 @@ impl State {
         let minimap_names = config.minimap_names;
         let lock_on_blank = config.lock_on_blank;
         let locker = config.locker.clone();
-        let mut rex = crate::rex::Rex::with_config(&config.rex);
+        let rex = crate::rex::Rex::with_config(&config.rex);
         let drawer = crate::drawer::DrawerState::with_clock(&config.clock);
         let uclamp_min = config.uclamp_min;
         let gpu_min_mhz = config.gpu_min_mhz;
@@ -776,7 +776,6 @@ impl State {
         let session_lock = session_lock::SessionLock::new(&dh);
 
         let model = persist::load(&persist::state_path()).unwrap_or_default();
-        rex.set_added(&model.rex_hosts);
         let (app_catalog, icon_cache, entries) = scan_catalog();
 
         let mut model = model;

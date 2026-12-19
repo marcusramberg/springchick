@@ -504,11 +504,9 @@ pub fn drawer_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(plain)
 }
 
-/// Rex servers to ask for sessions beside the ones that are found.
+/// How Rex sessions are made and shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rex {
-    /// `https://NAME:PORT`, `NAME:PORT` or `NAME`, as the file wrote them.
-    pub hosts: Vec<String>,
     /// The terminal key makes a session on this machine's server rather
     /// than a plain terminal, and that server's sessions come back on start.
     pub local_terminals: bool,
@@ -528,7 +526,6 @@ pub enum RexTerminal {
 impl Default for Rex {
     fn default() -> Self {
         Self {
-            hosts: Vec::new(),
             local_terminals: true,
             terminal: RexTerminal::default(),
         }
@@ -1174,7 +1171,6 @@ struct RawPredict {
 
 #[derive(Deserialize, Default)]
 struct RawRex {
-    hosts: Option<Vec<String>>,
     local_terminals: Option<bool>,
     terminal: Option<String>,
     #[serde(flatten)]
@@ -1411,7 +1407,6 @@ impl Config {
             dictionaries: p.dictionaries.unwrap_or_default(),
         });
         let rex = file.rex.map_or_else(Rex::default, |r| Rex {
-            hosts: r.hosts.unwrap_or_default(),
             local_terminals: r.local_terminals.unwrap_or(true),
             terminal: match r.terminal.as_deref() {
                 Some("termxy") => RexTerminal::Termxy,
@@ -2483,16 +2478,10 @@ mod tests {
     }
 
     #[test]
-    fn rex_hosts_are_optional() {
-        assert!(Config::parse("").rex.hosts.is_empty());
-        assert!(Config::defaults().rex.hosts.is_empty());
-        let text = "[rex]\nhosts = [\"https://fox.x.ts.net:7297\", \"mtop\"]\n";
-        assert_eq!(
-            Config::parse(text).rex.hosts,
-            ["https://fox.x.ts.net:7297", "mtop"]
-        );
-        let keys = unknown_keys(&toml::from_str("[rex]\nhost = [\"fox\"]\n").unwrap());
-        assert_eq!(keys, ["rex.host"]);
+    fn rex_hosts_are_no_longer_an_option() {
+        let text = "[rex]\nhosts = [\"fox\"]\nlocal_terminals = false\n";
+        assert!(!Config::parse(text).rex.local_terminals);
+        assert_eq!(unknown_keys(&toml::from_str(text).unwrap()), ["rex.hosts"]);
     }
 
     #[test]
@@ -2506,7 +2495,7 @@ mod tests {
     #[test]
     fn rex_local_terminals_are_on_unless_turned_off() {
         assert!(Config::parse("").rex.local_terminals);
-        assert!(Config::parse("[rex]\nhosts = []\n").rex.local_terminals);
+        assert!(Config::parse("[rex]\n").rex.local_terminals);
         assert!(
             !Config::parse("[rex]\nlocal_terminals = false\n")
                 .rex
