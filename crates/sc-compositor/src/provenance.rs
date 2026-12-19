@@ -63,17 +63,11 @@ pub fn rehome(
 /// How long a launch's icon pulses for a window that hasn't come.
 pub const PULSE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a Rex block's launch may claim its window: at login a
-/// terminal's cold start outlasts the pulse.
-pub const REX_CLAIM: std::time::Duration = std::time::Duration::from_secs(300);
-
 /// A launch whose window hasn't mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// Its icon pulses.
     Pulsing,
-    /// Nothing shows, and its window is still claimed when it comes.
-    Quiet,
     /// Given up on.
     Over,
 }
@@ -98,15 +92,11 @@ impl Child {
     }
 }
 
-/// What a launch started `age` ago is waiting as, `rex` when its window is
-/// to show a Rex block.
-pub fn wait(age: std::time::Duration, child: Child, rex: bool) -> Wait {
+/// What a launch started `age` ago is waiting as.
+pub fn wait(age: std::time::Duration, child: Child) -> Wait {
     match child {
         Child::Failed => Wait::Over,
-        Child::HandedOff if rex => Wait::Over,
         _ if age < PULSE => Wait::Pulsing,
-        Child::HandedOff => Wait::Over,
-        _ if rex && age < REX_CLAIM => Wait::Quiet,
         _ => Wait::Over,
     }
 }
@@ -116,26 +106,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_launch_pulses_for_a_while_and_a_rex_block_s_is_claimed_long_after() {
+    fn a_launch_pulses_for_a_while() {
         let second = std::time::Duration::from_secs(1);
-        let running = Child::Running;
-        assert_eq!(wait(second, running, false), Wait::Pulsing);
-        assert_eq!(wait(second, running, true), Wait::Pulsing);
-        assert_eq!(wait(PULSE, running, false), Wait::Over);
-        assert_eq!(wait(PULSE, running, true), Wait::Quiet);
-        assert_eq!(wait(REX_CLAIM - second, running, true), Wait::Quiet);
-        assert_eq!(wait(REX_CLAIM, running, true), Wait::Over);
+        assert_eq!(wait(second, Child::Running), Wait::Pulsing);
+        assert_eq!(wait(PULSE, Child::Running), Wait::Over);
     }
 
     #[test]
     fn a_failed_launch_is_over_and_a_handed_off_one_pulses_on() {
         let second = std::time::Duration::from_secs(1);
-        assert_eq!(wait(second, Child::Failed, false), Wait::Over);
-        assert_eq!(wait(second, Child::Failed, true), Wait::Over);
-        assert_eq!(wait(second, Child::HandedOff, false), Wait::Pulsing);
-        assert_eq!(wait(PULSE, Child::HandedOff, false), Wait::Over);
-        assert_eq!(wait(second, Child::HandedOff, true), Wait::Over);
-        assert_eq!(wait(PULSE + second, Child::Failed, true), Wait::Over);
+        assert_eq!(wait(second, Child::Failed), Wait::Over);
+        assert_eq!(wait(second, Child::HandedOff), Wait::Pulsing);
+        assert_eq!(wait(PULSE, Child::HandedOff), Wait::Over);
     }
 
     #[test]

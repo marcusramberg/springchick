@@ -8,9 +8,6 @@ pub struct AppEntry {
     pub icon: String,
     /// Must run inside a terminal emulator.
     pub terminal: bool,
-    /// Its terminal closes without asking first: nothing is lost when it
-    /// does.
-    pub closes_unasked: bool,
     pub path: Option<PathBuf>,
     /// May omit Exec.
     pub dbus_activatable: bool,
@@ -286,7 +283,6 @@ pub fn parse_desktop_in(path: &Path, contents: &str, env: &DesktopEnv) -> Option
         exec,
         icon,
         terminal,
-        closes_unasked: false,
         path: work_path,
         dbus_activatable,
         desktop_file: path.to_path_buf(),
@@ -331,9 +327,6 @@ pub fn launch_command(entry: &AppEntry) -> Option<LaunchCommand> {
 
     if entry.terminal {
         let mut wrapped = terminal_prefix()?;
-        if entry.closes_unasked {
-            close_unasked(&mut wrapped);
-        }
         wrapped.append(&mut argv);
         argv = wrapped;
     }
@@ -353,20 +346,6 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("gnome-terminal", &["--"]),
     ("xterm", &["-e"]),
 ];
-
-/// Flags that let an emulator close a window still running a program unasked.
-const CLOSE_UNASKED: &[(&str, &[&str])] = &[("ghostty", &["--confirm-close-surface=false"])];
-
-fn close_unasked(prefix: &mut Vec<String>) {
-    let Some(program) = prefix.first() else {
-        return;
-    };
-    let name = program.rsplit('/').next().unwrap_or(program);
-    if let Some((_, flags)) = CLOSE_UNASKED.iter().find(|(t, _)| *t == name) {
-        let flags = flags.iter().map(|f| f.to_string());
-        prefix.splice(1..1, flags);
-    }
-}
 
 /// Whether `command` is a terminal emulator and nothing else: a keybinding
 /// that opens a shell, not a command to run in one.
@@ -762,22 +741,9 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_that_asks_before_closing_is_told_not_to() {
-        let mut ghostty = vec!["/usr/bin/ghostty".to_owned(), "-e".to_owned()];
-        close_unasked(&mut ghostty);
-        assert_eq!(
-            ghostty,
-            ["/usr/bin/ghostty", "--confirm-close-surface=false", "-e"]
-        );
-        let mut foot = vec!["foot".to_owned(), "-e".to_owned()];
-        close_unasked(&mut foot);
-        assert_eq!(foot, ["foot", "-e"]);
-    }
-
-    #[test]
     fn quote_exec_round_trips_any_argument() {
         let args = [
-            "/home/u/My Projects/sc-rex-attach",
+            "/home/u/My Projects/termxy",
             "https://h/a%20b %U",
             r#"say "hi" to `$USER` at C:\x\"#,
             "it's",

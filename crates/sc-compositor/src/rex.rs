@@ -19,7 +19,6 @@ use std::sync::mpsc::{channel, Receiver, SendError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::{Host, HostSource, Reach, Session};
 use sc_rex::link;
@@ -43,9 +42,6 @@ use crate::workspaces::RowId;
 
 /// What every Rex block's window is a window of.
 pub(crate) const REX_APP_ID: &str = "rex";
-
-/// The program in each block's terminal, as a server's client list names it.
-const ATTACH: &str = "sc-rex-attach";
 
 /// What a new block runs.
 const SHELL: &str = "com.superlogical.terminal.shell";
@@ -207,8 +203,6 @@ pub(crate) struct Rex {
     making: Vec<Receiver<Made>>,
     /// The terminal key makes a session on this machine's server.
     local_terminals: bool,
-    /// `[rex] terminal`: termxy shows the blocks.
-    pub(crate) use_term: bool,
     pub(crate) term: crate::term_link::TermLink,
     creating: Vec<Creating>,
     /// By session id: the empty workspace it was made on.
@@ -243,7 +237,6 @@ impl Rex {
 
     pub(crate) fn set_config(&mut self, config: &sc_config::Rex) {
         self.local_terminals = config.local_terminals;
-        self.use_term = config.terminal == sc_config::RexTerminal::Termxy;
         self.config_hosts = config.hosts.clone();
         self.name_hosts();
     }
@@ -402,7 +395,7 @@ fn desktop_env(display: Option<&str>) -> Value {
     let mut env = json!({
         "XDG_CURRENT_DESKTOP": "springchick",
         "XDG_SESSION_TYPE": "wayland",
-        // Asks the client showing the block, sc-rex-attach.
+        // Asks the client showing the block, termxy.
         "BROWSER": "rex-open",
     });
     if let Some(display) = display {
@@ -731,7 +724,7 @@ impl Joined {
             }
             Call::Clients(id) => {
                 let id = id.as_str();
-                let ours = [ATTACH, crate::term_link::NAME];
+                let ours = [crate::term_link::NAME];
                 let (others, seq) = match verbs::clients(&mut self.control, id) {
                     Ok((clients, seq)) => (link::others(&clients, &self.me, &ours), seq),
                     Err(e) if verbs::gone(&e) => {
@@ -1318,12 +1311,11 @@ impl State {
                 Effect::Say(sessions::Said::News(text)) => self.say("rex", Said::News(text)),
                 Effect::Open {
                     session,
-                    endpoint,
                     block,
-                    label,
                     beside,
+                    ..
                 } => {
-                    self.open_block(&session, &endpoint, &block, &label, beside);
+                    self.open_block(&session, &block, beside);
                     self.needs_render = true;
                 }
                 Effect::Show(id) => {
@@ -1479,8 +1471,7 @@ impl State {
         let ours = |s: &str| attached.get(s).is_some_and(|a| a.endpoint == endpoint);
         let mut launching = false;
         let coming = self.rex.term.coming.iter_mut().map(|c| &mut c.block);
-        let on_their_way = self.launching.iter_mut().filter_map(|l| l.rex.as_mut());
-        for (s, b) in on_their_way.chain(coming) {
+        for (s, b) in coming {
             if b == block && ours(s) {
                 // It maps on its new session's workspace.
                 to.clone_into(s);
@@ -1489,7 +1480,7 @@ impl State {
         }
         let Some(id) = self.rex_window_of(endpoint, block) else {
             if !launching {
-                self.open_block(to, endpoint, block, "shell", false);
+                self.open_block(to, block, false);
             }
             return;
         };
@@ -1535,9 +1526,7 @@ impl State {
     }
 
     fn rex_state(&self, id: &str, session: &Attached, now: Instant) -> link::State {
-        let launching = self.launching.iter().filter_map(|l| l.rex.as_ref());
-        let coming = self.rex.term.coming.iter().map(|c| &c.block);
-        let attaching = launching.chain(coming).any(|(s, _)| s == id);
+        let attaching = self.rex.term.coming.iter().any(|c| c.block.0 == id);
         self.rex.attached.state(session, attaching, now)
     }
 
@@ -1729,16 +1718,8 @@ impl State {
 
     /// The session and block of every Rex window here or on its way.
     fn rex_open(&self) -> impl Iterator<Item = &(String, String)> {
-        let launching = self.launching.iter().filter_map(|l| l.rex.as_ref());
         let coming = self.rex.term.coming.iter().map(|c| &c.block);
-        self.rex_windows.values().chain(launching).chain(coming)
-    }
-
-    /// The session block `id` is open in here.
-    pub(crate) fn rex_session_of(&self, id: &str) -> Option<String> {
-        self.rex_open()
-            .find(|(_, b)| b == id)
-            .map(|(s, _)| s.clone())
+        self.rex_windows.values().chain(coming)
     }
 
     pub(crate) fn rex_endpoint(&self, session: &str) -> Option<&str> {
@@ -2200,68 +2181,16 @@ impl State {
         self.rex.beside.remove(&id);
     }
 
-    /// Opens a terminal window attached to the session's `block`, unless one
-    /// is already here or on its way: beside the focused window with
-    /// `beside`, else where the session's order has it.
-    fn open_block(
-        &mut self,
-        session: &str,
-        endpoint: &str,
-        block: &str,
-        label: &str,
-        beside: bool,
-    ) {
+    /// Has termxy open a window on the session's `block`, unless one is
+    /// already here or on its way: beside the focused window with `beside`,
+    /// else where the session's order has it.
+    fn open_block(&mut self, session: &str, block: &str, beside: bool) {
         if self.rex_open().any(|(s, b)| s == session && b == block) {
             return;
         }
-        if self.term_ready() {
-            let block = (session.to_owned(), block.to_owned());
-            let coming = crate::term_link::Coming::new(block, beside);
-            self.rex.term.coming.push(coming);
-            return;
-        }
-        self.launch_block(session, endpoint, block, label, beside);
-    }
-
-    /// Opens a block in a terminal of its own after termxy couldn't.
-    pub(crate) fn open_block_alone(&mut self, session: &str, block: &str, beside: bool) {
-        let Some(about) = self.rex.attached.get(session) else {
-            return;
-        };
-        let known = about.blocks.iter().find(|b| b.id == block);
-        let label = known.map_or("shell", |b| &b.label).to_owned();
-        let endpoint = about.endpoint.clone();
-        self.launch_block(session, &endpoint, block, &label, beside);
-    }
-
-    fn launch_block(
-        &mut self,
-        session: &str,
-        endpoint: &str,
-        block: &str,
-        label: &str,
-        beside: bool,
-    ) {
-        let program = crate::launcher::beside(ATTACH);
-        // Quoted: the entry's exec is parsed again, and none of these is
-        // ours to vouch for.
-        let argv = [program.as_str(), "--server", endpoint, session, block];
-        let exec: Vec<String> = argv.iter().map(|arg| quote_exec(arg)).collect();
-        let entry = AppEntry {
-            id: REX_APP_ID.to_owned(),
-            name: label.to_owned(),
-            exec: exec.join(" "),
-            terminal: true,
-            closes_unasked: true,
-            ..Default::default()
-        };
-        self.launch(
-            &entry,
-            REX_APP_ID,
-            sc_layout::Side::Right,
-            Some((session.to_owned(), block.to_owned())),
-            beside,
-        );
+        let block = (session.to_owned(), block.to_owned());
+        let coming = crate::term_link::Coming { block, beside };
+        self.rex.term.coming.push(coming);
     }
 }
 

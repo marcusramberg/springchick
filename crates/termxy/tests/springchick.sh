@@ -38,7 +38,6 @@ for stub in tailscale systemctl dbus-update-activation-environment; do
 done
 export XDG_CONFIG_HOME=$dir/config XDG_STATE_HOME=$dir/state-home XDG_DATA_HOME=$dir/data
 mkdir -p "$XDG_CONFIG_HOME/springchick" "$XDG_STATE_HOME" "$XDG_DATA_HOME"
-printf '[rex]\nterminal = "'"${SHOWS:-termxy}"'"\n' >"$XDG_CONFIG_HOME/springchick/config.toml"
 
 serve
 MODE=1600x900 stage
@@ -73,12 +72,6 @@ rows() { ipc windows | sed 's/^ok //; s/ | /\n/g' | sed 's/^\*\{0,1\}[0-9]* //';
 shown() { [ "$(ipc windows | grep -o 'rex' | wc -l)" = "$1" ]; }
 until_ok test -S "$dir/run/springchick-ipc.sock"
 check "eight windows open" until_ok shown 8
-attached() { grep -c 'launching app.*sc-rex-attach' "$dir/springchick.log" || true; }
-if [ "${SHOWS:-}" = ghostty ]; then
-    check "each in a ghostty" test "$(attached)" = 8
-    exit $failed
-fi
-check "all termxy's" test "$(attached)" = 0
 sleep 2
 rows | tee "$dir/before"
 WAYLAND_DISPLAY=$outer shot springchick
