@@ -20,6 +20,7 @@ pub mod proto;
 pub mod sessions;
 pub mod tailnet;
 pub mod term;
+pub mod term_sock;
 mod transport;
 pub mod verbs;
 pub mod view;

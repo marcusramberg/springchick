@@ -2980,6 +2980,7 @@ dependencies = [
  "calloop 0.14.5",
  "rustls",
  "sc-env",
+ "serde",
  "serde_json",
  "tungstenite",
  "webpki-roots",

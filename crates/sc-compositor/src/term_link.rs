@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use sc_rex::term_sock::{Block, Call, Event};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::with_states;
@@ -65,7 +65,7 @@ pub(crate) struct TermLink {
     stream: Option<UnixStream>,
     unread: Vec<u8>,
     pid: Option<i32>,
-    sent: Option<Value>,
+    sent: Option<Vec<Block>>,
     pub coming: Vec<Coming>,
     windows: HashSet<ToplevelId>,
     /// Blocks it said it closed, whose windows are still here.
@@ -84,7 +84,7 @@ pub(crate) struct TermLink {
 }
 
 fn socket() -> Option<PathBuf> {
-    Some(sc_env::runtime_dir(std::env::var_os)?.join("springchick/term.sock"))
+    sc_rex::term_sock::socket()
 }
 
 impl TermLink {
@@ -118,8 +118,8 @@ impl TermLink {
         };
         while let Some(end) = self.unread.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.unread.drain(..=end).collect();
-            if let Ok(said) = serde_json::from_slice(&line) {
-                self.on_said(&said);
+            if let Some(said) = Event::parse(&line) {
+                self.on_said(said);
             }
         }
         if !up {
@@ -127,31 +127,31 @@ impl TermLink {
         }
     }
 
-    fn on_said(&mut self, said: &Value) {
-        let block = said["block"].as_str().unwrap_or_default().to_owned();
-        match said["event"].as_str() {
-            Some("hello") => self.pid = said["pid"].as_i64().and_then(|p| p.try_into().ok()),
-            Some("closed") => {
+    fn on_said(&mut self, said: Event) {
+        match said {
+            Event::Hello { pid } => self.pid = pid.try_into().ok(),
+            Event::Closed { block, .. } => {
                 self.coming.retain(|c| c.block.1 != block);
                 self.closed.insert(block);
             }
-            Some("failed") => {
-                warn!(block, why = %said["message"], "termxy can't show a Rex block");
+            Event::Failed { block, message, .. } => {
+                warn!(block, why = ?message, "termxy can't show a Rex block");
                 self.closed.insert(block.clone());
                 self.failed.push(block);
             }
-            _ => {}
         }
     }
 
-    fn send(&mut self, list: Value) {
+    fn send(&mut self, list: Vec<Block>) {
         if self.sent.as_ref() == Some(&list) {
             return;
         }
         let Some(stream) = &mut self.stream else {
             return;
         };
-        let line = format!("{}\n", json!({"call": "blocks", "blocks": list}));
+        let call = Call::Blocks { blocks: list };
+        let line = format!("{}\n", call.line());
+        let Call::Blocks { blocks: list } = call;
         match stream.write_all(line.as_bytes()) {
             Ok(()) => self.sent = Some(list),
             // Half a line may have gone out.
@@ -319,14 +319,14 @@ impl State {
             self.open_block_alone(&session, &block, beside);
         }
         let list = self.term_list();
-        if self.rex.term.sent.is_some() || list.as_array().is_some_and(|l| !l.is_empty()) {
+        if self.rex.term.sent.is_some() || !list.is_empty() {
             self.rex.term.send(list);
         }
     }
 
     // Every block is sent as visible: a window that isn't drawn gets no
     // frame callbacks, and termxy draws nothing without them.
-    fn term_list(&self) -> Value {
+    fn term_list(&self) -> Vec<Block> {
         let term = &self.rex.term;
         let mut windows: Vec<&ToplevelId> = term.windows.iter().collect();
         windows.sort();
@@ -336,7 +336,12 @@ impl State {
         open.chain(coming)
             .filter_map(|(session, block)| {
                 let server = self.rex_endpoint(session)?;
-                Some(json!({"id": block, "session": session, "server": server, "visible": true}))
+                Some(Block {
+                    id: block.clone(),
+                    session: session.clone(),
+                    server: server.to_owned(),
+                    visible: true,
+                })
             })
             .collect()
     }
@@ -383,13 +388,24 @@ mod tests {
     #[test]
     fn a_list_is_sent_once() {
         let (mut term, mut theirs) = link();
-        term.send(json!([]));
-        term.send(json!([]));
-        term.send(json!([{"id": "block:1"}]));
+        term.send(vec![]);
+        term.send(vec![]);
+        term.send(vec![Block {
+            id: "block:1".to_owned(),
+            session: "session:1".to_owned(),
+            server: "/s".to_owned(),
+            visible: true,
+        }]);
         drop(term);
         let mut all = String::new();
         theirs.read_to_string(&mut all).unwrap();
-        assert_eq!(all.lines().count(), 2);
+        assert_eq!(
+            all,
+            concat!(
+                "{\"call\":\"blocks\",\"blocks\":[]}\n",
+                "{\"call\":\"blocks\",\"blocks\":[{\"id\":\"block:1\",\"session\":\"session:1\",\"server\":\"/s\",\"visible\":true}]}\n"
+            )
+        );
     }
 
     #[test]

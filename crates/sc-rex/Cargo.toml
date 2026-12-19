@@ -9,6 +9,7 @@ sc-env = { path = "../sc-env" }
 base64 = "0.22"
 # TLS to a server on a tailnet.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Blocking WebSocket framing only. No TLS and no runtime: the transport is
 # whatever stream the caller hands in.

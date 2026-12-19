@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
-use serde_json::{Value, json};
+use sc_rex::term_sock::{Call, Closed, Event, Failed};
 
 use crate::event::Why;
 
@@ -23,10 +23,8 @@ pub fn listen() -> std::io::Result<UnixListener> {
     let listener = match listenfd::ListenFd::from_env().take_unix_listener(0)? {
         Some(listener) => listener,
         None => {
-            let dir = sc_env::runtime_dir(std::env::var_os).ok_or(ErrorKind::NotFound)?;
-            let dir = dir.join("springchick");
-            std::fs::create_dir_all(&dir)?;
-            let path = dir.join("term.sock");
+            let path = sc_rex::term_sock::socket().ok_or(ErrorKind::NotFound)?;
+            std::fs::create_dir_all(path.parent().ok_or(ErrorKind::NotFound)?)?;
             if UnixStream::connect(&path).is_ok() {
                 return Err(std::io::Error::new(
                     ErrorKind::AddrInUse,
@@ -58,7 +56,9 @@ impl Shell {
             unsent: Vec::new(),
         };
         // The socket itself only shows who listens, which is systemd.
-        shell.say(&json!({"event": "hello", "pid": std::process::id()}));
+        shell.say(&Event::Hello {
+            pid: std::process::id(),
+        });
         Ok(shell)
     }
 
@@ -94,8 +94,8 @@ impl Shell {
         self.say(&event(block, why));
     }
 
-    fn say(&mut self, line: &Value) {
-        self.unsent.extend_from_slice(line.to_string().as_bytes());
+    fn say(&mut self, event: &Event) {
+        self.unsent.extend_from_slice(event.line().as_bytes());
         self.unsent.push(b'\n');
         self.flush();
     }
@@ -112,36 +112,32 @@ impl Shell {
 }
 
 fn parse(line: &[u8]) -> Option<Vec<Wanted>> {
-    let msg: Value = serde_json::from_slice(line).ok()?;
-    if msg["call"] != "blocks" {
-        return None;
-    }
-    let text = |v: &Value| v.as_str().map(str::to_owned);
-    let list = msg["blocks"].as_array()?;
-    Some(
-        list.iter()
-            .filter_map(|b| {
-                Some(Wanted {
-                    block: text(&b["id"])?,
-                    session: text(&b["session"])?,
-                    server: text(&b["server"])?,
-                    visible: b["visible"].as_bool().unwrap_or(true),
-                })
-            })
-            .collect(),
-    )
+    let Call::Blocks { blocks } = Call::parse(line)?;
+    let wanted = blocks.into_iter().map(|b| Wanted {
+        block: b.id,
+        session: b.session,
+        server: b.server,
+        visible: b.visible,
+    });
+    Some(wanted.collect())
 }
 
-fn event(block: &str, why: &Why) -> Value {
+fn event(block: &str, why: &Why) -> Event {
+    let block = block.to_owned();
+    let closed = |block, why, code| Event::Closed {
+        block,
+        why: Some(why),
+        code,
+    };
     match why {
-        Why::Exited(code) => {
-            json!({"event": "closed", "block": block, "why": "exited", "code": code})
-        }
-        Why::Asked => json!({"event": "closed", "block": block, "why": "asked"}),
-        Why::Gone => json!({"event": "closed", "block": block, "why": "gone"}),
-        Why::Snapshot(message) => {
-            json!({"event": "failed", "block": block, "why": "snapshot", "message": message})
-        }
+        Why::Exited(code) => closed(block, Closed::Exited, Some(*code)),
+        Why::Asked => closed(block, Closed::Asked, None),
+        Why::Gone => closed(block, Closed::Gone, None),
+        Why::Snapshot(message) => Event::Failed {
+            block,
+            why: Some(Failed::Snapshot),
+            message: message.clone(),
+        },
     }
 }
 
@@ -177,9 +173,20 @@ nonsense
     #[test]
     fn events_say_why() {
         assert_eq!(
-            event("b", &Why::Exited(3)).to_string(),
-            r#"{"block":"b","code":3,"event":"closed","why":"exited"}"#
+            event("b", &Why::Exited(3)).line(),
+            r#"{"event":"closed","block":"b","why":"exited","code":3}"#
         );
-        assert_eq!(event("b", &Why::Snapshot("x".into()))["event"], "failed");
+        assert_eq!(
+            event("b", &Why::Asked).line(),
+            r#"{"event":"closed","block":"b","why":"asked"}"#
+        );
+        assert_eq!(
+            event("b", &Why::Gone).line(),
+            r#"{"event":"closed","block":"b","why":"gone"}"#
+        );
+        assert_eq!(
+            event("b", &Why::Snapshot("x".into())).line(),
+            r#"{"event":"failed","block":"b","why":"snapshot","message":"x"}"#
+        );
     }
 }
