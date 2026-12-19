@@ -20,11 +20,12 @@ use std::time::{Duration, Instant};
 use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::{Host, HostSource, Reach, Session};
+use sc_rex::empty::Empties;
 use sc_rex::link::{self, Link};
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::Control;
 use serde_json::{json, Value};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::columns::Mark;
 use crate::notices::Said;
@@ -57,6 +58,10 @@ const BREATH: Duration = Duration::from_millis(1600);
 
 /// For each call a watch makes.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many reads a watch that joined its server makes of every session
+/// there, for those left with no window while nothing watched.
+const SWEEPS: u32 = 2;
 
 /// How long a server holds a session ended from here.
 const HELD: Duration = Duration::from_secs(60);
@@ -185,6 +190,8 @@ enum Told {
     Beat(Beat),
     /// The session asked to end.
     Ended(String, Result<(), String>),
+    /// The session had no window left, and the watch ended it.
+    Emptied(String),
     /// The session that came back.
     Undone(Result<String, String>),
     /// The label asked for the session went to its server, or failed to.
@@ -785,6 +792,7 @@ fn beat(
     control: &mut Control<sc_rex::Link>,
     me: &Value,
     sessions: &[String],
+    empty: &mut Vec<(String, bool)>,
 ) -> Result<Beat, sc_rex::Error> {
     let start = Instant::now();
     let mut seen = Vec::new();
@@ -806,7 +814,10 @@ fn beat(
         if others.is_some() {
             calls += 1;
             match control.call("session.view", json!({"session_id": id})) {
-                Ok((view, _)) => drop(blocks.insert(id.clone(), sc_rex::view::terminals(&view))),
+                Ok((view, _)) => {
+                    empty.push((id.clone(), sc_rex::view::is_empty(&view)));
+                    blocks.insert(id.clone(), sc_rex::view::terminals(&view));
+                }
                 Err(sc_rex::Error::Rpc(_)) => {}
                 Err(e) => return Err(e),
             }
@@ -847,6 +858,54 @@ fn end(control: &mut Control<sc_rex::Link>, id: &str, undoable: bool) -> Result<
         let _ = control.call("session.detach", session);
     }
     ended.map(|_| ())
+}
+
+/// The ids in a `session.list` answer.
+fn session_ids(list: &Value) -> Vec<String> {
+    let sessions = list["sessions"].as_array().into_iter().flatten();
+    sessions
+        .filter_map(|s| s["session_id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Ends the sessions with no window on every read for a beat, into `ended`.
+/// `read` is what the beat saw; `also`, the sessions [`Empties`] waits on and,
+/// with `all`, every other on the server are read here. Not undoable.
+fn end_empty(
+    control: &mut Control<sc_rex::Link>,
+    empties: &mut Empties,
+    mut read: Vec<(String, bool)>,
+    also: &[String],
+    all: bool,
+    now: Instant,
+    ended: &mut Vec<String>,
+) -> Result<(), sc_rex::Error> {
+    let mut more: Vec<String> = also.to_vec();
+    more.extend(empties.pending().map(str::to_owned));
+    if all {
+        more.extend(session_ids(&control.call("session.list", json!({}))?.0));
+    }
+    for id in more {
+        if read.iter().any(|(seen, _)| *seen == id) {
+            continue;
+        }
+        match control.call("session.view", json!({"session_id": id})) {
+            Ok((view, _)) => read.push((id, sc_rex::view::is_empty(&view))),
+            Err(sc_rex::Error::Rpc(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    for id in empties.read(read, now, link::BEAT) {
+        match end(control, &id, false) {
+            Ok(()) => {
+                info!(id, "ended a Rex session with no window left");
+                ended.push(id);
+            }
+            Err(e @ sc_rex::Error::Rpc(_)) => debug!(%e, id, "an empty Rex session did not end"),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Moves the window holding `block` from `session` into `to`, or into a new
@@ -929,18 +988,32 @@ fn why(e: sc_rex::Error) -> String {
 }
 
 /// Asks `endpoint` about `asked`'s latest sessions every [`link::BEAT`] and
-/// runs what else is asked, until `asked` is dropped. A silent server is
+/// runs what else is asked, until `asked` is dropped and the sessions it
+/// asked about last are seen with a window, or ended. A silent server is
 /// rejoined on the next beat.
 fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
     let mut sessions = Vec::new();
     let mut server: Option<(Control<sc_rex::Link>, Value)> = None;
     let mut token: Option<String> = None;
     let mut wait = Duration::ZERO;
+    let mut empties = Empties::default();
+    let mut sweeps = 0;
+    // Sessions no longer asked about: their last window may have just gone.
+    let mut left: Vec<String> = Vec::new();
+    let mut closing = false;
     loop {
         let ask = match asked.recv_timeout(wait) {
+            _ if closing => {
+                std::thread::sleep(wait);
+                None
+            }
             Ok(ask) => Some(ask),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                closing = true;
+                left.append(&mut sessions);
+                None
+            }
         };
         wait = link::BEAT;
         if server.is_none() {
@@ -950,11 +1023,15 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
             if let Some((control, _)) = &server {
                 let fresh = control.welcome["client"]["reconnect_token"].as_str();
                 token = fresh.map(str::to_owned).or(token);
+                empties.clear();
+                sweeps = SWEEPS;
             }
         }
         let away = || sc_rex::Error::Io(std::io::ErrorKind::NotConnected.into());
         let answer = match ask {
             Some(Ask::Sessions(latest)) => {
+                sessions.retain(|s| !latest.contains(s));
+                left.append(&mut sessions);
                 sessions = latest;
                 None
             }
@@ -1031,22 +1108,40 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, told: Sender<Told>) {
             }
             None => None,
         };
-        if answer.is_some_and(|answer| told.send(answer).is_err()) {
-            break;
+        if let Some(answer) = answer {
+            let _ = told.send(answer);
         }
         let Some((control, me)) = &mut server else {
+            if closing {
+                break;
+            }
             continue;
         };
-        match beat(control, me, &sessions) {
-            Ok(beat) => {
-                if told.send(Told::Beat(beat)).is_err() {
-                    break;
-                }
-            }
+        let now = Instant::now();
+        let mut read = Vec::new();
+        let mut ended = Vec::new();
+        let beat = beat(control, me, &sessions, &mut read).and_then(|beat| {
+            let all = sweeps > 0;
+            end_empty(control, &mut empties, read, &left, all, now, &mut ended)?;
+            sweeps = sweeps.saturating_sub(1);
+            left.clear();
+            Ok(beat)
+        });
+        sessions.retain(|s| !ended.contains(s));
+        let mut tell = ended.into_iter().map(Told::Emptied).collect::<Vec<_>>();
+        match beat {
+            Ok(beat) => tell.insert(0, Told::Beat(beat)),
             Err(e) => {
                 debug!(%e, endpoint, "the Rex server stopped answering");
                 server = None;
             }
+        }
+        for tell in tell {
+            let _ = told.send(tell);
+        }
+        let waiting = !left.is_empty() || empties.pending().next().is_some();
+        if closing && !(waiting && server.is_some()) {
+            break;
         }
     }
     if let Some((control, _)) = server {
@@ -1613,6 +1708,7 @@ impl State {
         for (endpoint, answer) in answers {
             match answer {
                 Told::Ended(id, how) => self.rex_ended(&id, how, now),
+                Told::Emptied(id) => self.rex_emptied(&id),
                 Told::Undone(back) => self.rex_undone(&endpoint, back),
                 Told::Moved(block, went) => self.rex_went(&endpoint, &block, went),
                 Told::Found(block, found) => self.rex_found(&endpoint, &block, found),
@@ -1680,6 +1776,17 @@ impl State {
             Err(why) => Said::News(format!("{} was not ended · {why}", session.name)),
         };
         self.say("rex", said);
+    }
+
+    /// A watch ended the session for having no window: what is left of it
+    /// here closes.
+    fn rex_emptied(&mut self, id: &str) {
+        let Some(session) = self.rex.attached.get_mut(id) else {
+            return;
+        };
+        session.ended = true;
+        self.rex.found.retain(|f| f.session.id != id);
+        self.close_session(id);
     }
 
     /// A watch answered an [`Ask::Move`]: the window goes along, or shakes.
@@ -2263,9 +2370,9 @@ impl State {
         }
     }
 
-    /// Window `id` is closed here by hand. The last block of a session on
-    /// this machine ends the session, as [`Self::end_session`] does; one
-    /// that closes by itself, as at logout, leaves it to come back.
+    /// Window `id` is closed here by hand. The last block of a session ends
+    /// the session, as [`Self::end_session`] does; one that closes by itself,
+    /// as at logout, leaves it to come back.
     pub(crate) fn rex_closing(&mut self, id: ToplevelId) {
         let Some((session, _)) = self.rex_windows.get(&id) else {
             return;
@@ -2273,7 +2380,7 @@ impl State {
         let Some(about) = self.rex.attached.get(session) else {
             return;
         };
-        if about.host != HERE || about.ended {
+        if about.ended {
             return;
         }
         if self.rex_open().filter(|(s, _)| s == session).count() > 1 {
@@ -2750,6 +2857,8 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert_eq!(labels["session:a"], "work");
         assert_eq!(labels["session:b"], "quiet-meadow");
+        assert_eq!(session_ids(&list), ["session:a", "session:b"]);
+        assert!(session_ids(&json!({})).is_empty());
     }
 
     #[test]

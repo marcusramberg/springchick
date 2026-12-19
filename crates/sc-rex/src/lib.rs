@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod empty;
 pub mod input;
 mod io;
 pub mod link;
