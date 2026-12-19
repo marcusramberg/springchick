@@ -221,8 +221,7 @@ mod tests {
             })
         };
         let clients = json!({"clients": [
-            client("laptop", "sc-rex-attach"),
-            client("laptop", "sc-rex-attach"),
+            client("laptop", "termxy"),
             client("laptop", "termxy"),
             client("mac", "Rex.app"),
             client("mac", "rex"),
@@ -230,9 +229,9 @@ mod tests {
             {"principal": {"kind": "peer", "uid": 1000, "display": "uid 1000"}, "info": {"name": "rex", "label": "studio"}},
         ]});
         assert_eq!(
-            others(&clients, &me, &["sc-rex-attach", "termxy"]),
+            others(&clients, &me, &["termxy"]),
             ["mac", "laptop", "studio"]
         );
-        assert_eq!(others(&json!({}), &me, &["sc-rex-attach"]), [] as [&str; 0]);
+        assert_eq!(others(&json!({}), &me, &["termxy"]), [] as [&str; 0]);
     }
 }

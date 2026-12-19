@@ -102,8 +102,6 @@ contents:
     dst: /usr/share/applications/sc-enrol.desktop
   - src: crates/sc-enrol/share/sc-enrol.svg
     dst: /usr/share/icons/hicolor/scalable/apps/sc-enrol.svg
-  - src: ${PKG_BIN}/sc-rex-attach
-    dst: /usr/bin/sc-rex-attach
   - src: ${PKG_BIN}/springchick-session
     dst: /usr/bin/springchick-session
   - src: nix/springchick.desktop

@@ -4,15 +4,15 @@ Draft, 15 December 2026.
 
 ## Why
 
-Springchick shows each Rex terminal (a *block*) by starting a `ghostty` whose
-command is `sc-rex-attach`:
+Springchick showed each Rex terminal (a *block*) by starting a `ghostty` whose
+command was `sc-rex-attach`, a program that is gone now:
 
 ```
-now:      rex server ══ sc-rex-attach ── pty ── ghostty ── springchick     (per terminal)
+before:  rex server ══ sc-rex-attach ── pty ── ghostty ── springchick     (per terminal)
 termxy:  rex server ══ termxy ── springchick                             (one for all)
 ```
 
-That works, but has three costs:
+That worked, but had three costs:
 
 - **Memory.** Each ghostty holds 61–65 MB (PSS), measured with eight open.
 - **Restore.** `sc-rex-attach` throws away the saved screen Rex sends and asks
@@ -131,7 +131,7 @@ termxy says who it is when springchick connects, and reports what springchick ca
 | `exited` | The program ended | Drops the block |
 | `gone` | No session holds the block any more | Drops the block |
 | `asked` | Springchick asked the window to close | Drops the block |
-| `snapshot` | The saved screen can't be read | Opens the block the old way |
+| `snapshot` | The saved screen can't be read | Drops the block and tells the user |
 
 **Closing a window by hand** stays springchick's decision. It asks the window to close
 and drops the block from the list, or ends the session if it was the last block of a
@@ -149,9 +149,13 @@ systemd, which listens.
 - Offer `xdg_toplevel_tag_v1`. The pinned smithay already implements it.
 - Connect to `term.sock`, and send the list from the sessions in `rex.rs`.
 - Fill `rex_windows` from the tag instead of from the launch.
-- Count `termxy` as one of our own in `link::others`, as `sc-rex-attach` is now.
-- Choose between the two with `[rex] terminal = "termxy"` or `"ghostty"`. Keep
-  the current path as the fallback.
+- Count `termxy` as one of our own in `link::others`.
+- No other terminal shows a block: a termxy that goes is started again by its
+  socket, and is sent the list.
+- A termxy that can't be reached, or that goes or hangs before it shows a window, is
+  left alone for a second, then two, up to a minute, and the user is told once. Blocks
+  wait for it. Until a window comes the terminal key opens its own plain terminal
+  instead of making a session nothing can show.
 
 Background throttling needs no change: it applies only to scopes, and termxy is a
 service.
@@ -264,7 +268,7 @@ some image bugs, so check for each in `libghostty-rs` and fix it independently.
 
 1. **The snapshot format can change.** Ghostty versions it separately and leaves it
    out of its stability promise, and Rex may ship a different Ghostty from ours. Check
-   the version, report `snapshot` when it's unknown, and let springchick fall back.
+   the version and report `snapshot` when it's unknown; springchick tells the user.
 2. **Text quality.** Matching ghostty's fonts is the largest piece of work.
 3. **One crash closes every window.** Recovery has to be quick and tested.
 
@@ -281,7 +285,7 @@ lines of scrollback and an image. If this fails, stop and rethink.
 *Done when* vim, htop and Claude Code are usable in it, and restarting the window
 during heavy output loses nothing.
 
-**2. All windows, from springchick.** The socket, tags, visibility and fallback.
+**2. All windows, from springchick.** The socket, tags and visibility.
 *Done when* killing termxy brings eight windows back to the right places within a
 second, and they use under 200 MB together.
 
@@ -289,8 +293,8 @@ second, and they use under 200 MB together.
 notifications, images and touch.
 *Done when* it has been the only Rex terminal on the laptop and the phone for a week.
 
-**4. Default.** Switch `[rex] terminal` over. Remove `sc-rex-attach` once the fallback
-has gone unused for a while.
+**4. The only one.** `[rex] terminal`, `sc-rex-attach` and the fallback to them are
+removed.
 
 Test against a separate Rex server with its own socket and state, never the live one.
 
