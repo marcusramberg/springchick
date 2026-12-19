@@ -1,38 +1,47 @@
 # Springchick
 
-## A Wayland compositor for Linux phones, written in Rust with Smithay and Skia
+## A mobile first Wayland compositor. Built on phones, scaled to the desktop.
 
-<img align="right" src="./assets/springchick.svg" alt="Springy chick - our mascot">
+<img align="right" src="./assets/springchick.svg" alt="A Springy chick">
 
-## What it does
+## Any surface
 
-- **One-finger UI.** Swipe up to go home, sideways to switch. Springs are
+- First class Rex support. Any terminal workspace is a rex block, remote
+  sessions attaches as full workspaces.
+- **Hardware bindings.** Full support for long/short/chorded keyboard/hardware button mappings.
+- **Wide protocol support.** Screencopy, screenshots, clipboard, idle inhibitor,
+  session lock, external display mirroring, display management++
+- **Power efficient** uses systemd user slices for background
+  tasks, uclamp to ensure smooth animations, and avoids unnecessary redraws. Also
+  supports VRR
+- Controls available through UI, omnibar and terminal for WiFi, Bluetooth,
+  brightness, audio, Agent sessions, Tailscale and more. Extend Springchick with
+  your own controls.
+- Built in pluggable lock screen with fingerprint unlock. Can auto-enable on
+  blank or be bound to a shortcut.
+
+## Mobile Interface
+
+- **One-finger UI.** Swipe up to go to the switcher, further up to go home, sideways to switch. Springs are
   interruptible mid-flight.
 - **Live cards.** Windows keep rendering through every transition — no frozen
   screenshots.
-- **Home grid.** Pages, drag-to-reorder, hide apps. Long press for menu.
+- **Soft Keyboard.** Built in virtual keyboard with support for emoji, joystick,
+  clipboard support and application sensitive context.
+- **Home grid.** Pages, drag-to-reorder, hide apps, dock. Long press for menu.
   Pull down to search.
-- **Status and controls.** The clock, the signal and the battery along the
-  top. Under the recents, a toolbar of the controls: sound, Bluetooth, Wi-Fi,
-  the battery, the screens, and the switches (airplane mode, the torch,
-  rotation lock, dark mode). New notifications drop in as banners, and the
-  omnibar lists them.
-- **Lock screen.** `sc-lock`, on a phone and a desktop alike: a keyboard types
-  the password, a touch brings up the PIN pad, and an enrolled finger unlocks,
-  with the sensor marked where it sits under the glass. A phone lists its
-  notifications under the clock. With `lock_on_blank`, a dark screen locks.
-  Or bring your own: `locker = "swaylock -f"`.
-- **Fingerprints.** `sc-enrol` lists the fingers fprintd has enrolled, removes
-  one and enrols another, with a ring to rest the finger on where the sensor
-  sits under the glass.
+- **Top Rail.** Show status from the home screen. Controls are available by
+  pulling up to the app switcher from apps or the home.
 - **Rotation.** Automatic rotation for fullscreen media and games.
-- **Hardware bindings.** Full support for long/short/chorded hardware button mappings.
-- **Keyboard.** `sc-osk`, its own on-screen keyboard, pops up automatically.
-- **Wide protocol support.** Screencopy, screenshots, clipboard, idle inhibitor,
-  session lock, external display mirroring.
-- **Power efficient** uses systemd user slices for background
-  tasks, uclamp to ensure smooth animations, and avoids unnecessary redraws. Also
-  supports VRR (Depending on GPU support)
+
+## Desktop Interface
+
+On larger screens, springchick transforms into a scrolling window manager
+
+- Fully keyboard driven interface
+- Built in omnibar lets you easily reach any app, window or control
+- Notifications, screenshots and clipboard history as a feed of events.
+- Overview let's you quickly get back to what you were doing.
 
 > [!IMPORTANT]
 >
@@ -54,17 +63,18 @@
 ![Notices in the omnibar](./assets/notifications.png)
 ![A notification banner](./assets/banner.png)
 
-## Install
-
-Nightly packages are built from `main` and published to our registries on
-code.bas.es. I daily drive them, but no stability guarantees until an actual
-release.
-Versions look like `0.1.0.20260913`. Initial stable release planned soon.
-
 ### NixOS
 
-The best supported path. Add the repo as a flake input and enable
-`programs.springchick`.
+This is how we use springchick. Add the repo as a flake input and enable
+`programs.springchick`, or use via [fjordxy](https://fjordxy.org)
+
+## Install on other platform
+
+Nightly packages are built from `main` and published to our registries on
+code.bas.es for Debian, Arch and Alpine. See instructions below;
+
+You can also build springchick yourself from source, this requires a working
+Rust build environment, build with cargo.
 
 ### Nura
 
@@ -120,21 +130,16 @@ sudo pacman -Sy springchick
 ### Starting it
 
 All packages ship a Wayland session
-(`/usr/share/wayland-sessions/springchick.desktop`), so greetd or GDM will list
-**springchick**. `/usr/share/springchick/config.example.toml` documents every
-option at its default — copy it to `/etc/springchick/config.toml` or
-`~/.config/springchick/config.toml`.
+(`/usr/share/wayland-sessions/springchick.desktop`), so distro greeters should
+list it as a session.
+`/usr/share/springchick/config.example.toml` documents every
+option set at its default — copy it to `/etc/springchick/config.toml` or
+`~/.config/springchick/config.toml`. You can also create a new file with just
+your overrides.
 
 Building the packages yourself: [packaging/README.md](packaging/README.md).
 
-## Roadmap
-
-- Closer integration with waydroid
-- Home screen Folder / Widget support
-- Richer search
-- Initial 0.1 release
-
 ## Source Code
 
-_The Authorative home for this repo is <https://code.bas.es/marcus/springchick> -
+_The authorative home for this repo is <https://code.bas.es/marcus/springchick> -
 [Github](https://github.com/marcusramberg/springchick) is a mirror to allow easier contributions and visibility._
