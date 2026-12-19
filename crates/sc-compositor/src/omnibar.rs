@@ -477,7 +477,6 @@ impl State {
             hosts: self.rex_hosts(),
             keys: self.keys.hints.clone(),
             drawers: self.drawer.rows(),
-            held: self.rex_held(),
         }
     }
 
@@ -602,7 +601,6 @@ impl State {
                     self.end_session(&session);
                 }
             }
-            Target::Undo => self.undo_end(),
             Target::Rename(name) => {
                 // By its id: its number may have changed under the sheet.
                 // Once it is gone, where its windows went.

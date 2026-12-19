@@ -110,27 +110,14 @@ pub fn set_label<S: Transport>(
     control.call("session.set_label", ask).map(|_| ())
 }
 
-/// Ends the session for every client. With `undoable`, the server holds it
-/// for the caller to bring back only when the caller is attached to it as a
-/// client.
-pub fn end<S: Transport>(control: &mut Control<S>, id: &str, undoable: bool) -> Result<(), Error> {
+/// Ends the session for every client.
+pub fn end<S: Transport>(control: &mut Control<S>, id: &str) -> Result<(), Error> {
     control.call("session.attach", at(id))?;
-    let ended = control.call(
-        "session.destroy",
-        json!({"session_id": id, "undoable": undoable}),
-    );
+    let ended = control.call("session.destroy", at(id));
     if ended.is_err() {
         let _ = control.call("session.detach", at(id));
     }
     ended.map(|_| ())
-}
-
-/// Brings back the session this connection's client ended last.
-pub fn undo<S: Transport>(control: &mut Control<S>) -> Result<String, Error> {
-    let (back, _) = control.call("client.undo_close", json!({}))?;
-    let id = back["session_id"].as_str();
-    id.map(str::to_owned)
-        .ok_or_else(|| protocol("nothing came back"))
 }
 
 /// Where a block asked to move went.
@@ -167,7 +154,7 @@ pub fn move_block<S: Transport>(
         json!({"session_id": session, "window_id": window, "to_session_id": to, "focus": true});
     if let Err(e) = control.call("session.transfer_window", ask) {
         if made {
-            let _ = end(control, &to, false);
+            let _ = end(control, &to);
         }
         return Err(e);
     }
@@ -179,7 +166,7 @@ pub fn move_block<S: Transport>(
     });
     let emptied = view(control, session).and_then(|(left, _)| {
         let empty = view::is_empty(&left, session);
-        empty.then(|| end(control, session, false)).transpose()
+        empty.then(|| end(control, session)).transpose()
     });
     let (ended, left) = match emptied {
         Ok(ended) => (ended.is_some(), None),
@@ -386,14 +373,13 @@ mod tests {
     }
 
     #[test]
-    fn ending_attaches_first_and_says_whether_it_can_come_back() {
+    fn ending_attaches_first() {
         let (mut control, calls) = server(|_, _| ok(json!({})));
-        end(&mut control, "session:a", true).unwrap();
+        end(&mut control, "session:a").unwrap();
         let calls = calls.lock().unwrap();
         let at = json!({"session_id": "session:a"});
-        assert_eq!(calls[0], ("session.attach".into(), at));
-        let asked = json!({"session_id": "session:a", "undoable": true});
-        assert_eq!(calls[1], ("session.destroy".into(), asked));
+        assert_eq!(calls[0], ("session.attach".into(), at.clone()));
+        assert_eq!(calls[1], ("session.destroy".into(), at));
         assert_eq!(calls.len(), 2);
     }
 
@@ -404,7 +390,7 @@ mod tests {
             _ => ok(json!({})),
         });
         assert!(matches!(
-            end(&mut control, "session:a", false),
+            end(&mut control, "session:a"),
             Err(Error::Rpc(e)) if e.code == "conflict"
         ));
         assert_eq!(
@@ -416,19 +402,9 @@ mod tests {
     #[test]
     fn a_session_that_is_gone_is_not_attached_to_end() {
         let (mut control, calls) = server(|_, _| refuse("session_not_found"));
-        let ended = end(&mut control, "session:a", false);
+        let ended = end(&mut control, "session:a");
         assert!(ended.is_err_and(|e| gone(&e)));
         assert_eq!(methods(&calls), ["session.attach"]);
-    }
-
-    #[test]
-    fn undo_gives_the_session_that_came_back() {
-        let (mut control, _) = server(|_, _| ok(json!({"session_id": "session:a"})));
-        assert_eq!(undo(&mut control).unwrap(), "session:a");
-        let (mut control, _) = server(|_, _| ok(json!({})));
-        assert!(matches!(undo(&mut control), Err(Error::Protocol(_))));
-        let (mut control, _) = server(|_, _| refuse("not_found"));
-        assert!(matches!(undo(&mut control), Err(Error::Rpc(_))));
     }
 
     #[test]
@@ -526,7 +502,7 @@ mod tests {
         let went = move_block(&mut control, "session:a", "block:1", None);
         assert!(matches!(went, Err(Error::Rpc(e)) if e.code == "conflict"));
         let calls = calls.lock().unwrap();
-        let ended = json!({"session_id": "session:new", "undoable": false});
+        let ended = json!({"session_id": "session:new"});
         assert_eq!(calls.last().unwrap(), &("session.destroy".into(), ended));
     }
 

@@ -18,9 +18,6 @@ use crate::watch::Seen;
 /// The host of a session on this machine.
 pub const HERE: &str = "here";
 
-/// How long a server holds a session ended from here.
-pub const HELD: Duration = Duration::from_secs(60);
-
 /// What a block is called until its server says.
 const SHELL: &str = "shell";
 
@@ -62,10 +59,8 @@ pub enum Ask {
     },
     /// Which session holds the block now.
     Find(String),
-    /// End the session for every client, held so that it can come back.
+    /// End the session for every client.
     End(String),
-    /// Bring back the session this watch ended last.
-    Undo,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,11 +103,6 @@ pub enum Event {
     },
     /// The session had no window left, and its watch ended it.
     Emptied(String),
-    /// The session that came back.
-    Undone {
-        endpoint: String,
-        back: Result<String, String>,
-    },
     /// Where the block asked to move went, or why it stayed.
     Moved {
         endpoint: String,
@@ -136,8 +126,6 @@ pub enum Event {
     Relabel { session: String, label: String },
     /// End the session for every client.
     End(String),
-    /// Bring back the session ended last.
-    Undo,
     /// A window of the session is closed here by hand.
     Closing(String),
     /// Take a remote session out of the stack.
@@ -204,14 +192,6 @@ pub enum Effect {
     },
 }
 
-/// A session ended from here that its server still holds.
-#[derive(Debug)]
-struct Held {
-    id: String,
-    about: Attached,
-    at: Instant,
-}
-
 /// A block asked to move, until its watch answers.
 #[derive(Debug)]
 struct Moving {
@@ -244,8 +224,6 @@ struct Arriving {
 pub struct Sessions {
     /// By session id.
     attached: HashMap<String, Attached>,
-    /// The latest last.
-    held: Vec<Held>,
     /// By endpoint.
     watches: HashMap<String, Watched>,
     /// Blocks asked to move to another session.
@@ -337,8 +315,8 @@ impl Sessions {
                 }
                 Vec::new()
             }
-            Event::Settle => self.settle(open, now),
-            Event::Ended { session, how } => self.ended(&session, how, now),
+            Event::Settle => self.settle(open),
+            Event::Ended { session, how } => self.ended(&session, how),
             Event::Emptied(id) => match self.attached.get_mut(&id) {
                 Some(session) => {
                     session.ended = true;
@@ -346,7 +324,6 @@ impl Sessions {
                 }
                 None => Vec::new(),
             },
-            Event::Undone { endpoint, back } => self.undone(&endpoint, back, open),
             Event::Moved {
                 endpoint,
                 block,
@@ -361,13 +338,6 @@ impl Sessions {
             Event::Made { session, blocks } => self.made(&session, &blocks),
             Event::Relabel { session, label } => self.relabel(session, label),
             Event::End(session) => self.end(session),
-            Event::Undo => {
-                let Some(last) = self.last_held(now) else {
-                    return Vec::new();
-                };
-                let endpoint = last.about.endpoint.clone();
-                self.ask(endpoint, Ask::Undo).into_iter().collect()
-            }
             Event::Closing(session) => {
                 let ended = self.attached.get(&session).is_none_or(|about| about.ended);
                 if ended || open.iter().filter(|(s, _)| *s == session).count() > 1 {
@@ -411,11 +381,6 @@ impl Sessions {
         self.attached.is_empty() && self.watches.is_empty()
     }
 
-    /// The session ended last that its server still holds, by name.
-    pub fn held(&self, now: Instant) -> Option<&str> {
-        self.last_held(now).map(|held| held.about.name.as_str())
-    }
-
     /// Whether the block was asked to move and its watch has not answered.
     pub fn is_moving(&self, endpoint: &str, block: &str) -> bool {
         let key = (endpoint.to_owned(), block.to_owned());
@@ -455,11 +420,6 @@ impl Sessions {
         watch.map_or("", |w| w.clock.as_str())
     }
 
-    fn last_held(&self, now: Instant) -> Option<&Held> {
-        let held = |e: &&Held| now.saturating_duration_since(e.at) < HELD;
-        self.held.iter().rev().find(held)
-    }
-
     /// `ask` for the server's watch, if it has one.
     fn ask(&self, endpoint: String, ask: Ask) -> Option<Effect> {
         let watched = self.watches.contains_key(&endpoint);
@@ -489,7 +449,7 @@ impl Sessions {
             ..about
         };
         let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
-        // One still closing after it was ended is not the one coming back.
+        // One still closing after it was ended is not the one attached now.
         match self.attached.get_mut(id) {
             Some(known) if !known.ended => {}
             Some(known) => *known = about,
@@ -593,10 +553,8 @@ impl Sessions {
         effects
     }
 
-    fn settle(&mut self, open: &[(String, String)], now: Instant) -> Vec<Effect> {
+    fn settle(&mut self, open: &[(String, String)]) -> Vec<Effect> {
         let open_in = self.open_in(open);
-        self.held
-            .retain(|e| now.saturating_duration_since(e.at) < HELD);
         self.attached
             .retain(|id, _| open.iter().any(|(s, _)| s == id));
         self.finding.retain(|key| open_in.contains_key(key));
@@ -619,10 +577,7 @@ impl Sessions {
                     ask: Ask::Follow(follow),
                 });
             }
-            // One that ended a session is who can bring it back.
-            let kept = self.attached.values().any(|s| mine(&s))
-                || self.held.iter().any(|e| e.about.endpoint == endpoint);
-            if !kept {
+            if !self.attached.values().any(|s| mine(&s)) {
                 self.watches.remove(&endpoint);
                 effects.push(Effect::Unwatch(endpoint));
             }
@@ -635,21 +590,15 @@ impl Sessions {
         effects
     }
 
-    /// A watch answered an [`Ask::End`]: the windows close; kept while held.
-    fn ended(&mut self, id: &str, how: Result<(), String>, now: Instant) -> Vec<Effect> {
+    /// A watch answered an [`Ask::End`]: the windows close.
+    fn ended(&mut self, id: &str, how: Result<(), String>) -> Vec<Effect> {
         let Some(session) = self.attached.get_mut(id) else {
             return Vec::new();
         };
         match how {
             Ok(()) => {
                 session.ended = true;
-                let about = session.clone();
-                let text = format!("ended {} · undo end session brings it back", about.name);
-                self.held.push(Held {
-                    id: id.to_owned(),
-                    about,
-                    at: now,
-                });
+                let text = format!("ended {}", session.name);
                 vec![
                     Effect::Forget(id.to_owned()),
                     Effect::Close(id.to_owned()),
@@ -658,29 +607,6 @@ impl Sessions {
             }
             Err(why) => {
                 let text = format!("{} was not ended · {why}", session.name);
-                vec![Effect::Say(Said::News(text))]
-            }
-        }
-    }
-
-    /// A watch answered an [`Ask::Undo`]: the session is attached again.
-    fn undone(
-        &mut self,
-        endpoint: &str,
-        back: Result<String, String>,
-        open: &[(String, String)],
-    ) -> Vec<Effect> {
-        let at = match &back {
-            Ok(id) => self.held.iter().rposition(|e| e.id == *id),
-            Err(_) => self.held.iter().rposition(|e| e.about.endpoint == endpoint),
-        };
-        let Some(Held { id, about, .. }) = at.map(|at| self.held.remove(at)) else {
-            return Vec::new();
-        };
-        match back {
-            Ok(_) => self.attach(&id, about, true, open),
-            Err(why) => {
-                let text = format!("{} did not come back · {why}", about.name);
                 vec![Effect::Say(Said::News(text))]
             }
         }
@@ -931,7 +857,7 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
-            Ask::Follow(_) | Ask::Find(_) | Ask::Undo => Vec::new(),
+            Ask::Follow(_) | Ask::Find(_) => Vec::new(),
         }
     }
 }
@@ -1168,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_ended_from_here_closes_is_held_and_comes_back() {
+    fn a_session_ended_from_here_closes_and_is_followed_no_more() {
         let mut desk = desk();
         assert_eq!(
             desk.take(Event::End(A.into())),
@@ -1183,36 +1109,16 @@ mod tests {
             [
                 Effect::Forget(A.into()),
                 Effect::Close(A.into()),
-                Effect::Say(Said::Done(
-                    "ended one · undo end session brings it back".into()
-                )),
+                Effect::Say(Said::Done("ended one".into())),
             ]
         );
         assert!(desk.sessions.get(A).unwrap().ended);
-        assert_eq!(desk.sessions.held(desk.now), Some("one"));
         assert_eq!(desk.take(Event::Settle), [follow(FOX, &[B])]);
         assert!(!desk.sessions.contains_key(A));
-
-        assert_eq!(desk.take(Event::Undo), [ask(FOX, Ask::Undo)]);
-        let undone = Event::Undone {
-            endpoint: FOX.into(),
-            back: Ok(A.into()),
-        };
-        assert_eq!(
-            desk.take(undone),
-            [
-                Effect::Land(A.into()),
-                opens(A, FOX, "block:1", false),
-                opens(A, FOX, "block:2", false),
-            ]
-        );
-        assert!(!desk.sessions.get(A).unwrap().ended);
-        assert_eq!(desk.sessions.held(desk.now), None);
-        assert_eq!(desk.take(Event::Settle), [follow(FOX, &[A, B])]);
     }
 
     #[test]
-    fn a_held_session_keeps_its_watch_until_its_server_lets_go() {
+    fn a_watch_goes_with_the_last_session_ended_on_its_server() {
         let mut desk = Desk::new();
         desk.attach(A, about("one", FOX, &["block:1"]), true);
         desk.take(Event::Settle);
@@ -1221,18 +1127,15 @@ mod tests {
             how: Ok(()),
         };
         desk.take(ended);
-        assert_eq!(desk.take(Event::Settle), [follow(FOX, &[])]);
-        assert!(!desk.sessions.is_idle(), "its watch can bring it back");
-
-        desk.now += HELD;
-        assert_eq!(desk.sessions.held(desk.now), None);
-        assert!(desk.take(Event::Undo).is_empty());
-        assert_eq!(desk.take(Event::Settle), [Effect::Unwatch(FOX.into())]);
+        assert_eq!(
+            desk.take(Event::Settle),
+            [follow(FOX, &[]), Effect::Unwatch(FOX.into())]
+        );
         assert!(desk.sessions.is_idle());
     }
 
     #[test]
-    fn a_session_that_would_not_end_or_come_back_is_said() {
+    fn a_session_that_would_not_end_is_said() {
         let mut desk = desk();
         let refused = Event::Ended {
             session: A.into(),
@@ -1240,43 +1143,25 @@ mod tests {
         };
         assert_eq!(desk.take(refused), [news("one was not ended · conflict")]);
         assert!(!desk.sessions.get(A).unwrap().ended);
+    }
 
+    #[test]
+    fn a_session_attached_while_its_ended_windows_close_is_attached_anew() {
+        let mut desk = desk();
         let ended = Event::Ended {
             session: A.into(),
             how: Ok(()),
         };
         desk.take(ended);
-        let undone = Event::Undone {
-            endpoint: FOX.into(),
-            back: Err("Rex no longer holds it".into()),
-        };
-        assert_eq!(
-            desk.take(undone),
-            [news("one did not come back · Rex no longer holds it")]
-        );
-        assert_eq!(desk.sessions.held(desk.now), None);
-    }
-
-    #[test]
-    fn the_session_ended_while_another_closes_is_the_one_that_comes_back() {
-        let mut desk = desk();
-        let ended = |session: &str| Event::Ended {
-            session: session.into(),
-            how: Ok(()),
-        };
-        desk.take(ended(A));
-        desk.take(ended(B));
-        assert_eq!(desk.sessions.held(desk.now), Some("two"));
-        let undone = Event::Undone {
-            endpoint: FOX.into(),
-            back: Ok(A.into()),
-        };
-        // `A`'s windows are still closing: it is attached anew all the same.
         desk.open = vec![(A.into(), "block:1".into())];
-        let effects = desk.take(undone);
+        let attach = Event::Attach {
+            id: A.into(),
+            about: about("one", FOX, &["block:1", "block:2"]),
+            show: true,
+        };
+        let effects = desk.take(attach);
         assert!(effects.contains(&Effect::Land(A.into())));
         assert!(!desk.sessions.get(A).unwrap().ended);
-        assert_eq!(desk.sessions.held(desk.now), Some("two"));
     }
 
     #[test]
@@ -1311,14 +1196,13 @@ mod tests {
     }
 
     #[test]
-    fn a_session_emptied_by_its_watch_closes_and_is_not_held() {
+    fn a_session_emptied_by_its_watch_closes() {
         let mut desk = desk();
         assert_eq!(
             desk.take(Event::Emptied(B.into())),
             [Effect::Forget(B.into()), Effect::Close(B.into())]
         );
         assert!(desk.sessions.get(B).unwrap().ended);
-        assert_eq!(desk.sessions.held(desk.now), None);
         assert_eq!(desk.take(Event::Settle), [follow(FOX, &[A])]);
     }
 

@@ -6,8 +6,7 @@
 //! added from the omnibar, kept in `state.toml`) are asked side by side
 //! on a thread ([`search`]); the compositor only reads the last answer.
 //! A thread per attached server ([`watch_server`]) reads its sessions once
-//! and then takes the server's events, and ends a session and brings it
-//! back: the server holds an ended session only for the client that ended it.
+//! and then takes the server's events, and ends a session.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
@@ -153,8 +152,6 @@ enum Told {
     Ended(String, Result<(), String>),
     /// The session had no window left, and the watch ended it.
     Emptied(String),
-    /// The session that came back.
-    Undone(Result<String, String>),
     /// The label asked for the session went to its server, or failed to.
     Labelled(String),
     /// Where the block asked to move went, or why it stayed.
@@ -220,7 +217,7 @@ pub(crate) struct Rex {
     restore_asked: bool,
     /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
-    /// The sessions attached here, and what is held, moving and lost of
+    /// The sessions attached here, and what is moving and lost of
     /// them: what the watches tell goes in, and what to do comes out.
     attached: Sessions,
     /// By endpoint.
@@ -375,7 +372,7 @@ fn create_session(host: &str, endpoint: &str, label: Option<&str>) -> Created {
         Err(e) => Err(e.to_string()),
     };
     if shown.is_err() {
-        if let Err(e) = verbs::end(&mut control, &id, false) {
+        if let Err(e) = verbs::end(&mut control, &id) {
             warn!(%e, id, "a Rex session made here could not be ended");
         }
     }
@@ -646,8 +643,7 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &Sender<Answers>)
 
 /// A connection that can ask about every session and is sent their events,
 /// and the sessions there with the `seq` they were listed at. `token`
-/// continues the client of a connection that dropped, which is who can
-/// bring back what it ended.
+/// continues the client of a connection that dropped.
 fn join(
     endpoint: &str,
     token: Option<&str>,
@@ -744,7 +740,7 @@ impl Joined {
                 };
                 self.take(Input::Clients { id, others, seq }, now);
             }
-            Call::End(id) => match verbs::end(&mut self.control, &id, false) {
+            Call::End(id) => match verbs::end(&mut self.control, &id) {
                 Ok(()) => {
                     info!(id, "ended a Rex session with no window left");
                     self.take(Input::Ended(&id), now);
@@ -910,7 +906,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 }
                 Ask::Session(Asked::End(id)) => {
                     let ended = match &mut server {
-                        Some(joined) => verbs::end(&mut joined.control, &id, true),
+                        Some(joined) => verbs::end(&mut joined.control, &id),
                         None => Err(away()),
                     };
                     if let (Ok(()), Some(joined)) = (&ended, &mut server) {
@@ -918,13 +914,6 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                         joined.take(Input::Ended(&id), now);
                     }
                     Some(Told::Ended(id, ended.map_err(why)))
-                }
-                Ask::Session(Asked::Undo) => {
-                    let back = match &mut server {
-                        Some(joined) => verbs::undo(&mut joined.control),
-                        None => Err(away()),
-                    };
-                    Some(Told::Undone(back.map_err(why)))
                 }
             };
             if let Some(answer) = answer {
@@ -1399,10 +1388,6 @@ impl State {
                     }
                     Told::Emptied(session) => {
                         answers.push(Event::Emptied(session));
-                        continue;
-                    }
-                    Told::Undone(back) => {
-                        answers.push(Event::Undone { endpoint, back });
                         continue;
                     }
                     Told::Moved(block, went) => {
@@ -1913,21 +1898,9 @@ impl State {
         self.rex_take(Event::Closing(session.clone()));
     }
 
-    /// Ends the session for every client, on every machine. Its server holds
-    /// it for [`sessions::HELD`], and [`Self::undo_end`] brings it back.
+    /// Ends the session for every client, on every machine.
     pub(crate) fn end_session(&mut self, session: &str) {
         self.rex_take(Event::End(session.to_owned()));
-    }
-
-    /// The session ended last that its server still holds, by name.
-    pub(crate) fn rex_held(&self) -> Option<String> {
-        let held = self.rex.attached.held(Instant::now());
-        held.map(str::to_owned)
-    }
-
-    /// Brings back the session ended last. The watch answers.
-    pub(crate) fn undo_end(&mut self) {
-        self.rex_take(Event::Undo);
     }
 
     /// The session the workspace in view is, if it is one.

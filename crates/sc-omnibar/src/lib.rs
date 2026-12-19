@@ -239,8 +239,6 @@ pub struct Facts {
     pub hosts: Vec<Host>,
     /// The keys bound to an action, as its row shows them.
     pub keys: Vec<(Action, String)>,
-    /// The session ended last that Rex still holds, by name.
-    pub held: Option<String>,
     /// The drawers of the tools installed besides the built-in rows': each
     /// one's id, and its name as a row says it.
     pub drawers: Vec<(String, String)>,
@@ -312,8 +310,6 @@ pub enum Target {
     Detach,
     /// Ends the focused workspace's session for every client. Asked twice.
     End,
-    /// Brings back the session ended last.
-    Undo,
     /// A new session on the Rex server with this [`Host::key`].
     NewSession(String),
     /// Asks this server on every search from now on; the sheet stays.
@@ -1372,16 +1368,6 @@ fn everything(f: &Facts) -> Vec<Row> {
             0.0,
         ));
     }
-    if let Some(name) = &f.held {
-        rows.push(row(
-            Kind::Action,
-            "undo end session",
-            &format!("brings {name} back"),
-            "run",
-            Target::Undo,
-            0.0,
-        ));
-    }
     for a in sc_config::ACTIONS {
         // Nothing to clear.
         if a.label.is_empty() || (a.action == Action::ClearNotices && f.notices.is_empty()) {
@@ -1832,7 +1818,6 @@ mod tests {
             sessions: Vec::new(),
             hosts: Vec::new(),
             keys: vec![(Action::Lock, "Super+l".into())],
-            held: None,
             drawers: Vec::new(),
         }
     }
@@ -3420,20 +3405,5 @@ mod tests {
         let end = |r: &Row| r.target == Target::End;
         o.select(o.rows().iter().position(end).unwrap());
         assert_eq!(o.plan().unwrap().hints[0].1, "end");
-    }
-
-    #[test]
-    fn undo_is_offered_while_rex_holds_an_ended_session() {
-        let undo = |r: &Row| r.target == Target::Undo;
-        assert!(!search(&with_sessions(), "undo").iter().any(undo));
-        let held = Facts {
-            held: Some("build".into()),
-            ..facts()
-        };
-        let rows = search(&held, "undo");
-        assert_eq!(
-            rows.iter().find(|r| undo(r)).unwrap().meta,
-            "brings build back"
-        );
     }
 }
