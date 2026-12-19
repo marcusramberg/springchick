@@ -39,6 +39,7 @@ use crate::columns::Mark;
 use crate::notices::Said;
 use crate::state::State;
 use crate::ui_state::{self, ToplevelId};
+use crate::workspaces::RowId;
 
 /// What every Rex block's window is a window of.
 pub(crate) const REX_APP_ID: &str = "rex";
@@ -90,8 +91,8 @@ struct Creating {
     made: Receiver<Created>,
     /// Runs instead when no session comes: the terminal key's own command.
     cmd: Option<String>,
-    /// The windows of the workspace it was asked on.
-    home: Vec<ToplevelId>,
+    /// The workspace it was asked on, when that was empty.
+    home: Option<RowId>,
     /// The server's label.
     host: String,
 }
@@ -210,8 +211,8 @@ pub(crate) struct Rex {
     pub(crate) use_term: bool,
     pub(crate) term: crate::term_link::TermLink,
     creating: Vec<Creating>,
-    /// By session id: the windows of the workspace it was made on.
-    homes: HashMap<String, Vec<ToplevelId>>,
+    /// By session id: the empty workspace it was made on.
+    homes: HashMap<String, RowId>,
     /// That no server answers here was said, and none has since.
     said_no_server: bool,
     /// This machine's sessions, asked for once on start.
@@ -1160,10 +1161,8 @@ impl State {
                         ended: false,
                         labelling: 0,
                     };
-                    if !home.is_empty() {
-                        self.rex
-                            .homes
-                            .insert(found.session.id.clone(), home.clone());
+                    if let Some(home) = home {
+                        self.rex.homes.insert(found.session.id.clone(), *home);
                     }
                     self.open_session(&found.session.id, about, true);
                 }
@@ -1823,14 +1822,10 @@ impl State {
         })
     }
 
-    /// The workspace session `id` was made on, while it still holds a window
-    /// it had then and no block of any session.
+    /// The workspace session `id` was made on, while it is still empty.
     fn rex_home(&self, id: &str) -> Option<usize> {
         let home = self.rex.homes.get(id)?;
-        let row = self.workspaces.row_of_any(home)?;
-        let (rows, _) = self.workspaces.layout();
-        let taken = rows[row].iter().any(|w| self.rex_windows.contains_key(w));
-        (!taken).then_some(row)
+        self.workspaces.empty_at(*home)
     }
 
     /// Moves to the workspace a Rex block's new window belongs on, right before
@@ -1851,18 +1846,9 @@ impl State {
             return;
         }
         let session = session.clone();
-        if let Some(row) = self.rex_home(&session) {
-            self.rex.homes.remove(&session);
-            self.workspaces.go_to(row);
-            let unnamed = self.workspaces.names()[row].is_empty();
-            if let Some(about) = self.rex.attached.get(&session).filter(|_| unnamed) {
-                self.workspaces.rename_at(row, &about.name);
-            }
-            return;
-        }
-        self.rex.homes.remove(&session);
+        let home = self.rex.homes.remove(&session);
         match self.rex.attached.get(&session) {
-            Some(about) => self.workspaces.go_to_session(&about.name),
+            Some(about) => self.workspaces.go_to_session(&about.name, home),
             None => {
                 self.workspaces.go_to(usize::MAX);
             }
@@ -2044,8 +2030,8 @@ impl State {
         true
     }
 
-    /// A new session on this machine's server, opening on the workspace in view
-    /// or one of its own. `cmd` runs instead when no session comes.
+    /// A new session on this machine's server ([`Self::start_session`]).
+    /// `cmd` runs instead when no session comes.
     fn rex_new_session(&mut self, cmd: &str) -> bool {
         if !self.rex.local_terminals {
             return false;
@@ -2058,8 +2044,7 @@ impl State {
     }
 
     /// A new session on the server the omnibar knows as `key`
-    /// ([`Host::key`]), named after the workspace in view. One on another
-    /// machine opens on a workspace of its own, which holds only its blocks.
+    /// ([`Host::key`]) ([`Self::start_session`]).
     pub(crate) fn rex_start_on(&mut self, key: &str) {
         let Some(reached) = self.rex.reached.iter().find(|r| r.host.key == key) else {
             warn!(key, "the Rex server to start a session on is not known");
@@ -2075,15 +2060,15 @@ impl State {
     }
 
     /// Makes a session on the server at `endpoint`, the one called `host`,
-    /// on a thread; [`Self::poll_rex_creating`] opens it. `cmd` runs instead
-    /// when none comes.
+    /// on a thread; [`Self::poll_rex_creating`] opens it. It takes the
+    /// workspace in view and its name when that is empty, else one of its
+    /// own: no workspace holds two sessions. `cmd` runs instead when none
+    /// comes.
     fn start_session(&mut self, endpoint: String, host: String, cmd: Option<String>) -> bool {
-        let (rows, current) = self.workspaces.layout();
-        let home = match host.as_str() {
-            HERE => rows[current].to_vec(),
-            _ => Vec::new(),
-        };
-        let label = Some(self.workspaces.names().swap_remove(current)).filter(|n| !n.is_empty());
+        let (_, current) = self.workspaces.layout();
+        let home = self.workspaces.empty_in_view();
+        let name = home.map(|_| self.workspaces.names().swap_remove(current));
+        let label = name.filter(|n| !n.is_empty());
         let (tx, rx) = channel();
         let on = host.clone();
         let spawned = std::thread::Builder::new()
