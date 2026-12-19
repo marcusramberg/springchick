@@ -3478,6 +3478,8 @@ dependencies = [
  "serde_json",
  "skia-safe",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
+ "tungstenite",
  "wayland-client",
  "wayland-egl",
  "wayland-protocols",
