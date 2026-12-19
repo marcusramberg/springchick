@@ -176,7 +176,8 @@ impl Client {
     }
 
     /// The Rex sessions this shell has attached, for a tool that looks
-    /// inside them. The tool forgets them when this client goes.
+    /// inside them. The tool forgets them when this client goes, and goes
+    /// by them until then unless another client has said since.
     pub fn sessions(&self, sessions: Vec<Session>) {
         let _ = self.write(&Call::Sessions(sessions));
     }

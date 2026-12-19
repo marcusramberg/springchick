@@ -41,8 +41,8 @@ pub trait Tool: Send + Sync + 'static {
     fn set(&self, _row: &str, _level: f32) {}
     /// Some client is showing the drawer, or none is any more.
     fn visible(&self, _open: bool) {}
-    /// The Rex sessions a shell has attached, the last a shell said; `None`
-    /// once that shell has gone.
+    /// The Rex sessions a shell has attached: what the client that said
+    /// last and is still here said, or `None` once none of them is.
     fn sessions(&self, _sessions: Option<Vec<Session>>) {}
 }
 
@@ -63,16 +63,43 @@ struct State {
     verbs: HashSet<String>,
     clients: Vec<Client>,
     next: u64,
-    /// The client whose sessions the tool was last told.
-    told: Option<u64>,
+}
+
+/// The sessions each client here has said, the latest last.
+#[derive(Default)]
+struct Told(Vec<(u64, Vec<Session>)>);
+
+impl Told {
+    fn tell(&mut self, key: u64, sessions: Vec<Session>) {
+        self.0.retain(|(k, _)| *k != key);
+        self.0.push((key, sessions));
+    }
+
+    /// What the tool is to hear now that `key` has gone, if that changed.
+    fn gone(&mut self, key: u64) -> Option<Option<Vec<Session>>> {
+        let at = self.0.iter().position(|(k, _)| *k == key)?;
+        let last = at + 1 == self.0.len();
+        self.0.remove(at);
+        last.then(|| self.0.last().map(|(_, sessions)| sessions.clone()))
+    }
 }
 
 #[derive(Default)]
-struct Shared(Mutex<State>);
+struct Shared {
+    state: Mutex<State>,
+    /// Held while the tool is told, so it hears them in order.
+    told: Mutex<Told>,
+}
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -255,21 +282,18 @@ fn connection(stream: UnixStream, id: &str, shared: &Shared, tool: &dyn Tool) {
     }
     line.zeroize();
 
-    let (was_last, told) = {
+    let was_last = {
         let mut state = shared.state();
         let shown = state.clients.iter().any(|c| c.key == key && c.visible);
         state.clients.retain(|c| c.key != key);
-        let told = state.told == Some(key);
-        if told {
-            state.told = None;
-        }
-        (shown && !state.clients.iter().any(|c| c.visible), told)
+        shown && !state.clients.iter().any(|c| c.visible)
     };
     if was_last {
         tool.visible(false);
     }
-    if told {
-        tool.sessions(None);
+    let mut told = shared.told();
+    if let Some(sessions) = told.gone(key) {
+        tool.sessions(sessions);
     }
 }
 
@@ -306,7 +330,8 @@ fn answer(
             done
         }
         Call::Sessions(sessions) => {
-            shared.state().told = Some(key);
+            let mut told = shared.told();
+            told.tell(key, sessions.clone());
             tool.sessions(Some(sessions));
             done
         }
@@ -338,5 +363,45 @@ fn answer(
             tool.set(&row, level);
             done
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str) -> Session {
+        Session {
+            id: id.into(),
+            server: "/run/user/1000/rex/server.sock".into(),
+            host: None,
+            place: None,
+            link: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_client_that_goes_takes_only_its_own_sessions() {
+        let mut told = Told::default();
+        told.tell(1, vec![session("shell")]);
+        assert_eq!(told.gone(2), None);
+
+        told.tell(2, vec![session("other")]);
+        assert_eq!(told.gone(2), Some(Some(vec![session("shell")])));
+        assert_eq!(told.gone(1), Some(None));
+        assert_eq!(told.gone(1), None);
+    }
+
+    #[test]
+    fn the_client_that_said_last_is_the_one_heard() {
+        let mut told = Told::default();
+        told.tell(1, vec![session("a")]);
+        told.tell(2, vec![session("b")]);
+        assert_eq!(told.gone(1), None);
+
+        told.tell(3, vec![session("c")]);
+        told.tell(2, vec![session("b2")]);
+        assert_eq!(told.gone(2), Some(Some(vec![session("c")])));
+        assert_eq!(told.gone(3), Some(None));
     }
 }

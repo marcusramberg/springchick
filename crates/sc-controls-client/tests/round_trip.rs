@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sc_controls_client::{connect, CallError, Client, Event};
 use sc_controls_model::protocol::{Call, Code};
-use sc_controls_model::{ExposeSecret, Message, SecretString};
+use sc_controls_model::{ExposeSecret, Message, SecretString, Session};
 use sc_controls_server::{Publisher, Server, Tool};
 use serde_json::{json, Value};
 
@@ -54,6 +54,10 @@ impl Tool for Heard {
     }
     fn set(&self, row: &str, level: f32) {
         self.note(format!("set({row}, {level})"));
+    }
+    fn sessions(&self, sessions: Option<Vec<Session>>) {
+        let ids = sessions.map(|all| all.into_iter().map(|s| s.id).collect::<Vec<_>>());
+        self.note(format!("sessions({ids:?})"));
     }
 }
 
@@ -197,6 +201,33 @@ fn a_tool_hears_when_its_drawer_is_on_show_anywhere() {
     // A client that goes takes its drawer with it.
     drop(second);
     assert_eq!(heard.soon(), ["visible(false)"]);
+}
+
+#[test]
+fn a_shell_s_sessions_outlast_another_client_s() {
+    let session = |id: &str| Session {
+        id: id.into(),
+        server: "/run/user/1000/rex/server.sock".into(),
+        host: None,
+        place: None,
+        link: Default::default(),
+    };
+    let (path, _publisher, heard) = tool("sessions");
+    let (shell, _shell_events) = client(&path);
+    shell.sessions(vec![session("mine")]);
+    assert_eq!(heard.soon(), [r#"sessions(Some(["mine"]))"#]);
+
+    let (idle, _idle_events) = client(&path);
+    idle.describe().unwrap();
+    drop(idle);
+    let (other, _other_events) = client(&path);
+    other.sessions(vec![session("theirs")]);
+    assert_eq!(heard.soon(), [r#"sessions(Some(["theirs"]))"#]);
+    drop(other);
+    assert_eq!(heard.soon(), [r#"sessions(Some(["mine"]))"#]);
+
+    drop(shell);
+    assert_eq!(heard.soon(), ["sessions(None)"]);
 }
 
 #[test]

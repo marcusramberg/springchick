@@ -173,8 +173,10 @@ have to send the model every second.
 A shell that has attached Rex sessions tells the tool which ones with
 `sessions`. For each session it gives the id, its server, the machine it
 runs on, where the shell shows it and the state of its link. Each call
-replaces the last, and a tool forgets the sessions when that client goes
-away.
+replaces that client's last, and a client's sessions are forgotten when it
+goes away. The tool goes by the client that said last and is still
+connected, so when another client has said and gone, the shell's sessions
+stand again.
 
 A tool doesn't have to keep its rows up to date while no client has said
 `visible`. The Tailscale tool works this way. It answers `visible` only once
