@@ -1,6 +1,8 @@
 //! One server's sessions, kept from a read and the events after it. Pure:
 //! [`Server::transition`] takes what the server said and gives the calls
-//! to make, whose answers come back the same way.
+//! to make, whose answers come back the same way. Where each block is comes
+//! from the events alone, for every session: [`Server::fates`] tells the
+//! blocks that closed, and the ones made again in another session.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
@@ -63,6 +65,21 @@ pub struct Seen {
     pub blocks: HashMap<String, Vec<Block>>,
 }
 
+/// What became of a block, as the server's events tell it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// It closed in `session`: no session holds it, unless it is
+    /// [`Fate::Moved`] next.
+    Closed { block: String, session: String },
+    /// It closed in session `from` and was made in `to`, labelled `label`.
+    Moved {
+        block: String,
+        from: String,
+        to: String,
+        label: String,
+    },
+}
+
 #[derive(Debug, Default)]
 struct Session {
     label: String,
@@ -86,6 +103,10 @@ pub struct Server {
     /// Watched until then: their last window may be closing still.
     left: BTreeMap<String, Instant>,
     empties: Empties,
+    /// Each block's session as `block_created` and `block_closed` told
+    /// last, and whether it is open there.
+    homes: HashMap<String, (String, bool)>,
+    fates: Vec<Fate>,
 }
 
 impl Server {
@@ -139,6 +160,11 @@ impl Server {
         seen
     }
 
+    /// What became of blocks since this was last asked, oldest first.
+    pub fn fates(&mut self) -> Vec<Fate> {
+        std::mem::take(&mut self.fates)
+    }
+
     /// When [`Input::Tick`] next has something to read.
     pub fn next(&self) -> Option<Instant> {
         let left = self.left.values().min().map(|at| *at + BEAT);
@@ -153,9 +179,37 @@ impl Server {
         self.sessions.remove(id);
         self.left.remove(id);
         self.empties.forget(id);
+        self.homes.retain(|_, (home, _)| home != id);
         if self.watched.contains(id) {
             self.gone.insert(id.to_owned());
         }
+    }
+
+    fn made(&mut self, to: &str, block: &str) {
+        let home = (to.to_owned(), true);
+        let before = self.homes.insert(block.to_owned(), home);
+        if let Some((from, _)) = before.filter(|(from, _)| from != to) {
+            let label = self.sessions.get(to).map(|s| s.label.clone());
+            self.fates.push(Fate::Moved {
+                block: block.to_owned(),
+                from,
+                to: to.to_owned(),
+                label: label.unwrap_or_default(),
+            });
+        }
+    }
+
+    fn closed(&mut self, session: &str, block: &str) {
+        let stale = |(home, open): &(String, bool)| home != session || !open;
+        if self.homes.get(block).is_some_and(stale) {
+            return;
+        }
+        let home = (session.to_owned(), false);
+        self.homes.insert(block.to_owned(), home);
+        self.fates.push(Fate::Closed {
+            block: block.to_owned(),
+            session: session.to_owned(),
+        });
     }
 
     fn watch(&mut self, ids: &[String], now: Instant) -> Vec<Effect> {
@@ -189,6 +243,8 @@ impl Server {
         self.sessions
             .retain(|id, _| listed.contains_key(id.as_str()));
         self.left.retain(|id, _| listed.contains_key(id.as_str()));
+        self.homes
+            .retain(|_, (home, _)| listed.contains_key(home.as_str()));
         for (id, label) in &listed {
             self.sessions.entry((*id).to_owned()).or_default().label = (*label).to_owned();
         }
@@ -240,6 +296,7 @@ impl Server {
         let expected = self.seq + 1;
         self.seq = seq;
         if seq != expected {
+            self.homes.clear();
             return vec![Effect::List];
         }
         let fields = &event["payload"];
@@ -274,9 +331,15 @@ impl Server {
 
     fn session_event(&mut self, id: &str, seq: u64, event: &Value) -> Vec<Effect> {
         let fields = &event["payload"];
+        let kind = event["type"].as_str().unwrap_or_default();
+        match (kind, fields["block_id"].as_str()) {
+            ("block_created", Some(block)) => self.made(id, block),
+            ("block_closed", Some(block)) => self.closed(id, block),
+            _ => {}
+        }
         let session = self.sessions.get(id);
         let after = |read: Option<u64>| read.is_none_or(|at| seq > at);
-        let view = match event["type"].as_str().unwrap_or_default() {
+        let view = match kind {
             "session_label_changed" => {
                 let label = fields["label"].as_str().filter(|_| seq > self.listed);
                 if let (Some(session), Some(label)) = (self.sessions.get_mut(id), label) {
@@ -542,6 +605,149 @@ mod tests {
         watch.seq -= 2;
         assert!(watch.event(made).is_empty());
         assert!(watch.event(closed).is_empty());
+    }
+
+    const RECORDED: &str = include_str!("fixtures/transfer_window.jsonl");
+
+    fn recorded() -> impl Iterator<Item = (u64, Value)> {
+        let events = RECORDED
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap());
+        (1..).zip(events)
+    }
+
+    fn tail(id: &str) -> &str {
+        &id[id.len() - 6..]
+    }
+
+    fn told(fate: &Fate) -> String {
+        match fate {
+            Fate::Closed { block, session } => {
+                format!("{} closed in {}", tail(block), tail(session))
+            }
+            Fate::Moved {
+                block,
+                from,
+                to,
+                label,
+            } => format!(
+                "{} moved from {} to {} {label}",
+                tail(block),
+                tail(from),
+                tail(to)
+            ),
+        }
+    }
+
+    #[test]
+    fn the_recorded_moves_are_told_with_the_session_each_block_went_to() {
+        let mut server = Server::default();
+        let now = Instant::now();
+        let mut fates = Vec::new();
+        for (seq, event) in recorded() {
+            let effects = server.transition(Input::Event { seq, event: &event }, now);
+            assert!(effects.is_empty(), "nothing is followed");
+            fates.extend(server.fates().iter().map(told));
+        }
+        assert_eq!(
+            fates,
+            [
+                "3ae67e closed in ffb1f2",
+                "7dd196 closed in ffb1f2",
+                "3ae67e moved from ffb1f2 to 750438 issue-138-b",
+                "7dd196 moved from ffb1f2 to 750438 issue-138-b",
+                "3ae67e closed in 750438",
+                "7dd196 closed in 750438",
+                "3ae67e moved from 750438 to ffb1f2 issue-138-a",
+                "7dd196 moved from 750438 to ffb1f2 issue-138-a",
+                "7dd196 closed in ffb1f2",
+                "4b50e1 closed in 750438",
+                "4b50e1 moved from 750438 to ffb1f2 issue-138-a",
+                "4b50e1 closed in ffb1f2",
+                "cce13c closed in ffb1f2",
+                "3ae67e closed in ffb1f2",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_move_closes_a_block_for_the_reason_closing_its_window_does() {
+        let mut server = Server::default();
+        let now = Instant::now();
+        let mut closed: HashMap<String, String> = HashMap::new();
+        let mut moved = BTreeSet::new();
+        for (seq, event) in recorded() {
+            let inner = &event["payload"]["event"];
+            let reason = inner["payload"]["reason"].as_str();
+            server.transition(Input::Event { seq, event: &event }, now);
+            for fate in server.fates() {
+                match fate {
+                    Fate::Closed { block, .. } => {
+                        assert_eq!(inner["type"], "block_closed");
+                        closed.insert(block, reason.unwrap().to_owned());
+                    }
+                    Fate::Moved { block, .. } => {
+                        assert_eq!(inner["type"], "block_created");
+                        moved.insert(closed.remove(&block).unwrap());
+                    }
+                }
+            }
+        }
+        let stayed: BTreeSet<String> = closed.into_values().collect();
+        assert_eq!(Vec::from_iter(moved), ["request"]);
+        assert_eq!(Vec::from_iter(stayed), ["exit", "request", "session"]);
+    }
+
+    #[test]
+    fn a_block_made_again_where_it_closed_has_not_moved() {
+        let mut watch = watching();
+        let block = json!({"block_id": "block:1"});
+        watch.event(in_session(A, "block_closed", block.clone()));
+        watch.event(in_session(A, "block_closed", block.clone()));
+        watch.event(in_session(A, "block_created", block.clone()));
+        let closed = Fate::Closed {
+            block: "block:1".into(),
+            session: A.into(),
+        };
+        assert_eq!(watch.server.fates(), [closed]);
+        watch.event(in_session(B, "block_created", block.clone()));
+        watch.event(in_session(A, "block_closed", block));
+        let moved = Fate::Moved {
+            block: "block:1".into(),
+            from: A.into(),
+            to: B.into(),
+            label: "two".into(),
+        };
+        assert_eq!(watch.server.fates(), [moved]);
+    }
+
+    #[test]
+    fn a_block_closed_before_a_gap_or_in_a_session_since_ended_has_not_moved() {
+        let mut watch = watching();
+        watch.event(in_session(
+            A,
+            "block_closed",
+            json!({"block_id": "block:1"}),
+        ));
+        watch.event(in_session(
+            B,
+            "block_closed",
+            json!({"block_id": "block:2"}),
+        ));
+        assert_eq!(watch.server.fates().len(), 2);
+        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": B}}));
+        watch.event(in_session(
+            A,
+            "block_created",
+            json!({"block_id": "block:2"}),
+        ));
+        watch.seq += 1;
+        watch.event(in_session(
+            B,
+            "block_created",
+            json!({"block_id": "block:1"}),
+        ));
+        assert!(watch.server.fates().is_empty());
     }
 
     #[test]
