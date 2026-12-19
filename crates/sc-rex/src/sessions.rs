@@ -58,8 +58,6 @@ pub enum Ask {
         block: String,
         to: Option<String>,
     },
-    /// Which session holds the block now.
-    Find(String),
     /// End the session for every client.
     End(String),
 }
@@ -109,12 +107,6 @@ pub enum Event {
         endpoint: String,
         block: String,
         went: Result<Went, String>,
-    },
-    /// The session that holds the block, with its label; `None` when none does.
-    Found {
-        endpoint: String,
-        block: String,
-        found: Result<Option<(String, String)>, String>,
     },
     /// What the last [`Event::Seen`] saw arrive takes its place.
     Arrive,
@@ -229,10 +221,6 @@ pub struct Sessions {
     watches: HashMap<String, Watched>,
     /// Blocks asked to move to another session.
     moving: HashMap<Key, Moving>,
-    /// Blocks gone from their session whose watch is asked where to.
-    finding: HashSet<Key>,
-    /// Blocks no session holds any more: closed, their windows closing.
-    lost: HashSet<Key>,
     /// Blocks back on start, by session, whose windows map without moving
     /// the screen.
     quiet: HashSet<(String, String)>,
@@ -330,11 +318,6 @@ impl Sessions {
                 block,
                 went,
             } => self.moved(endpoint, block, went),
-            Event::Found {
-                endpoint,
-                block,
-                found,
-            } => self.found(endpoint, block, found, open),
             Event::Arrive => self.arrive(),
             Event::Made { session, blocks } => self.made(&session, &blocks),
             Event::Relabel { session, label } => self.relabel(session, label),
@@ -496,29 +479,26 @@ impl Sessions {
                 None => {}
             }
         }
-        // Gone from its session and in no other asked about: moved to one
-        // not attached here, or closed. The watch finds out.
-        let held: HashSet<&str> = seen
-            .blocks
-            .values()
-            .flatten()
-            .map(|b| b.id.as_str())
-            .collect();
-        for (session, block) in open {
+        // Open in one session and in another on the server: it moved, and
+        // not from here. One asked to move goes when its answer comes.
+        for (from, block) in open {
             let key = (endpoint.to_owned(), block.clone());
-            let gone = open_in.get(&key) == Some(session)
-                && seen.blocks.contains_key(session)
-                && !held.contains(block.as_str());
-            if gone
-                && !self.moving.contains_key(&key)
-                && !self.lost.contains(&key)
-                && self.finding.insert(key)
+            let to = seen.homes.get(block).filter(|to| *to != from);
+            let (Some(to), Some(about)) = (to, self.attached.get(from)) else {
+                continue;
+            };
+            let waits = |(moved, _): &(Key, String)| *moved == key;
+            if open_in.get(&key) != Some(from)
+                || self.moving.contains_key(&key)
+                || self.arriving.moved.iter().any(waits)
             {
-                effects.push(Effect::Ask {
-                    endpoint: endpoint.to_owned(),
-                    ask: Ask::Find(block.clone()),
-                });
+                continue;
             }
+            if !self.attached.get(to).is_some_and(|a| !a.ended) {
+                let name = seen.labels.get(to).cloned().unwrap_or_default();
+                self.take_in(endpoint, to, name, about.host.clone());
+            }
+            self.arriving.moved.push((key, to.clone()));
         }
         for (id, blocks) in sorted(seen.blocks) {
             let Some(session) = self.attached.get_mut(&id) else {
@@ -531,14 +511,8 @@ impl Sessions {
             session.blocks.extend(new.iter().cloned());
             for block in new {
                 let key = (endpoint.to_owned(), block.id.clone());
-                match open_in.get(&key) {
-                    // One asked to move goes when its answer comes.
-                    Some(from) if *from != id => {
-                        if !self.moving.contains_key(&key) {
-                            self.arriving.moved.push((key, id.clone()));
-                        }
-                    }
-                    _ => self.arriving.made.push((id.clone(), block)),
+                if open_in.get(&key).is_none_or(|from| *from == id) {
+                    self.arriving.made.push((id.clone(), block));
                 }
             }
         }
@@ -555,11 +529,8 @@ impl Sessions {
     }
 
     fn settle(&mut self, open: &[(String, String)]) -> Vec<Effect> {
-        let open_in = self.open_in(open);
         self.attached
             .retain(|id, _| open.iter().any(|(s, _)| s == id));
-        self.finding.retain(|key| open_in.contains_key(key));
-        self.lost.retain(|key| open_in.contains_key(key));
         self.quiet.retain(|block| open.contains(block));
 
         let mut effects = Vec::new();
@@ -586,8 +557,6 @@ impl Sessions {
         let watches = &self.watches;
         self.moving
             .retain(|(endpoint, _), _| watches.contains_key(endpoint));
-        self.finding
-            .retain(|(endpoint, _)| watches.contains_key(endpoint));
         effects
     }
 
@@ -642,40 +611,6 @@ impl Sessions {
         }
         effects.extend(self.rehome(endpoint, block, went.to, moving.beside, true));
         effects
-    }
-
-    /// A watch answered an [`Ask::Find`]: the block's session is attached.
-    fn found(
-        &mut self,
-        endpoint: String,
-        block: String,
-        found: Result<Option<(String, String)>, String>,
-        open: &[(String, String)],
-    ) -> Vec<Effect> {
-        let key = (endpoint, block);
-        self.finding.remove(&key);
-        let (session, label) = match found {
-            Ok(Some(found)) => found,
-            Ok(None) => {
-                self.lost.insert(key);
-                return Vec::new();
-            }
-            Err(_) => return Vec::new(),
-        };
-        let (endpoint, block) = key;
-        let host = open.iter().find_map(|(s, b)| {
-            let about = self.attached.get(s)?;
-            (*b == block && about.endpoint == endpoint).then(|| about.host.clone())
-        });
-        let Some(host) = host else {
-            return Vec::new();
-        };
-        if !self.attached.get(&session).is_some_and(|a| !a.ended) {
-            self.take_in(&endpoint, &session, label, host);
-        }
-        self.rehome(endpoint, block, session, None, false)
-            .into_iter()
-            .collect()
     }
 
     /// Attaches a session a block of ours went to.
@@ -858,7 +793,7 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
-            Ask::Follow(_) | Ask::Find(_) => Vec::new(),
+            Ask::Follow(_) => Vec::new(),
         }
     }
 }
@@ -991,11 +926,26 @@ mod tests {
         }
 
         fn seen(&mut self, endpoint: &str, sessions: &[(&str, &[&str])]) -> Vec<Effect> {
+            self.seen_with(endpoint, sessions, &[])
+        }
+
+        fn seen_with(
+            &mut self,
+            endpoint: &str,
+            sessions: &[(&str, &[&str])],
+            elsewhere: &[(&str, &str)],
+        ) -> Vec<Effect> {
             let mut seen = Seen::default();
             for (id, blocks) in sessions {
                 seen.sessions.push(((*id).to_owned(), Some(Vec::new())));
+                let homes = blocks.iter().map(|b| ((*b).to_owned(), (*id).to_owned()));
+                seen.homes.extend(homes);
                 let blocks = blocks.iter().map(|b| block(b)).collect();
                 seen.blocks.insert((*id).to_owned(), blocks);
+            }
+            for (block, session) in elsewhere {
+                seen.homes.insert((*block).into(), (*session).into());
+                seen.labels.insert((*session).into(), "three".into());
             }
             let endpoint = endpoint.to_owned();
             self.take(Event::Seen { endpoint, seen })
@@ -1377,7 +1327,7 @@ mod tests {
     fn a_block_moved_elsewhere_between_attached_sessions_goes_without_the_view() {
         let mut desk = desk();
         let effects = desk.seen(FOX, &[(A, &["block:1"]), (B, &["block:3", "block:2"])]);
-        assert!(effects.is_empty(), "in another session: nothing to find");
+        assert!(effects.is_empty());
         assert!(desk.take(Event::Settle).is_empty());
         assert_eq!(
             desk.take(Event::Arrive),
@@ -1392,22 +1342,16 @@ mod tests {
     }
 
     #[test]
-    fn a_block_gone_to_a_session_not_attached_is_found_and_its_session_taken_in() {
+    fn a_block_moved_elsewhere_to_a_session_not_attached_takes_that_session_in() {
         let mut desk = desk();
-        let find = ask(FOX, Ask::Find("block:2".into()));
-        assert_eq!(desk.seen(FOX, &[(A, &["block:1"])]), [find]);
-        assert!(
-            desk.seen(FOX, &[(A, &["block:1"])]).is_empty(),
-            "asked once"
-        );
-        desk.take(Event::Settle);
-        let found = Event::Found {
-            endpoint: FOX.into(),
-            block: "block:2".into(),
-            found: Ok(Some(("session:c".into(), "three".into()))),
-        };
+        let (seen, away): (&[(&str, &[&str])], _) =
+            (&[(A, &["block:1"])], [("block:2", "session:c")]);
+        assert!(desk.seen(FOX, seen).is_empty());
+        assert!(desk.take(Event::Arrive).is_empty());
+        assert!(desk.seen_with(FOX, seen, &away).is_empty());
+        assert!(desk.seen_with(FOX, seen, &away).is_empty());
         assert_eq!(
-            desk.take(found),
+            desk.take(Event::Arrive),
             [rehome("block:2", "session:c", "three", None, false)]
         );
         let taken = desk.sessions.get("session:c").unwrap();
@@ -1418,45 +1362,58 @@ mod tests {
             desk.take(Event::Settle),
             [follow(FOX, &[A, B, "session:c"])]
         );
+        desk.seen_with(FOX, seen, &away);
+        assert!(desk.take(Event::Arrive).is_empty());
     }
 
     #[test]
-    fn a_block_no_session_holds_is_lost_and_not_asked_about_again() {
-        let mut desk = desk();
-        desk.seen(FOX, &[(A, &["block:1"])]);
-        let found = Event::Found {
-            endpoint: FOX.into(),
-            block: "block:2".into(),
-            found: Ok(None),
-        };
-        assert!(desk.take(found).is_empty());
-        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
+    fn a_session_s_only_block_moved_while_its_watch_was_away_keeps_its_window() {
+        let mut desk = Desk::new();
+        desk.attach(A, about("one", FOX, &["block:1"]), true);
         desk.take(Event::Settle);
-        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
+        desk.seen_with(FOX, &[(A, &[])], &[("block:1", "session:c")]);
+        assert_eq!(
+            desk.take(Event::Arrive),
+            [rehome("block:1", "session:c", "three", None, false)]
+        );
+        desk.take(Event::Emptied(A.into()));
+        assert_eq!(desk.open, [("session:c".to_owned(), "block:1".to_owned())]);
+        assert_eq!(desk.take(Event::Settle), [follow(FOX, &["session:c"])]);
+        assert!(!desk.sessions.contains_key(A));
     }
 
     #[test]
-    fn a_find_that_failed_is_asked_again() {
+    fn a_block_asked_to_move_goes_where_the_server_has_it_once_its_answer_failed() {
         let mut desk = desk();
-        let find = ask(FOX, Ask::Find("block:2".into()));
-        assert_eq!(
-            desk.seen(FOX, &[(A, &["block:1"])]),
-            std::slice::from_ref(&find)
-        );
-        let found = Event::Found {
+        desk.take(Event::Move {
+            session: A.into(),
+            block: "block:2".into(),
+            to: Some(B.into()),
+            beside: None,
+        });
+        let (seen, away): (&[(&str, &[&str])], _) =
+            (&[(A, &["block:1"])], [("block:2", "session:c")]);
+        desk.seen_with(FOX, seen, &away);
+        assert!(desk.take(Event::Arrive).is_empty());
+        desk.take(Event::Moved {
             endpoint: FOX.into(),
             block: "block:2".into(),
-            found: Err("its machine is not answering".into()),
-        };
-        assert!(desk.take(found).is_empty());
-        assert_eq!(desk.seen(FOX, &[(A, &["block:1"])]), [find]);
+            went: Err("not found".into()),
+        });
+        desk.seen_with(FOX, seen, &away);
+        assert_eq!(
+            desk.take(Event::Arrive),
+            [rehome("block:2", "session:c", "three", None, false)]
+        );
     }
 
     #[test]
-    fn a_block_of_a_session_the_watch_did_not_read_is_not_gone() {
+    fn a_block_no_session_holds_stays_where_it_is() {
         let mut desk = desk();
-        assert!(desk.seen(FOX, &[(B, &["block:3"])]).is_empty());
-        assert!(desk.seen(SOCK, &[(A, &[])]).is_empty(), "another server's");
+        assert!(desk.seen(FOX, &[(A, &["block:1"])]).is_empty());
+        assert!(desk.seen(SOCK, &[(B, &["block:2"])]).is_empty());
+        assert!(desk.take(Event::Arrive).is_empty());
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
     }
 
     #[test]

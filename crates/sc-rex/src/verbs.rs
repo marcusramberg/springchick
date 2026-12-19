@@ -183,7 +183,7 @@ pub fn move_block<S: Transport>(
 /// The first session in `list`, a `session.list` or `session.attach_all`
 /// answer, whose view has the terminal `block`, and its label. A session
 /// the server won't show is passed over.
-pub fn holder<S: Transport>(
+fn holder<S: Transport>(
     control: &mut Control<S>,
     list: &Value,
     block: &str,

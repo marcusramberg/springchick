@@ -156,8 +156,6 @@ pub(crate) enum Told {
     Labelled(String),
     /// Where the block asked to move went, or why it stayed.
     Moved(String, Result<Went, String>),
-    /// The session that holds the block, with its label; `None` when none does.
-    Found(String, Result<Option<(String, String)>, String>),
     /// The blocks asked for in a session, or why none came.
     Made(Made),
 }
@@ -273,7 +271,7 @@ pub(crate) struct Rex {
     restore_asked: bool,
     /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
-    /// The sessions attached here, and what is moving and lost of
+    /// The sessions attached here, and what is moving of
     /// them: what the watches tell goes in, and what to do comes out.
     attached: Sessions,
     /// By endpoint.
@@ -958,18 +956,6 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                     }
                     Some(Told::Moved(block, went.map_err(|e| e.to_string())))
                 }
-                Ask::Session(Asked::Find(block)) => {
-                    let found = match &mut server {
-                        Some(joined) => verbs::list(&mut joined.control).and_then(|(list, _)| {
-                            verbs::holder(&mut joined.control, &list, &block)
-                        }),
-                        None => Err(away()),
-                    };
-                    dead = found
-                        .as_ref()
-                        .is_err_and(|e| !matches!(e, sc_rex::Error::Rpc(_)));
-                    Some(Told::Found(block, found.map_err(|e| e.to_string())))
-                }
                 Ask::Session(Asked::End(id)) => {
                     let ended = match &mut server {
                         Some(joined) => verbs::end(&mut joined.control, &id),
@@ -1453,16 +1439,6 @@ impl State {
                     endpoint,
                     block,
                     went,
-                }
-            }
-            Told::Found(block, found) => {
-                if let Err(why) = &found {
-                    debug!(block, why, "no Rex session was found for a block");
-                }
-                Event::Found {
-                    endpoint,
-                    block,
-                    found,
                 }
             }
             Told::Made(Ok((session, blocks))) => Event::Made { session, blocks },
