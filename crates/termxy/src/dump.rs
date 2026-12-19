@@ -13,7 +13,7 @@ use crate::{rex, snapshot};
 
 pub fn run(server: &str, block: &str, images: bool) -> Result<(), Box<dyn Error>> {
     let mut control = rex::control(server, None)?;
-    let session = rex::holder(&mut control, block)?.ok_or("no session holds this block")?;
+    let session = sc_rex::verbs::find(&mut control, block)?.ok_or("no session holds this block")?;
     control.call("session.attach", json!({"session_id": session}))?;
     let mut data = rex::data(&mut control, server, &session, block)?;
     let mut splitter = Splitter::new(data.nonce());

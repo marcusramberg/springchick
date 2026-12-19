@@ -559,7 +559,7 @@ impl State {
                 if !matches!(result, Err(Fail::Gone)) {
                     break;
                 }
-                match self.holder(block) {
+                match self.ask_holder(block) {
                     Ok(Some(session)) => {
                         if let Some(b) = self.blocks.get_mut(block) {
                             b.session = session;
@@ -595,9 +595,9 @@ impl State {
         self.on_control();
     }
 
-    fn holder(&self, block: &str) -> Result<Option<String>, Error> {
+    fn ask_holder(&self, block: &str) -> Result<Option<String>, Error> {
         let mut control = rex::control(&self.endpoint, None)?;
-        let found = rex::holder(&mut control, block);
+        let found = sc_rex::verbs::find(&mut control, block);
         control.close();
         found
     }

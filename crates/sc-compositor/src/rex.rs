@@ -25,6 +25,7 @@ use sc_omnibar::{Host, HostSource, Reach, Session};
 use sc_rex::link::{self, Link};
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
+use sc_rex::verbs::{self, Went};
 use sc_rex::watch::{Effect, Input, Seen};
 use sc_rex::Control;
 use serde_json::{json, Value};
@@ -192,14 +193,6 @@ enum Told {
     Moved(String, Result<Went, String>),
     /// The session that holds the block, with its label; `None` when none does.
     Found(String, Result<Option<(String, String)>, String>),
-}
-
-struct Went {
-    to: String,
-    /// The label of the session made for it.
-    made: Option<String>,
-    /// The session it left had no window left, and ended.
-    ended: bool,
 }
 
 /// A block asked to move, until its watch answers.
@@ -380,7 +373,7 @@ fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Erro
     let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
     link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
     let mut control = Control::open(link, "springchick", None)?;
-    let (all, _) = control.call("session.attach_all", json!({"event_scope": "session"}))?;
+    let (all, _) = verbs::attach_all(&mut control)?;
     Ok((control, all))
 }
 
@@ -411,7 +404,7 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
         let Some(id) = session["session_id"].as_str() else {
             continue;
         };
-        let view = match control.call("session.view", json!({"session_id": id})) {
+        let view = match verbs::view(&mut control, id) {
             Ok((view, _)) => view,
             // Gone since the server listed it.
             Err(e @ sc_rex::Error::Rpc(_)) => {
@@ -437,24 +430,17 @@ fn create_session(host: &str, endpoint: &str, label: Option<&str>) -> Created {
         Ok((control, _)) => control,
         Err(e) => return Created::NoServer(e.to_string()),
     };
-    let mut ask = json!({"initial_windows": [{"layout": {"block": shell_block(endpoint)}}]});
-    if let Some(label) = label {
-        ask["label"] = json!(label);
-    }
-    let made = match control.call("session.create", ask) {
-        Ok((made, _)) => made,
+    let id = match verbs::create(&mut control, label, Some(shell_block(endpoint))) {
+        Ok(id) => id,
         Err(e) => return Created::Failed(e.to_string()),
     };
-    let Some(id) = made["session_id"].as_str().map(str::to_owned) else {
-        return Created::Failed("no session id".into());
-    };
-    let view = control.call("session.view", json!({"session_id": id}));
+    let view = verbs::view(&mut control, &id);
     let shown = match &view {
         Ok((view, _)) => found(host, endpoint, &id, view).ok_or("it has no terminal".into()),
         Err(e) => Err(e.to_string()),
     };
     if shown.is_err() {
-        if let Err(e) = end(&mut control, &id, false) {
+        if let Err(e) = verbs::end(&mut control, &id, false) {
             warn!(%e, id, "a Rex session made here could not be ended");
         }
     }
@@ -463,19 +449,6 @@ fn create_session(host: &str, endpoint: &str, label: Option<&str>) -> Created {
         Ok(found) => Created::Session(found),
         Err(why) => Created::Failed(why),
     }
-}
-
-/// The labels in a `session.list` answer, by session id.
-fn labels(list: &Value) -> HashMap<String, String> {
-    let sessions = list["sessions"].as_array().into_iter().flatten();
-    sessions
-        .filter_map(|s| {
-            Some((
-                s["session_id"].as_str()?.to_owned(),
-                s["label"].as_str()?.to_owned(),
-            ))
-        })
-        .collect()
 }
 
 /// The blocks in `seen` that aren't in `known`, in `seen`'s order.
@@ -494,16 +467,6 @@ fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
         && session.labelling == 0
         && !label.is_empty()
         && label != session.name
-}
-
-/// The new blocks' ids from a `session.new_window` answer.
-fn block_ids(made: &Value) -> Vec<String> {
-    made["block_ids"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|b| b.as_str().map(str::to_owned))
-        .collect()
 }
 
 /// A new shell block on the server at `endpoint`. The server started before
@@ -529,24 +492,6 @@ fn desktop_env(display: Option<&str>) -> Value {
         env["WAYLAND_DISPLAY"] = json!(display);
     }
     env
-}
-
-/// Asks for a new shell block in the session. The connection is the
-/// watch's, attached at [`join`]: acting on a session needs the stream
-/// attached to it ("conflict, stream is not attached" otherwise).
-fn new_block(
-    endpoint: &str,
-    control: &mut Control<sc_rex::Link>,
-    session: &str,
-) -> Result<Vec<String>, sc_rex::Error> {
-    let (made, _) = control.call(
-        "session.new_window",
-        json!({
-            "session_id": session,
-            "layout": {"block": shell_block(endpoint)},
-        }),
-    )?;
-    Ok(block_ids(&made))
 }
 
 /// What `tailscale status --json` says; `None` without Tailscale.
@@ -793,7 +738,7 @@ fn join(
     let link = sc_rex::connect(endpoint)?;
     link.set_timeout(Some(WATCH_TIMEOUT))?;
     let mut control = Control::open(link, "springchick", token)?;
-    let (list, seq) = control.call("session.attach_all", json!({"event_scope": "session"}))?;
+    let (list, seq) = verbs::attach_all(&mut control)?;
     Ok((control, list, seq))
 }
 
@@ -822,7 +767,7 @@ impl Joined {
     /// The beat: whether the server answers, and how fast.
     fn ping(&mut self) -> Result<Duration, sc_rex::Error> {
         let start = Instant::now();
-        (self.me, _) = self.control.call("server.whoami", json!({}))?;
+        self.me = verbs::whoami(&mut self.control)?;
         Ok(start.elapsed())
     }
 
@@ -850,20 +795,19 @@ impl Joined {
     /// Makes one call and tells the sessions its answer.
     fn make(&mut self, call: Effect, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
         let now = Instant::now();
-        let gone = |e: &sc_rex::proto::RpcError| e.code == "session_not_found";
         match call {
             Effect::List => {
-                let (list, seq) = self.control.call("session.list", json!({}))?;
+                let (list, seq) = verbs::list(&mut self.control)?;
                 self.take(Input::Listed { list: &list, seq }, now);
             }
             Effect::View(id) => {
                 let id = id.as_str();
-                match self.control.call("session.view", json!({"session_id": id})) {
+                match verbs::view(&mut self.control, id) {
                     Ok((view, seq)) => {
                         let view = &view;
                         self.take(Input::Viewed { id, view, seq }, now);
                     }
-                    Err(sc_rex::Error::Rpc(e)) if gone(&e) => self.take(Input::Gone(id), now),
+                    Err(e) if verbs::gone(&e) => self.take(Input::Gone(id), now),
                     Err(sc_rex::Error::Rpc(_)) => self.take(Input::Unread(id), now),
                     Err(e) => return Err(e),
                 }
@@ -871,10 +815,9 @@ impl Joined {
             Effect::Clients(id) => {
                 let id = id.as_str();
                 let ours = [ATTACH, crate::term_link::NAME];
-                let ask = json!({"session_id": id});
-                let (others, seq) = match self.control.call("session.list_clients", ask) {
+                let (others, seq) = match verbs::clients(&mut self.control, id) {
                     Ok((clients, seq)) => (link::others(&clients, &self.me, &ours), seq),
-                    Err(sc_rex::Error::Rpc(e)) if gone(&e) => {
+                    Err(e) if verbs::gone(&e) => {
                         self.take(Input::Gone(id), now);
                         return Ok(());
                     }
@@ -884,16 +827,18 @@ impl Joined {
                 };
                 self.take(Input::Clients { id, others, seq }, now);
             }
-            Effect::End(id) => match end(&mut self.control, &id, false) {
+            Effect::End(id) => match verbs::end(&mut self.control, &id, false) {
                 Ok(()) => {
                     info!(id, "ended a Rex session with no window left");
                     self.take(Input::Ended(&id), now);
                     let _ = told.send(Told::Emptied(id));
                 }
-                Err(sc_rex::Error::Rpc(e)) => {
-                    debug!(%e.message, id, "an empty Rex session did not end");
-                    if gone(&e) {
+                Err(e @ sc_rex::Error::Rpc(_)) => {
+                    if verbs::gone(&e) {
                         self.take(Input::Gone(&id), now);
+                    }
+                    if let sc_rex::Error::Rpc(e) = e {
+                        debug!(%e.message, id, "an empty Rex session did not end");
                     }
                 }
                 Err(e) => return Err(e),
@@ -935,92 +880,6 @@ fn wait(socket: Option<&OwnedFd>, wake: Option<&UnixStream>, until: Instant) {
         tv_nsec: left.subsec_nanos().into(),
     };
     let _ = poll(&mut fds, Some(&timeout));
-}
-
-/// Ends the session for every client. With `undoable`, the server holds it
-/// for the caller to bring back only when the caller is attached to it as a
-/// client.
-fn end(control: &mut Control<sc_rex::Link>, id: &str, undoable: bool) -> Result<(), sc_rex::Error> {
-    let session = json!({"session_id": id});
-    control.call("session.attach", session.clone())?;
-    let ended = control.call(
-        "session.destroy",
-        json!({"session_id": id, "undoable": undoable}),
-    );
-    if ended.is_err() {
-        let _ = control.call("session.detach", session);
-    }
-    ended.map(|_| ())
-}
-
-/// Moves the window holding `block` from `session` into `to`, or into a new
-/// session; a window that holds other blocks too stays. A session left with
-/// no window ends. Fails only when the block stayed.
-fn move_block(
-    control: &mut Control<sc_rex::Link>,
-    session: &str,
-    block: &str,
-    to: Option<&str>,
-) -> Result<Went, sc_rex::Error> {
-    let at = json!({"session_id": session});
-    let (view, _) = control.call("session.view", at.clone())?;
-    let refuse = |why: &str| sc_rex::Error::Protocol(why.into());
-    let (window, held) = sc_rex::view::window_of(&view, block).ok_or(refuse("not found"))?;
-    if held > 1 {
-        return Err(refuse("its window holds other blocks"));
-    }
-    let (to, made) = match to {
-        Some(to) => (to.to_owned(), false),
-        None => {
-            let (made, _) = control.call("session.create", json!({}))?;
-            let id = made["session_id"].as_str().ok_or(refuse("no session id"))?;
-            (id.to_owned(), true)
-        }
-    };
-    let ask =
-        json!({"session_id": session, "window_id": window, "to_session_id": to, "focus": true});
-    if let Err(e) = control.call("session.transfer_window", ask) {
-        if made {
-            let _ = end(control, &to, false);
-        }
-        return Err(e);
-    }
-    // It moved: what fails from here is told, and a dead connection is the
-    // next beat's to find.
-    let made = made.then(|| match control.call("session.list", json!({})) {
-        Ok((list, _)) => labels(&list).remove(&to).unwrap_or_default(),
-        Err(_) => String::new(),
-    });
-    let ended = match control.call("session.view", at) {
-        Ok((left, _)) if sc_rex::view::is_empty(&left, session) => end(control, session, false)
-            .map_err(|e| debug!(%e, session, "the Rex session a block left did not end"))
-            .is_ok(),
-        Ok(_) => false,
-        Err(e) => {
-            debug!(%e, session, "no view of the Rex session a block left");
-            false
-        }
-    };
-    Ok(Went { to, made, ended })
-}
-
-/// The session on the server whose view has `block`, and its label.
-fn holder(
-    control: &mut Control<sc_rex::Link>,
-    block: &str,
-) -> Result<Option<(String, String)>, sc_rex::Error> {
-    let (list, _) = control.call("session.list", json!({}))?;
-    let mut labels = labels(&list);
-    let held = control.holder(labels.keys(), block)?;
-    Ok(held.and_then(|id| labels.remove_entry(&id)))
-}
-
-/// Brings back the session this connection's client ended last.
-fn undo(control: &mut Control<sc_rex::Link>) -> Result<String, sc_rex::Error> {
-    let (back, _) = control.call("client.undo_close", json!({}))?;
-    let id = back["session_id"].as_str();
-    id.map(str::to_owned)
-        .ok_or_else(|| sc_rex::Error::Protocol("nothing came back".into()))
 }
 
 /// Why a watch could not do what it was asked, as it is said.
@@ -1080,7 +939,8 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                     let made = match &mut server {
                         None => Err("the server is not answering".to_string()),
                         Some(joined) => {
-                            new_block(endpoint, &mut joined.control, &session).map_err(|e| {
+                            let block = shell_block(endpoint);
+                            verbs::new_window(&mut joined.control, &session, block).map_err(|e| {
                                 dead = !matches!(e, sc_rex::Error::Rpc(_));
                                 e.to_string()
                             })
@@ -1091,8 +951,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 }
                 Ask::Label { session, label } => {
                     if let Some(joined) = &mut server {
-                        let ask = json!({"session_id": session, "label": label});
-                        if let Err(e) = joined.control.call("session.set_label", ask) {
+                        if let Err(e) = verbs::set_label(&mut joined.control, &session, &label) {
                             debug!(%e, session, "the Rex server would not take the label");
                         }
                     }
@@ -1101,10 +960,13 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 Ask::Move { session, block, to } => {
                     let went = match &mut server {
                         Some(joined) => {
-                            move_block(&mut joined.control, &session, &block, to.as_deref())
+                            verbs::move_block(&mut joined.control, &session, &block, to.as_deref())
                         }
                         None => Err(away()),
                     };
+                    if let Ok(Went { left: Some(e), .. }) = &went {
+                        debug!(%e, session, "the Rex session a block left was not read or ended");
+                    }
                     match (&went, &mut server) {
                         (Ok(went), Some(joined)) if went.ended => {
                             sessions.retain(|s| *s != session);
@@ -1118,7 +980,9 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 }
                 Ask::Find(block) => {
                     let found = match &mut server {
-                        Some(joined) => holder(&mut joined.control, &block),
+                        Some(joined) => verbs::list(&mut joined.control).and_then(|(list, _)| {
+                            verbs::holder(&mut joined.control, &list, &block)
+                        }),
                         None => Err(away()),
                     };
                     dead = found
@@ -1128,7 +992,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 }
                 Ask::End(id) => {
                     let ended = match &mut server {
-                        Some(joined) => end(&mut joined.control, &id, true),
+                        Some(joined) => verbs::end(&mut joined.control, &id, true),
                         None => Err(away()),
                     };
                     if let (Ok(()), Some(joined)) = (&ended, &mut server) {
@@ -1139,7 +1003,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                 }
                 Ask::Undo => {
                     let back = match &mut server {
-                        Some(joined) => undo(&mut joined.control),
+                        Some(joined) => verbs::undo(&mut joined.control),
                         None => Err(away()),
                     };
                     Some(Told::Undone(back.map_err(why)))
@@ -2923,19 +2787,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_list_gives_each_session_s_label() {
-        let list = json!({"sessions": [
-            {"session_id": "session:a", "label": "work"},
-            {"session_id": "session:b", "label": "quiet-meadow"},
-            {"label": "no id"},
-        ]});
-        let labels = labels(&list);
-        assert_eq!(labels.len(), 2);
-        assert_eq!(labels["session:a"], "work");
-        assert_eq!(labels["session:b"], "quiet-meadow");
-    }
-
-    #[test]
     fn a_label_renames_only_its_own_server_s_session_once_ours_has_gone() {
         let mut session = Attached {
             name: "work".into(),
@@ -2978,17 +2829,6 @@ mod tests {
             .map(|b| b.id)
             .collect();
         assert_eq!(ids, ["run", "run-2"]);
-    }
-
-    #[test]
-    fn a_new_window_answer_yields_its_blocks() {
-        let made = json!({
-            "window_id": "window:w1",
-            "block_ids": ["block:b1", null, "block:b2"],
-            "revision": 7,
-        });
-        assert_eq!(block_ids(&made), ["block:b1", "block:b2"]);
-        assert!(block_ids(&json!({})).is_empty());
     }
 
     #[test]

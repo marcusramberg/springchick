@@ -1,0 +1,56 @@
+//! A server for tests, on one end of a socket pair.
+
+use std::os::unix::net::UnixStream;
+
+use serde_json::{json, Value};
+use tungstenite::handshake::server::{Request, Response};
+use tungstenite::http::HeaderValue;
+use tungstenite::Message;
+
+use crate::{proto, Control};
+
+/// Welcomes, then sends an event and `answer`'s payload or error for every request.
+fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Value) {
+    let mut ws = tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
+        response.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static(proto::CONTROL),
+        );
+        Ok(response)
+    })
+    .unwrap();
+    let mut seq = 0;
+    while let Ok(msg) = ws.read() {
+        let Message::Text(text) = msg else { continue };
+        let msg: Value = serde_json::from_str(&text).unwrap();
+        let replies = if msg["type"] == "hello" {
+            vec![json!({
+                "type": "welcome",
+                "protocol": proto::CONTROL,
+                "limits": {"max_message_bytes": 65536},
+            })]
+        } else {
+            seq += 1;
+            let mut response = answer(&msg);
+            response["type"] = "response".into();
+            response["id"] = msg["id"].clone();
+            response["seq"] = seq.into();
+            vec![
+                json!({"type": "event", "seq": seq, "payload": {"type": "noise"}}),
+                response,
+            ]
+        };
+        for reply in replies {
+            ws.send(Message::text(reply.to_string())).unwrap();
+        }
+    }
+}
+
+pub(crate) fn connect_to(
+    answer: impl FnMut(&Value) -> Value + Send + 'static,
+) -> (Control<UnixStream>, UnixStream) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    std::thread::spawn(move || serve(theirs, answer));
+    let control = Control::open(ours.try_clone().unwrap(), "test", None).unwrap();
+    (control, ours)
+}

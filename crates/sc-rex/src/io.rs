@@ -15,7 +15,6 @@ use tungstenite::{Message, WebSocket};
 
 use crate::proto::{self, DataWelcome, Incoming, RpcError};
 use crate::transport::Transport;
-use crate::view;
 
 #[derive(Debug)]
 pub enum Error {
@@ -230,26 +229,6 @@ impl<S: Transport> Control<S> {
         }
     }
 
-    /// The first of `sessions` whose view has the terminal `block`. A session
-    /// the server won't show is passed over.
-    pub fn holder<I>(&mut self, sessions: I, block: &str) -> Result<Option<String>, Error>
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
-        for id in sessions {
-            let id = id.as_ref();
-            match self.call("session.view", json!({"session_id": id})) {
-                Ok((view, _)) if view::terminals(&view).iter().any(|b| b.id == block) => {
-                    return Ok(Some(id.to_owned()));
-                }
-                Ok(_) | Err(Error::Rpc(_)) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(None)
-    }
-
     /// Drops the events [`Self::call`] kept, for a caller that only calls.
     pub fn forget_events(&mut self) {
         self.events.clear();
@@ -369,53 +348,9 @@ impl<S: Transport> Data<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::connect_to;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
-    use tungstenite::handshake::server::{Request, Response};
-
-    /// Welcomes, then sends an event and `answer`'s payload or error for every request.
-    fn fake_server(stream: UnixStream, answer: fn(&Value) -> Value) {
-        let mut ws = tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
-            response.headers_mut().insert(
-                "Sec-WebSocket-Protocol",
-                HeaderValue::from_static(proto::CONTROL),
-            );
-            Ok(response)
-        })
-        .unwrap();
-        let mut seq = 0;
-        while let Ok(msg) = ws.read() {
-            let Message::Text(text) = msg else { continue };
-            let msg: Value = serde_json::from_str(&text).unwrap();
-            let replies = if msg["type"] == "hello" {
-                vec![json!({
-                    "type": "welcome",
-                    "protocol": proto::CONTROL,
-                    "limits": {"max_message_bytes": 65536},
-                })]
-            } else {
-                seq += 1;
-                let mut response = answer(&msg);
-                response["type"] = "response".into();
-                response["id"] = msg["id"].clone();
-                response["seq"] = seq.into();
-                vec![
-                    json!({"type": "event", "seq": seq, "payload": {"type": "noise"}}),
-                    response,
-                ]
-            };
-            for reply in replies {
-                ws.send(Message::text(reply.to_string())).unwrap();
-            }
-        }
-    }
-
-    fn connect_to(answer: fn(&Value) -> Value) -> (Control<UnixStream>, UnixStream) {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        std::thread::spawn(move || fake_server(theirs, answer));
-        let control = Control::open(ours.try_clone().unwrap(), "test", None).unwrap();
-        (control, ours)
-    }
 
     fn connect() -> (Control<UnixStream>, UnixStream) {
         connect_to(|msg| json!({"payload": {"echo": msg["method"]}}))
@@ -466,25 +401,6 @@ mod tests {
         let (payload, seq) = control.call("a.b", json!({})).unwrap();
         assert_eq!((payload, seq), (json!({"echo": "a.b"}), 1));
         assert_eq!(control.poll().unwrap(), Some(event(1)));
-    }
-
-    #[test]
-    fn the_holder_is_the_first_session_whose_view_has_the_block() {
-        // Session `x` shows one terminal, `block:x`; `session:gone` is refused.
-        let (mut control, _stream) = connect_to(|msg| {
-            let id = msg["payload"]["session_id"].as_str().unwrap();
-            if id == "session:gone" {
-                return json!({"error": {"code": "session_not_found"}});
-            }
-            let block = json!({"block_id": id.replace("session", "block"),
-                "creator_name": proto::terminal::CREATOR});
-            json!({"payload": {"windows": [{"layers": [{"blocks": [block]}]}]}})
-        });
-        let sessions = ["session:a", "session:gone", "session:b"];
-        let mut holder = |block| control.holder(sessions, block).unwrap();
-        assert_eq!(holder("block:b").as_deref(), Some("session:b"));
-        assert_eq!(holder("block:a").as_deref(), Some("session:a"));
-        assert_eq!(holder("block:gone"), None);
     }
 
     #[test]

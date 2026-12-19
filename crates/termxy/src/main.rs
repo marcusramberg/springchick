@@ -73,7 +73,7 @@ fn find(server: &str, blocks: &[&str]) -> Result<Vec<shell::Wanted>, Box<dyn Err
     let found = blocks
         .iter()
         .map(|block| {
-            let session = rex::holder(&mut control, block)?;
+            let session = sc_rex::verbs::find(&mut control, block)?;
             Ok(shell::Wanted {
                 block: (*block).to_owned(),
                 session: session.ok_or_else(|| format!("no session holds {block}"))?,

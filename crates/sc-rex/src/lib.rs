@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 pub mod empty;
+#[cfg(test)]
+mod fake;
 pub mod input;
 mod io;
 pub mod link;
@@ -17,6 +19,7 @@ pub mod proto;
 pub mod tailnet;
 pub mod term;
 mod transport;
+pub mod verbs;
 pub mod view;
 pub mod watch;
 

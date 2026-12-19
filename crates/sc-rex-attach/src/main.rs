@@ -334,7 +334,7 @@ impl State {
     fn rejoin(&mut self) -> Result<(), Fail> {
         let mut why = "the block is closed".to_owned();
         for _ in 0..FOLLOWS {
-            let Some(session) = holder(&self.server, &self.block)? else {
+            let Some(session) = ask_holder(&self.server, &self.block)? else {
                 return Err(Fail::Gone(why));
             };
             if session != self.session {
@@ -408,18 +408,14 @@ fn size() -> std::io::Result<Value> {
     Ok(json!({"columns": size.ws_col, "rows": size.ws_row}))
 }
 
-/// The session at `endpoint` whose view has `block`; a silent server is away.
-fn holder(endpoint: &str, block: &str) -> Result<Option<String>, Fail> {
+/// Asks the server at `endpoint` which session holds `block`; a silent
+/// server is away.
+fn ask_holder(endpoint: &str, block: &str) -> Result<Option<String>, Fail> {
     let away = |e: sc_rex::Error| Fail::Away(e.to_string());
     let link = sc_rex::connect(endpoint)?;
     link.set_timeout(Some(HANDSHAKE))?;
     let mut control = Control::open(link, NAME, None).map_err(away)?;
-    let (all, _) = control
-        .call("session.attach_all", json!({"event_scope": "session"}))
-        .map_err(away)?;
-    let sessions = all["sessions"].as_array().into_iter().flatten();
-    let ids = sessions.filter_map(|s| s["session_id"].as_str());
-    let found = control.holder(ids, block).map_err(away)?;
+    let found = sc_rex::verbs::find(&mut control, block).map_err(away)?;
     control.close();
     Ok(found)
 }
