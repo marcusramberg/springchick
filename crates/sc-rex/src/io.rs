@@ -109,6 +109,7 @@ pub struct Control<S> {
     next_id: u64,
     events: VecDeque<(u64, Value)>,
     heard: Instant,
+    seq: u64,
     /// The server's welcome: `client.id`, `client.reconnect_token`,
     /// `api_revision`, `limits`, `features`.
     pub welcome: Value,
@@ -126,6 +127,7 @@ impl<S: Transport> Control<S> {
             next_id: 0,
             events: VecDeque::new(),
             heard: Instant::now(),
+            seq: 0,
             welcome: Value::Null,
         };
         match control.read()? {
@@ -145,7 +147,13 @@ impl<S: Transport> Control<S> {
             self.heard = Instant::now();
             match msg {
                 Message::Text(text) => {
-                    return proto::parse(&text).map_err(|e| Error::Protocol(e.to_string()))
+                    let incoming =
+                        proto::parse(&text).map_err(|e| Error::Protocol(e.to_string()))?;
+                    if let Incoming::Response { seq, .. } | Incoming::Event { seq, .. } = &incoming
+                    {
+                        self.seq = self.seq.max(*seq);
+                    }
+                    return Ok(incoming);
                 }
                 Message::Close(frame) => return Err(closed(frame)),
                 _ => {}
@@ -163,6 +171,13 @@ impl<S: Transport> Control<S> {
     /// When anything last came from the server, pongs included.
     pub fn heard(&self) -> Instant {
         self.heard
+    }
+
+    /// The highest `seq` the server has sent on this connection, which
+    /// counts its events from nought. An answer's is the last event's
+    /// before its call was taken: what the call brought about comes after.
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// Send a call without waiting. Its answer comes out of [`Self::poll`]
@@ -400,6 +415,7 @@ mod tests {
         let (mut control, _stream) = connect();
         let (payload, seq) = control.call("a.b", json!({})).unwrap();
         assert_eq!((payload, seq), (json!({"echo": "a.b"}), 1));
+        assert_eq!(control.seq(), 1);
         assert_eq!(control.poll().unwrap(), Some(event(1)));
     }
 
