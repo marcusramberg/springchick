@@ -14,6 +14,7 @@ pub mod input;
 mod io;
 pub mod link;
 pub mod open;
+pub mod place;
 pub mod probe;
 pub mod proto;
 pub mod sessions;
