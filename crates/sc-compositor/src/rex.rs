@@ -22,11 +22,12 @@ use std::time::{Duration, Instant};
 use sc_catalog::{quote_exec, AppEntry};
 use sc_layout::Rect;
 use sc_omnibar::{Host, HostSource, Reach, Session};
-use sc_rex::link::{self, Link};
+use sc_rex::link;
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
+use sc_rex::sessions::{self, Attached, Event, Sessions, HERE};
 use sc_rex::verbs::{self, Went};
-use sc_rex::watch::{Effect, Input, Seen};
+use sc_rex::watch::{Effect as Call, Input, Seen};
 use sc_rex::Control;
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -41,9 +42,6 @@ pub(crate) const REX_APP_ID: &str = "rex";
 
 /// The program in each block's terminal, as a server's client list names it.
 const ATTACH: &str = "sc-rex-attach";
-
-/// The host of a session on this machine.
-const HERE: &str = "here";
 
 /// What a new block runs.
 const SHELL: &str = "com.superlogical.terminal.shell";
@@ -62,9 +60,6 @@ const BREATH: Duration = Duration::from_millis(1600);
 
 /// For each call a watch makes.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// How long a server holds a session ended from here.
-const HELD: Duration = Duration::from_secs(60);
 
 /// For each call to a server, on the search thread.
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -85,23 +80,6 @@ struct Found {
     endpoint: String,
     /// Its terminal blocks, in the session's order.
     blocks: Vec<sc_rex::view::Block>,
-}
-
-/// A session with blocks open here, or on their way.
-#[derive(Clone)]
-struct Attached {
-    name: String,
-    host: String,
-    endpoint: String,
-    /// terminal blocks, in the session's order.
-    blocks: Vec<sc_rex::view::Block>,
-    /// Other clients attached to it, as its watch told last.
-    others: Vec<String>,
-    /// The server said it is gone; blocks are closing.
-    ended: bool,
-    /// Labels asked for here that the watch has not yet sent: until then it
-    /// may still tell the old one.
-    labelling: u32,
 }
 
 /// A session being made for the terminal key, or from the omnibar.
@@ -150,8 +128,8 @@ enum Created {
 
 /// What the compositor sends its watch thread.
 enum Ask {
-    /// The sessions to follow, and no other.
-    Sessions(Vec<String>),
+    /// What the sessions ask of their server.
+    Session(sessions::Ask),
     /// A new shell block in the session, answered through `reply`: made on
     /// the watch's connection, which is already attached and spared the
     /// dial-and-handshake a fresh one costs.
@@ -159,20 +137,6 @@ enum Ask {
         session: String,
         reply: Sender<Made>,
     },
-    /// Name the session; empty gives back the server's own label.
-    Label { session: String, label: String },
-    /// Move the block's window into session `to`, or into a new session.
-    Move {
-        session: String,
-        block: String,
-        to: Option<String>,
-    },
-    /// Which session holds the block now.
-    Find(String),
-    /// End the session for every client, held so that it can come back.
-    End(String),
-    /// Bring back the session this watch ended last.
-    Undo,
 }
 
 /// What a watch tells. A failure comes as the words to say.
@@ -195,21 +159,6 @@ enum Told {
     Found(String, Result<Option<(String, String)>, String>),
 }
 
-/// A block asked to move, until its watch answers.
-struct Moving {
-    from: String,
-    host: String,
-    /// A window on the workspace it goes to; none for a new session.
-    beside: Option<ToplevelId>,
-}
-
-/// A session ended from here that its server still holds.
-struct Ended {
-    id: String,
-    about: Attached,
-    at: Instant,
-}
-
 /// What a watch thread is asked. A byte on `wake` has it look.
 struct Asks {
     asks: Sender<Ask>,
@@ -228,12 +177,7 @@ impl Asks {
 struct Watch {
     /// The sessions to follow, and anything else. Dropped, the thread ends.
     ask: Asks,
-    asked: Vec<String>,
     told: Receiver<Told>,
-    /// When the server last answered, and what the clock said then.
-    heard: Instant,
-    clock: String,
-    rtt: Duration,
 }
 
 /// What making a block came to: the session and the new blocks' ids.
@@ -270,28 +214,15 @@ pub(crate) struct Rex {
     /// This machine's sessions, asked for once on start.
     restoring: Option<Receiver<Vec<Found>>>,
     restore_asked: bool,
-    /// Blocks back on start, whose windows map without moving the screen.
-    quiet: HashSet<(String, String)>,
-    /// Blocks made elsewhere (`rex run`), whose windows take their place in
-    /// the session without moving the view or the focus: which block made
-    /// them, and so whether the user is in it, is not known.
-    aside: HashSet<(String, String)>,
     /// New blocks' windows not yet placed, opening beside the focused one.
     beside: HashSet<ToplevelId>,
-    /// By session id.
-    attached: HashMap<String, Attached>,
+    /// The sessions attached here, and what is held, moving and lost of
+    /// them: what the watches tell goes in, and what to do comes out.
+    attached: Sessions,
     /// By endpoint.
     watches: HashMap<String, Watch>,
-    /// The latest last.
-    ended: Vec<Ended>,
     /// The block that refused a key, and when.
     shake: Option<(ToplevelId, Instant)>,
-    /// Blocks asked to move to another session, by endpoint and id.
-    moving: HashMap<(String, String), Moving>,
-    /// Blocks gone from their session whose watch is asked where to.
-    finding: HashSet<(String, String)>,
-    /// Blocks no session holds any more: closed, their windows closing.
-    lost: HashSet<(String, String)>,
     /// What the last frame was told to draw.
     drawn: Option<RexView>,
     marked: Vec<Option<Mark>>,
@@ -449,24 +380,6 @@ fn create_session(host: &str, endpoint: &str, label: Option<&str>) -> Created {
         Ok(found) => Created::Session(found),
         Err(why) => Created::Failed(why),
     }
-}
-
-/// The blocks in `seen` that aren't in `known`, in `seen`'s order.
-fn unknown_blocks(
-    known: &[sc_rex::view::Block],
-    seen: Vec<sc_rex::view::Block>,
-) -> Vec<sc_rex::view::Block> {
-    seen.into_iter()
-        .filter(|b| !known.iter().any(|k| k.id == b.id))
-        .collect()
-}
-
-/// Whether a watch's `label` renames the session: none of ours is on its way.
-fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
-    session.endpoint == endpoint
-        && session.labelling == 0
-        && !label.is_empty()
-        && label != session.name
 }
 
 /// A new shell block on the server at `endpoint`. The server started before
@@ -751,7 +664,7 @@ struct Joined {
     me: Value,
     sessions: sc_rex::watch::Server,
     /// The calls the sessions asked for, not yet made.
-    calls: VecDeque<Effect>,
+    calls: VecDeque<Call>,
     told: Option<Seen>,
 }
 
@@ -793,14 +706,14 @@ impl Joined {
     }
 
     /// Makes one call and tells the sessions its answer.
-    fn make(&mut self, call: Effect, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
+    fn make(&mut self, call: Call, told: &Sender<Told>) -> Result<(), sc_rex::Error> {
         let now = Instant::now();
         match call {
-            Effect::List => {
+            Call::List => {
                 let (list, seq) = verbs::list(&mut self.control)?;
                 self.take(Input::Listed { list: &list, seq }, now);
             }
-            Effect::View(id) => {
+            Call::View(id) => {
                 let id = id.as_str();
                 match verbs::view(&mut self.control, id) {
                     Ok((view, seq)) => {
@@ -812,7 +725,7 @@ impl Joined {
                     Err(e) => return Err(e),
                 }
             }
-            Effect::Clients(id) => {
+            Call::Clients(id) => {
                 let id = id.as_str();
                 let ours = [ATTACH, crate::term_link::NAME];
                 let (others, seq) = match verbs::clients(&mut self.control, id) {
@@ -827,7 +740,7 @@ impl Joined {
                 };
                 self.take(Input::Clients { id, others, seq }, now);
             }
-            Effect::End(id) => match verbs::end(&mut self.control, &id, false) {
+            Call::End(id) => match verbs::end(&mut self.control, &id, false) {
                 Ok(()) => {
                     info!(id, "ended a Rex session with no window left");
                     self.take(Input::Ended(&id), now);
@@ -898,6 +811,7 @@ fn why(e: sc_rex::Error) -> String {
 /// dropped and the sessions it followed last have a window, or ended. A
 /// silent server is rejoined on the next beat.
 fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Sender<Told>) {
+    use sessions::Ask as Asked;
     let mut sessions: Vec<String> = Vec::new();
     let mut server: Option<Joined> = None;
     let mut token: Option<String> = None;
@@ -928,7 +842,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
             // connection, which the next beat rejoins.
             let mut dead = false;
             let answer = match ask {
-                Ask::Sessions(latest) => {
+                Ask::Session(Asked::Follow(latest)) => {
                     sessions = latest;
                     if let Some(joined) = &mut server {
                         joined.take(Input::Watch(&sessions), now);
@@ -949,7 +863,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                     let _ = reply.send(made.map(|blocks| (session, blocks)));
                     None
                 }
-                Ask::Label { session, label } => {
+                Ask::Session(Asked::Label { session, label }) => {
                     if let Some(joined) = &mut server {
                         if let Err(e) = verbs::set_label(&mut joined.control, &session, &label) {
                             debug!(%e, session, "the Rex server would not take the label");
@@ -957,7 +871,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                     }
                     Some(Told::Labelled(session))
                 }
-                Ask::Move { session, block, to } => {
+                Ask::Session(Asked::Move { session, block, to }) => {
                     let went = match &mut server {
                         Some(joined) => {
                             verbs::move_block(&mut joined.control, &session, &block, to.as_deref())
@@ -978,7 +892,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                     }
                     Some(Told::Moved(block, went.map_err(|e| e.to_string())))
                 }
-                Ask::Find(block) => {
+                Ask::Session(Asked::Find(block)) => {
                     let found = match &mut server {
                         Some(joined) => verbs::list(&mut joined.control).and_then(|(list, _)| {
                             verbs::holder(&mut joined.control, &list, &block)
@@ -990,7 +904,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                         .is_err_and(|e| !matches!(e, sc_rex::Error::Rpc(_)));
                     Some(Told::Found(block, found.map_err(|e| e.to_string())))
                 }
-                Ask::End(id) => {
+                Ask::Session(Asked::End(id)) => {
                     let ended = match &mut server {
                         Some(joined) => verbs::end(&mut joined.control, &id, true),
                         None => Err(away()),
@@ -1001,7 +915,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Se
                     }
                     Some(Told::Ended(id, ended.map_err(why)))
                 }
-                Ask::Undo => {
+                Ask::Session(Asked::Undo) => {
                     let back = match &mut server {
                         Some(joined) => verbs::undo(&mut joined.control),
                         None => Err(away()),
@@ -1097,11 +1011,7 @@ fn watch(endpoint: &str) -> Option<Watch> {
         .ok()?;
     Some(Watch {
         ask: Asks { asks, wake },
-        asked: Vec::new(),
         told,
-        heard: Instant::now(),
-        clock: clock(),
-        rtt: Duration::ZERO,
     })
 }
 
@@ -1427,19 +1337,7 @@ impl State {
 
     /// Goes to session `id`'s workspace; its blocks still coming map as usual.
     fn show_session(&mut self, id: &str) {
-        self.rex.quiet.retain(|(s, _)| s != id);
-        let windows: Vec<ToplevelId> = self
-            .rex_windows
-            .iter()
-            .filter(|(_, (s, _))| s == id)
-            .map(|(w, _)| *w)
-            .collect();
-        if !windows.is_empty() {
-            if let Some(row) = self.workspaces.row_of_any(&windows) {
-                self.workspace_go(row);
-            }
-        }
-        self.needs_render = true;
+        self.rex_take(Event::Show(id.to_owned()));
     }
 
     /// Runs the terminal key's own command.
@@ -1457,217 +1355,166 @@ impl State {
 
     /// Opens windows for blocks the server just made in an attached session.
     fn open_new_blocks(&mut self, session: &str, blocks: &[String]) {
-        let Some(about) = self.rex.attached.get_mut(session) else {
-            return;
-        };
-        let new: Vec<_> = blocks
-            .iter()
-            .filter(|b| !about.blocks.iter().any(|known| known.id == **b))
-            .map(|id| sc_rex::view::Block {
-                id: id.clone(),
-                label: "shell".into(),
-            })
-            .collect();
-        about.blocks.extend(new);
-        let endpoint = about.endpoint.clone();
-        for block in blocks {
-            self.open_block(session, &endpoint, block, "shell", true);
-        }
-        self.needs_render = true;
+        let (session, blocks) = (session.to_owned(), blocks.to_vec());
+        self.rex_take(Event::Made { session, blocks });
     }
 
-    /// Opens windows for blocks made elsewhere (`rex run`) that a watch found.
-    fn open_blocks_made_elsewhere(&mut self, blocks: Vec<(String, sc_rex::view::Block)>) {
-        for (session, block) in blocks {
-            let Some(endpoint) = self.rex.attached.get(&session).map(|s| s.endpoint.clone()) else {
-                continue;
-            };
-            self.rex.aside.insert((session.clone(), block.id.clone()));
-            let label = if block.label.is_empty() {
-                "shell"
-            } else {
-                &block.label
-            };
-            self.open_block(&session, &endpoint, &block.id, label, false);
-            self.needs_render = true;
-        }
+    /// Gives the sessions `event`, and does what they say.
+    fn rex_take(&mut self, event: Event) {
+        self.rex_take_at(event, Instant::now());
     }
 
-    /// Takes what the watches tell; forgets sessions whose last block closed.
-    fn poll_rex_watches(&mut self, now: Instant) {
-        if self.rex.attached.is_empty() && self.rex.watches.is_empty() {
-            return;
-        }
-        let open: HashSet<String> = self.rex_open().map(|(s, _)| s.clone()).collect();
-        let open_blocks: HashSet<(String, String)> = self.rex_open().cloned().collect();
-        // Each block open here, launching too, by endpoint: its session.
-        let open_in: HashMap<(String, String), String> = self
-            .rex_open()
-            .filter_map(|(s, b)| {
-                let endpoint = self.rex.attached.get(s)?.endpoint.clone();
-                Some(((endpoint, b.clone()), s.clone()))
-            })
-            .collect();
-        let Rex {
-            attached,
-            watches,
-            ended,
-            homes,
-            quiet,
-            moving,
-            finding,
-            lost,
-            ..
-        } = &mut self.rex;
-        let mut said = Vec::new();
-        ended.retain(|e| now.saturating_duration_since(e.at) < HELD);
-        let mut answers = Vec::new();
-        let mut relabelled = Vec::new();
-        let mut made_elsewhere = Vec::new();
-        let mut moved = Vec::new();
+    fn rex_take_at(&mut self, event: Event, now: Instant) {
+        let open: Vec<(String, String)> = self.rex_open().cloned().collect();
+        let effects = self.rex.attached.transition(event, &open, now);
+        self.rex_run(effects);
+    }
 
-        for (endpoint, watch) in watches.iter_mut() {
-            while let Ok(told) = watch.told.try_recv() {
-                let seen = match told {
-                    Told::Seen(seen) => seen,
-                    Told::Heard(rtt) => {
-                        (watch.heard, watch.rtt) = (now, rtt);
-                        watch.clock = clock();
-                        continue;
+    /// Turns what the sessions say into windows, workspaces and asks.
+    fn rex_run(&mut self, effects: Vec<sessions::Effect>) {
+        use sessions::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Watch(endpoint) => {
+                    if let Some(watch) = watch(&endpoint) {
+                        self.rex.watches.insert(endpoint.clone(), watch);
+                        let clock = clock();
+                        self.rex_take(Event::Watching { endpoint, clock });
                     }
-                    Told::Labelled(id) => {
-                        let session = attached.get_mut(&id);
-                        if let Some(session) = session.filter(|s| s.endpoint == *endpoint) {
-                            session.labelling = session.labelling.saturating_sub(1);
+                }
+                Effect::Unwatch(endpoint) => drop(self.rex.watches.remove(&endpoint)),
+                Effect::Ask { endpoint, ask } => {
+                    let watch = self.rex.watches.get(&endpoint);
+                    let sent = watch.map(|watch| watch.ask.send(Ask::Session(ask.clone())));
+                    if !matches!(sent, Some(Ok(()))) {
+                        self.rex_take(Event::Unsent { endpoint, ask });
+                    }
+                }
+                Effect::Say(sessions::Said::Done(text)) => self.say("rex", Said::Done(text)),
+                Effect::Say(sessions::Said::News(text)) => self.say("rex", Said::News(text)),
+                Effect::Open {
+                    session,
+                    endpoint,
+                    block,
+                    label,
+                    beside,
+                } => {
+                    self.open_block(&session, &endpoint, &block, &label, beside);
+                    self.needs_render = true;
+                }
+                Effect::Show(id) => {
+                    let windows: Vec<ToplevelId> = self
+                        .rex_windows
+                        .iter()
+                        .filter(|(_, (s, _))| *s == id)
+                        .map(|(w, _)| *w)
+                        .collect();
+                    if !windows.is_empty() {
+                        if let Some(row) = self.workspaces.row_of_any(&windows) {
+                            self.workspace_go(row);
                         }
+                    }
+                    self.needs_render = true;
+                }
+                // Where the windows will land, when the screen can go there now.
+                Effect::Land(id) => {
+                    let row = self.rex_home(&id).unwrap_or(usize::MAX);
+                    self.workspace_go(row);
+                }
+                Effect::Close(id) => self.close_session(&id),
+                Effect::Forget(id) => self.rex.found.retain(|f| f.session.id != id),
+                Effect::Rehome {
+                    endpoint,
+                    block,
+                    to,
+                    name,
+                    beside,
+                    follow,
+                } => self.rehome_block(&endpoint, &block, &to, &name, beside, follow),
+                Effect::Shake { endpoint, block } => {
+                    if let Some(id) = self.rex_window_of(&endpoint, &block) {
+                        self.rex.shake = Some((id, Instant::now()));
+                        self.needs_render = true;
+                    }
+                }
+                Effect::Rename { session, label } => {
+                    let row = self.rex_rows().get(session.as_str()).copied();
+                    if let Some(row) = row {
+                        self.workspaces.rename_at(row, &label);
+                        self.needs_render = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes what the watches tell: first what they saw, then, once what
+    /// has no window left is forgotten, their answers, and last what they
+    /// saw arrive.
+    fn poll_rex_watches(&mut self, now: Instant) {
+        if self.rex.attached.is_idle() {
+            return;
+        }
+        let open: Vec<(String, String)> = self.rex_open().cloned().collect();
+        let mut effects = Vec::new();
+        let mut answers = Vec::new();
+        for (endpoint, watch) in &self.rex.watches {
+            while let Ok(told) = watch.told.try_recv() {
+                let endpoint = endpoint.clone();
+                let event = match told {
+                    Told::Heard(rtt) => Event::Heard {
+                        endpoint,
+                        rtt,
+                        clock: clock(),
+                    },
+                    Told::Seen(seen) => Event::Seen { endpoint, seen },
+                    Told::Labelled(session) => Event::Labelled { endpoint, session },
+                    Told::Ended(session, how) => {
+                        answers.push(Event::Ended { session, how });
                         continue;
                     }
-                    answer => {
-                        answers.push((endpoint.clone(), answer));
+                    Told::Emptied(session) => {
+                        answers.push(Event::Emptied(session));
+                        continue;
+                    }
+                    Told::Undone(back) => {
+                        answers.push(Event::Undone { endpoint, back });
+                        continue;
+                    }
+                    Told::Moved(block, went) => {
+                        if let Err(why) = &went {
+                            debug!(block, why, "the Rex block did not move");
+                        }
+                        answers.push(Event::Moved {
+                            endpoint,
+                            block,
+                            went,
+                        });
+                        continue;
+                    }
+                    Told::Found(block, found) => {
+                        if let Err(why) = &found {
+                            debug!(block, why, "no Rex session was found for a block");
+                        }
+                        answers.push(Event::Found {
+                            endpoint,
+                            block,
+                            found,
+                        });
                         continue;
                     }
                 };
-                for (id, others) in seen.sessions {
-                    let Some(session) = attached.get_mut(&id) else {
-                        continue;
-                    };
-                    match others {
-                        Some(others) => session.others = others,
-                        None if !session.ended => {
-                            session.ended = true;
-                            said.push(Said::News(format!(
-                                "{} was ended on {}",
-                                session.name, session.host
-                            )));
-                        }
-                        None => {}
-                    }
-                }
-                // Gone from its session and in no other asked about: moved
-                // to one not attached here, or closed. The watch finds out.
-                let held: HashSet<&str> = seen
-                    .blocks
-                    .values()
-                    .flatten()
-                    .map(|b| b.id.as_str())
-                    .collect();
-                for (key, session) in &open_in {
-                    let gone = key.0 == *endpoint
-                        && seen.blocks.contains_key(session)
-                        && !held.contains(key.1.as_str());
-                    if gone
-                        && !moving.contains_key(key)
-                        && !lost.contains(key)
-                        && finding.insert(key.clone())
-                    {
-                        let _ = watch.ask.send(Ask::Find(key.1.clone()));
-                    }
-                }
-                for (id, blocks) in seen.blocks {
-                    let Some(session) = attached.get_mut(&id) else {
-                        continue;
-                    };
-                    if session.endpoint != *endpoint || session.ended {
-                        continue;
-                    }
-                    let new = unknown_blocks(&session.blocks, blocks);
-                    session.blocks.extend(new.iter().cloned());
-                    for block in new {
-                        let key = (endpoint.clone(), block.id.clone());
-                        match open_in.get(&key) {
-                            // One asked to move goes when its answer comes.
-                            Some(from) if *from != id => {
-                                if !moving.contains_key(&key) {
-                                    moved.push((key, id.clone()));
-                                }
-                            }
-                            _ => made_elsewhere.push((id.clone(), block)),
-                        }
-                    }
-                }
-                for (id, label) in seen.labels {
-                    let Some(session) = attached.get_mut(&id) else {
-                        continue;
-                    };
-                    if takes_label(session, endpoint, &label) {
-                        session.name = label.clone();
-                        relabelled.push((id, label));
-                    }
-                }
+                effects.extend(self.rex.attached.transition(event, &open, now));
             }
         }
-
-        attached.retain(|id, _| open.contains(id));
-        finding.retain(|key| open_in.contains_key(key));
-        lost.retain(|key| open_in.contains_key(key));
-        homes.retain(|id, _| attached.contains_key(id));
-        quiet.retain(|block| open_blocks.contains(block));
-
-        watches.retain(|endpoint, watch| {
-            let mine = |s: &&Attached| s.endpoint == *endpoint;
-            let mut ask: Vec<String> = attached
-                .iter()
-                .filter(|(_, s)| s.endpoint == *endpoint && !s.ended)
-                .map(|(id, _)| id.clone())
-                .collect();
-            ask.sort();
-            if ask != watch.asked {
-                let _ = watch.ask.send(Ask::Sessions(ask.clone()));
-                watch.asked = ask;
-            }
-            // One that ended a session is who can bring it back.
-            attached.values().any(|s| mine(&s))
-                || ended.iter().any(|e| e.about.endpoint == *endpoint)
-        });
-        moving.retain(|(endpoint, _), _| watches.contains_key(endpoint));
-        finding.retain(|(endpoint, _)| watches.contains_key(endpoint));
-
-        for said in said {
-            self.say("rex", said);
+        effects.extend(self.rex.attached.transition(Event::Settle, &open, now));
+        let attached = &self.rex.attached;
+        self.rex.homes.retain(|id, _| attached.contains_key(id));
+        self.rex_run(effects);
+        for answer in answers {
+            self.rex_take_at(answer, now);
         }
-        for (endpoint, answer) in answers {
-            match answer {
-                Told::Ended(id, how) => self.rex_ended(&id, how, now),
-                Told::Emptied(id) => self.rex_emptied(&id),
-                Told::Undone(back) => self.rex_undone(&endpoint, back),
-                Told::Moved(block, went) => self.rex_went(&endpoint, &block, went),
-                Told::Found(block, found) => self.rex_found(&endpoint, &block, found),
-                Told::Heard(_) | Told::Seen(_) | Told::Labelled(_) => {}
-            }
-        }
-        for ((endpoint, block), to) in moved {
-            self.rehome_block(&endpoint, &block, &to, None, false);
-        }
-        self.open_blocks_made_elsewhere(made_elsewhere);
-        let rows = self.rex_rows();
-        let renames: Vec<(usize, String)> = relabelled
-            .into_iter()
-            .filter_map(|(id, label)| Some((*rows.get(id.as_str())?, label)))
-            .collect();
-        for (row, label) in renames {
-            self.workspaces.rename_at(row, &label);
-            self.needs_render = true;
-        }
+        self.rex_take_at(Event::Arrive, now);
     }
 
     /// A session's workspace renamed here renames the session on its
@@ -1682,123 +1529,8 @@ impl State {
         else {
             return;
         };
-        let Some(about) = self.rex.attached.get_mut(&session) else {
-            return;
-        };
-        let label = name.trim().to_owned();
-        about.name.clone_from(&label);
-        if let Some(watch) = self.rex.watches.get(&about.endpoint) {
-            if watch.ask.send(Ask::Label { session, label }).is_ok() {
-                about.labelling += 1;
-            }
-        }
-    }
-
-    /// A watch answered an [`Ask::End`]: the windows close; kept while held.
-    fn rex_ended(&mut self, id: &str, how: Result<(), String>, now: Instant) {
-        let Some(session) = self.rex.attached.get_mut(id) else {
-            return;
-        };
-        let said = match how {
-            Ok(()) => {
-                session.ended = true;
-                let about = session.clone();
-                let text = format!("ended {} · undo end session brings it back", about.name);
-                self.rex.ended.push(Ended {
-                    id: id.to_owned(),
-                    about,
-                    at: now,
-                });
-                self.rex.found.retain(|f| f.session.id != id);
-                self.close_session(id);
-                Said::Done(text)
-            }
-            Err(why) => Said::News(format!("{} was not ended · {why}", session.name)),
-        };
-        self.say("rex", said);
-    }
-
-    /// A watch ended the session for having no window: what is left of it
-    /// here closes.
-    fn rex_emptied(&mut self, id: &str) {
-        let Some(session) = self.rex.attached.get_mut(id) else {
-            return;
-        };
-        session.ended = true;
-        self.rex.found.retain(|f| f.session.id != id);
-        self.close_session(id);
-    }
-
-    /// A watch answered an [`Ask::Move`]: the window goes along, or shakes.
-    fn rex_went(&mut self, endpoint: &str, block: &str, went: Result<Went, String>) {
-        let key = (endpoint.to_owned(), block.to_owned());
-        let Some(moving) = self.rex.moving.remove(&key) else {
-            return;
-        };
-        let went = match went {
-            Ok(went) => went,
-            Err(why) => {
-                debug!(block, why, "the Rex block did not move");
-                if let Some(id) = self.rex_window_of(endpoint, block) {
-                    self.rex.shake = Some((id, Instant::now()));
-                    self.needs_render = true;
-                }
-                return;
-            }
-        };
-        if went.ended {
-            // Followed no more, so no watch says it was ended.
-            if let Some(left) = self.rex.attached.get_mut(&moving.from) {
-                left.ended = true;
-            }
-            self.rex.found.retain(|f| f.session.id != moving.from);
-        }
-        if went.made.is_some() || !self.rex.attached.contains_key(&went.to) {
-            let name = went.made.unwrap_or_default();
-            self.rex_take_in(endpoint, &went.to, name, moving.host);
-        }
-        self.rehome_block(endpoint, block, &went.to, moving.beside, true);
-    }
-
-    /// A watch answered an [`Ask::Find`]: the block's session is attached.
-    fn rex_found(
-        &mut self,
-        endpoint: &str,
-        block: &str,
-        found: Result<Option<(String, String)>, String>,
-    ) {
-        let key = (endpoint.to_owned(), block.to_owned());
-        self.rex.finding.remove(&key);
-        match found {
-            Ok(Some((session, label))) => {
-                let Some(host) = self.rex_open().find_map(|(s, b)| {
-                    let about = self.rex.attached.get(s)?;
-                    (b == block && about.endpoint == endpoint).then(|| about.host.clone())
-                }) else {
-                    return;
-                };
-                if !self.rex.attached.get(&session).is_some_and(|a| !a.ended) {
-                    self.rex_take_in(endpoint, &session, label, host);
-                }
-                self.rehome_block(endpoint, block, &session, None, false);
-            }
-            Ok(None) => drop(self.rex.lost.insert(key)),
-            Err(why) => debug!(block, why, "no Rex session was found for a block"),
-        }
-    }
-
-    /// Attaches a session a block of ours went to.
-    fn rex_take_in(&mut self, endpoint: &str, session: &str, name: String, host: String) {
-        let about = Attached {
-            name,
-            host,
-            endpoint: endpoint.to_owned(),
-            blocks: Vec::new(),
-            others: Vec::new(),
-            ended: false,
-            labelling: 0,
-        };
-        self.rex.attached.insert(session.to_owned(), about);
+        let label = name.to_owned();
+        self.rex_take(Event::Relabel { session, label });
     }
 
     fn rex_window_of(&self, endpoint: &str, block: &str) -> Option<ToplevelId> {
@@ -1808,35 +1540,17 @@ impl State {
         })
     }
 
-    /// Files `block` under attached session `to`, its window on its workspace.
+    /// Block `block` is attached session `to`'s now: its window goes to that
+    /// session's workspace, which is called `name` when it is new.
     fn rehome_block(
         &mut self,
         endpoint: &str,
         block: &str,
         to: &str,
+        name: &str,
         beside: Option<ToplevelId>,
         follow: bool,
     ) {
-        let mut known = None;
-        for (id, about) in &mut self.rex.attached {
-            if about.endpoint == endpoint && id != to {
-                if let Some(i) = about.blocks.iter().position(|b| b.id == block) {
-                    known = Some(about.blocks.remove(i));
-                }
-            }
-        }
-        let Some(about) = self.rex.attached.get_mut(to) else {
-            return;
-        };
-        if !about.blocks.iter().any(|b| b.id == block) {
-            about
-                .blocks
-                .push(known.unwrap_or_else(|| sc_rex::view::Block {
-                    id: block.to_owned(),
-                    label: "shell".into(),
-                }));
-        }
-        let name = about.name.clone();
         let attached = &self.rex.attached;
         let ours = |s: &str| attached.get(s).is_some_and(|a| a.endpoint == endpoint);
         let mut launching = false;
@@ -1881,32 +1595,13 @@ impl State {
         }
         if new {
             if let Some(row) = self.workspaces.row_of_any(&[id]) {
-                self.workspaces.rename_at(row, &name);
+                self.workspaces.rename_at(row, name);
             }
         }
         if follow {
             self.show_workspace_toward(true, row.cmp(&from) as i32);
         }
         self.needs_render = true;
-    }
-
-    /// A watch answered an [`Ask::Undo`]: the session is attached again.
-    fn rex_undone(&mut self, endpoint: &str, back: Result<String, String>) {
-        let ended = &mut self.rex.ended;
-        let at = match &back {
-            Ok(id) => ended.iter().rposition(|e| e.id == *id),
-            Err(_) => ended.iter().rposition(|e| e.about.endpoint == endpoint),
-        };
-        let Some(Ended { id, about, .. }) = at.map(|at| ended.remove(at)) else {
-            return;
-        };
-        match back {
-            Ok(_) => self.open_session(&id, about, true),
-            Err(why) => {
-                let text = format!("{} did not come back · {why}", about.name);
-                self.say("rex", Said::News(text));
-            }
-        }
     }
 
     /// The session behind a window, while it is attached.
@@ -1919,19 +1614,12 @@ impl State {
         let launching = self.launching.iter().filter_map(|l| l.rex.as_ref());
         let coming = self.rex.term.coming.iter().map(|c| &c.block);
         let attaching = launching.chain(coming).any(|(s, _)| s == id);
-        let link = match self.rex.watches.get(&session.endpoint) {
-            Some(w) => Link::after(now.saturating_duration_since(w.heard), w.rtt),
-            None => Link::Ok {
-                rtt: Duration::ZERO,
-            },
-        };
-        link::State::of(attaching, link, &session.others)
+        self.rex.attached.state(session, attaching, now)
     }
 
     /// When the session's machine last answered, by the clock.
     fn rex_heard(&self, session: &Attached) -> &str {
-        let watch = self.rex.watches.get(&session.endpoint);
-        watch.map_or("", |w| w.clock.as_str())
+        self.rex.attached.heard(session)
     }
 
     /// The sessions attached here, as the Agents tool is told them: each
@@ -2135,7 +1823,7 @@ impl State {
 
     /// The block's window is to map without moving the screen.
     pub(crate) fn rex_hush(&mut self, block: (String, String)) {
-        self.rex.quiet.insert(block);
+        self.rex.attached.hush(block);
     }
 
     /// The sessions the last search found, and the ones attached here
@@ -2171,14 +1859,14 @@ impl State {
     pub(crate) fn rex_quiet(&mut self, id: ToplevelId) -> bool {
         self.rex_windows
             .get(&id)
-            .is_some_and(|block| self.rex.quiet.remove(block))
+            .is_some_and(|block| self.rex.attached.take_quiet(block))
     }
 
-    /// Whether window `id` is a block made elsewhere ([`Rex::aside`]).
+    /// Whether window `id` is a block made elsewhere (`rex run`); asked once.
     pub(crate) fn rex_aside(&mut self, id: ToplevelId) -> bool {
         self.rex_windows
             .get(&id)
-            .is_some_and(|block| self.rex.aside.remove(block))
+            .is_some_and(|block| self.rex.attached.take_aside(block))
     }
 
     /// Moves to the workspace a new window opens on, right before it is
@@ -2293,13 +1981,7 @@ impl State {
     /// programs in them leave the server. The session keeps running there.
     /// A session on this machine is never detached.
     pub(crate) fn detach_session(&mut self, session: &str) {
-        let Some(about) = self.rex.attached.get(session) else {
-            return;
-        };
-        if about.host == HERE {
-            return;
-        }
-        self.close_session(session);
+        self.rex_take(Event::Detach(session.to_owned()));
     }
 
     fn close_session(&self, session: &str) {
@@ -2317,55 +1999,24 @@ impl State {
         let Some((session, _)) = self.rex_windows.get(&id) else {
             return;
         };
-        let Some(about) = self.rex.attached.get(session) else {
-            return;
-        };
-        if about.ended {
-            return;
-        }
-        if self.rex_open().filter(|(s, _)| s == session).count() > 1 {
-            return;
-        }
-        let session = session.clone();
-        self.end_session(&session);
+        self.rex_take(Event::Closing(session.clone()));
     }
 
     /// Ends the session for every client, on every machine. Its server holds
-    /// it for [`HELD`], and [`Self::undo_end`] brings it back.
+    /// it for [`sessions::HELD`], and [`Self::undo_end`] brings it back.
     pub(crate) fn end_session(&mut self, session: &str) {
-        let Some(about) = self.rex.attached.get(session) else {
-            return;
-        };
-        let asked = self
-            .rex
-            .watches
-            .get(&about.endpoint)
-            .map(|watch| watch.ask.send(Ask::End(session.to_owned())));
-        if !matches!(asked, Some(Ok(()))) {
-            let text = format!(
-                "{} was not ended · its machine is not answering",
-                about.name
-            );
-            self.say("rex", Said::News(text));
-        }
+        self.rex_take(Event::End(session.to_owned()));
     }
 
     /// The session ended last that its server still holds, by name.
     pub(crate) fn rex_held(&self) -> Option<String> {
-        let held = |e: &&Ended| e.at.elapsed() < HELD;
-        let last = self.rex.ended.iter().rev().find(held);
-        last.map(|e| e.about.name.clone())
+        let held = self.rex.attached.held(Instant::now());
+        held.map(str::to_owned)
     }
 
     /// Brings back the session ended last. The watch answers.
     pub(crate) fn undo_end(&mut self) {
-        let held = |e: &&Ended| e.at.elapsed() < HELD;
-        let Some(last) = self.rex.ended.iter().rev().find(held) else {
-            return;
-        };
-        if let Some(watch) = self.rex.watches.get(&last.about.endpoint) {
-            let _ = watch.ask.send(Ask::Undo);
-        }
+        self.rex_take(Event::Undo);
     }
 
     /// The session the workspace in view is, if it is one.
@@ -2405,8 +2056,7 @@ impl State {
         let Some(about) = self.rex.attached.get(&session) else {
             return false;
         };
-        let key = (about.endpoint.clone(), block.clone());
-        if self.rex.moving.contains_key(&key) {
+        if self.rex.attached.is_moving(&about.endpoint, &block) {
             return true;
         }
         let session_of = |w: ToplevelId| {
@@ -2427,23 +2077,12 @@ impl State {
             None if dy > 0 && siblings > 1 => (None, None),
             None => return false,
         };
-        let Some(watch) = self.rex.watches.get(&about.endpoint) else {
-            return false;
-        };
-        let ask = Ask::Move {
-            session: session.clone(),
+        self.rex_take(Event::Move {
+            session,
             block,
             to,
-        };
-        if watch.ask.send(ask).is_err() {
-            return false;
-        }
-        let moving = Moving {
-            from: session,
-            host: about.host.clone(),
             beside,
-        };
-        self.rex.moving.insert(key, moving);
+        });
         true
     }
 
@@ -2635,45 +2274,8 @@ impl State {
 
     /// Opens a session's blocks that aren't open yet; `show` goes to them.
     fn open_session(&mut self, id: &str, about: Attached, show: bool) {
-        let about = Attached {
-            others: Vec::new(),
-            ended: false,
-            labelling: 0,
-            ..about
-        };
-        let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
-        // One still closing after it was ended is not the one coming back.
-        match self.rex.attached.get_mut(id) {
-            Some(known) if !known.ended => {}
-            Some(known) => *known = about,
-            None => drop(self.rex.attached.insert(id.to_owned(), about)),
-        }
-        if !self.rex.watches.contains_key(&endpoint) {
-            if let Some(watch) = watch(&endpoint) {
-                self.rex.watches.insert(endpoint.clone(), watch);
-            }
-        }
-        // Where the windows will land, when the screen can go there now.
-        if show {
-            self.rex.quiet.retain(|(s, _)| s != id);
-            let row = self.rex_home(id).unwrap_or(usize::MAX);
-            self.workspace_go(row);
-        } else {
-            let open: HashSet<&str> = self
-                .rex_open()
-                .filter(|(s, _)| s == id)
-                .map(|(_, b)| b.as_str())
-                .collect();
-            let quiet: Vec<_> = blocks
-                .iter()
-                .filter(|b| !open.contains(b.id.as_str()))
-                .map(|b| (id.to_owned(), b.id.clone()))
-                .collect();
-            self.rex.quiet.extend(quiet);
-        }
-        for block in blocks {
-            self.open_block(id, &endpoint, &block.id, &block.label, false);
-        }
+        let id = id.to_owned();
+        self.rex_take(Event::Attach { id, about, show });
         self.needs_render = true;
     }
 
@@ -2787,48 +2389,9 @@ mod tests {
     }
 
     #[test]
-    fn a_label_renames_only_its_own_server_s_session_once_ours_has_gone() {
-        let mut session = Attached {
-            name: "work".into(),
-            host: "fox".into(),
-            endpoint: "tcp://fox".into(),
-            blocks: Vec::new(),
-            others: Vec::new(),
-            ended: false,
-            labelling: 0,
-        };
-        assert!(takes_label(&session, "tcp://fox", "play"));
-        assert!(!takes_label(&session, "unix:here", "play"));
-        assert!(!takes_label(&session, "tcp://fox", "work"));
-        assert!(!takes_label(&session, "tcp://fox", ""));
-        session.labelling = 1;
-        assert!(!takes_label(&session, "tcp://fox", "play"));
-    }
-
-    #[test]
     fn a_session_s_view_is_found_only_with_a_terminal() {
         let view = json!({"label": "work", "windows": []});
         assert!(found(HERE, "/run/rex.sock", "session:a", &view).is_none());
-    }
-
-    #[test]
-    fn a_watch_brings_only_blocks_not_known_here() {
-        let block = |id: &str| sc_rex::view::Block {
-            id: id.into(),
-            label: String::new(),
-        };
-        let known = [block("a"), block("closed-here")];
-        let seen = vec![
-            block("a"),
-            block("run"),
-            block("closed-here"),
-            block("run-2"),
-        ];
-        let ids: Vec<String> = unknown_blocks(&known, seen)
-            .into_iter()
-            .map(|b| b.id)
-            .collect();
-        assert_eq!(ids, ["run", "run-2"]);
     }
 
     #[test]
