@@ -214,6 +214,16 @@ local_terminals = true
 zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 # names = { "America/New_York" = "the office" }
 
+# Tools installed on this machine may add rows to the omnibar's launcher, each
+# under a group of its own. A tool that does is sent what is typed in the
+# launcher, as it is typed. `sc-controls` lists the installed tools with their
+# ids.
+#   providers  "all", "none", or a list of tool ids. A list names the only
+#              tools asked, and their groups come in that order.
+[omnibar]
+providers = "all"
+# providers = ["no.azf.fjordxy.apps"]
+
 # The rail.
 #   reduce_motion  the rail's charging battery dot stays solid instead of
 #                  fading, and the other rail icons hold still

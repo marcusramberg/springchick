@@ -430,6 +430,7 @@ pub struct Config {
     pub predict: Predict,
     pub rex: Rex,
     pub clock: Clock,
+    pub omnibar: Omnibar,
     pub bar: Bar,
     pub theme: Theme,
     pub osk: OskColors,
@@ -553,6 +554,39 @@ pub struct Clock {
     /// order, each a name in the tz database with what `[clock] names`
     /// calls it, if anything.
     pub zones: Vec<(String, Option<String>)>,
+}
+
+/// `[omnibar]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Omnibar {
+    /// `[omnibar] providers`: which installed tools may add rows to the
+    /// launcher, and so are sent what is typed there.
+    pub providers: Providers,
+}
+
+/// Which tools may add rows to the omnibar's launcher.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Providers {
+    /// Every tool whose manifest says it answers.
+    #[default]
+    All,
+    /// No tool.
+    None,
+    /// These, by id, their rows in this order.
+    Only(Vec<String>),
+}
+
+impl Providers {
+    /// Where the tool `id`'s rows come among the providers', or `None` when
+    /// it is not to be asked. With [`Providers::All`] every tool is at 0, for
+    /// the caller to order by id.
+    pub fn place(&self, id: &str) -> Option<usize> {
+        match self {
+            Providers::All => Some(0),
+            Providers::None => None,
+            Providers::Only(ids) => ids.iter().position(|i| i == id),
+        }
+    }
 }
 
 /// `[bar]`: the rail.
@@ -1068,6 +1102,33 @@ fn parse_card_radius(v: Option<&toml::Value>) -> Option<f32> {
     }
 }
 
+/// `"all"`, `"none"`, or a list of tool ids. A value that can't be read asks
+/// nobody, not everybody: what is typed goes to these programs.
+fn parse_providers(v: &toml::Value) -> Providers {
+    match v {
+        toml::Value::String(s) if s == "all" => Providers::All,
+        toml::Value::String(s) if s == "none" => Providers::None,
+        toml::Value::Array(items) => {
+            let mut ids: Vec<String> = Vec::new();
+            for item in items {
+                match item.as_str().map(str::trim) {
+                    Some(id) if !id.is_empty() => {
+                        if !ids.iter().any(|i| i == id) {
+                            ids.push(id.to_string());
+                        }
+                    }
+                    _ => warn!(value = %item, "omnibar providers entries must be tool ids"),
+                }
+            }
+            Providers::Only(ids)
+        }
+        other => {
+            warn!(value = %other, "omnibar providers must be \"all\", \"none\" or a list of tool ids");
+            Providers::None
+        }
+    }
+}
+
 /// `"auto"`, `"off"`, or MHz (`0` = off).
 fn parse_gpu_min_mhz(v: Option<&toml::Value>) -> GpuMinMhz {
     let Some(v) = v else {
@@ -1136,6 +1197,7 @@ struct RawConfigFile {
     predict: Option<RawPredict>,
     rex: Option<RawRex>,
     clock: Option<RawClock>,
+    omnibar: Option<RawOmnibar>,
     bar: Option<RawBar>,
     theme: Option<RawTheme>,
     osk: Option<RawOsk>,
@@ -1194,6 +1256,13 @@ struct RawRex {
 struct RawClock {
     zones: Option<Vec<String>>,
     names: Option<BTreeMap<String, String>>,
+    #[serde(flatten)]
+    unknown: toml::Table,
+}
+
+#[derive(Deserialize, Default)]
+struct RawOmnibar {
+    providers: Option<toml::Value>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1308,6 +1377,9 @@ fn unknown_keys(file: &RawConfigFile) -> Vec<String> {
     }
     if let Some(clock) = &file.clock {
         add("clock.", &clock.unknown);
+    }
+    if let Some(omnibar) = &file.omnibar {
+        add("omnibar.", &omnibar.unknown);
     }
     if let Some(bar) = &file.bar {
         add("bar.", &bar.unknown);
@@ -1432,6 +1504,12 @@ impl Config {
                 zones: c.zones.unwrap_or_default().into_iter().map(named).collect(),
             }
         });
+        let omnibar = file.omnibar.map_or_else(Omnibar::default, |o| Omnibar {
+            providers: o
+                .providers
+                .as_ref()
+                .map_or_else(Providers::default, parse_providers),
+        });
         let mut bar = Bar::default();
         if let Some(raw) = file.bar {
             bar.reduce_motion = raw.reduce_motion.unwrap_or(false);
@@ -1507,6 +1585,7 @@ impl Config {
             predict,
             rex,
             clock,
+            omnibar,
             bar,
             theme,
             osk,
@@ -2532,6 +2611,66 @@ mod tests {
         assert!(Config::parse(text).clock.zones.is_empty());
         let keys = unknown_keys(&toml::from_str("[clock]\nzone = [\"UTC\"]\n").unwrap());
         assert_eq!(keys, ["clock.zone"]);
+    }
+
+    #[test]
+    fn the_omnibar_asks_every_provider_unless_told_otherwise() {
+        assert_eq!(Config::parse("").omnibar.providers, Providers::All);
+        assert_eq!(
+            Config::parse("[omnibar]\n").omnibar.providers,
+            Providers::All
+        );
+        assert_eq!(Config::defaults().omnibar.providers, Providers::All);
+    }
+
+    fn providers(value: &str) -> Providers {
+        Config::parse(&format!("[omnibar]\nproviders = {value}\n"))
+            .omnibar
+            .providers
+    }
+
+    #[test]
+    fn providers_are_all_none_or_a_list() {
+        assert_eq!(providers("\"all\""), Providers::All);
+        assert_eq!(providers("\"none\""), Providers::None);
+        assert_eq!(
+            providers("[\"b.x\", \" a.y \", \"b.x\", \"\", \"  \", 3, \"c.z\"]"),
+            Providers::Only(vec!["b.x".into(), "a.y".into(), "c.z".into()])
+        );
+    }
+
+    #[test]
+    fn an_empty_list_of_providers_asks_nobody() {
+        let none = providers("[]");
+        assert_eq!(none, Providers::Only(vec![]));
+        assert_eq!(none.place("no.azf.fjordxy.apps"), None);
+        assert_eq!(providers("[\"\", 1]"), Providers::Only(vec![]));
+    }
+
+    #[test]
+    fn providers_that_cannot_be_read_ask_nobody() {
+        for bad in ["\"non\"", "3", "true", "{ a = 1 }"] {
+            assert_eq!(providers(bad), Providers::None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_provider_s_place_is_its_position_in_the_list() {
+        assert_eq!(Providers::All.place("any.id"), Some(0));
+        assert_eq!(Providers::None.place("any.id"), None);
+        let only = Providers::Only(vec!["a.x".into(), "b.y".into()]);
+        assert_eq!(only.place("a.x"), Some(0));
+        assert_eq!(only.place("b.y"), Some(1));
+        assert_eq!(only.place("c.z"), None);
+    }
+
+    #[test]
+    fn an_unknown_omnibar_key_is_reported() {
+        let text = "[omnibar]\nprovider = \"all\"\n";
+        assert_eq!(
+            unknown_keys(&toml::from_str(text).unwrap()),
+            ["omnibar.provider"]
+        );
     }
 
     #[test]
