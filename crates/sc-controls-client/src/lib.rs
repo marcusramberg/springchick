@@ -116,6 +116,7 @@ fn read(input: UnixStream, waiting: &Waiting, on: &dyn Fn(Event)) -> String {
                 error,
             } => answer(id, Err(error)),
             Reply::Error { id: None, .. } => {}
+            Reply::Results { .. } => {}
             // What isn't a model is not news.
             Reply::Model(model) => {
                 if let Ok(model) = serde_json::from_value::<Option<Box<Model>>>(model) {

@@ -307,7 +307,7 @@ fn answer(
 ) -> Result<(Value, Option<String>), Error> {
     let done = Ok((Value::Null, None));
     match call {
-        Call::Describe => Ok((protocol::describe(id), None)),
+        Call::Describe => Ok((protocol::describe(id, false), None)),
         Call::Subscribe => {
             let mut state = shared.state();
             if let Some(client) = state.clients.iter_mut().find(|c| c.key == key) {
@@ -356,6 +356,14 @@ fn answer(
             tool.cancel(&row);
             done
         }
+        Call::Query { .. } => Err(Error::new(
+            Code::MethodNotFound,
+            format!("no method {:?}", "query"),
+        )),
+        Call::Pick { .. } => Err(Error::new(
+            Code::MethodNotFound,
+            format!("no method {:?}", "pick"),
+        )),
         Call::Message(Message::Set { row, level }) => {
             if !shared.state().rows.contains(&row) {
                 return Err(Error::new(Code::UnknownRow, format!("no row {row:?}")));

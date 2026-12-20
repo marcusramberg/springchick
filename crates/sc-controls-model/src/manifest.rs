@@ -8,6 +8,21 @@ use serde::Deserialize;
 /// Under each data directory, and under the runtime directory for sockets.
 const DIR: &str = "springchick/controls";
 
+/// The shortest query a provider is sent, unless its manifest says another.
+pub const MIN: usize = 2;
+
+/// The longest group, in characters.
+pub const GROUP: usize = 16;
+
+/// What a tool says of itself as a provider of the omnibar's results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    /// The label over its rows: lowercase, 1 to 16 characters.
+    pub group: String,
+    /// The shortest query it is sent, in characters.
+    pub min: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Manifest {
     /// Reverse-DNS, such as `org.springchick.wifi`.
@@ -19,6 +34,9 @@ pub struct Manifest {
     /// An SVG mask beside the manifest, for the rail.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Set when the tool answers the omnibar's queries.
+    #[serde(skip)]
+    pub search: Option<Search>,
     /// Where the manifest was found.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -28,7 +46,7 @@ impl Manifest {
     /// A manifest's text, when it says what a manifest must: a reverse-DNS
     /// id, a name, and a socket that is a file name and nothing more.
     pub fn parse(text: &str) -> Option<Manifest> {
-        let manifest: Manifest = toml::from_str(text).ok()?;
+        let mut manifest: Manifest = toml::from_str(text).ok()?;
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         let id = manifest.id.split('.').collect::<Vec<_>>();
         let id_ok = id.len() >= 2
@@ -37,7 +55,36 @@ impl Manifest {
                 .all(|part| !part.is_empty() && part.chars().all(plain));
         let socket = manifest.socket.strip_suffix(".sock")?;
         let socket_ok = !socket.is_empty() && socket.chars().all(|c| plain(c) || c == '.');
-        (id_ok && socket_ok && !manifest.name.trim().is_empty()).then_some(manifest)
+        if !(id_ok && socket_ok && !manifest.name.trim().is_empty()) {
+            return None;
+        }
+        manifest.search = manifest.search_in(text);
+        Some(manifest)
+    }
+
+    /// The `[search]` table of `text`, which is no search when it is not a
+    /// table. A group that will not do is the short name.
+    fn search_in(&self, text: &str) -> Option<Search> {
+        #[derive(Deserialize)]
+        struct Raw {
+            search: Option<toml::Value>,
+        }
+        let Raw { search } = toml::from_str(text).ok()?;
+        let toml::Value::Table(table) = search? else {
+            return None;
+        };
+        let group = |text: &str| crate::tool::clean(text, usize::MAX).to_lowercase();
+        let group = table
+            .get("group")
+            .and_then(toml::Value::as_str)
+            .map(group)
+            .filter(|group| (1..=GROUP).contains(&group.chars().count()))
+            .unwrap_or_else(|| self.short().to_lowercase().chars().take(GROUP).collect());
+        let min = match table.get("min").and_then(toml::Value::as_integer) {
+            Some(min) => usize::try_from(min).unwrap_or(0).max(1),
+            None => MIN,
+        };
+        Some(Search { group, min })
     }
 
     /// Where the tool listens.
@@ -127,6 +174,81 @@ mod tests {
         let bare =
             Manifest::parse("id = \"org.example.mpd\"\nname = \"mpd\"\nsocket = \"mpd.sock\"\n");
         assert_eq!(bare.unwrap().icon_path(), None);
+    }
+
+    fn searching(table: &str) -> Option<Search> {
+        let text = format!("id = \"no.azf.fjordxy.apps\"\nname = \"Apps\"\nsocket = \"fjordxy-apps.sock\"\n{table}");
+        Manifest::parse(&text).unwrap().search
+    }
+
+    fn search(group: &str, min: usize) -> Option<Search> {
+        Some(Search {
+            group: group.into(),
+            min,
+        })
+    }
+
+    #[test]
+    fn a_manifest_may_say_it_answers_searches() {
+        assert_eq!(Manifest::parse(WIFI).unwrap().search, None);
+        assert_eq!(
+            searching("[search]\ngroup = \"install\"\nmin = 3\n"),
+            search("install", 3)
+        );
+        assert_eq!(searching("[search]\n"), search("fjordxy-apps", MIN));
+    }
+
+    #[test]
+    fn a_group_that_will_not_do_is_the_short_name() {
+        for group in ["\"\"", "\"abcdefghijklmnopq\"", "3", "\"\\u0007\""] {
+            let table = format!("[search]\ngroup = {group}\n");
+            assert_eq!(searching(&table), search("fjordxy-apps", MIN), "{group}");
+        }
+        let table = format!("[search]\ngroup = \"{}\"\n", "a".repeat(16));
+        assert_eq!(searching(&table), search(&"a".repeat(16), MIN));
+    }
+
+    #[test]
+    fn a_group_is_lowercase_and_has_no_control_characters() {
+        assert_eq!(
+            searching("[search]\ngroup = \"In\\tSt\\u0007all\"\n"),
+            search("install", MIN)
+        );
+    }
+
+    #[test]
+    fn a_shortest_query_is_a_whole_number_of_at_least_one() {
+        assert_eq!(searching("[search]\nmin = 0\n"), search("fjordxy-apps", 1));
+        assert_eq!(searching("[search]\nmin = -4\n"), search("fjordxy-apps", 1));
+        assert_eq!(
+            searching("[search]\nmin = \"two\"\n"),
+            search("fjordxy-apps", 2)
+        );
+        assert_eq!(searching("[search]\nmin = 1\n"), search("fjordxy-apps", 1));
+    }
+
+    #[test]
+    fn a_search_that_is_not_a_table_leaves_a_plain_drawer() {
+        let text = |value: &str| {
+            format!(
+                "search = {value}\nid = \"no.azf.apps\"\nname = \"Apps\"\nsocket = \"apps.sock\"\n"
+            )
+        };
+        for value in ["\"yes\"", "3", "true", "[1]"] {
+            assert_eq!(
+                Manifest::parse(&text(value)).unwrap().search,
+                None,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn keys_a_search_does_not_know_are_ignored() {
+        assert_eq!(
+            searching("[search]\ngroup = \"install\"\nkeyword = \"x\"\nalways = true\n"),
+            search("install", MIN)
+        );
     }
 
     #[test]
