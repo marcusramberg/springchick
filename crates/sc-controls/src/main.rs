@@ -15,7 +15,7 @@ const FAILED: u8 = 1;
 const USAGE: u8 = 2;
 const NOT_ALLOWED: u8 = 3;
 
-const HELP: &str = "\
+pub(crate) const HELP: &str = "\
 usage: sc-controls                      the tools installed
        sc-controls TOOL                 its drawer, in the terminal
        sc-controls TOOL list [--json]   its rows, once
@@ -25,12 +25,16 @@ usage: sc-controls                      the tools installed
        sc-controls TOOL VERB [ROW] [--password-stdin] [--no-wait]
                                         one of its verbs, as its key would
        sc-controls TOOL set ROW LEVEL   a slider, to 58% or 0.58
+       sc-controls TOOL search TEXT [--json]
+                                        the rows it would add to the omnibar
+       sc-controls TOOL pick ID         one of those rows, chosen
 
 TOOL is a tool's short name, its id or its name: wifi, org.springchick.wifi.
 VERB is a verb's id from its model, and ROW a row's id, or its name when
 that is enough to tell: sc-controls wifi connect fjordnett. A verb the drawer
 does itself, such as copying an address, prints what it would have copied
-or opened.";
+or opened. For a tool whose manifest has [search], `search` and `pick` are the
+two commands above; for any other they are verbs like the rest.";
 
 /// Why a command didn't do what it was asked, as stderr gets it.
 pub(crate) struct Fail {

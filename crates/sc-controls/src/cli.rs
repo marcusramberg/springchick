@@ -7,8 +7,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use sc_controls_client::{CallError, Client, Event, Model};
+use sc_controls_model::protocol::{Code, Error, Found, Then, ID};
 use sc_controls_model::{
-    manifest, ExposeSecret, Manifest, Message, Prompt, PromptKind, Scope, SecretString, Tone,
+    manifest, tool, ExposeSecret, Manifest, Message, Prompt, PromptKind, Scope, SecretString, Tone,
 };
 
 use crate::Fail;
@@ -19,6 +20,10 @@ const FIRST: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_secs(2);
 /// Something in progress, such as joining a network, is given this long.
 const LIMIT: Duration = Duration::from_secs(90);
+/// As many rows as the omnibar ever keeps from one provider.
+const ROWS: usize = 9;
+/// A provider answers a query within this, or not at all.
+const WINDOW: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
@@ -36,6 +41,15 @@ pub(crate) enum Command {
         /// The prompt's answer is a line of standard input.
         stdin: bool,
         wait: bool,
+    },
+    /// The rows a provider would add to the omnibar for these words.
+    Search {
+        words: Vec<String>,
+        json: bool,
+    },
+    /// One of those rows, chosen.
+    Pick {
+        id: String,
     },
     /// A slider, set as a drag that ends at `level` would.
     Set {
@@ -71,6 +85,11 @@ pub(crate) fn parse(args: &[&str]) -> Option<Command> {
             row: row.to_string(),
             level: level(to)?,
         }),
+        ["search", text @ ..] if !text.is_empty() && only(&["--json"]) => Some(Command::Search {
+            words: text.iter().map(|word| word.to_string()).collect(),
+            json: flag("--json"),
+        }),
+        ["pick", id] if flags.is_empty() => Some(Command::Pick { id: id.to_string() }),
         [verb, row @ ..] if row.len() <= 1 && only(&["--password-stdin", "--no-wait"]) => {
             Some(Command::Verb {
                 verb: verb.to_string(),
@@ -199,12 +218,18 @@ fn failed(model: &Model) -> Option<&str> {
 
 pub(crate) fn run(tool: &str, command: Command) -> Result<(), Fail> {
     let manifest = find(tool)?;
+    let command = own_verbs(command, manifest.search.is_some())?;
     if command == Command::Tui {
         return crate::tui::run(&manifest.name, &manifest.socket_path());
     }
+    match &command {
+        Command::Search { words, json } => return search(&manifest, &words.join(" "), *json),
+        Command::Pick { id } => return choose(&manifest, id),
+        _ => {}
+    }
     let mut session = Session::open(&manifest)?;
     match command {
-        Command::Tui => {}
+        Command::Tui | Command::Search { .. } | Command::Pick { .. } => {}
         Command::List { json: true } => println!("{}", json(&session.model)),
         Command::List { json: false } => print!("{}", list(session.model()?)),
         Command::Watch => loop {
@@ -267,6 +292,128 @@ pub(crate) fn run(tool: &str, command: Command) -> Result<(), Fail> {
         }
     }
     Ok(())
+}
+
+/// `search` and `pick` are a provider's commands only for a tool that
+/// searches: for any other, a verb by that name is the tool's own.
+fn own_verbs(command: Command, searches: bool) -> Result<Command, Fail> {
+    let verb = |verb: &str, row: String| Command::Verb {
+        verb: verb.into(),
+        row: Some(row),
+        stdin: false,
+        wait: true,
+    };
+    match command {
+        Command::Pick { id } if !searches => Ok(verb("pick", id)),
+        Command::Search {
+            mut words,
+            json: false,
+        } if !searches && words.len() == 1 => Ok(verb("search", words.remove(0))),
+        Command::Search { .. } if !searches => Err(Fail::usage(crate::HELP)),
+        command => Ok(command),
+    }
+}
+
+/// A connection to a provider, which is not asked for a model: it need not
+/// have one.
+fn provider(manifest: &Manifest) -> Result<(Client, Receiver<Event>), Fail> {
+    let name = &manifest.name;
+    let (send, events) = mpsc::channel();
+    let connected = sc_controls_client::connect(&manifest.socket_path(), move |event| {
+        let _ = send.send(event);
+    });
+    let client = connected.map_err(|e| Fail::new(format!("{name} isn't running: {e}")))?;
+    Ok((client, events))
+}
+
+/// Why a provider would not take a call.
+fn refusal(name: &str, error: Error) -> Fail {
+    match error.code {
+        Code::MethodNotFound => Fail::new(format!("{name} doesn't answer searches")),
+        _ => Fail::new(error.message),
+    }
+}
+
+/// The rows a provider has for `text`: the last lot it sends within the
+/// window.
+fn search(manifest: &Manifest, text: &str, json: bool) -> Result<(), Fail> {
+    let (client, events) = provider(manifest)?;
+    client.query(1, text, ROWS);
+    let by = Instant::now() + WINDOW;
+    let mut rows = Vec::new();
+    loop {
+        let left = by.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left) {
+            Ok(Event::Results {
+                seq: 1,
+                rows: lot,
+                more,
+            }) => {
+                rows = lot;
+                if !more {
+                    break;
+                }
+            }
+            Ok(Event::Refused { error, .. }) => return Err(refusal(&manifest.name, error)),
+            Ok(Event::Gone(reason)) => {
+                return Err(Fail::new(format!("{}: {reason}", manifest.name)))
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    rows.truncate(ROWS);
+    match json {
+        true => println!("{}", serde_json::to_string(&rows).unwrap_or("[]".into())),
+        false => print!("{}", found(&rows)),
+    }
+    Ok(())
+}
+
+/// A row of a provider's, chosen.
+fn choose(manifest: &Manifest, id: &str) -> Result<(), Fail> {
+    let (client, events) = provider(manifest)?;
+    client.pick(id, "");
+    let by = Instant::now() + FIRST;
+    loop {
+        let left = by.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left) {
+            Ok(Event::Picked(Ok(None))) => return Ok(()),
+            Ok(Event::Picked(Ok(Some(Then::Drawer)))) => {
+                println!("then: drawer");
+                return Ok(());
+            }
+            Ok(Event::Picked(Err(error))) => return Err(refusal(&manifest.name, error)),
+            Ok(Event::Gone(reason)) => {
+                return Err(Fail::new(format!("{}: {reason}", manifest.name)))
+            }
+            Ok(_) => {}
+            Err(_) => return Err(Fail::new(format!("{} didn't answer", manifest.name))),
+        }
+    }
+}
+
+/// A provider's rows a line each: id, name and what is worth knowing, with
+/// nothing in them a terminal would act on.
+fn found(rows: &[Found]) -> String {
+    let rows: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|row| {
+            let meta = row.meta.as_deref().unwrap_or("");
+            let (id, name) = (tool::clean(&row.id, ID), tool::clean(&row.name, 80));
+            (id, name, tool::clean(meta, 60))
+        })
+        .collect();
+    let wide =
+        |pick: fn(&(String, String, String)) -> usize| rows.iter().map(pick).max().unwrap_or(0);
+    let id = wide(|r| r.0.chars().count());
+    let name = wide(|r| r.1.chars().count());
+    let mut out = String::new();
+    for (row_id, row_name, meta) in &rows {
+        out += format!("{row_id:id$}  {row_name:name$}  {meta}").trim_end();
+        out += "\n";
+    }
+    out
 }
 
 /// One of the model's verbs, as its key in the drawer would do it.
@@ -602,8 +749,83 @@ mod tests {
         assert_eq!(parse(&["set", "volume", "0.25"]), set(0.25));
         assert_eq!(parse(&["set", "volume", "120%"]), None);
         assert_eq!(parse(&["set", "volume", "loud"]), None);
+        // A provider's commands, for a tool that is one.
+        let search = |words: &[&str], json| {
+            Some(Command::Search {
+                words: words.iter().map(|word| word.to_string()).collect(),
+                json,
+            })
+        };
+        assert_eq!(parse(&["search", "hello"]), search(&["hello"], false));
+        assert_eq!(
+            parse(&["search", "hello", "world", "--json"]),
+            search(&["hello", "world"], true)
+        );
+        assert_eq!(parse(&["search"]), Some(verb("search", None)));
+        assert_eq!(
+            parse(&["pick", "x"]),
+            Some(Command::Pick { id: "x".into() })
+        );
+        assert_eq!(
+            parse(&["pick", "x", "--no-wait"]),
+            Some(Command::Verb {
+                verb: "pick".into(),
+                row: Some("x".into()),
+                stdin: false,
+                wait: false,
+            })
+        );
         // With a row and no level, `set` is a verb like any other.
         assert_eq!(parse(&["set", "volume"]), Some(verb("set", Some("volume"))));
+    }
+
+    #[test]
+    fn a_tool_that_does_not_search_keeps_search_and_pick_as_verbs() {
+        let pick = || Command::Pick {
+            id: "coffee".into(),
+        };
+        let search = |words: &[&str], json| Command::Search {
+            words: words.iter().map(|word| word.to_string()).collect(),
+            json,
+        };
+        assert!(matches!(own_verbs(pick(), true), Ok(Command::Pick { .. })));
+        assert_eq!(
+            own_verbs(pick(), false).ok(),
+            Some(verb("pick", Some("coffee")))
+        );
+        assert_eq!(
+            own_verbs(search(&["tea"], false), false).ok(),
+            Some(verb("search", Some("tea")))
+        );
+        // A row's name may have a space in it.
+        assert_eq!(
+            own_verbs(search(&["earl grey"], false), false).ok(),
+            Some(verb("search", Some("earl grey")))
+        );
+        assert!(own_verbs(search(&["a", "b"], false), false).is_err());
+        assert!(own_verbs(search(&["a"], true), false).is_err());
+        assert!(own_verbs(search(&["a", "b"], true), true).is_ok());
+    }
+
+    #[test]
+    fn found_rows_are_a_line_each_in_columns_without_control_characters() {
+        let row = |id: &str, name: &str, meta: Option<&str>| Found {
+            id: id.into(),
+            name: name.into(),
+            meta: meta.map(Into::into),
+            verb: None,
+            note: None,
+            confirm: false,
+        };
+        let rows = [
+            row("a", "Install Firefox", Some("nixpkgs · 133.0")),
+            row("pkg:long", "Fox\x1b[31m", None),
+        ];
+        assert_eq!(
+            found(&rows),
+            "a         Install Firefox  nixpkgs · 133.0\npkg:long  Fox[31m\n"
+        );
+        assert_eq!(found(&[]), "");
     }
 
     #[test]

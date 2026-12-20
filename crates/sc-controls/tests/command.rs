@@ -6,8 +6,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use sc_controls_model::protocol::{Code, Error, Found, Then};
 use sc_controls_model::{ExposeSecret, SecretString};
-use sc_controls_server::{Publisher, Server, Tool};
+use sc_controls_server::{Asker, Publisher, Server, Tool};
 use serde_json::{json, Value};
 
 /// A runtime and a data directory of its own for each test.
@@ -30,6 +31,18 @@ impl Home {
         std::fs::write(file, text).unwrap();
         self.0
             .join(format!("run/springchick/controls/{short}.sock"))
+    }
+
+    /// A manifest whose tool answers the omnibar too.
+    fn searching(&self, short: &str, id: &str, name: &str) -> PathBuf {
+        use std::io::Write;
+        let path = self.manifest(short, id, name);
+        let file = self
+            .0
+            .join(format!("data/springchick/controls/{short}.toml"));
+        let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        file.write_all(b"\n[search]\ngroup = \"shout\"\n").unwrap();
+        path
     }
 
     /// Runs `sc-controls ARGS` with `input` on its standard input.
@@ -325,6 +338,119 @@ fn a_tool_with_none_of_our_code_is_a_tool() {
     let (code, out, _) = home.controls(&["hello", "describe"], "");
     let described: Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, &described["id"]), (0, &json!("org.example.hello")));
+}
+
+/// The first `python3` on `PATH`.
+fn python3() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("python3"))
+        .find(|python| python.is_file())
+}
+
+#[test]
+fn a_provider_with_none_of_our_code_answers_a_search_and_a_pick() {
+    let home = Home::new("provider");
+    let path = home.searching("shout", "org.example.shout", "Shout");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/hello-provider.py");
+    let Some(python) = python3() else {
+        eprintln!("no python3: skipped");
+        return;
+    };
+    // With nowhere to find `notify-send`, a pick shows nothing on a screen.
+    let tool = Command::new(python)
+        .arg(script)
+        .arg(&path)
+        .env("PATH", &home.0)
+        .spawn()
+        .unwrap();
+    let _tool = Python(tool);
+    for _ in 0..250 {
+        if path.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (code, out, err) = home.controls(&["shout", "search", "hello"], "");
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (0, "HELLO!  Shout HELLO!  as a notification", "")
+    );
+    let (_, out, _) = home.controls(&["shout", "search", "hello", "there"], "");
+    assert!(out.starts_with("HELLO THERE!  "), "{out}");
+    let (code, out, _) = home.controls(&["shout", "search", "hello", "--json"], "");
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(rows.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["verb"]),
+        (&json!("HELLO!"), &json!("shout"))
+    );
+    let (code, out, err) = home.controls(&["shout", "pick", "HELLO!"], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    // It has no drawer to speak of, and says so.
+    let (code, _, err) = home.controls(&["shout", "list"], "");
+    assert_eq!((code, err.as_str()), (1, "Shout: only answers searches"));
+}
+
+/// A provider with two rows for any query, one without meta.
+struct Finder;
+
+impl Tool for Finder {
+    fn act(&self, _row: Option<&str>, _verb: &str) {}
+    fn answer(&self, _row: &str, _text: SecretString) {}
+    fn cancel(&self, _row: &str) {}
+    fn searches(&self) -> bool {
+        true
+    }
+    fn query(&self, asker: Asker, _text: &str, _limit: usize) {
+        let row = |id: &str, name: &str, meta: Option<&str>| Found {
+            id: id.into(),
+            name: name.into(),
+            meta: meta.map(Into::into),
+            verb: None,
+            note: None,
+            confirm: false,
+        };
+        let rows = vec![
+            row("a", "Alpha", Some("first")),
+            row("longer-id", "Beta", None),
+        ];
+        asker.results(rows, false);
+    }
+    fn pick(&self, id: &str, _text: &str) -> Result<Option<Then>, Error> {
+        match id {
+            "a" => Ok(Some(Then::Drawer)),
+            _ => Err(Error::new(Code::UnknownRow, format!("no row {id}"))),
+        }
+    }
+}
+
+#[test]
+fn a_provider_s_rows_are_printed_in_columns_and_a_pick_says_what_follows() {
+    let home = Home::new("finder");
+    let path = home.searching("finder", "org.example.finder", "Finder");
+    let server = Server::bind("org.example.finder", &path).unwrap();
+    std::thread::spawn(move || server.serve(Finder));
+    let (code, out, err) = home.controls(&["finder", "search", "x"], "");
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (0, "a          Alpha  first\nlonger-id  Beta", "")
+    );
+    let (code, out, _) = home.controls(&["finder", "pick", "a"], "");
+    assert_eq!((code, out.as_str()), (0, "then: drawer"));
+    let (code, out, err) = home.controls(&["finder", "pick", "b"], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (1, "", "no row b"));
+}
+
+#[test]
+fn a_tool_that_says_it_searches_but_does_not_is_said_not_to() {
+    let home = Home::new("liar");
+    let _lamp = lamp(&home.searching("lamp", "org.example.lamp", "Lamp"));
+    let (code, _, err) = home.controls(&["lamp", "search", "x"], "");
+    assert_eq!((code, err.as_str()), (1, "Lamp doesn't answer searches"));
+    let (code, _, err) = home.controls(&["lamp", "pick", "x"], "");
+    assert_eq!((code, err.as_str()), (1, "Lamp doesn't answer searches"));
 }
 
 /// A tool with ids nobody would type, which writes down what it is asked.
