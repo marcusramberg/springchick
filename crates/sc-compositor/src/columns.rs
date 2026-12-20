@@ -1,10 +1,12 @@
 //! Wide outputs: at the app level a workspace's windows tile as columns
 //! beside a rail that carries the workspace dots. The focused column is the
 //! foreground app, drawn and fed input at its column's origin; the others are
-//! drawn beside it and take the focus on a press.
+//! drawn beside it and take the focus on a press. A column can hold a
+//! vertical split: windows stacked top to bottom, sharing its height evenly.
 
 use crate::switcher::CardRect;
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState};
+use crate::workspaces::Tile;
 use crate::State;
 use sc_anim::Spring;
 use sc_config::style::GAP as GAP_LOGICAL;
@@ -140,6 +142,19 @@ impl Rail {
 struct Motion {
     left: Spring,
     width: Spring,
+    top: Spring,
+    height: Spring,
+}
+
+impl Motion {
+    fn springs(&mut self) -> [&mut Spring; 4] {
+        [
+            &mut self.left,
+            &mut self.width,
+            &mut self.top,
+            &mut self.height,
+        ]
+    }
 }
 
 /// Stiffer than the zoom: columns settle in about 0.3 s.
@@ -151,8 +166,9 @@ fn quick(value: f32) -> Spring {
     }
 }
 
-/// Where each column is drawn: it follows its place in the layout on a
-/// spring, and a newly mapped window opens out from nothing at its slot.
+/// Where each window is drawn: it follows its place in the layout on a
+/// spring, along the row and down its column's stack, and a newly mapped
+/// window opens out from nothing at its slot.
 #[derive(Clone, Debug, Default)]
 pub struct ColumnMotion {
     row: Option<usize>,
@@ -177,14 +193,22 @@ impl ColumnMotion {
         self.cols.clear();
     }
 
-    /// Steps toward `targets`, `(window, left, width)` in area widths, and
-    /// gives where each is now. Another row starts in place.
-    pub fn step(
-        &mut self,
-        row: usize,
-        targets: &[(ToplevelId, f32, f32)],
-        dt: f32,
-    ) -> Vec<(ToplevelId, f32, f32)> {
+    /// The windows `targets` gives another size than they were last stepped
+    /// toward: a column's width changed, or its stack grew or shrank.
+    pub fn resized(&self, row: usize, targets: &[Tile]) -> Vec<ToplevelId> {
+        if self.row != Some(row) {
+            return Vec::new();
+        }
+        let differs = |t: &&Tile| {
+            let was = self.cols.iter().find(|(c, _)| *c == t.id);
+            was.is_some_and(|(_, m)| m.width.target != t.width || m.height.target != t.height)
+        };
+        targets.iter().filter(differs).map(|t| t.id).collect()
+    }
+
+    /// Steps toward `targets` and gives where each window is now. Another
+    /// row starts in place.
+    pub fn step(&mut self, row: usize, targets: &[Tile], dt: f32) -> Vec<Tile> {
         let old = if self.row == Some(row) {
             std::mem::take(&mut self.cols)
         } else {
@@ -194,7 +218,10 @@ impl ColumnMotion {
         let mut out = Vec::with_capacity(targets.len());
         self.cols = targets
             .iter()
-            .map(|&(id, left, width)| {
+            .map(|&target| {
+                let Tile {
+                    id, left, width, ..
+                } = target;
                 let arriving = self.arriving.iter().position(|&a| a == id);
                 let from = arriving
                     .map(|i| self.arriving.swap_remove(i))
@@ -204,16 +231,25 @@ impl ColumnMotion {
                     None => Motion {
                         left: quick(left),
                         width: quick(from),
+                        top: quick(target.top),
+                        height: quick(target.height),
                     },
                 };
-                for (s, target) in [(&mut m.left, left), (&mut m.width, width)] {
+                let targets = [left, width, target.top, target.height];
+                for (s, target) in m.springs().into_iter().zip(targets) {
                     s.retarget(target);
                     if !s.step(dt) {
                         s.value = target;
                         s.velocity = 0.0;
                     }
                 }
-                out.push((id, m.left.value, m.width.value));
+                out.push(Tile {
+                    id,
+                    left: m.left.value,
+                    width: m.width.value,
+                    top: m.top.value,
+                    height: m.height.value,
+                });
                 (id, m)
             })
             .collect();
@@ -221,9 +257,13 @@ impl ColumnMotion {
     }
 
     pub fn is_settled(&self) -> bool {
-        self.cols
-            .iter()
-            .all(|(_, m)| m.left.is_settled() && m.width.is_settled())
+        let settled = |m: &Motion| {
+            m.left.is_settled()
+                && m.width.is_settled()
+                && m.top.is_settled()
+                && m.height.is_settled()
+        };
+        self.cols.iter().all(|(_, m)| settled(m))
     }
 }
 
@@ -343,29 +383,42 @@ impl RowSlide {
     }
 }
 
-/// Rects of the columns at least partly inside `area`. `cols` are
-/// `(window, left, width)` in area widths and `scroll` the view's left edge.
-pub fn column_rects(
-    cols: &[(ToplevelId, f32, f32)],
-    scroll: f32,
-    area: Rect,
-    gap: f32,
-) -> Vec<(ToplevelId, Rect)> {
+/// The top and bottom edge of a window whose tile is `top`, `height` of
+/// its column's stack, in an area from `y` and `h` high. The stack's
+/// windows are one `gap` apart, as columns are, and one from the area's
+/// edges; a window alone in its column takes the whole height.
+pub fn stack_edges(y: f32, h: f32, gap: f32, top: f32, height: f32) -> (f32, f32) {
+    let gap = gap.round();
+    let pitch = h - gap;
+    let y0 = y + gap + top * pitch;
+    // A window opening from nothing is shorter than its gap.
+    (
+        y0.round(),
+        (y0 + height * pitch - gap).round().max(y0.round()),
+    )
+}
+
+/// Rects of the windows of the columns at least partly inside `area`.
+/// `scroll` is the view's left edge.
+pub fn column_rects(cols: &[Tile], scroll: f32, area: Rect, gap: f32) -> Vec<(ToplevelId, Rect)> {
     let gap = gap.round();
     let pitch = area.w - gap;
-    let (top, bottom) = ((area.y + gap).round(), (area.y + area.h - gap).round());
     cols.iter()
-        .map(|&(id, left, width)| {
-            let x = area.x + gap + (left - scroll) * pitch;
+        .map(|t| {
+            let x = area.x + gap + (t.left - scroll) * pitch;
             // A column opening from nothing is narrower than its gap.
-            let (x0, x1) = (x.round(), (x + width * pitch - gap).round().max(x.round()));
+            let (x0, x1) = (
+                x.round(),
+                (x + t.width * pitch - gap).round().max(x.round()),
+            );
+            let (y0, y1) = stack_edges(area.y, area.h, gap, t.top, t.height);
             let rect = Rect {
                 x: x0,
-                y: top,
+                y: y0,
                 w: x1 - x0,
-                h: bottom - top,
+                h: y1 - y0,
             };
-            (id, rect)
+            (t.id, rect)
         })
         .filter(|(_, r)| r.x < area.x + area.w && r.x + r.w > area.x)
         .collect()
@@ -561,8 +614,8 @@ impl State {
         }
     }
 
-    /// Logical size a non-fullscreen window is configured to: its column on
-    /// a wide output, else the usable area.
+    /// Logical size a non-fullscreen window is configured to: its share of
+    /// its column on a wide output, else the usable area.
     pub(crate) fn window_logical(&self, tid: Option<ToplevelId>, usable: Rect) -> (i32, i32) {
         if !self.columns_mode() {
             return self.maximized_logical(usable);
@@ -571,8 +624,11 @@ impl State {
         let gap = (GAP_LOGICAL * self.dpi as f32).round();
         // A window not yet in a workspace gets the default width.
         let frac = tid.map_or(0.5, |t| self.workspaces.width(t));
+        let (place, of) = tid.map_or((0, 1), |t| self.workspaces.stack(t));
+        let share = 1.0 / of as f32;
+        let (y0, y1) = stack_edges(area.y, area.h, gap, place as f32 * share, share);
         let px = |v: f32| (v as f64 / self.dpi).round() as i32;
-        (px((area.w - gap) * frac - gap), px(area.h - gap * 2.0))
+        (px((area.w - gap) * frac - gap), px(y1 - y0))
     }
 
     /// The focused column's rect, while columns are tiled.
@@ -605,7 +661,8 @@ impl State {
         };
         let (cols, scroll) = self.workspaces.columns(self.center_focused_column);
         // Not for a window outside the workspaces: it has no column.
-        let rects = match front.filter(|t| cols.iter().any(|(c, ..)| c == t)) {
+        let mut resized = Vec::new();
+        let rects = match front.filter(|t| cols.iter().any(|c| c.id == *t)) {
             Some(_) => {
                 let (_, (row, _)) = self.workspaces.marks();
                 if self.column_row != row || self.columns.is_empty() {
@@ -625,6 +682,7 @@ impl State {
                     // Settled is within a pixel or so; land on it.
                     self.column_scroll = sc_anim::Spring::new(scroll);
                 }
+                resized = self.column_motion.resized(row, &cols);
                 let placed = self.column_motion.step(row, &cols, dt);
                 let area = self.columns_area(self.layers.usable(self.dpi));
                 let gap = GAP_LOGICAL * self.dpi as f32;
@@ -661,7 +719,9 @@ impl State {
             .collect();
         let changed = !arrived.is_empty() || rects.len() != self.columns.len();
         self.columns = rects;
-        for tid in arrived {
+        // A stack that grew or shrank changed the height of the rest.
+        resized.retain(|t| shown(&self.columns, *t));
+        for tid in arrived.into_iter().chain(resized) {
             self.resize_if_stale(tid);
         }
         if changed {
@@ -784,7 +844,9 @@ impl State {
         }
     }
 
-    /// One window left or right in the workspace, stopping at its ends.
+    /// One column left or right in the workspace, stopping at its ends.
+    /// Without columns, one window: every window is a screen of its own
+    /// there, also those stacked in a column.
     pub(crate) fn window_step(&mut self, dx: i32) {
         match self.ui {
             // The deck runs right to left.
@@ -792,7 +854,12 @@ impl State {
                 transition(&mut self.ui, UiEvent::SwitcherStep { delta: -dx });
             }
             UiState::App { .. } => {
-                if let Some(tid) = self.workspaces.step_in_row(dx) {
+                let stepped = if self.columns_mode() {
+                    self.workspaces.step_in_row(dx)
+                } else {
+                    self.workspaces.step_window(dx)
+                };
+                if let Some(tid) = stepped {
                     self.raise_toplevel_centered(tid, false);
                 }
                 self.show_minimap();
@@ -802,13 +869,68 @@ impl State {
         self.needs_render = true;
     }
 
-    /// Swaps the front window with its neighbour in the row, stopping at its
-    /// ends.
+    /// One window up or down the focused column's stack, and past its ends
+    /// (and wherever there are no columns) to the workspace that way.
+    pub(crate) fn window_step_in_column(&mut self, dy: i32) {
+        let stacked = self.columns_mode() && matches!(self.ui, UiState::App { .. });
+        match stacked
+            .then(|| self.workspaces.step_in_column(dy))
+            .flatten()
+        {
+            Some(tid) => {
+                self.raise_toplevel_centered(tid, false);
+                self.show_minimap();
+            }
+            None => self.workspace_step(dy, false),
+        }
+    }
+
+    /// Moves the front window up or down its column's stack, and past its
+    /// ends (and wherever there are no columns) to the workspace that way.
+    pub(crate) fn move_window_in_column(&mut self, dy: i32) {
+        let stacked = self.columns_mode() && matches!(self.ui, UiState::App { .. });
+        if stacked && self.workspaces.move_focused_in_column(dy) {
+            self.show_minimap();
+        } else {
+            self.workspace_step(dy, true);
+        }
+    }
+
+    /// The first window of the column to the right joins the bottom of the
+    /// focused column: a vertical split. The focus stays.
+    pub(crate) fn consume_window_into_column(&mut self) {
+        if !self.columns_mode() || !matches!(self.ui, UiState::App { .. }) {
+            return;
+        }
+        if let Some(tid) = self.workspaces.consume() {
+            // One that was out of view is sized as it comes in.
+            self.resize_if_stale(tid);
+            self.show_minimap();
+        }
+    }
+
+    /// The focused window leaves its column's stack for a column of its own
+    /// directly to the right, keeping the focus.
+    pub(crate) fn expel_window_from_column(&mut self) {
+        if !self.columns_mode() || !matches!(self.ui, UiState::App { .. }) {
+            return;
+        }
+        if self.workspaces.expel() {
+            self.show_minimap();
+        }
+    }
+
+    /// Swaps the front column with its neighbour in the row, stopping at its
+    /// ends. Without columns, the front window with the one beside it.
     pub(crate) fn move_window_in_row(&mut self, dx: i32) {
         if !matches!(self.ui, UiState::App { .. }) {
             return;
         }
-        self.workspaces.move_focused_in_row(dx);
+        if self.columns_mode() {
+            self.workspaces.move_focused_in_row(dx);
+        } else {
+            self.workspaces.move_focused_window(dx);
+        }
         self.show_minimap();
     }
 
@@ -978,10 +1100,10 @@ impl State {
                 // The slide takes the columns from where they rest and
                 // carries on from where the fingers left them.
                 let at = self.row_slide.offset();
-                let area = self.columns_area(self.layers.usable(self.dpi));
-                let gap = (GAP_LOGICAL * self.dpi as f32).round();
+                let (_, view) = self.output_size_f();
+                let held = self.row_slide.incoming(view);
                 for (_, r) in &mut self.columns {
-                    r.y = (area.y + gap).round();
+                    r.y -= held;
                 }
                 let from = self.workspaces.marks().1 .0;
                 self.workspace_step(dy, false);
@@ -994,13 +1116,20 @@ impl State {
         }
     }
 
+    /// Sizes every window of `tid`'s column to it.
+    fn resize_column(&mut self, tid: ToplevelId) {
+        for tid in self.workspaces.column_of(tid) {
+            self.resize_if_stale(tid);
+        }
+    }
+
     /// The front column's next preset width.
     pub(crate) fn cycle_column_width(&mut self) {
         let Some(tid) = ui_state::desired_focus(&self.ui) else {
             return;
         };
         self.workspaces.cycle_width(tid);
-        self.resize_if_stale(tid);
+        self.resize_column(tid);
         self.needs_render = true;
     }
 
@@ -1010,7 +1139,7 @@ impl State {
             return;
         };
         self.workspaces.toggle_maximize_width(tid);
-        self.resize_if_stale(tid);
+        self.resize_column(tid);
         self.needs_render = true;
     }
 
@@ -1020,7 +1149,7 @@ impl State {
             return;
         };
         self.workspaces.step_width(tid, grow);
-        self.resize_if_stale(tid);
+        self.resize_column(tid);
         self.needs_render = true;
     }
 }
@@ -1093,7 +1222,7 @@ mod tests {
         assert!(!mark(false, Some(Tone::Asks)).unwrap().breathes());
     }
 
-    fn settle(m: &mut ColumnMotion, row: usize, cols: &[(ToplevelId, f32, f32)]) {
+    fn settle(m: &mut ColumnMotion, row: usize, cols: &[Tile]) {
         for _ in 0..200 {
             m.step(row, cols, 1.0 / 60.0);
         }
@@ -1103,39 +1232,74 @@ mod tests {
     #[test]
     fn an_arriving_window_opens_out_at_its_slot_and_its_neighbours_make_room() {
         let mut m = ColumnMotion::default();
-        settle(&mut m, 0, &[(1, 0.0, 0.5), (2, 0.5, 0.5)]);
+        settle(
+            &mut m,
+            0,
+            &[Tile::column(1, 0.0, 0.5), Tile::column(2, 0.5, 0.5)],
+        );
         m.arrive(3);
         let first = m.step(
             0,
-            &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)],
+            &[
+                Tile::column(1, 0.0, 0.5),
+                Tile::column(3, 0.5, 0.5),
+                Tile::column(2, 1.0, 0.5),
+            ],
             1.0 / 60.0,
         );
-        let (_, left, width) = first[1];
+        let Tile { left, width, .. } = first[1];
         assert_eq!(left, 0.5, "in its slot from the start");
         assert!(width > 0.0 && width < 0.1, "from nothing");
-        let (_, left, _) = first[2];
+        let Tile { left, .. } = first[2];
         assert!(
             (left - (0.5 + width)).abs() < 1e-4,
             "the neighbour keeps to its edge"
         );
-        settle(&mut m, 0, &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)]);
-        let last = m.step(0, &[(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)], 0.0);
-        assert_eq!(last, vec![(1, 0.0, 0.5), (3, 0.5, 0.5), (2, 1.0, 0.5)]);
+        settle(
+            &mut m,
+            0,
+            &[
+                Tile::column(1, 0.0, 0.5),
+                Tile::column(3, 0.5, 0.5),
+                Tile::column(2, 1.0, 0.5),
+            ],
+        );
+        let last = m.step(
+            0,
+            &[
+                Tile::column(1, 0.0, 0.5),
+                Tile::column(3, 0.5, 0.5),
+                Tile::column(2, 1.0, 0.5),
+            ],
+            0.0,
+        );
+        assert_eq!(
+            last,
+            vec![
+                Tile::column(1, 0.0, 0.5),
+                Tile::column(3, 0.5, 0.5),
+                Tile::column(2, 1.0, 0.5)
+            ]
+        );
     }
 
     #[test]
     fn a_window_that_was_already_there_does_not_open_out() {
         let mut m = ColumnMotion::default();
-        let out = m.step(0, &[(1, 0.0, 0.5)], 1.0 / 60.0);
-        assert_eq!(out, vec![(1, 0.0, 0.5)]);
+        let out = m.step(0, &[Tile::column(1, 0.0, 0.5)], 1.0 / 60.0);
+        assert_eq!(out, vec![Tile::column(1, 0.0, 0.5)]);
     }
 
     #[test]
     fn another_workspace_starts_in_place() {
         let mut m = ColumnMotion::default();
-        settle(&mut m, 0, &[(1, 0.0, 0.5), (2, 0.5, 0.5)]);
-        let out = m.step(1, &[(2, 0.0, 0.5)], 1.0 / 60.0);
-        assert_eq!(out, vec![(2, 0.0, 0.5)]);
+        settle(
+            &mut m,
+            0,
+            &[Tile::column(1, 0.0, 0.5), Tile::column(2, 0.5, 0.5)],
+        );
+        let out = m.step(1, &[Tile::column(2, 0.0, 0.5)], 1.0 / 60.0);
+        assert_eq!(out, vec![Tile::column(2, 0.0, 0.5)]);
     }
 
     #[test]
@@ -1143,7 +1307,10 @@ mod tests {
         let mut m = ColumnMotion::default();
         m.arrive(4);
         m.forget(4);
-        assert_eq!(m.step(0, &[(4, 0.0, 0.5)], 1.0 / 60.0)[0].2, 0.5);
+        assert_eq!(
+            m.step(0, &[Tile::column(4, 0.0, 0.5)], 1.0 / 60.0)[0].width,
+            0.5
+        );
     }
 
     #[test]
@@ -1251,7 +1418,7 @@ mod tests {
 
     #[test]
     fn columns_tile_the_area_with_one_gap_everywhere() {
-        let cols = [(7, 0.0, 0.5), (8, 0.5, 0.5)];
+        let cols = [Tile::column(7, 0.0, 0.5), Tile::column(8, 0.5, 0.5)];
         let rects = column_rects(&cols, 0.0, AREA, 4.0);
         assert_eq!(
             rects,
@@ -1285,7 +1452,7 @@ mod tests {
             .enumerate()
             .map(|(i, &w)| {
                 left += w;
-                (i as ToplevelId, left - w, w)
+                Tile::column(i as ToplevelId, left - w, w)
             })
             .collect();
         column_rects(&cols, 0.0, area, gap)
@@ -1344,7 +1511,11 @@ mod tests {
 
     #[test]
     fn a_column_scrolled_to_the_start_sits_one_gap_in() {
-        let cols = [(1, 0.0, 0.5), (2, 0.5, 0.25), (3, 0.75, 0.75)];
+        let cols = [
+            Tile::column(1, 0.0, 0.5),
+            Tile::column(2, 0.5, 0.25),
+            Tile::column(3, 0.75, 0.75),
+        ];
         let at = |scroll, id| {
             column_rects(&cols, scroll, AREA, 4.0)
                 .into_iter()
@@ -1359,7 +1530,12 @@ mod tests {
 
     #[test]
     fn columns_scrolled_out_of_view_are_dropped() {
-        let cols = [(1, 0.0, 0.5), (2, 0.5, 0.5), (3, 1.0, 0.5), (4, 1.5, 1.0)];
+        let cols = [
+            Tile::column(1, 0.0, 0.5),
+            Tile::column(2, 0.5, 0.5),
+            Tile::column(3, 1.0, 0.5),
+            Tile::column(4, 1.5, 1.0),
+        ];
         let ids = |scroll| -> Vec<ToplevelId> {
             column_rects(&cols, scroll, AREA, 4.0)
                 .into_iter()
@@ -1370,5 +1546,107 @@ mod tests {
         assert_eq!(ids(0.5), vec![2, 3]);
         assert_eq!(ids(0.75), vec![2, 3, 4], "a partly visible one stays");
         assert_eq!(ids(1.5), vec![4]);
+    }
+
+    /// 1 and 2 stacked in the first half, 3 beside them.
+    fn split(top: f32) -> [Tile; 3] {
+        let half = |id, top| Tile {
+            id,
+            left: 0.0,
+            width: 0.5,
+            top,
+            height: 0.5,
+        };
+        [half(1, top), half(2, top + 0.5), Tile::column(3, 0.5, 0.5)]
+    }
+
+    #[test]
+    fn a_stack_splits_its_column_s_height_with_the_same_gap_between() {
+        let rects = column_rects(&split(0.0), 0.0, AREA, 4.0);
+        let at = |x, y, h| Rect { x, y, w: 494.0, h };
+        assert_eq!(
+            rects,
+            vec![
+                (1, at(36.0, 4.0, 394.0)),
+                (2, at(36.0, 402.0, 394.0)),
+                (3, at(534.0, 4.0, 792.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_stack_fills_its_column_with_one_gap_everywhere() {
+        for (h, gap) in [(800.0, 4.0), (1333.0, 5.0), (1079.0, 6.0)] {
+            for n in 1..=5 {
+                let share = 1.0 / n as f32;
+                let edges: Vec<(f32, f32)> = (0..n)
+                    .map(|i| stack_edges(10.0, h, gap, i as f32 * share, share))
+                    .collect();
+                assert_eq!(edges[0].0, 10.0 + gap, "{n} in {h}: top");
+                assert_eq!(edges[n - 1].1, 10.0 + h - gap, "{n} in {h}: bottom");
+                for pair in edges.windows(2) {
+                    assert_eq!(pair[1].0 - pair[0].1, gap, "{n} in {h}: between");
+                }
+                let heights = edges.iter().map(|(y0, y1)| y1 - y0);
+                let (min, max) =
+                    heights.fold((f32::MAX, 0.0_f32), |(a, b), h| (a.min(h), b.max(h)));
+                assert!(max - min <= 1.0, "{n} in {h}: even to the pixel");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_alone_in_its_column_takes_the_height_it_always_had() {
+        assert_eq!(stack_edges(0.0, 800.0, 4.0, 0.0, 1.0), (4.0, 796.0));
+        assert_eq!(
+            stack_edges(0.0, 800.0, 4.0, 0.0, 0.0),
+            (4.0, 4.0),
+            "from nothing"
+        );
+    }
+
+    #[test]
+    fn a_window_joining_a_stack_slides_under_it_as_the_stack_makes_room() {
+        let mut m = ColumnMotion::default();
+        let apart = [Tile::column(1, 0.0, 0.5), Tile::column(2, 0.5, 0.5)];
+        settle(&mut m, 0, &apart);
+        let [one, two, _] = split(0.0);
+        let stacked = [one, two];
+        assert_eq!(
+            m.resized(0, &stacked),
+            vec![1, 2],
+            "both get half the height"
+        );
+        let first = m.step(0, &stacked, 1.0 / 60.0);
+        assert!(first[0].height < 1.0 && first[0].height > 0.5, "shrinking");
+        assert!(
+            first[1].left > 0.0 && first[1].left < 0.5,
+            "on its way left"
+        );
+        assert!(first[1].top > 0.0 && first[1].top < 0.5, "and down");
+        assert!(!m.is_settled());
+        settle(&mut m, 0, &stacked);
+        assert_eq!(m.step(0, &stacked, 0.0), stacked.to_vec());
+        assert!(m.resized(0, &stacked).is_empty(), "nothing changed since");
+        // Pulled out again: both are resized back.
+        assert_eq!(m.resized(0, &apart), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_column_s_new_width_resizes_every_window_in_it_and_no_other() {
+        let mut m = ColumnMotion::default();
+        settle(&mut m, 0, &split(0.0));
+        let mut wider = split(0.0);
+        wider[0].width = 1.0;
+        wider[1].width = 1.0;
+        wider[2].left = 1.0;
+        assert_eq!(m.resized(0, &wider), vec![1, 2]);
+        assert!(m.resized(1, &wider).is_empty(), "another row starts afresh");
+        let mut with_new = split(0.0).to_vec();
+        with_new.push(Tile::column(9, 1.0, 0.5));
+        assert!(
+            m.resized(0, &with_new).is_empty(),
+            "a new window is sized as it arrives"
+        );
     }
 }

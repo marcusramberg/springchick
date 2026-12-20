@@ -14,6 +14,11 @@ const WASHES: [f32; 4] = [0.5, 0.4, 0.25, 0.16];
 /// A column as wide as the screen, logical px.
 const UNIT: f32 = 66.0;
 const GAP: f32 = 2.0;
+/// Between the windows of a vertical split, within their column's mark.
+const SPLIT_GAP: f32 = 1.0;
+/// The least a split's piece is high; a strip too low for that draws its
+/// columns whole.
+const SPLIT_MIN: f32 = 2.0;
 const ROW_GAP: f32 = 5.0;
 const PAD: f32 = 10.0;
 /// The bracket's reach past the marks it frames.
@@ -52,6 +57,11 @@ pub struct Minimap {
     pub rows: Vec<Vec<f32>>,
     /// `(row, column)` of the window in front.
     pub current: (usize, usize),
+    /// How many windows each column holds, stacked top to bottom: a
+    /// vertical split. A column not given holds one.
+    pub stacks: Vec<Vec<usize>>,
+    /// Where the window in front is in its column's stack, from the top.
+    pub place: usize,
     /// Left edge of the view over the current row, in screen widths.
     pub scroll: f32,
     /// One per row.
@@ -148,6 +158,8 @@ impl Minimap {
     ) {
         self.rows = rows;
         self.current = current;
+        self.stacks = Vec::new();
+        self.place = 0;
         self.scroll = scroll;
         self.labels = labels;
         self.shown_at = Some(now);
@@ -163,6 +175,13 @@ impl Minimap {
 
     pub fn is_active(&self, now: Instant) -> bool {
         self.alpha(now) > 0.0
+    }
+
+    /// The columns shown hold `stacks` windows each, and the window in
+    /// front is `place` from the top of its own.
+    pub fn stacked(&mut self, stacks: Vec<Vec<usize>>, place: usize) {
+        self.stacks = stacks;
+        self.place = place;
     }
 
     /// On a `width` by `height` screen: centred, its bottom at [`BOTTOM`].
@@ -255,19 +274,31 @@ impl Minimap {
                 .is_some_and(|l| l.cut && !l.host.is_empty());
             let mut left = 0.0;
             for (i, &w) in row.iter().enumerate() {
-                marks.push(Mark {
-                    rect: Rect {
-                        x: x + left * unit,
-                        y,
-                        w: w * unit - gap,
-                        h,
-                    },
-                    wash: if (j, i) == self.current {
-                        1.0
-                    } else {
-                        by_distance(WASHES, d)
-                    } * if cut { CUT_WASH } else { 1.0 },
-                });
+                // A vertical split: one piece per window, top to bottom.
+                let windows = self.stacks.get(j).and_then(|s| s.get(i));
+                let windows = windows.copied().unwrap_or(1).max(1);
+                let split = SPLIT_GAP * scale;
+                let piece = (h + split) / windows as f32 - split;
+                let pieces = if piece < SPLIT_MIN * scale {
+                    1
+                } else {
+                    windows
+                };
+                let piece = (h + split) / pieces as f32 - split;
+                for k in 0..pieces {
+                    // A column drawn whole is in front if any of it is.
+                    let front = (j, i) == self.current && (pieces == 1 || k == self.place);
+                    marks.push(Mark {
+                        rect: Rect {
+                            x: x + left * unit,
+                            y: y + k as f32 * (piece + split),
+                            w: w * unit - gap,
+                            h: piece,
+                        },
+                        wash: if front { 1.0 } else { by_distance(WASHES, d) }
+                            * if cut { CUT_WASH } else { 1.0 },
+                    });
+                }
                 left += w;
             }
             if let Some((l, text, size, _)) = host(j) {
@@ -502,5 +533,63 @@ mod tests {
         let d = PANEL_RADIUS - (f.x - l.panel.x);
         assert!((d.hypot(d) - PANEL_RADIUS).abs() < 1e-3);
         assert_eq!(f.x + f.w / 2.0, l.panel.x + l.panel.w / 2.0);
+    }
+
+    #[test]
+    fn a_vertical_split_divides_its_column_s_mark_top_to_bottom() {
+        let mut m = map(&[&[0.5, 0.5]], (0, 0), 0.0);
+        let whole = m.layout(1000.0, 1000.0, 1.0, measure, measure).unwrap();
+        m.stacked(vec![vec![3, 1]], 1);
+        let l = m.layout(1000.0, 1000.0, 1.0, measure, measure).unwrap();
+        assert_eq!(l.panel, whole.panel, "the panel is the same");
+        assert_eq!(l.marks.len(), 4);
+        let column = whole.marks[0].rect;
+        for piece in &l.marks[..3] {
+            assert_eq!((piece.rect.x, piece.rect.w), (column.x, column.w));
+        }
+        assert_eq!(l.marks[0].rect.y, column.y, "from the column's top");
+        let last = l.marks[2].rect;
+        assert!(
+            (last.y + last.h - (column.y + column.h)).abs() < 1e-3,
+            "to its bottom"
+        );
+        for pair in l.marks[..3].windows(2) {
+            let between = pair[1].rect.y - (pair[0].rect.y + pair[0].rect.h);
+            assert!((between - SPLIT_GAP).abs() < 1e-3);
+            assert!((pair[0].rect.h - pair[1].rect.h).abs() < 1e-3, "evenly");
+        }
+        let washes: Vec<f32> = l.marks.iter().map(|m| m.wash).collect();
+        assert_eq!(
+            washes,
+            [WASHES[0], 1.0, WASHES[0], WASHES[0]],
+            "only the window in front"
+        );
+        assert_eq!(l.marks[3], whole.marks[1], "a column of one is whole");
+    }
+
+    #[test]
+    fn a_strip_too_low_to_split_draws_its_columns_whole() {
+        let one: &[f32] = &[1.0];
+        let mut m = map(&[one, one, one, one], (0, 0), 0.0);
+        let whole = m.layout(1000.0, 1000.0, 1.0, measure, measure).unwrap();
+        m.stacked(vec![vec![6], vec![1], vec![1], vec![3]], 4);
+        let l = m.layout(1000.0, 1000.0, 1.0, measure, measure).unwrap();
+        let rects = |l: &Layout| l.marks.iter().map(|m| m.rect).collect::<Vec<_>>();
+        assert_eq!(rects(&l), rects(&whole), "six in 16 px, three in 5");
+        assert_eq!(
+            l.marks[0].wash, 1.0,
+            "in front, whichever of its windows is"
+        );
+        m.stacked(vec![vec![1], vec![1], vec![1], vec![2]], 0);
+        let l = m.layout(1000.0, 1000.0, 1.0, measure, measure).unwrap();
+        assert_eq!(l.marks.len(), 5, "two fit the lowest strip");
+    }
+
+    #[test]
+    fn showing_again_forgets_the_splits() {
+        let mut m = map(&[&[1.0]], (0, 0), 0.0);
+        m.stacked(vec![vec![2]], 1);
+        m.show(vec![vec![1.0]], (0, 0), 0.0, Vec::new(), Instant::now());
+        assert_eq!((m.stacks.len(), m.place), (0, 0));
     }
 }

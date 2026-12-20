@@ -103,12 +103,15 @@ command = "foot"
 | `workspace-up` / `workspace-down` | go to the neighbouring workspace; an empty one shows Home |
 | `workspace-1` … `workspace-9` | go to that workspace, counted from the top |
 | `workspace-lock` | lock the workspace in view so it stays when it empties and comes back, empty and with its name, on the next start; again unlocks it, and an empty one goes |
-| `window-left` / `window-right` | the neighbouring window in the workspace; stops at its ends |
+| `window-left` / `window-right` | the neighbouring column in the workspace, at the window of it that last had the focus; stops at its ends. A phone shows one window at a time, also those stacked in a column, and steps by window |
+| `window-up` / `window-down` | wide outputs: the neighbouring window in the front column's stack. At the stack's ends, and on a phone, `workspace-up` / `workspace-down` |
+| `consume-window-into-column` | wide outputs: the first window of the column to the right joins the bottom of the front column, a vertical split; the focus stays |
+| `expel-window-from-column` | wide outputs: the front window leaves its column's stack for a column of its own directly to the right, keeping the focus |
 | `cycle-column-width` | wide outputs: the front column's next width (a third, half, two thirds, all) |
 | `grow-column-width` / `shrink-column-width` | wide outputs: the front column one step wider or narrower (a quarter, a third, half, two thirds, three quarters, all), wrapping |
 | `maximize-column-width` | wide outputs: the front column to the whole width, and back to the width it had |
 | `overview` | zoom out to every workspace, or back |
-| `move-window-up` / `move-window-down` | carry the front window to the neighbouring workspace, past Rex sessions' (above them all, a new one at the top); a session's block moves into the nearest session that way on its own machine, or down past the last into a new session at the bottom; the session it leaves empty ends. Its session's only block with nowhere to go, or one whose Rex window holds other blocks, stays and shakes |
+| `move-window-up` / `move-window-down` | wide outputs: move the front window up or down its column's stack. At the stack's ends, and on a phone, carry the front window to the neighbouring workspace, past Rex sessions' (above them all, a new one at the top); a session's block moves into the nearest session that way on its own machine, or down past the last into a new session at the bottom; the session it leaves empty ends. Its session's only block with nowhere to go, or one whose Rex window holds other blocks, stays and shakes |
 | `logout` | end the session |
 | `lock` | lock the session: `[main] locker` if set, else sc-lock |
 | `sleep` / `restart` / `power-off` | suspend, reboot or power off through logind. `sleep` also works on the lock screen |

@@ -2,10 +2,16 @@
 //! reorders a row but opening, closing or moving a window, and nothing the
 //! rows but moving one. There is always exactly one empty unlocked row, at
 //! the end; an unlocked row emptied elsewhere is removed, a locked one stays.
+//!
+//! On a wide output a row's windows tile as columns. A column can hold a
+//! vertical split: windows stacked top to bottom (Rex's `direction:
+//! "vertical"`). The row's list stays flat, and a window in a stack below
+//! its column's first is marked as under its left neighbour in the list.
 
 use crate::ui_state::ToplevelId;
 use sc_layout::Side;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Column widths on a wide output, as fractions of the tiling area.
@@ -33,6 +39,32 @@ fn unstretch(over: f32) -> f32 {
     OVERSHOOT * over / (OVERSHOOT - over).max(1e-6)
 }
 
+/// Where a window is tiled on a wide output: `left` and `width` in area
+/// widths from the row's start, `top` and `height` in column heights from
+/// the column's top. A window alone in its column has `top` 0, `height` 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tile {
+    pub id: ToplevelId,
+    pub left: f32,
+    pub width: f32,
+    pub top: f32,
+    pub height: f32,
+}
+
+#[cfg(test)]
+impl Tile {
+    /// A window alone in its column.
+    pub fn column(id: ToplevelId, left: f32, width: f32) -> Self {
+        Self {
+            id,
+            left,
+            width,
+            top: 0.0,
+            height: 1.0,
+        }
+    }
+}
+
 /// A workspace for as long as it is there; its number changes as others
 /// come and go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,7 +73,7 @@ pub struct RowId(pub u64);
 #[derive(Clone, Debug)]
 struct Row {
     id: RowId,
-    /// Left to right.
+    /// Left to right, and top to bottom within a column.
     windows: Vec<ToplevelId>,
     focus: usize,
     /// Left edge of the wide view over this row's columns, in area widths.
@@ -74,6 +106,11 @@ pub struct Workspaces {
     widths: HashMap<ToplevelId, f32>,
     /// What a maximized column goes back to.
     unmaximized: HashMap<ToplevelId, f32>,
+    /// Windows stacked under their left neighbour in the row's list, in the
+    /// same column. A row's first window never is.
+    under: HashSet<ToplevelId>,
+    /// The window of a stack the focus was on when it last left its column.
+    kept: HashSet<ToplevelId>,
     /// Every window, the most recently used first.
     recent: Vec<ToplevelId>,
     /// A locked workspace was locked, unlocked, renamed or moved since
@@ -115,6 +152,8 @@ impl Workspaces {
             current: 0,
             widths: HashMap::new(),
             unmaximized: HashMap::new(),
+            under: HashSet::new(),
+            kept: HashSet::new(),
             recent: Vec::new(),
             locks_changed: false,
         }
@@ -226,7 +265,88 @@ impl Workspaces {
     }
 
     pub fn cycle_width(&mut self, id: ToplevelId) {
-        self.widths.insert(id, self.next_width(id));
+        self.set_width(id, self.next_width(id));
+    }
+
+    /// A column has one width: every window stacked in `id`'s takes it.
+    fn set_width(&mut self, id: ToplevelId, width: f32) {
+        for w in self.column_of(id) {
+            self.widths.insert(w, width);
+        }
+    }
+
+    /// The windows in `id`'s column, top to bottom; `id` alone when it is
+    /// in no row.
+    pub fn column_of(&self, id: ToplevelId) -> Vec<ToplevelId> {
+        match self.find(id) {
+            Some((r, i)) => self.rows[r].windows[self.span(r, i)].to_vec(),
+            None => vec![id],
+        }
+    }
+
+    /// Where `id` is in its column's stack, from the top, and how many
+    /// windows the stack holds.
+    pub fn stack(&self, id: ToplevelId) -> (usize, usize) {
+        match self.find(id) {
+            Some((r, i)) => {
+                let span = self.span(r, i);
+                (i - span.start, span.len())
+            }
+            None => (0, 1),
+        }
+    }
+
+    /// The column that holds window `i` of row `r`, as a range of the row.
+    fn span(&self, r: usize, i: usize) -> Range<usize> {
+        let windows = &self.rows[r].windows;
+        let under = |i: usize| windows.get(i).is_some_and(|w| self.under.contains(w));
+        let (mut start, mut end) = (i, i + 1);
+        while start > 0 && under(start) {
+            start -= 1;
+        }
+        while under(end) {
+            end += 1;
+        }
+        start..end.min(windows.len())
+    }
+
+    /// Row `r`'s columns, left to right.
+    fn spans(&self, r: usize) -> Vec<Range<usize>> {
+        let len = self.rows[r].windows.len();
+        let mut spans = Vec::new();
+        let mut at = 0;
+        while at < len {
+            let span = self.span(r, at);
+            at = span.end;
+            spans.push(span);
+        }
+        spans
+    }
+
+    /// The focus is about to leave row `r`'s focused column, which keeps
+    /// the window it was on.
+    fn keep(&mut self, r: usize) {
+        let row = &self.rows[r];
+        if row.windows.is_empty() {
+            return;
+        }
+        let span = self.span(r, row.focus);
+        let row = &self.rows[r];
+        for w in &row.windows[span.clone()] {
+            self.kept.remove(w);
+        }
+        if span.len() > 1 {
+            self.kept.insert(row.windows[row.focus]);
+        }
+    }
+
+    /// The window of column `span` the focus comes back to: the one it
+    /// left from, else the top one.
+    fn kept_in(&self, r: usize, span: Range<usize>) -> usize {
+        let windows = &self.rows[r].windows;
+        span.clone()
+            .find(|&i| self.kept.contains(&windows[i]))
+            .unwrap_or(span.start)
     }
 
     /// One step of [`STEP_WIDTHS`] wider or narrower, wrapping.
@@ -239,7 +359,7 @@ impl Workspaces {
             STEP_WIDTHS.iter().rev().find(|&&w| w < cur - WIDTH_EPS)
         };
         let wrapped = if grow { first } else { last };
-        self.widths.insert(id, next.copied().unwrap_or(wrapped));
+        self.set_width(id, next.copied().unwrap_or(wrapped));
     }
 
     /// To the whole area, and back to the width it had.
@@ -247,47 +367,60 @@ impl Workspaces {
         let cur = self.width(id);
         if (cur - 1.0).abs() < WIDTH_EPS {
             let back = self.unmaximized.remove(&id).unwrap_or(DEFAULT_WIDTH);
-            self.widths.insert(id, back);
+            self.set_width(id, back);
         } else {
             self.unmaximized.insert(id, cur);
-            self.widths.insert(id, 1.0);
+            self.set_width(id, 1.0);
         }
     }
 
-    /// Moves the window to column `at` of its row, as far as the row goes.
-    /// The focus stays on the window that had it.
+    /// Moves the window to place `at` of its row, as far as the row goes,
+    /// as a column of its own: out of a stack it was in, and past one `at`
+    /// falls inside. The focus stays on the window that had it.
     pub fn slot(&mut self, id: ToplevelId, at: usize) {
         let Some((r, i)) = self.find(id) else {
             return;
         };
-        let row = &mut self.rows[r];
+        let row = &self.rows[r];
         let focused = row.windows[row.focus];
-        row.windows.remove(i);
-        row.windows.insert(at.min(row.windows.len()), id);
+        self.take(r, i);
+        let at = at.min(self.rows[r].windows.len());
+        let at = if at == 0 { 0 } else { self.span(r, at - 1).end };
+        let row = &mut self.rows[r];
+        row.windows.insert(at, id);
         row.focus = row.windows.iter().position(|&w| w == focused).unwrap_or(0);
     }
 
-    /// The current row's columns as `(window, left, width)` in area widths
-    /// from the row's start, and the view's left edge after moving it to
-    /// show the focused one.
-    pub fn columns(&mut self, center: bool) -> (Vec<(ToplevelId, f32, f32)>, f32) {
+    /// Where each window of the current row is tiled, and the view's left
+    /// edge after moving it to show the focused one.
+    pub fn columns(&mut self, center: bool) -> (Vec<Tile>, f32) {
         let (cols, scroll) = self.columns_of(self.current, center);
         self.rows[self.current].scroll = scroll;
         (cols, scroll)
     }
 
     /// [`Self::columns`] for any row, as it would show once current.
-    pub fn columns_of(&self, row: usize, center: bool) -> (Vec<(ToplevelId, f32, f32)>, f32) {
+    pub fn columns_of(&self, row: usize, center: bool) -> (Vec<Tile>, f32) {
+        let spans = self.spans(row);
         let row = &self.rows[row];
         let mut left = 0.0;
         let mut cols = Vec::new();
-        for &id in &row.windows {
-            let w = self.width(id);
-            cols.push((id, left, w));
-            left += w;
+        for span in spans {
+            let width = self.width(row.windows[span.start]);
+            let height = 1.0 / span.len() as f32;
+            for (place, &id) in row.windows[span].iter().enumerate() {
+                cols.push(Tile {
+                    id,
+                    left,
+                    width,
+                    top: place as f32 * height,
+                    height,
+                });
+            }
+            left += width;
         }
         let scroll = match cols.get(row.focus) {
-            Some(&(_, l, w)) => scroll_to_show(row.scroll, l, w, left, center),
+            Some(t) => scroll_to_show(row.scroll, t.left, t.width, left, center),
             None => 0.0,
         };
         (cols, scroll)
@@ -298,14 +431,19 @@ impl Workspaces {
         self.step_from_current(dy)
     }
 
+    /// The current row's column widths, left to right.
+    fn column_widths(&self, r: usize) -> Vec<f32> {
+        let windows = &self.rows[r].windows;
+        let spans = self.spans(r).into_iter();
+        spans.map(|s| self.width(windows[s.start])).collect()
+    }
+
     /// The view's left edge that shows each column of the current row.
     fn anchors(&self, center: bool) -> Vec<f32> {
         let mut left = 0.0;
-        self.row()
-            .windows
-            .iter()
-            .map(|&id| {
-                let w = self.width(id);
+        self.column_widths(self.current)
+            .into_iter()
+            .map(|w| {
                 let anchor = if center { left + w / 2.0 - 0.5 } else { left };
                 left += w;
                 anchor
@@ -315,7 +453,7 @@ impl Workspaces {
 
     /// How far right the current row's view can scroll, in area widths.
     fn max_scroll(&self) -> f32 {
-        let total: f32 = self.row().windows.iter().map(|&id| self.width(id)).sum();
+        let total: f32 = self.column_widths(self.current).iter().sum();
         (total - 1.0).max(0.0)
     }
 
@@ -360,7 +498,9 @@ impl Workspaces {
             (false, false) => return None,
         };
         let anchors = self.anchors(center);
-        let focus = self.row().focus;
+        let spans = self.spans(self.current);
+        let at = self.row().focus;
+        let focus = spans.iter().position(|s| s.contains(&at))?;
         let thrown = scroll + velocity * THROW;
         let ahead = |i: &usize| if way > 0.0 { *i > focus } else { *i < focus };
         let i = (0..anchors.len()).filter(ahead).min_by(|&a, &b| {
@@ -369,6 +509,8 @@ impl Workspaces {
                 .total_cmp(&(anchors[b] - thrown).abs())
         })?;
         let settled = self.clamp_scroll(anchors[i]);
+        self.keep(self.current);
+        let i = self.kept_in(self.current, spans[i].clone());
         let row = &mut self.rows[self.current];
         row.focus = i;
         row.scroll = settled;
@@ -392,23 +534,38 @@ impl Workspaces {
             .filter(|&r| r < self.rows.len())
     }
 
-    /// Directly on `side` of the row's focused window, taking the focus.
+    /// As a column of its own directly on `side` of the row's focused
+    /// column, taking the focus.
     fn put(&mut self, r: usize, id: ToplevelId, side: Side) {
-        let row = &mut self.rows[r];
-        let at = match side {
-            _ if row.windows.is_empty() => 0,
-            Side::Left => row.focus,
-            Side::Right => row.focus + 1,
+        let at = if self.rows[r].windows.is_empty() {
+            0
+        } else {
+            self.keep(r);
+            let span = self.span(r, self.rows[r].focus);
+            match side {
+                Side::Left => span.start,
+                Side::Right => span.end,
+            }
         };
+        let row = &mut self.rows[r];
         row.windows.insert(at, id);
         row.focus = at;
     }
 
     /// The focus of a window taken passes right, or left at the row's end.
+    /// In a stack it passes down, or up at the bottom, and the window under
+    /// a column's first becomes its first.
     fn take(&mut self, r: usize, i: usize) {
+        let span = self.span(r, i);
         let row = &mut self.rows[r];
-        row.windows.remove(i);
-        if i < row.focus || row.focus == row.windows.len() {
+        let id = row.windows.remove(i);
+        self.under.remove(&id);
+        self.kept.remove(&id);
+        if let (true, Some(next)) = (i == span.start, row.windows.get(i)) {
+            self.under.remove(next);
+        }
+        let bottom = span.len() > 1 && i + 1 == span.end;
+        if i < row.focus || row.focus == row.windows.len() || (i == row.focus && bottom) {
             row.focus = row.focus.saturating_sub(1);
         }
     }
@@ -497,6 +654,7 @@ impl Workspaces {
     pub fn open(&mut self, id: ToplevelId, left_of: Option<ToplevelId>) {
         match self.find(id) {
             Some((r, i)) => {
+                self.keep(r);
                 self.current = r;
                 self.rows[r].focus = i;
                 self.forget_left_name();
@@ -513,8 +671,9 @@ impl Workspaces {
         }
     }
 
-    /// A new window right of `origin`, in its row, while the view and every
-    /// row's focus stay where they are. False if `origin` is in no row.
+    /// A new window right of `origin`'s column, in its row, while the view
+    /// and every row's focus stay where they are. False if `origin` is in
+    /// no row.
     pub fn open_after(&mut self, id: ToplevelId, origin: ToplevelId) -> bool {
         if self.find(id).is_some() {
             return false;
@@ -522,9 +681,10 @@ impl Workspaces {
         let Some((r, i)) = self.find(origin) else {
             return false;
         };
+        let at = self.span(r, i).end;
         let row = &mut self.rows[r];
-        row.windows.insert(i + 1, id);
-        if row.focus > i {
+        row.windows.insert(at, id);
+        if row.focus >= at {
             row.focus += 1;
         }
         true
@@ -576,8 +736,9 @@ impl Workspaces {
         Some(id)
     }
 
-    /// Like [`Self::step`], but stops at the row's ends.
-    pub fn step_in_row(&mut self, dx: i32) -> Option<ToplevelId> {
+    /// One window along the row, whatever column it is in, as a narrow
+    /// output shows them: one at a time. Stops at the row's ends.
+    pub fn step_window(&mut self, dx: i32) -> Option<ToplevelId> {
         let row = &mut self.rows[self.current];
         let i = row.focus.checked_add_signed(dx as isize)?;
         let &id = row.windows.get(i)?;
@@ -585,18 +746,150 @@ impl Workspaces {
         Some(id)
     }
 
-    /// Swaps the focused window with its neighbour `dx` along the row; the
-    /// focus moves with it. False at the row's ends.
-    pub fn move_focused_in_row(&mut self, dx: i32) -> bool {
+    /// Swaps the focused window with the one `dx` along the row, whatever
+    /// column each is in; the focus moves with it. Each takes the other's
+    /// place in the stacks and its column's width. False at the row's ends.
+    pub fn move_focused_window(&mut self, dx: i32) -> bool {
         let row = &mut self.rows[self.current];
         let Some(i) = row.focus.checked_add_signed(dx.signum() as isize) else {
             return false;
         };
-        if i >= row.windows.len() {
+        if i >= row.windows.len() || i == row.focus {
             return false;
         }
+        let (a, b) = (row.windows[row.focus], row.windows[i]);
         row.windows.swap(row.focus, i);
         row.focus = i;
+        let (a_under, b_under) = (self.under.remove(&a), self.under.remove(&b));
+        if a_under {
+            self.under.insert(b);
+        }
+        if b_under {
+            self.under.insert(a);
+        }
+        let (a_width, b_width) = (self.widths.remove(&a), self.widths.remove(&b));
+        self.widths.extend(a_width.map(|w| (b, w)));
+        self.widths.extend(b_width.map(|w| (a, w)));
+        for id in [a, b] {
+            self.kept.remove(&id);
+            self.unmaximized.remove(&id);
+        }
+        true
+    }
+
+    /// The current row's columns, and which one holds the focus. `None`
+    /// on the empty workspace.
+    fn focused_span(&self) -> Option<(Vec<Range<usize>>, usize)> {
+        let spans = self.spans(self.current);
+        let focus = self.row().focus;
+        let at = spans.iter().position(|s| s.contains(&focus))?;
+        Some((spans, at))
+    }
+
+    /// `dx` columns along the row, to the window of that column the focus
+    /// last left from. Stops at the row's ends.
+    pub fn step_in_row(&mut self, dx: i32) -> Option<ToplevelId> {
+        let (spans, at) = self.focused_span()?;
+        let to = spans.get(at.checked_add_signed(dx as isize)?)?.clone();
+        self.keep(self.current);
+        let i = self.kept_in(self.current, to);
+        let row = &mut self.rows[self.current];
+        row.focus = i;
+        Some(row.windows[i])
+    }
+
+    /// `dy` windows down the focused column's stack. `None` past its top
+    /// and bottom.
+    pub fn step_in_column(&mut self, dy: i32) -> Option<ToplevelId> {
+        let (spans, at) = self.focused_span()?;
+        let row = &mut self.rows[self.current];
+        let i = row.focus.checked_add_signed(dy as isize)?;
+        if !spans[at].contains(&i) {
+            return None;
+        }
+        row.focus = i;
+        Some(row.windows[i])
+    }
+
+    /// Swaps the focused column with its neighbour `dx` along the row, every
+    /// window in them; the focus moves with it. False at the row's ends.
+    pub fn move_focused_in_row(&mut self, dx: i32) -> bool {
+        let Some((spans, at)) = self.focused_span() else {
+            return false;
+        };
+        let other = at.checked_add_signed(dx.signum() as isize);
+        let Some(other) = other.and_then(|i| spans.get(i)).filter(|_| dx != 0) else {
+            return false;
+        };
+        let mine = &spans[at];
+        let row = &mut self.rows[self.current];
+        if dx > 0 {
+            row.windows[mine.start..other.end].rotate_left(mine.len());
+            row.focus += other.len();
+        } else {
+            row.windows[other.start..mine.end].rotate_left(other.len());
+            row.focus -= other.len();
+        }
+        true
+    }
+
+    /// Swaps the focused window with its neighbour `dy` down its column's
+    /// stack; the focus moves with it. False at the stack's ends.
+    pub fn move_focused_in_column(&mut self, dy: i32) -> bool {
+        let Some((spans, at)) = self.focused_span() else {
+            return false;
+        };
+        let span = spans[at].clone();
+        let row = &mut self.rows[self.current];
+        let to = row.focus.checked_add_signed(dy.signum() as isize);
+        let Some(to) = to.filter(|i| span.contains(i) && dy != 0) else {
+            return false;
+        };
+        row.windows.swap(row.focus, to);
+        row.focus = to;
+        self.under.remove(&row.windows[span.start]);
+        self.under.extend(&row.windows[span.start + 1..span.end]);
+        true
+    }
+
+    /// The first window of the column right of the focused one joins the
+    /// bottom of the focused column's stack, at the column's width; the
+    /// focus stays. The window, if there was one.
+    pub fn consume(&mut self) -> Option<ToplevelId> {
+        let (spans, at) = self.focused_span()?;
+        let from = spans.get(at + 1)?;
+        let windows = &self.rows[self.current].windows;
+        let id = windows[from.start];
+        let width = self.width(windows[spans[at].start]);
+        // What was under it is its column's first now.
+        if let Some(next) = windows.get(from.start + 1) {
+            self.under.remove(next);
+        }
+        self.under.insert(id);
+        self.kept.remove(&id);
+        self.unmaximized.remove(&id);
+        self.widths.insert(id, width);
+        Some(id)
+    }
+
+    /// The focused window leaves its column's stack and becomes a column
+    /// of its own directly to the right, keeping the focus and the width.
+    /// False when it is alone in its column.
+    pub fn expel(&mut self) -> bool {
+        let Some((spans, at)) = self.focused_span() else {
+            return false;
+        };
+        let span = spans[at].clone();
+        if span.len() < 2 {
+            return false;
+        }
+        let r = self.current;
+        let i = self.rows[r].focus;
+        let id = self.rows[r].windows[i];
+        self.take(r, i);
+        let row = &mut self.rows[r];
+        row.windows.insert(span.end - 1, id);
+        row.focus = span.end - 1;
         true
     }
 
@@ -690,13 +983,12 @@ impl Workspaces {
         }
         let on_empty = self.current == self.rows.len() - 1;
         self.take(from, i);
-        let target = &mut self.rows[row];
-        let at = if target.windows.is_empty() {
+        let at = if self.rows[row].windows.is_empty() {
             0
         } else {
-            target.focus + 1
+            self.span(row, self.rows[row].focus).end
         };
-        target.windows.insert(at, id);
+        self.rows[row].windows.insert(at, id);
         self.normalize();
         if on_empty {
             self.current = self.rows.len() - 1;
@@ -747,6 +1039,9 @@ impl Workspaces {
         if deck_focus.len() != self.rows.len() {
             return;
         }
+        for r in 0..self.rows.len() {
+            self.keep(r);
+        }
         for (r, &f) in self.rows.iter_mut().zip(deck_focus) {
             r.focus = r.windows.len().saturating_sub(f + 1);
         }
@@ -773,7 +1068,7 @@ impl Workspaces {
     }
 
     /// What the minimap draws: the column widths of each workspace that has
-    /// windows, the focused window as `(row, column)` among those, and the
+    /// windows, the focused column as `(row, column)` among those, and the
     /// view's left edge over its row once [`Self::columns`] has moved it to
     /// show that window. `None` on the empty workspace.
     #[allow(clippy::type_complexity)]
@@ -783,18 +1078,43 @@ impl Workspaces {
             return None;
         }
         let occupied = |r: &&Row| !r.windows.is_empty();
-        let rows = self
-            .rows
-            .iter()
-            .filter(occupied)
-            .map(|r| r.windows.iter().map(|&w| self.width(w)).collect())
+        let rows = (0..self.rows.len())
+            .filter(|&r| occupied(&&self.rows[r]))
+            .map(|r| self.column_widths(r))
             .collect();
         let row = self.rows[..self.current].iter().filter(occupied).count();
-        let widths: Vec<f32> = cur.windows.iter().map(|&w| self.width(w)).collect();
-        let left: f32 = widths[..cur.focus].iter().sum();
+        let widths = self.column_widths(self.current);
+        let (_, focus) = self.focused_span()?;
+        let left: f32 = widths[..focus].iter().sum();
         let total: f32 = widths.iter().sum();
-        let scroll = scroll_to_show(cur.scroll, left, widths[cur.focus], total, center);
-        Some((rows, (row, cur.focus), scroll))
+        let scroll = scroll_to_show(cur.scroll, left, widths[focus], total, center);
+        Some((rows, (row, focus), scroll))
+    }
+
+    /// [`Self::strips`] without columns: every window is a screen of its
+    /// own, stacked in a column or not, and the view is on the focused one.
+    #[allow(clippy::type_complexity)]
+    pub fn screens(&self) -> Option<(Vec<Vec<f32>>, (usize, usize), f32)> {
+        let cur = self.row();
+        if cur.windows.is_empty() {
+            return None;
+        }
+        let occupied = |r: &&Row| !r.windows.is_empty();
+        let rows = self.rows.iter().filter(occupied);
+        let rows = rows.map(|r| vec![1.0; r.windows.len()]).collect();
+        let row = self.rows[..self.current].iter().filter(occupied).count();
+        Some((rows, (row, cur.focus), cur.focus as f32))
+    }
+
+    /// What the minimap splits its marks by: how many windows each column
+    /// of [`Self::strips`] holds, and where the focused one is in its
+    /// column's stack, from the top.
+    pub fn stacks(&self) -> (Vec<Vec<usize>>, usize) {
+        let occupied = |r: &usize| !self.rows[*r].windows.is_empty();
+        let counts = |r| self.spans(r).iter().map(Range::len).collect();
+        let stacks = (0..self.rows.len()).filter(occupied).map(counts).collect();
+        let place = self.focused().map_or(0, |id| self.stack(id).0);
+        (stacks, place)
     }
 
     /// One workspace per ` / `, the current one starred and each focused
@@ -1509,7 +1829,14 @@ mod tests {
     fn columns_tile_left_to_right_and_follow_the_focus() {
         let mut w = with(&[1, 2, 3]);
         let (cols, scroll) = w.columns(false);
-        assert_eq!(cols, vec![(1, 0.0, 0.5), (2, 0.5, 0.5), (3, 1.0, 0.5)]);
+        assert_eq!(
+            cols,
+            vec![
+                Tile::column(1, 0.0, 0.5),
+                Tile::column(2, 0.5, 0.5),
+                Tile::column(3, 1.0, 0.5)
+            ]
+        );
         assert_eq!(scroll, 0.5, "the new window is in view");
         w.focus(2);
         assert_eq!(w.columns(false).1, 0.5, "2 was visible already");
@@ -1733,5 +2060,447 @@ mod tests {
         assert_eq!(w.windows(), vec![3, 1, 2]);
         assert_eq!(w.before(2), Some(1));
         assert_eq!(w.before(1), None);
+    }
+
+    /// The current row: columns apart by a space, a stack's windows by `/`
+    /// top to bottom, the focused window bracketed.
+    fn stacks(w: &Workspaces) -> String {
+        let row = w.row();
+        let column = |span: Range<usize>| {
+            let name = |i: usize| match i == row.focus {
+                true => format!("[{}]", row.windows[i]),
+                false => row.windows[i].to_string(),
+            };
+            span.map(name).collect::<Vec<_>>().join("/")
+        };
+        let columns: Vec<String> = w.spans(w.current).into_iter().map(column).collect();
+        columns.join(" ")
+    }
+
+    /// 1, 2 and 3 stacked in one column with 4 beside it, the focus on 1.
+    fn stacked() -> Workspaces {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.focus(1);
+        w.consume();
+        w.consume();
+        assert_eq!(stacks(&w), "[1]/2/3 4");
+        w
+    }
+
+    #[test]
+    fn consuming_puts_the_window_on_the_right_under_the_focused_column() {
+        let mut w = with(&[1, 2, 3]);
+        w.focus(1);
+        assert_eq!(w.consume(), Some(2));
+        assert_eq!(stacks(&w), "[1]/2 3", "the focus stays");
+        assert_eq!(w.consume(), Some(3), "at the bottom");
+        assert_eq!(stacks(&w), "[1]/2/3");
+        assert_eq!(w.consume(), None, "nothing to the right");
+        assert_eq!(layout(&w), [vec![1, 2, 3], vec![]], "the row's order holds");
+        assert_eq!(w.stack(1), (0, 3));
+        assert_eq!(w.stack(3), (2, 3));
+        assert_eq!(w.column_of(2), [1, 2, 3]);
+    }
+
+    #[test]
+    fn consuming_takes_only_the_first_window_of_a_stack() {
+        let mut w = with(&[1, 2, 3]);
+        w.focus(2);
+        w.consume();
+        w.focus(1);
+        assert_eq!(stacks(&w), "[1] 2/3");
+        assert_eq!(w.consume(), Some(2));
+        assert_eq!(stacks(&w), "[1]/2 3", "3 is a column of its own");
+        assert_eq!(w.stack(3), (0, 1));
+    }
+
+    #[test]
+    fn consuming_from_the_middle_of_a_stack_adds_to_its_bottom() {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.focus(1);
+        w.consume();
+        w.step_in_column(1);
+        assert_eq!(stacks(&w), "1/[2] 3 4");
+        assert_eq!(w.consume(), Some(3));
+        assert_eq!(stacks(&w), "1/[2]/3 4");
+    }
+
+    #[test]
+    fn a_consumed_window_takes_the_column_s_width() {
+        let mut w = with(&[1, 2]);
+        w.cycle_width(2);
+        w.focus(1);
+        w.cycle_width(1);
+        w.cycle_width(1);
+        assert_eq!((w.width(1), w.width(2)), (1.0, 2.0 / 3.0));
+        w.consume();
+        assert_eq!(w.width(2), 1.0);
+    }
+
+    #[test]
+    fn nothing_is_consumed_or_expelled_on_the_empty_workspace() {
+        let mut w = Workspaces::new();
+        assert_eq!(w.consume(), None);
+        assert!(!w.expel());
+        assert_eq!(w.step_in_column(1), None);
+        assert!(!w.move_focused_in_column(1));
+    }
+
+    #[test]
+    fn expelling_makes_the_focused_window_the_column_to_the_right() {
+        let mut w = stacked();
+        assert!(w.expel());
+        assert_eq!(stacks(&w), "2/3 [1] 4", "the one under it leads the column");
+        assert!(!w.expel(), "alone in its column");
+        w.step_in_row(-1);
+        w.step_in_column(1);
+        assert_eq!(stacks(&w), "2/[3] 1 4");
+        assert!(w.expel());
+        assert_eq!(stacks(&w), "2 [3] 1 4");
+        assert_eq!(layout(&w), [vec![2, 3, 1, 4], vec![]]);
+    }
+
+    #[test]
+    fn expelling_from_the_middle_keeps_the_rest_stacked() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        assert!(w.expel());
+        assert_eq!(stacks(&w), "1/3 [2] 4");
+        assert_eq!(w.width(2), w.width(1), "at the column's width");
+    }
+
+    #[test]
+    fn consuming_what_was_expelled_puts_it_back_at_the_bottom() {
+        let mut w = stacked();
+        w.expel();
+        w.step_in_row(-1);
+        assert_eq!(stacks(&w), "[2]/3 1 4");
+        w.consume();
+        assert_eq!(stacks(&w), "[2]/3/1 4");
+    }
+
+    #[test]
+    fn the_focus_steps_within_a_stack_and_stops_at_its_ends() {
+        let mut w = stacked();
+        assert_eq!(w.step_in_column(-1), None, "at the top");
+        assert_eq!(w.step_in_column(1), Some(2));
+        assert_eq!(w.step_in_column(1), Some(3));
+        assert_eq!(w.step_in_column(1), None, "at the bottom");
+        assert_eq!(stacks(&w), "1/2/[3] 4");
+        assert_eq!(w.step_in_column(-1), Some(2));
+        w.step_in_row(1);
+        assert_eq!(w.step_in_column(1), None, "a column of one");
+        assert_eq!(w.step_in_column(-1), None);
+    }
+
+    #[test]
+    fn stepping_along_the_row_goes_by_column_and_each_keeps_its_window() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        assert_eq!(w.step_in_row(1), Some(4), "past the rest of the stack");
+        assert_eq!(w.step_in_row(1), None, "the row's end");
+        assert_eq!(w.step_in_row(-1), Some(2), "where the focus left it");
+        assert_eq!(stacks(&w), "1/[2]/3 4");
+        assert_eq!(w.step_in_row(-1), None);
+    }
+
+    #[test]
+    fn a_column_keeps_its_window_when_the_focus_is_taken_elsewhere() {
+        let mut w = stacked();
+        w.step_in_column(2);
+        w.focus(4);
+        assert_eq!(w.step_in_row(-1), Some(3));
+        w.focus(1);
+        w.step_in_row(1);
+        assert_eq!(w.step_in_row(-1), Some(1));
+        // A window that opens takes the focus from the stack too.
+        w.step_in_column(1);
+        w.focus(5);
+        assert_eq!(stacks(&w), "1/2/3 [5] 4");
+        assert_eq!(w.step_in_row(-1), Some(2));
+    }
+
+    #[test]
+    fn a_column_whose_kept_window_went_comes_back_to_its_top() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        w.step_in_row(1);
+        w.remove(2);
+        assert_eq!(w.step_in_row(-1), Some(1));
+        assert_eq!(stacks(&w), "[1]/3 4");
+    }
+
+    #[test]
+    fn closing_in_a_stack_passes_the_focus_down_and_up_at_the_bottom() {
+        let mut w = stacked();
+        w.remove(1);
+        assert_eq!(stacks(&w), "[2]/3 4", "down, and 2 leads the column");
+        w.step_in_column(1);
+        w.remove(3);
+        assert_eq!(stacks(&w), "[2] 4", "up at the bottom");
+        assert_eq!(w.stack(2), (0, 1));
+    }
+
+    #[test]
+    fn closing_an_unfocused_window_of_a_stack_leaves_the_focus() {
+        let mut w = stacked();
+        w.step_in_column(2);
+        w.remove(1);
+        assert_eq!(stacks(&w), "2/[3] 4");
+        w.remove(2);
+        assert_eq!(stacks(&w), "[3] 4");
+        let mut w = stacked();
+        w.step_in_row(1);
+        w.remove(3);
+        assert_eq!(stacks(&w), "1/2 [4]");
+    }
+
+    #[test]
+    fn closing_a_lone_column_beside_a_stack_passes_the_focus_as_before() {
+        let mut w = stacked();
+        w.step_in_row(1);
+        w.remove(4);
+        assert_eq!(stacks(&w), "1/2/[3]", "left at the row's end");
+    }
+
+    #[test]
+    fn a_new_window_opens_as_a_column_right_of_the_focused_stack() {
+        let mut w = stacked();
+        w.focus(5);
+        assert_eq!(stacks(&w), "1/2/3 [5] 4");
+        let mut w = stacked();
+        w.step_in_column(2);
+        w.open(6, Some(3));
+        assert_eq!(stacks(&w), "[6] 1/2/3 4", "left of the whole column");
+        assert!(w.open_after(7, 1));
+        assert_eq!(
+            stacks(&w),
+            "[6] 1/2/3 7 4",
+            "after the column of its origin"
+        );
+    }
+
+    #[test]
+    fn the_windows_of_a_stack_share_its_column_s_place_and_split_its_height() {
+        let mut w = stacked();
+        let (cols, scroll) = w.columns(false);
+        let third = 1.0 / 3.0;
+        let tile = |id, place: f32| Tile {
+            id,
+            left: 0.0,
+            width: 0.5,
+            top: place * third,
+            height: third,
+        };
+        assert_eq!(
+            cols,
+            vec![
+                tile(1, 0.0),
+                tile(2, 1.0),
+                tile(3, 2.0),
+                Tile::column(4, 0.5, 0.5)
+            ]
+        );
+        assert_eq!(scroll, 0.0, "two columns fit the view");
+    }
+
+    #[test]
+    fn a_stack_counts_once_in_the_row_s_width_and_on_the_minimap() {
+        let mut w = stacked();
+        w.focus(5);
+        w.focus(6);
+        assert_eq!(stacks(&w), "1/2/3 5 [6] 4");
+        assert_eq!(w.clamp_scroll(9.0), 1.0, "four half-width columns");
+        let (rows, focus, _) = w.strips(false).unwrap();
+        assert_eq!(rows, [vec![0.5; 4]]);
+        assert_eq!(focus, (0, 2));
+        w.focus(2);
+        assert_eq!(w.strips(false).unwrap().1, (0, 0));
+    }
+
+    #[test]
+    fn width_actions_act_on_the_whole_column() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        w.cycle_width(2);
+        assert_eq!([w.width(1), w.width(2), w.width(3)], [2.0 / 3.0; 3]);
+        assert_eq!(w.width(4), 0.5);
+        w.step_width(2, false);
+        assert_eq!([w.width(1), w.width(3)], [0.5; 2]);
+        w.toggle_maximize_width(2);
+        assert_eq!([w.width(1), w.width(2), w.width(3)], [1.0; 3]);
+        w.toggle_maximize_width(2);
+        assert_eq!([w.width(1), w.width(2), w.width(3)], [0.5; 3]);
+        w.columns(false);
+        let (cols, _) = w.columns(false);
+        assert_eq!(cols[3].left, 0.5, "one column's width before 4");
+    }
+
+    #[test]
+    fn moving_along_the_row_swaps_whole_columns() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        assert!(w.move_focused_in_row(1));
+        assert_eq!(stacks(&w), "4 1/[2]/3");
+        assert!(!w.move_focused_in_row(1), "the row's end");
+        assert!(w.move_focused_in_row(-1));
+        assert_eq!(stacks(&w), "1/[2]/3 4");
+        w.step_in_row(1);
+        assert!(w.move_focused_in_row(-1), "a column of one past a stack");
+        assert_eq!(stacks(&w), "[4] 1/2/3");
+        assert!(!w.move_focused_in_row(-1));
+    }
+
+    #[test]
+    fn moving_within_a_stack_swaps_with_the_neighbour_and_stops_at_its_ends() {
+        let mut w = stacked();
+        assert!(!w.move_focused_in_column(-1), "at the top");
+        assert!(w.move_focused_in_column(1));
+        assert_eq!(stacks(&w), "2/[1]/3 4", "2 leads the column now");
+        assert!(w.move_focused_in_column(1));
+        assert_eq!(stacks(&w), "2/3/[1] 4");
+        assert!(!w.move_focused_in_column(1), "at the bottom");
+        assert!(w.move_focused_in_column(-1));
+        assert!(w.move_focused_in_column(-1));
+        assert_eq!(stacks(&w), "[1]/2/3 4");
+        w.step_in_row(1);
+        assert!(!w.move_focused_in_column(1), "a column of one");
+    }
+
+    #[test]
+    fn carrying_to_another_workspace_takes_only_the_window_as_its_own_column() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        assert!(w.move_focused(1, open));
+        assert_eq!(layout(&w), [vec![1, 3, 4], vec![2], vec![]]);
+        assert_eq!(stacks(&w), "[2]");
+        w.step_row(-1);
+        assert_eq!(stacks(&w), "1/[3] 4", "the rest stay stacked");
+        // Onto a workspace with a stack: beside it, not into it.
+        w.step_in_row(1);
+        w.step_row(1);
+        w.focus(5);
+        w.step_in_row(-1);
+        w.consume();
+        assert_eq!(stacks(&w), "[2]/5");
+        w.step_row(-1);
+        assert!(w.move_focused(1, open));
+        assert_eq!(stacks(&w), "2/5 [4]");
+        assert_eq!(w.stack(4), (0, 1));
+    }
+
+    #[test]
+    fn carrying_the_first_of_a_stack_leaves_the_next_to_lead_it() {
+        let mut w = stacked();
+        assert!(w.move_focused(1, open));
+        w.step_row(-1);
+        assert_eq!(stacks(&w), "[2]/3 4");
+        assert!(w.move_aside(2, 1));
+        assert_eq!(layout(&w), [vec![3, 4], vec![1, 2], vec![]]);
+        assert_eq!(stacks(&w), "[3] 4");
+        w.step_row(1);
+        assert_eq!(stacks(&w), "[1] 2", "aside lands as a column too");
+    }
+
+    #[test]
+    fn slotting_takes_a_window_out_of_its_stack_and_never_into_one() {
+        let mut w = stacked();
+        w.slot(2, 0);
+        assert_eq!(stacks(&w), "2 [1]/3 4");
+        w.slot(4, 2);
+        assert_eq!(stacks(&w), "2 [1]/3 4", "past the stack that place is in");
+        w.slot(2, 9);
+        assert_eq!(stacks(&w), "[1]/3 4 2");
+        w.slot(1, 1);
+        assert_eq!(stacks(&w), "3 [1] 4 2", "the focus stays with its window");
+    }
+
+    #[test]
+    fn a_swipe_settles_on_a_column_and_the_window_it_kept() {
+        let mut w = stacked();
+        w.focus(5);
+        w.focus(6);
+        w.focus(2);
+        w.step_in_row(1);
+        w.columns(false);
+        assert_eq!(stacks(&w), "1/2/3 [5] 6 4");
+        // A flick left from 5 lands on the stack, on the window it kept.
+        assert_eq!(w.settle_swipe(0.0, -0.3, -2.0, 0.2, false), Some(2));
+        assert_eq!(stacks(&w), "1/[2]/3 5 6 4");
+        // And one right from the stack goes a column on, not down the stack.
+        assert_eq!(w.settle_swipe(0.4, 0.4, 0.0, 0.2, false), Some(5));
+    }
+
+    #[test]
+    fn the_switcher_s_view_and_decks_see_a_stack_as_windows_in_a_row() {
+        let mut w = stacked();
+        w.step_in_column(1);
+        assert_eq!(w.deck(), (vec![4, 3, 2, 1], 2));
+        w.set_view(0, &[0, 0]);
+        assert_eq!(stacks(&w), "1/2/3 [4]");
+        assert_eq!(w.step_in_row(-1), Some(2), "the stack kept its window");
+    }
+
+    #[test]
+    fn the_minimap_is_told_how_many_windows_each_column_stacks() {
+        let mut w = stacked();
+        w.step_in_column(2);
+        assert!(w.move_focused(1, open));
+        assert_eq!(stacks(&w), "[3]");
+        assert_eq!(w.stacks(), (vec![vec![2, 1], vec![1]], 0));
+        w.step_row(-1);
+        assert_eq!(stacks(&w), "1/[2] 4");
+        assert_eq!(w.stacks(), (vec![vec![2, 1], vec![1]], 1));
+        assert_eq!(Workspaces::new().stacks(), (vec![], 0));
+    }
+
+    #[test]
+    fn a_narrow_output_steps_through_a_stack_s_windows_one_at_a_time() {
+        let mut w = stacked();
+        assert_eq!(w.step_window(1), Some(2));
+        assert_eq!(w.step_window(1), Some(3));
+        assert_eq!(w.step_window(1), Some(4));
+        assert_eq!(w.step_window(1), None, "the row's end");
+        assert_eq!(w.step_window(-3), Some(1));
+        assert_eq!(w.step_window(-1), None);
+        assert_eq!(stacks(&w), "[1]/2/3 4", "the stacks are as they were");
+    }
+
+    #[test]
+    fn a_narrow_output_moves_one_window_and_the_stacks_keep_their_shape() {
+        let mut w = stacked();
+        w.cycle_width(4);
+        w.step_window(2);
+        assert!(w.move_focused_window(1));
+        assert_eq!(stacks(&w), "1/2/4 [3]", "past the stack's end, out of it");
+        assert_eq!(layout(&w), [vec![1, 2, 4, 3], vec![]]);
+        assert_eq!(
+            (w.width(4), w.width(3)),
+            (0.5, 2.0 / 3.0),
+            "widths stay put"
+        );
+        assert!(!w.move_focused_window(1), "the row's end");
+        assert!(w.move_focused_window(-1));
+        assert!(w.move_focused_window(-1));
+        assert!(w.move_focused_window(-1));
+        assert_eq!(stacks(&w), "[3]/1/2 4", "to the top of the stack");
+        assert!(!w.move_focused_window(-1));
+        assert_eq!(w.stack(3), (0, 3));
+    }
+
+    #[test]
+    fn without_columns_the_minimap_shows_every_window_as_a_screen() {
+        let mut w = stacked();
+        w.step_in_column(2);
+        w.move_focused(1, open);
+        w.step_row(-1);
+        assert_eq!(stacks(&w), "1/[2] 4");
+        assert_eq!(
+            w.screens(),
+            Some((vec![vec![1.0; 3], vec![1.0]], (0, 1), 1.0)),
+            "a stack's windows side by side"
+        );
+        w.step_row(2);
+        assert_eq!(w.screens(), None, "the empty workspace");
     }
 }

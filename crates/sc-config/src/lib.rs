@@ -61,7 +61,9 @@ pub enum Action {
     SwitcherPrev,
     WorkspaceUp,
     WorkspaceDown,
-    /// Carries the front window to the neighbouring workspace.
+    /// Wide outputs: moves the front window up or down its column's stack.
+    /// At the stack's ends, and everywhere else, carries it to the
+    /// neighbouring workspace.
     MoveWindowUp,
     MoveWindowDown,
     /// Workspace 1 to 9, from the top.
@@ -69,11 +71,23 @@ pub enum Action {
     /// Locks the current workspace so it stays when it empties, or unlocks
     /// it. Locked workspaces come back on start.
     WorkspaceLock,
-    /// The neighbouring window in the workspace. Stops at its ends.
+    /// The neighbouring column in the workspace, at the window of it that
+    /// last had the focus. Stops at its ends. Without columns, the
+    /// neighbouring window.
     WindowLeft,
     WindowRight,
-    /// Swaps the front window with its neighbour in the workspace. Stops at
-    /// its ends.
+    /// Wide outputs: the neighbouring window in the front column's stack.
+    /// At the stack's ends, and everywhere else, the neighbouring workspace.
+    WindowUp,
+    WindowDown,
+    /// Wide outputs: the first window of the column to the right joins the
+    /// bottom of the front column, a vertical split. The focus stays.
+    ConsumeWindowIntoColumn,
+    /// Wide outputs: the front window leaves its column's stack for a
+    /// column of its own directly to the right.
+    ExpelWindowFromColumn,
+    /// Swaps the front column with its neighbour in the workspace. Stops at
+    /// its ends. Without columns, the front window with the one beside it.
     MoveWindowLeft,
     MoveWindowRight,
     /// Wide outputs: the front column's next preset width.
@@ -166,6 +180,18 @@ pub const ACTIONS: &[Named] = &[
     ),
     named(Action::WindowLeft, "window-left", ""),
     named(Action::WindowRight, "window-right", ""),
+    named(Action::WindowUp, "window-up", ""),
+    named(Action::WindowDown, "window-down", ""),
+    named(
+        Action::ConsumeWindowIntoColumn,
+        "consume-window-into-column",
+        "stack window into column",
+    ),
+    named(
+        Action::ExpelWindowFromColumn,
+        "expel-window-from-column",
+        "pull window out of column",
+    ),
     named(
         Action::MoveWindowLeft,
         "move-window-left",
@@ -2754,8 +2780,8 @@ mod tests {
         };
         assert_eq!(arrow("Left", false), Some(Action::WindowLeft));
         assert_eq!(arrow("Right", false), Some(Action::WindowRight));
-        assert_eq!(arrow("Up", false), Some(Action::WorkspaceUp));
-        assert_eq!(arrow("Down", false), Some(Action::WorkspaceDown));
+        assert_eq!(arrow("Up", false), Some(Action::WindowUp));
+        assert_eq!(arrow("Down", false), Some(Action::WindowDown));
         assert_eq!(arrow("Left", true), Some(Action::MoveWindowLeft));
         assert_eq!(arrow("Down", true), Some(Action::MoveWindowDown));
         let super_key = |key: &str| {
@@ -2764,6 +2790,10 @@ mod tests {
                 .find(|b| b.key == key && b.mods.logo && !b.mods.shift)
                 .map(|b| b.action.clone())
         };
+        assert_eq!(super_key("j"), Some(Action::WindowDown));
+        assert_eq!(super_key("k"), Some(Action::WindowUp));
+        assert_eq!(super_key("comma"), Some(Action::ConsumeWindowIntoColumn));
+        assert_eq!(super_key("period"), Some(Action::ExpelWindowFromColumn));
         assert_eq!(super_key("m"), Some(Action::MaximizeColumnWidth));
         assert_eq!(super_key("f"), Some(Action::ToggleFullscreen));
         assert_eq!(super_key("plus"), Some(Action::GrowColumnWidth));
