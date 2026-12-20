@@ -918,15 +918,21 @@ impl State {
     /// After a step sideways or to another workspace under an app.
     pub(crate) fn show_minimap(&mut self) {
         let now = std::time::Instant::now();
-        match self.workspaces.strips(self.center_focused_column) {
-            Some((mut rows, current, mut scroll)) => {
-                if !self.columns_mode() {
-                    // No columns: each window is the whole screen.
-                    rows.iter_mut().flatten().for_each(|w| *w = 1.0);
-                    scroll = current.1 as f32;
-                }
+        let wide = self.columns_mode();
+        let strips = if wide {
+            self.workspaces.strips(self.center_focused_column)
+        } else {
+            // No columns: each window is the whole screen, stacked or not.
+            self.workspaces.screens()
+        };
+        match strips {
+            Some((rows, current, scroll)) => {
                 let labels = self.minimap_labels(now);
                 self.minimap.show(rows, current, scroll, labels, now);
+                if wide {
+                    let (stacks, place) = self.workspaces.stacks();
+                    self.minimap.stacked(stacks, place);
+                }
             }
             // Home, which shows none.
             None => self.minimap.hide(),

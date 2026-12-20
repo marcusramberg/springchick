@@ -443,6 +443,10 @@ pub fn allowed_while_locked(action: &Action) -> bool {
         | Action::Workspace(_)
         | Action::WindowLeft
         | Action::WindowRight
+        | Action::WindowUp
+        | Action::WindowDown
+        | Action::ConsumeWindowIntoColumn
+        | Action::ExpelWindowFromColumn
         | Action::MoveWindowLeft
         | Action::MoveWindowRight
         | Action::CycleColumnWidth
@@ -491,6 +495,10 @@ fn keeps_omnibar(action: &Action) -> bool {
             | Action::WorkspaceLock
             | Action::WindowLeft
             | Action::WindowRight
+            | Action::WindowUp
+            | Action::WindowDown
+            | Action::ConsumeWindowIntoColumn
+            | Action::ExpelWindowFromColumn
             | Action::MoveWindowUp
             | Action::MoveWindowDown
             | Action::MoveWindowLeft
@@ -546,8 +554,12 @@ pub fn run_action(state: &mut State, action: Action) {
         Action::SwitcherPrev => state.switcher_step(-1),
         Action::WorkspaceUp => state.workspace_step(-1, false),
         Action::WorkspaceDown => state.workspace_step(1, false),
-        Action::MoveWindowUp => state.workspace_step(-1, true),
-        Action::MoveWindowDown => state.workspace_step(1, true),
+        Action::MoveWindowUp => state.move_window_in_column(-1),
+        Action::MoveWindowDown => state.move_window_in_column(1),
+        Action::WindowUp => state.window_step_in_column(-1),
+        Action::WindowDown => state.window_step_in_column(1),
+        Action::ConsumeWindowIntoColumn => state.consume_window_into_column(),
+        Action::ExpelWindowFromColumn => state.expel_window_from_column(),
         Action::Workspace(n) => state.workspace_go((n as usize).saturating_sub(1)),
         Action::WorkspaceLock => state.toggle_workspace_lock(),
         Action::WindowLeft => state.window_step(-1),
@@ -762,6 +774,10 @@ mod tests {
             Action::Workspace(3),
             Action::WindowLeft,
             Action::WindowRight,
+            Action::WindowUp,
+            Action::WindowDown,
+            Action::ConsumeWindowIntoColumn,
+            Action::ExpelWindowFromColumn,
             Action::MoveWindowUp,
             Action::MoveWindowDown,
             Action::MoveWindowLeft,

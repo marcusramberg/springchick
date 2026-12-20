@@ -340,12 +340,22 @@ long_press_ms = 800
 # workspace-up, workspace-down, workspace-1 to workspace-9,
 # workspace-lock (the workspace stays when it empties, and comes back on
 # start; again unlocks it),
-# window-left, window-right, move-window-left, move-window-right,
+# window-left, window-right (by column; each column comes back to the
+# window of it that last had the focus), move-window-left, move-window-right
+# (the whole column). A phone shows one window at a time, also those stacked
+# in a column, so there these four go by window,
+# window-up, window-down (wide outputs: within the column's stack; at its
+# ends, and on a phone, workspace-up and workspace-down),
+# consume-window-into-column (wide outputs: the first window of the column to
+# the right joins the bottom of the focused column, a vertical split),
+# expel-window-from-column (the focused window leaves its stack for a column
+# of its own directly to the right),
 # cycle-column-width, overview, omnibar, omnibar-overview, omnibar-rename,
 # omnibar-notices, dismiss-banner,
 # grow-column-width, shrink-column-width,
 # maximize-column-width (the whole width, and back to the width it had),
-# move-window-up, move-window-down,
+# move-window-up, move-window-down (wide outputs: within the column's stack;
+# at its ends, and on a phone, to the neighbouring workspace),
 # screenshot (PNG to the clipboard), screenshot-region (drag out a
 # rectangle; a PNG of it to the clipboard; Escape cancels),
 # logout (end the session), lock (sc-lock, or `[main] locker`), sleep,
@@ -442,12 +452,12 @@ action = "window-right"
 [[keybinds.binding]]
 key = "k"
 mods = ["Super"]
-action = "workspace-up"
+action = "window-up"
 
 [[keybinds.binding]]
 key = "j"
 mods = ["Super"]
-action = "workspace-down"
+action = "window-down"
 
 [[keybinds.binding]]
 key = "h"
@@ -483,12 +493,12 @@ action = "window-right"
 [[keybinds.binding]]
 key = "Up"
 mods = ["Super"]
-action = "workspace-up"
+action = "window-up"
 
 [[keybinds.binding]]
 key = "Down"
 mods = ["Super"]
-action = "workspace-down"
+action = "window-down"
 
 [[keybinds.binding]]
 key = "Left"
@@ -509,6 +519,16 @@ action = "move-window-up"
 key = "Down"
 mods = ["Super", "Shift"]
 action = "move-window-down"
+
+[[keybinds.binding]]
+key = "comma"
+mods = ["Super"]
+action = "consume-window-into-column"
+
+[[keybinds.binding]]
+key = "period"
+mods = ["Super"]
+action = "expel-window-from-column"
 
 [[keybinds.binding]]
 key = "r"

@@ -784,15 +784,20 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Columns => {
             let front = crate::ui_state::desired_focus(&state.ui);
-            let cols: Vec<String> = state
-                .columns
-                .iter()
-                .map(|(t, r)| {
-                    let star = if Some(*t) == front { "*" } else { "" };
-                    format!("{star}{t}@{:.0},{:.0}+{:.0}x{:.0}", r.x, r.y, r.w, r.h)
-                })
-                .collect();
-            let _ = reply.send(format!("ok {}\n", cols.join(" ")));
+            // Columns a space apart; the windows stacked in one, a slash.
+            let mut cols = String::new();
+            for (t, r) in &state.columns {
+                let (place, _) = state.workspaces.stack(*t);
+                let sep = match (cols.is_empty(), place) {
+                    (true, _) => "",
+                    (false, 0) => " ",
+                    (false, _) => "/",
+                };
+                let star = if Some(*t) == front { "*" } else { "" };
+                let (x, y) = (r.x, r.y);
+                cols += &format!("{sep}{star}{t}@{x:.0},{y:.0}+{:.0}x{:.0}", r.w, r.h);
+            }
+            let _ = reply.send(format!("ok {cols}\n"));
         }
         DebugCmd::Pip => {
             let _ = reply.send(format!("ok {}\n", state.pip_dump()));

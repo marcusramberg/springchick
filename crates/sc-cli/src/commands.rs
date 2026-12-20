@@ -381,7 +381,7 @@ pub const COMMANDS: &[Command] = &[
         name: "columns",
         group: Group::Inspect,
         args: &[],
-        help: "The columns tiled on a wide output",
+        help: "The columns tiled on a wide output, and the windows stacked in each",
         examples: &["columns"],
     },
     Command {
