@@ -342,6 +342,14 @@ impl State {
                 self.event(&block, "paste", json!({"text": text}));
             }
             Request::Focus { block, focused } => {
+                if focused && let Some(b) = self.blocks.get(&block) {
+                    let (session, size) = (b.session.clone(), b.size);
+                    self.send(
+                        "session.own_block",
+                        json!({"session_id": session, "block_ids": [block]}),
+                    );
+                    self.send(RESIZE, proto::block(&session, &block, size.args()));
+                }
                 let action = if focused { "in" } else { "out" };
                 self.event(&block, "focus", json!({"action": action}));
             }
@@ -1122,6 +1130,13 @@ mod tests {
                 block: block(),
                 focused,
             });
+            if focused {
+                assert_eq!(
+                    peer.take("session.own_block"),
+                    json!({"session_id": "session:1", "block_ids": ["block:1"]})
+                );
+                assert_eq!(peer.take(RESIZE)["args"]["columns"], 80);
+            }
             assert_eq!(
                 peer.take("block.event"),
                 event("focus", json!({"action": action}))
