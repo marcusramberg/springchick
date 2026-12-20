@@ -802,15 +802,15 @@ impl Workspaces {
         true
     }
 
-    /// Takes `id` out of its column's stack, as a column of its own
-    /// directly to the right; the focus stays on the window that had it.
-    /// False when it is alone in its column.
+    /// Takes `id` out from under the window above it in its stack, as a
+    /// column of its own directly to the right; the focus stays on the
+    /// window that had it. False when it is at the top of its column.
     pub fn unstack(&mut self, id: ToplevelId) -> bool {
         let Some((r, i)) = self.find(id) else {
             return false;
         };
         let span = self.span(r, i);
-        if span.len() < 2 {
+        if i == span.start {
             return false;
         }
         let row = &self.rows[r];
@@ -2579,10 +2579,11 @@ mod tests {
     fn a_window_taken_out_of_its_stack_is_the_column_to_the_right() {
         let mut w = stacked();
         w.step_in_column(2);
-        assert!(w.unstack(1));
-        assert_eq!(stacks(&w), "2/[3] 1 4", "the focus stays with its window");
+        assert!(!w.unstack(1), "at the top of its column, under nothing");
+        assert!(w.unstack(2));
+        assert_eq!(stacks(&w), "1/[3] 2 4", "the focus stays with its window");
         assert!(w.unstack(3));
-        assert_eq!(stacks(&w), "2 [3] 1 4");
+        assert_eq!(stacks(&w), "1 [3] 2 4");
         assert!(!w.unstack(3), "alone in its column");
         assert!(!w.unstack(9));
     }
