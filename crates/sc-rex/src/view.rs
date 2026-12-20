@@ -84,6 +84,15 @@ pub fn window_of(view: &Value, block: &str) -> Option<(String, usize)> {
     })
 }
 
+/// The window that comes after `window` in the session's order.
+pub fn window_after(view: &Value, window: &str) -> Option<String> {
+    let windows = view["windows"].as_array()?;
+    let at = windows.iter().position(|w| w["window_id"] == window)?;
+    windows.get(at + 1)?["window_id"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// Whether `view` is session `id`'s own view and shows no window: what a
 /// session is ended on. An answer of any other shape is not empty.
 pub fn is_empty(view: &Value, id: &str) -> bool {
@@ -229,6 +238,9 @@ mod tests {
         assert_eq!(window_of(&view, "b"), Some(("w1".into(), 2)));
         assert_eq!(window_of(&view, "d"), Some(("w2".into(), 2)));
         assert_eq!(window_of(&view, "e"), None);
+        assert_eq!(window_after(&view, "w1"), Some("w2".into()));
+        assert_eq!(window_after(&view, "w2"), None);
+        assert_eq!(window_after(&view, "w9"), None);
     }
 
     #[test]

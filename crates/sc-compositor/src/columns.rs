@@ -889,7 +889,20 @@ impl State {
     /// ends (and wherever there are no columns) to the workspace that way.
     pub(crate) fn move_window_in_column(&mut self, dy: i32) {
         let stacked = self.columns_mode() && matches!(self.ui, UiState::App { .. });
+        let before = self
+            .workspaces
+            .focused()
+            .map(|id| self.workspaces.column_of(id));
         if stacked && self.workspaces.move_focused_in_column(dy) {
+            // It changed places with the one that is where it was.
+            let id = self.workspaces.focused();
+            let was = id.zip(before).and_then(|(id, column)| {
+                let at = column.iter().position(|w| *w == id)?;
+                Some((id, *self.workspaces.column_of(id).get(at)?))
+            });
+            if let Some((id, other)) = was {
+                self.rex_swapped(id, other);
+            }
             self.show_minimap();
         } else {
             self.workspace_step(dy, true);
@@ -905,6 +918,7 @@ impl State {
         if let Some(tid) = self.workspaces.consume() {
             // One that was out of view is sized as it comes in.
             self.resize_if_stale(tid);
+            self.rex_stacked(tid);
             self.show_minimap();
         }
     }
@@ -915,7 +929,14 @@ impl State {
         if !self.columns_mode() || !matches!(self.ui, UiState::App { .. }) {
             return;
         }
+        let stack = self
+            .workspaces
+            .focused()
+            .map(|id| (id, self.workspaces.column_of(id)));
         if self.workspaces.expel() {
+            if let Some((id, column)) = stack {
+                self.rex_unstacked(id, &column);
+            }
             self.show_minimap();
         }
     }
