@@ -1436,7 +1436,7 @@ mod tests {
     fn a_block_that_would_not_move_shakes() {
         let mut desk = desk();
         desk.take(move_block(A, "block:2", Some(B), None));
-        let moved = moved("block:2", Err("its window holds other blocks".into()));
+        let moved = moved("block:2", Err("conflict".into()));
         let shake = Effect::Shake {
             endpoint: FOX.into(),
             block: "block:2".into(),

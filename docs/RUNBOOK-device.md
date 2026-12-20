@@ -111,7 +111,7 @@ command = "foot"
 | `grow-column-width` / `shrink-column-width` | wide outputs: the front column one step wider or narrower (a quarter, a third, half, two thirds, three quarters, all), wrapping |
 | `maximize-column-width` | wide outputs: the front column to the whole width, and back to the width it had |
 | `overview` | zoom out to every workspace, or back |
-| `move-window-up` / `move-window-down` | wide outputs: move the front window up or down its column's stack. At the stack's ends, and on a phone, carry the front window to the neighbouring workspace, past Rex sessions' (above them all, a new one at the top); a session's block moves into the nearest session that way on its own machine, or down past the last into a new session at the bottom; the session it leaves empty ends. Its session's only block with nowhere to go, or one whose Rex window holds other blocks, stays and shakes |
+| `move-window-up` / `move-window-down` | wide outputs: move the front window up or down its column's stack. At the stack's ends, and on a phone, carry the front window to the neighbouring workspace, past Rex sessions' (above them all, a new one at the top); a session's block moves into the nearest session that way on its own machine, or down past the last into a new session at the bottom; the session it leaves empty ends. One whose Rex window holds other blocks gets a Rex window of its own first, and that one moves. Its session's only block with nowhere to go stays and shakes |
 | `logout` | end the session |
 | `lock` | lock the session: `[main] locker` if set, else sc-lock |
 | `sleep` / `restart` / `power-off` | suspend, reboot or power off through logind. `sleep` also works on the lock screen |
