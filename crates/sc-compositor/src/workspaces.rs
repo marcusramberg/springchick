@@ -777,6 +777,51 @@ impl Workspaces {
         true
     }
 
+    /// Stacks `id` directly under `above` in its column, at the column's
+    /// width, wherever in the row it was; what was under `above` is under
+    /// `id` now. The focus stays on the window that had it. False when they
+    /// are not in one row, or `id` is there already.
+    pub fn stack_under(&mut self, id: ToplevelId, above: ToplevelId) -> bool {
+        let (Some((r, i)), Some((to, a))) = (self.find(id), self.find(above)) else {
+            return false;
+        };
+        if r != to || id == above || (i == a + 1 && self.under.contains(&id)) {
+            return false;
+        }
+        let row = &self.rows[r];
+        let focused = row.windows[row.focus];
+        let width = self.width(above);
+        self.take(r, i);
+        let row = &mut self.rows[r];
+        let a = row.windows.iter().position(|&w| w == above).unwrap_or(0);
+        row.windows.insert(a + 1, id);
+        row.focus = row.windows.iter().position(|&w| w == focused).unwrap_or(0);
+        self.under.insert(id);
+        self.unmaximized.remove(&id);
+        self.widths.insert(id, width);
+        true
+    }
+
+    /// Takes `id` out of its column's stack, as a column of its own
+    /// directly to the right; the focus stays on the window that had it.
+    /// False when it is alone in its column.
+    pub fn unstack(&mut self, id: ToplevelId) -> bool {
+        let Some((r, i)) = self.find(id) else {
+            return false;
+        };
+        let span = self.span(r, i);
+        if span.len() < 2 {
+            return false;
+        }
+        let row = &self.rows[r];
+        let focused = row.windows[row.focus];
+        self.take(r, i);
+        let row = &mut self.rows[r];
+        row.windows.insert(span.end - 1, id);
+        row.focus = row.windows.iter().position(|&w| w == focused).unwrap_or(0);
+        true
+    }
+
     /// The current row's columns, and which one holds the focus. `None`
     /// on the empty workspace.
     fn focused_span(&self) -> Option<(Vec<Range<usize>>, usize)> {
@@ -2502,5 +2547,43 @@ mod tests {
         );
         w.step_row(2);
         assert_eq!(w.screens(), None, "the empty workspace");
+    }
+
+    #[test]
+    fn a_window_is_stacked_under_another_from_anywhere_in_the_row() {
+        let mut w = with(&[1, 2, 3, 4]);
+        w.cycle_width(1);
+        assert!(w.stack_under(4, 1));
+        assert_eq!(stacks(&w), "1/[4] 2 3", "the focus stays with its window");
+        assert_eq!(w.width(4), 2.0 / 3.0, "at the column's width");
+        assert!(!w.stack_under(4, 1), "there already");
+        assert!(w.stack_under(3, 1));
+        assert_eq!(
+            stacks(&w),
+            "1/3/[4] 2",
+            "what was under it is under the new one"
+        );
+        assert!(w.stack_under(1, 2));
+        assert_eq!(
+            stacks(&w),
+            "3/[4] 2/1",
+            "the next one leads the column it left"
+        );
+        assert!(!w.stack_under(2, 2));
+        assert!(!w.stack_under(2, 9));
+        w.move_focused(1, open);
+        assert!(!w.stack_under(4, 3), "not across workspaces");
+    }
+
+    #[test]
+    fn a_window_taken_out_of_its_stack_is_the_column_to_the_right() {
+        let mut w = stacked();
+        w.step_in_column(2);
+        assert!(w.unstack(1));
+        assert_eq!(stacks(&w), "2/[3] 1 4", "the focus stays with its window");
+        assert!(w.unstack(3));
+        assert_eq!(stacks(&w), "2 [3] 1 4");
+        assert!(!w.unstack(3), "alone in its column");
+        assert!(!w.unstack(9));
     }
 }

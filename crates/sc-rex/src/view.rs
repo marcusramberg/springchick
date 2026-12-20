@@ -8,10 +8,14 @@ use crate::proto::terminal::CREATOR;
 pub struct Block {
     pub id: String,
     pub label: String,
+    /// The block it is stacked directly under, as the lower part of a
+    /// split in the vertical direction; `None` at the top of its column.
+    pub over: Option<String>,
 }
 
 /// The session's terminal blocks in reading order: window by window, each
 /// layout's splits first side first, then any block no layout places.
+/// Each names the one it is stacked under, if any ([`columns`]).
 pub fn terminals(view: &Value) -> Vec<Block> {
     let mut found = Vec::new();
     let layers = view["windows"]
@@ -20,25 +24,53 @@ pub fn terminals(view: &Value) -> Vec<Block> {
         .flatten()
         .flat_map(|window| window["layers"].as_array().into_iter().flatten());
     for layer in layers {
-        let mut ids = Vec::new();
-        leaves(&layer["layout"], &mut ids);
+        let mut columns = columns(&layer["layout"]);
         let blocks = layer["blocks"].as_array().map_or(&[][..], Vec::as_slice);
-        ids.extend(blocks.iter().filter_map(|b| b["block_id"].as_str()));
-        for id in ids {
-            let about = blocks.iter().find(|b| b["block_id"] == id);
-            let terminal = about.is_some_and(|b| b["creator_name"] == CREATOR);
-            if terminal && !found.iter().any(|b: &Block| b.id == id) {
-                found.push(Block {
-                    id: id.to_owned(),
-                    label: about.unwrap()["label"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                });
+        let unplaced = blocks.iter().filter_map(|b| b["block_id"].as_str());
+        columns.extend(unplaced.map(|id| vec![id]));
+        for column in columns {
+            // The first of a column that is shown leads it.
+            let mut over = None;
+            for id in column {
+                let about = blocks.iter().find(|b| b["block_id"] == id);
+                let terminal = about.is_some_and(|b| b["creator_name"] == CREATOR);
+                if terminal && !found.iter().any(|b: &Block| b.id == id) {
+                    found.push(Block {
+                        id: id.to_owned(),
+                        label: about.unwrap()["label"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        over: over.replace(id.to_owned()),
+                    });
+                }
             }
         }
     }
     found
+}
+
+/// A layout as columns of stacks, each top to bottom, in reading order. A
+/// split in the horizontal direction puts its sides side by side, as
+/// columns. One in the vertical direction stacks them in one column, when
+/// each side is a single column; a side that is itself side by side has no
+/// place in a stack, and both sides stay columns.
+pub fn columns(layout: &Value) -> Vec<Vec<&str>> {
+    if let Some(id) = layout["block_id"].as_str() {
+        return vec![vec![id]];
+    }
+    let split = &layout["split"];
+    if !split.is_object() {
+        return Vec::new();
+    }
+    let (mut before, mut after) = (columns(&split["before"]), columns(&split["after"]));
+    let stacks = split["direction"] == "vertical" && before.len() == 1 && after.len() == 1;
+    if stacks {
+        before[0].append(&mut after[0]);
+    } else {
+        before.append(&mut after);
+    }
+    before
 }
 
 /// The window that holds `block`, and how many blocks that window holds.
@@ -61,15 +93,6 @@ pub fn is_empty(view: &Value, id: &str) -> bool {
     let absent = |key: &str| about.get(key).is_none_or(Value::is_null);
     let no_window = absent("windows") || view["windows"].as_array().is_some_and(Vec::is_empty);
     view["session_id"] == id && view["revision"].is_u64() && no_window && absent("active_window_id")
-}
-
-fn leaves<'a>(node: &'a Value, ids: &mut Vec<&'a str>) {
-    if let Some(id) = node["block_id"].as_str() {
-        ids.push(id);
-    } else if node["split"].is_object() {
-        leaves(&node["split"]["before"], ids);
-        leaves(&node["split"]["after"], ids);
-    }
 }
 
 #[cfg(test)]
@@ -97,6 +120,104 @@ mod tests {
         let ids: Vec<String> = terminals(&view).into_iter().map(|b| b.id).collect();
         assert_eq!(ids, ["b", "a", "c", "loose"]);
         assert_eq!(terminals(&json!({})), []);
+    }
+
+    fn leaf(id: &str) -> Value {
+        json!({"block_id": id})
+    }
+
+    fn split(direction: &str, before: Value, after: Value) -> Value {
+        json!({"split": {"split_id": "split:x", "direction": direction, "ratio": 0.5,
+            "before": before, "after": after}})
+    }
+
+    #[test]
+    fn a_vertical_split_is_a_stack_and_a_horizontal_one_columns() {
+        // As a 1.0.2 server sends a layout, cut down.
+        let side = split("horizontal", leaf("a"), leaf("b"));
+        assert_eq!(columns(&side), [vec!["a"], vec!["b"]]);
+        let stack = split("vertical", leaf("a"), leaf("b"));
+        assert_eq!(columns(&stack), [vec!["a", "b"]]);
+        assert_eq!(columns(&leaf("a")), [vec!["a"]]);
+        assert!(columns(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn nested_splits_become_columns_of_stacks() {
+        // a | (b / c / d) | e
+        let stack = split(
+            "vertical",
+            leaf("b"),
+            split("vertical", leaf("c"), leaf("d")),
+        );
+        let row = split(
+            "horizontal",
+            leaf("a"),
+            split("horizontal", stack, leaf("e")),
+        );
+        assert_eq!(columns(&row), [vec!["a"], vec!["b", "c", "d"], vec!["e"]]);
+        // (a / b) over (c / d) is one stack of four.
+        let both = split(
+            "vertical",
+            split("vertical", leaf("a"), leaf("b")),
+            split("vertical", leaf("c"), leaf("d")),
+        );
+        assert_eq!(columns(&both), [vec!["a", "b", "c", "d"]]);
+    }
+
+    #[test]
+    fn a_stack_holds_no_side_by_side_split() {
+        // a over (b | c): the lower half is two columns, so all three are.
+        let lower = split("horizontal", leaf("b"), leaf("c"));
+        let tree = split("vertical", leaf("a"), lower.clone());
+        assert_eq!(columns(&tree), [vec!["a"], vec!["b"], vec!["c"]]);
+        // And beside another column the order is still the reading order.
+        let row = split("horizontal", tree, split("vertical", leaf("d"), leaf("e")));
+        assert_eq!(
+            columns(&row),
+            [vec!["a"], vec!["b"], vec!["c"], vec!["d", "e"]]
+        );
+        let tree = split("vertical", lower, leaf("a"));
+        assert_eq!(columns(&tree), [vec!["b"], vec!["c"], vec!["a"]]);
+    }
+
+    #[test]
+    fn terminals_name_the_block_each_is_stacked_under() {
+        let block =
+            |id: &str, creator: &str| json!({"block_id": id, "label": id, "creator_name": creator});
+        let fs = "com.superlogical.fs";
+        let view = json!({"windows": [
+            {"layers": [{
+                "kind": "tiled",
+                // a | (files / b / c), files not a terminal.
+                "layout": split("horizontal", leaf("a"),
+                    split("vertical", leaf("files"), split("vertical", leaf("b"), leaf("c")))),
+                "blocks": [block("a", CREATOR), block("b", CREATOR), block("c", CREATOR),
+                    block("files", fs), block("loose", CREATOR)],
+            }]},
+            {"layers": [{"layout": split("vertical", leaf("d"), leaf("e")),
+                "blocks": [block("d", CREATOR), block("e", CREATOR)]}]},
+        ]});
+        let seen: Vec<(String, Option<String>)> = terminals(&view)
+            .into_iter()
+            .map(|b| (b.id, b.over))
+            .collect();
+        let expect = [
+            ("a", None),
+            ("b", None),
+            ("c", Some("b")),
+            ("loose", None),
+            ("d", None),
+            ("e", Some("d")),
+        ];
+        let expect: Vec<(String, Option<String>)> = expect
+            .iter()
+            .map(|(id, over)| ((*id).to_owned(), over.map(str::to_owned)))
+            .collect();
+        assert_eq!(
+            seen, expect,
+            "b leads its column: what is over it is not shown"
+        );
     }
 
     #[test]
