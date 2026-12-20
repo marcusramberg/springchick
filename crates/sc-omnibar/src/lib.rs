@@ -4,16 +4,20 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
+
 mod diagram;
 mod field;
 mod finger;
 mod notices;
+pub mod provider;
 mod sheet;
 
 pub use diagram::{fraction, Cell, Diagram, Look, StackRow};
 pub use field::Field;
 pub use finger::Finger;
 pub use notices::{ago, Notice, Source};
+pub use sc_controls_model::protocol::Found;
 pub use sheet::{Form, Room};
 
 /// Rows an empty field lists: the most used apps.
@@ -22,6 +26,12 @@ pub const RECENT: usize = 6;
 pub const ROWS: usize = 9;
 /// Group breaks the sheet has room for beside its rows.
 pub const BREAKS: usize = 3;
+/// Rows one provider may add to a query's.
+pub const PROVIDED: usize = 3;
+/// Rows all providers may add to a query's together.
+pub const PROVIDED_ALL: usize = 6;
+/// The label over an empty launcher's rows.
+const RECENT_LABEL: &str = "recent";
 
 /// What the sheet is for; the bar names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -315,6 +325,11 @@ pub enum Target {
     AddHost(String),
     /// No longer asks the server added as this; the sheet stays.
     ForgetHost(String),
+    /// A row of the provider `tool`, which alone knows what `id` means.
+    Provider {
+        tool: String,
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,9 +346,26 @@ pub enum Kind {
     Header,
     Session,
     Host,
+    /// A row a provider added.
+    Provided,
 }
 
 impl Kind {
+    const ALL: [Kind; 12] = [
+        Kind::App,
+        Kind::Url,
+        Kind::Window,
+        Kind::Workspace,
+        Kind::Mode,
+        Kind::Action,
+        Kind::Name,
+        Kind::Notice,
+        Kind::Header,
+        Kind::Session,
+        Kind::Host,
+        Kind::Provided,
+    ];
+
     /// Its name in the singular, as the control socket lists a row.
     pub fn word(self) -> &'static str {
         match self {
@@ -348,6 +380,7 @@ impl Kind {
             Kind::Header => "header",
             Kind::Session => "session",
             Kind::Host => "host",
+            Kind::Provided => "result",
         }
     }
 
@@ -363,8 +396,14 @@ impl Kind {
             Kind::Notice | Kind::Header => "notices",
             Kind::Session => "sessions",
             Kind::Host => "hosts",
+            Kind::Provided => "results",
         }
     }
+}
+
+/// Whether `label` is one of the omnibar's own groups, which no provider may take.
+pub fn is_own_group(label: &str) -> bool {
+    label == RECENT_LABEL || Kind::ALL.iter().any(|k| k.group() == label)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -377,7 +416,7 @@ pub struct Row {
     /// Char indices of `name` the query matched.
     pub hits: Vec<usize>,
     /// What Enter does, as a verb: "open", "focus", "go to", "run".
-    pub verb: &'static str,
+    pub verb: Cow<'static, str>,
     pub target: Target,
     /// A notice not read yet.
     pub unread: bool,
@@ -468,6 +507,23 @@ pub struct Omnibar {
     seen: Vec<u32>,
     /// Enter was pressed on an action that asks twice; the next one runs it.
     armed: bool,
+    /// What providers answered for the field's text, by `order`, then tool.
+    provided: Vec<Provided>,
+}
+
+/// A provider's rows for one query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Provided {
+    /// The tool's manifest id.
+    pub tool: String,
+    /// The label over its rows, which is no group of the omnibar's own.
+    pub group: String,
+    /// Where its group comes among the providers'.
+    pub order: usize,
+    /// The query these rows answer, trimmed.
+    pub text: String,
+    /// Made safe to show and cut to what the list keeps ([`provider::cleaned`]).
+    pub rows: Vec<Found>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -511,6 +567,7 @@ impl Omnibar {
     fn enter(&mut self, mode: Mode) {
         self.mode = mode;
         self.field = Field::default();
+        self.provided.clear();
         if mode == Mode::Rename {
             self.field.fill(self.facts.name(self.renaming));
         }
@@ -782,6 +839,22 @@ impl Omnibar {
             plan.hints.push(("esc", "close".into()));
             return Some(plan);
         }
+        if let Target::Provider { .. } = &r.target {
+            plan.diagram = None;
+            let found = self.found(&r.target);
+            plan.note = found
+                .and_then(|f| f.note.clone())
+                .map(|text| Note { text, warn: false });
+            if self.armed && found.is_some_and(|f| f.confirm) {
+                plan.note = Some(Note {
+                    text: format!("Enter again to {}.", r.verb),
+                    warn: true,
+                });
+                plan.hints[0].1 = "confirm".into();
+            }
+            plan.hints.push(("esc", "close".into()));
+            return Some(plan);
+        }
         if let Target::Rename(to) = &r.target {
             let f = &self.rename_facts();
             plan.diagram = Some(diagram::diagram(f, &r.target, side));
@@ -861,6 +934,15 @@ impl Omnibar {
         Some(plan)
     }
 
+    /// What the provider said of the row `target` is.
+    fn found(&self, target: &Target) -> Option<&Found> {
+        let Target::Provider { tool, id } = target else {
+            return None;
+        };
+        let provided = self.provided.iter().find(|p| &p.tool == tool)?;
+        provided.rows.iter().find(|f| &f.id == id)
+    }
+
     pub fn current(&self) -> Option<&Row> {
         self.rows.get(self.selected())
     }
@@ -906,6 +988,9 @@ impl Omnibar {
     /// The field changed: search again from the top. An empty overview
     /// starts on your window, and notices on the newest.
     pub fn edited(&mut self) {
+        let text = self.asking().map(str::to_owned);
+        self.provided
+            .retain(|p| Some(p.text.as_str()) == text.as_deref());
         self.rows = self.find();
         self.top = 0;
         self.armed = false;
@@ -923,7 +1008,11 @@ impl Omnibar {
 
     fn find(&self) -> Vec<Row> {
         match self.mode {
-            Mode::Launch => search(&self.facts, self.field.text()),
+            Mode::Launch => {
+                let mut rows = search(&self.facts, self.field.text());
+                rows.extend(provider::rows(&self.provided, self.field.text()));
+                rows
+            }
             Mode::Overview => overview(&self.facts, self.field.text()),
             Mode::Rename => names(
                 &self.rename_facts(),
@@ -952,6 +1041,27 @@ impl Omnibar {
     /// wherever that row went, with the window Tab picked.
     pub fn set_sessions(&mut self, sessions: Vec<Session>) {
         self.refind(|f| f.sessions = sessions);
+    }
+
+    /// What to ask providers now: Launch mode's text, trimmed, when there is any.
+    pub fn asking(&self) -> Option<&str> {
+        let text = self.field.text().trim();
+        (self.mode == Mode::Launch && !text.is_empty()).then_some(text)
+    }
+
+    /// A provider's rows arrived. Ones that answer another text than the
+    /// field's are for nothing and dropped. As [`Self::set_sessions`]: the
+    /// rows follow, and the cursor stays on the row it was on, with the window
+    /// Tab picked and an Enter already pressed once.
+    pub fn set_provided(&mut self, provided: Provided) {
+        if self.asking() != Some(provided.text.as_str()) {
+            return;
+        }
+        self.provided.retain(|p| p.tool != provided.tool);
+        self.provided.push(provided);
+        self.provided
+            .sort_by(|a, b| (a.order, &a.tool).cmp(&(b.order, &b.tool)));
+        self.refind(|_| {});
     }
 
     /// The Rex servers, as [`Self::set_sessions`] takes the sessions.
@@ -1121,6 +1231,16 @@ impl Omnibar {
                     ..
                 } => return Some(Outcome::Run(target)),
                 Plan {
+                    target: ref target @ Target::Provider { .. },
+                    ..
+                } if self.found(target).is_some_and(|f| f.confirm) && !self.armed => {
+                    self.armed = true
+                }
+                Plan {
+                    target: target @ Target::Provider { .. },
+                    ..
+                } => return Some(Outcome::Run(target)),
+                Plan {
                     note: Some(Note { warn: true, .. }),
                     ..
                 } => {}
@@ -1202,7 +1322,7 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
         best_first(&mut apps);
         apps.truncate(RECENT);
         for r in &mut apps {
-            r.group = "recent".into();
+            r.group = RECENT_LABEL.into();
         }
         return apps;
     }
@@ -1787,7 +1907,7 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
         name: name.to_string(),
         meta: meta.to_string(),
         hits: Vec::new(),
-        verb,
+        verb: Cow::Borrowed(verb),
         target,
         unread: false,
         score,
@@ -3501,5 +3621,347 @@ mod tests {
         let end = |r: &Row| r.target == Target::End;
         o.select(o.rows().iter().position(end).unwrap());
         assert_eq!(o.plan().unwrap().hints[0].1, "end");
+    }
+
+    fn provided(tool: &str, order: usize, text: &str, rows: &[(&str, &str)]) -> Provided {
+        Provided {
+            tool: tool.into(),
+            group: tool.into(),
+            order,
+            text: text.into(),
+            rows: rows
+                .iter()
+                .map(|(id, name)| Found {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    meta: None,
+                    verb: None,
+                    note: None,
+                    confirm: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn the_provided(o: &Omnibar) -> Vec<&Row> {
+        o.rows()
+            .iter()
+            .filter(|r| r.kind == Kind::Provided)
+            .collect()
+    }
+
+    fn pick(tool: &str, id: &str) -> Target {
+        Target::Provider {
+            tool: tool.into(),
+            id: id.into(),
+        }
+    }
+
+    #[test]
+    fn provider_rows_come_after_every_built_in_group_each_under_its_own_label() {
+        let mut o = typed("a");
+        let built_in = o.rows().len();
+        o.set_provided(provided("second", 2, "a", &[("s1", "Sa")]));
+        o.set_provided(provided("first", 1, "a", &[("f1", "Fa"), ("f2", "Fb")]));
+        let rows = o.rows();
+        assert!(rows[..built_in].iter().all(|r| r.kind != Kind::Provided));
+        let groups: Vec<_> = rows[built_in..].iter().map(|r| r.group.as_str()).collect();
+        assert_eq!(groups, ["first", "first", "second"]);
+        let firsts: Vec<_> = o.firsts().skip(built_in).collect();
+        assert_eq!(firsts, [true, false, true]);
+        assert_eq!(rows[built_in].target, pick("first", "f1"));
+    }
+
+    #[test]
+    fn built_in_rows_stay_the_same_nine_with_providers_present() {
+        let mut o = typed("a");
+        let before = o.rows().to_vec();
+        assert_eq!(before.len(), ROWS);
+        o.set_provided(provided("store", 0, "a", &[("1", "Alpha"), ("2", "Beta")]));
+        assert_eq!(o.rows()[..ROWS], before[..]);
+        assert_eq!(the_provided(&o).len(), 2);
+    }
+
+    #[test]
+    fn a_provider_adds_three_rows_and_all_of_them_six() {
+        let mut o = typed("a");
+        let built_in = o.rows().len();
+        for (i, tool) in ["one", "two", "three"].into_iter().enumerate() {
+            let rows = [("1", "a"), ("2", "b"), ("3", "c"), ("4", "d")];
+            o.set_provided(provided(tool, i, "a", &rows));
+        }
+        let groups: Vec<_> = o.rows()[built_in..]
+            .iter()
+            .map(|r| r.group.as_str())
+            .collect();
+        assert_eq!(groups, ["one", "one", "one", "two", "two", "two"]);
+    }
+
+    #[test]
+    fn a_later_provider_loses_what_the_earlier_ones_leave_no_room_for() {
+        let mut o = typed("a");
+        let rows = [("1", "a"), ("2", "b"), ("3", "c")];
+        o.set_provided(provided("one", 0, "a", &rows));
+        o.set_provided(provided("two", 1, "a", &rows));
+        o.set_provided(provided("three", 2, "a", &rows));
+        let counts = |g: &str| the_provided(&o).iter().filter(|r| r.group == g).count();
+        assert_eq!((counts("one"), counts("two"), counts("three")), (3, 3, 0));
+    }
+
+    #[test]
+    fn a_provider_that_answers_again_replaces_its_rows() {
+        let mut o = typed("a");
+        o.set_provided(provided("store", 0, "a", &[("1", "Alpha")]));
+        o.set_provided(provided("store", 0, "a", &[("2", "Beta"), ("3", "Gamma")]));
+        let ids: Vec<_> = the_provided(&o).iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(ids, ["Beta", "Gamma"]);
+        o.set_provided(provided("store", 0, "a", &[]));
+        assert!(the_provided(&o).is_empty());
+    }
+
+    #[test]
+    fn rows_for_another_text_are_not_stored() {
+        let mut o = typed("zzqx");
+        o.set_provided(provided("store", 0, "zzq", &[("1", "Alpha")]));
+        assert!(o.rows().is_empty());
+        assert!(o.provided.is_empty());
+        o.set_provided(provided("store", 0, "zzqx ", &[("1", "Alpha")]));
+        assert!(o.provided.is_empty());
+    }
+
+    #[test]
+    fn an_edit_drops_provider_rows_for_good_and_a_trailing_space_keeps_them() {
+        let mut o = typed("zzqx");
+        o.set_provided(provided("store", 0, "zzqx", &[("1", "Alpha")]));
+        assert_eq!(the_provided(&o).len(), 1);
+        o.field.insert(" ");
+        o.edited();
+        assert_eq!(the_provided(&o).len(), 1);
+        o.field.insert("a");
+        o.edited();
+        assert!(the_provided(&o).is_empty());
+        o.field.backspace();
+        o.field.backspace();
+        o.edited();
+        assert_eq!(o.asking(), Some("zzqx"));
+        assert!(the_provided(&o).is_empty());
+    }
+
+    #[test]
+    fn late_provider_rows_leave_the_cursor_on_its_row_wherever_it_went() {
+        let mut o = typed("a");
+        o.set_provided(provided("two", 1, "a", &[("1", "Alpha"), ("2", "Beta")]));
+        let at = o.rows().len() - 1;
+        o.select(at);
+        assert_eq!(o.current().unwrap().target, pick("two", "2"));
+        o.set_provided(provided("one", 0, "a", &[("9", "Nine")]));
+        assert_eq!(o.selected(), at + 1);
+        assert_eq!(o.current().unwrap().target, pick("two", "2"));
+        o.set_provided(provided("two", 1, "a", &[("2", "Beta")]));
+        assert_eq!(o.current().unwrap().target, pick("two", "2"));
+
+        // A row on the built-in side stays where it is.
+        o.select(1);
+        let on = o.current().unwrap().target.clone();
+        o.set_provided(provided("three", 2, "a", &[("7", "Seven")]));
+        assert_eq!((o.selected(), &o.current().unwrap().target), (1, &on));
+    }
+
+    #[test]
+    fn late_provider_rows_keep_the_window_tab_picked() {
+        let mut o = typed("libre");
+        o.key(Key::Tab);
+        assert_eq!(o.plan().unwrap().target, Target::Window(1));
+        o.set_provided(provided("store", 0, "libre", &[("1", "Libre thing")]));
+        assert_eq!(o.plan().unwrap().target, Target::Window(1));
+    }
+
+    #[test]
+    fn late_provider_rows_keep_an_enter_already_pressed() {
+        let mut o = typed("power off");
+        assert_eq!(o.key(Key::Enter), None);
+        o.set_provided(provided("store", 0, "power off", &[("1", "Power tool")]));
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Action(Action::PowerOff)))
+        );
+    }
+
+    #[test]
+    fn with_no_built_in_match_enter_runs_the_provider_s_first_row() {
+        let mut o = typed("zzqx");
+        assert!(o.rows().is_empty());
+        o.set_provided(provided(
+            "store",
+            0,
+            "zzqx",
+            &[("1", "Alpha"), ("2", "Beta")],
+        ));
+        assert_eq!(o.selected(), 0);
+        assert_eq!(o.key(Key::Enter), Some(Outcome::Run(pick("store", "1"))));
+    }
+
+    fn confirming() -> Omnibar {
+        let mut o = typed("zzqx");
+        let mut p = provided("store", 0, "zzqx", &[("1", "Alpha"), ("2", "Beta")]);
+        p.rows[0].verb = Some("install".into());
+        p.rows[0].confirm = true;
+        o.set_provided(p);
+        o
+    }
+
+    #[test]
+    fn a_row_that_confirms_takes_enter_twice() {
+        let mut o = confirming();
+        assert_eq!(o.plan().unwrap().note, None);
+        assert_eq!(o.key(Key::Enter), None);
+        let plan = o.plan().unwrap();
+        let note = plan.note.unwrap();
+        assert_eq!(note.text, "Enter again to install.");
+        assert!(note.warn);
+        assert_eq!(plan.hints[0], ("enter", "confirm".to_string()));
+        assert_eq!(o.key(Key::Enter), Some(Outcome::Run(pick("store", "1"))));
+    }
+
+    #[test]
+    fn moving_away_or_typing_takes_the_first_enter_on_a_provider_row_back() {
+        let mut o = confirming();
+        o.key(Key::Enter);
+        o.key(Key::Down);
+        o.key(Key::Up);
+        assert_eq!(o.plan().unwrap().hints[0], ("enter", "install".to_string()));
+        assert_eq!(o.key(Key::Enter), None);
+        o.field.insert(" ");
+        o.edited();
+        assert_eq!(o.plan().unwrap().hints[0], ("enter", "install".to_string()));
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(o.key(Key::Enter), Some(Outcome::Run(pick("store", "1"))));
+    }
+
+    #[test]
+    fn a_row_that_does_not_confirm_runs_on_the_first_enter_whatever_its_note_says() {
+        let mut o = typed("zzqx");
+        let mut p = provided("store", 0, "zzqx", &[("1", "Alpha")]);
+        p.rows[0].note = Some("Needs a restart.".into());
+        o.set_provided(p);
+        assert_eq!(o.key(Key::Enter), Some(Outcome::Run(pick("store", "1"))));
+    }
+
+    #[test]
+    fn the_plan_of_a_provider_row_is_its_note_and_its_verb() {
+        let mut o = typed("zzqx");
+        let mut p = provided("store", 0, "zzqx", &[("1", "Alpha"), ("2", "Beta")]);
+        p.rows[0].verb = Some("install".into());
+        p.rows[0].note = Some("From nixpkgs.".into());
+        o.set_provided(p);
+        let plan = o.plan().unwrap();
+        assert_eq!(plan.target, pick("store", "1"));
+        assert_eq!(plan.diagram, None);
+        let note = plan.note.unwrap();
+        assert_eq!((note.text.as_str(), note.warn), ("From nixpkgs.", false));
+        assert_eq!(
+            plan.hints,
+            [
+                ("enter", "install".to_string()),
+                ("esc", "close".to_string())
+            ]
+        );
+        o.key(Key::Down);
+        let plan = o.plan().unwrap();
+        assert_eq!(plan.note, None);
+        assert_eq!(plan.hints[0], ("enter", "run".to_string()));
+    }
+
+    #[test]
+    fn a_provider_row_highlights_what_the_text_matched_and_shows_without_a_match() {
+        let mut o = typed("zzqx");
+        o.set_provided(provided(
+            "store",
+            0,
+            "zzqx",
+            &[("1", "zz-qx tool"), ("2", "Beta")],
+        ));
+        assert_eq!(o.rows()[0].hits, [0, 1, 3, 4]);
+        assert!(o.rows()[1].hits.is_empty());
+        assert_eq!(o.rows().len(), 2);
+    }
+
+    #[test]
+    fn no_other_mode_has_provider_rows() {
+        let mut o = typed("zzqx");
+        o.set_provided(provided("store", 0, "zzqx", &[("1", "Alpha")]));
+        o.switch(Mode::Overview);
+        assert!(the_provided(&o).is_empty());
+        for mode in [
+            Mode::Overview,
+            Mode::Rename,
+            Mode::Notices,
+            Mode::Attach,
+            Mode::Hosts,
+        ] {
+            o.open(facts(), mode, false);
+            assert_eq!(o.asking(), None, "{mode:?}");
+            o.set_provided(provided("store", 0, "", &[("1", "Alpha")]));
+            o.set_provided(provided(
+                "store",
+                0,
+                o.field.text().trim(),
+                &[("1", "Alpha")],
+            ));
+            assert!(the_provided(&o).is_empty(), "{mode:?}");
+            assert!(o.provided.is_empty(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_or_added_for_an_empty_field() {
+        let mut o = typed("");
+        assert_eq!(o.asking(), None);
+        o.set_provided(provided("store", 0, "", &[("1", "Alpha")]));
+        assert!(the_provided(&o).is_empty());
+        let o = typed("  zzqx ");
+        assert_eq!(o.asking(), Some("zzqx"));
+    }
+
+    #[test]
+    fn an_address_keeps_its_web_row_first_and_provider_rows_last() {
+        let mut o = typed("example.com");
+        o.set_provided(provided("store", 0, "example.com", &[("1", "Example")]));
+        assert_eq!(o.rows()[0].kind, Kind::Url);
+        assert_eq!(o.rows().last().unwrap().target, pick("store", "1"));
+        assert_eq!(o.selected(), 0);
+    }
+
+    #[test]
+    fn opening_the_sheet_again_starts_with_no_provider_rows() {
+        let mut o = typed("zzqx");
+        o.set_provided(provided("store", 0, "zzqx", &[("1", "Alpha")]));
+        o.open(facts(), Mode::Launch, false);
+        o.field.insert("zzqx");
+        o.edited();
+        assert!(the_provided(&o).is_empty());
+        assert!(o.provided.is_empty());
+    }
+
+    #[test]
+    fn a_provider_s_row_is_a_result_and_every_kind_is_listed() {
+        assert_eq!(Kind::Provided.word(), "result");
+        let arms = |k: Kind| match k {
+            Kind::App
+            | Kind::Url
+            | Kind::Window
+            | Kind::Workspace
+            | Kind::Mode
+            | Kind::Action
+            | Kind::Name
+            | Kind::Notice
+            | Kind::Header
+            | Kind::Session
+            | Kind::Host
+            | Kind::Provided => 12,
+        };
+        assert_eq!(Kind::ALL.len(), arms(Kind::App));
+        let words: std::collections::HashSet<_> = Kind::ALL.iter().map(|k| k.word()).collect();
+        assert_eq!(words.len(), Kind::ALL.len());
     }
 }

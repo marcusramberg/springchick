@@ -75,7 +75,8 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
         | Target::Attach(_)
         | Target::NewSession(_)
         | Target::AddHost(_)
-        | Target::ForgetHost(_) => stack(f, None, None),
+        | Target::ForgetHost(_)
+        | Target::Provider { .. } => stack(f, None, None),
         Target::Detach | Target::End => stack(f, None, Some(f.workspace)),
         Target::Rename(to) => {
             let mut d = stack(f, None, Some(f.workspace));

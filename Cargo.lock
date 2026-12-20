@@ -2931,6 +2931,7 @@ version = "0.1.0"
 dependencies = [
  "sc-catalog",
  "sc-config",
+ "sc-controls-model",
  "sc-layout",
  "sc-rex",
 ]

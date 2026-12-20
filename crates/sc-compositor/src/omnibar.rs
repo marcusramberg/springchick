@@ -625,6 +625,7 @@ impl State {
             Target::NewSession(key) => self.rex_start_on(&key),
             Target::AddHost(entry) => self.add_host_here(&entry),
             Target::ForgetHost(entry) => self.forget_host_here(&entry),
+            Target::Provider { .. } => {}
         }
     }
 
