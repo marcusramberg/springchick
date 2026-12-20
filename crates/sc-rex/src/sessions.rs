@@ -46,6 +46,17 @@ pub struct Attached {
     pub labelling: u32,
 }
 
+/// A change to where a block is in its session's splits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    /// Stacked directly under `above`: a split in the vertical direction.
+    Under { block: String, above: String },
+    /// Out of the splits it is in, into a window of its own.
+    Out(String),
+    /// The two swap places.
+    Swap { block: String, other: String },
+}
+
 /// What a watch is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -61,6 +72,8 @@ pub enum Ask {
     },
     /// End the session for every client.
     End(String),
+    /// Arrange a block of the session as it was arranged here.
+    Arrange { session: String, how: Arrange },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +126,8 @@ pub enum Event {
     },
     /// Name the session as its workspace was named here.
     Relabel { session: String, label: String },
+    /// A block of the session was stacked, pulled out or swapped here.
+    Arrange { session: String, how: Arrange },
     /// End the session for every client.
     End(String),
     /// A window of the session is closed here by hand.
@@ -314,6 +329,7 @@ impl Sessions {
             } => self.moved(endpoint, block, went),
             Event::Made { session, blocks } => self.made(&session, &blocks),
             Event::Relabel { session, label } => self.relabel(session, label),
+            Event::Arrange { session, how } => self.arrange(session, how),
             Event::End(session) => self.end(session),
             Event::Closing(session) => {
                 let ended = self.attached.get(&session).is_none_or(|about| about.ended);
@@ -720,6 +736,18 @@ impl Sessions {
         blocks.iter().map(open).collect()
     }
 
+    /// Asks the session's server to arrange a block as it was arranged
+    /// here. What is known of its blocks waits for the server to show it:
+    /// until then the arrangement here stands, and it stands alone if the
+    /// server is away or refuses.
+    fn arrange(&self, session: String, how: Arrange) -> Vec<Effect> {
+        let Some(about) = self.attached.get(&session).filter(|a| !a.ended) else {
+            return Vec::new();
+        };
+        let asked = self.ask(about.endpoint.clone(), Ask::Arrange { session, how });
+        asked.into_iter().collect()
+    }
+
     fn relabel(&mut self, session: String, label: String) -> Vec<Effect> {
         let Some(about) = self.attached.get_mut(&session) else {
             return Vec::new();
@@ -800,7 +828,7 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
-            Ask::Follow(_) => Vec::new(),
+            Ask::Follow(_) | Ask::Arrange { .. } => Vec::new(),
         }
     }
 }
@@ -1275,6 +1303,30 @@ mod tests {
             [stack],
             "and when it is pulled out"
         );
+    }
+
+    #[test]
+    fn a_block_arranged_here_is_asked_of_its_session_s_server() {
+        let mut desk = desk();
+        let how = Arrange::Under {
+            block: "block:2".into(),
+            above: "block:1".into(),
+        };
+        let arrange = |session: &str| Event::Arrange {
+            session: session.into(),
+            how: how.clone(),
+        };
+        let asked = Ask::Arrange {
+            session: A.into(),
+            how: how.clone(),
+        };
+        assert_eq!(desk.take(arrange(A)), [ask(FOX, asked)]);
+        let known = &desk.sessions.get(A).unwrap().blocks;
+        assert!(
+            known.iter().all(|b| b.over.is_none()),
+            "until the server shows it"
+        );
+        assert!(desk.take(arrange("session:none")).is_empty());
     }
 
     #[test]

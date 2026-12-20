@@ -120,6 +120,69 @@ pub fn end<S: Transport>(control: &mut Control<S>, id: &str) -> Result<(), Error
     ended.map(|_| ())
 }
 
+/// What holds a window open while a block is moved into it: a block that
+/// is no terminal, so nothing opens a window for it.
+const PLACEHOLDER: &str = "com.superlogical.fs.fs";
+
+/// Stacks `block` directly under `above`: the lower part of a new split
+/// in the vertical direction, in `above`'s place.
+pub fn stack_under<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+    above: &str,
+) -> Result<(), Error> {
+    let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": above,
+        "direction": "vertical", "side": "after"});
+    control.call("session.move_block", ask).map(|_| ())
+}
+
+/// Swaps the places of two blocks of `session`.
+pub fn swap_blocks<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+    other: &str,
+) -> Result<(), Error> {
+    let ask = json!({"session_id": session, "block_id": block, "other_block_id": other});
+    control.call("session.swap_blocks", ask).map(|_| ())
+}
+
+/// Takes `block` out of the splits it is in, into a window of its own
+/// directly after the one it leaves. The server has no call for that: a
+/// window is made around a placeholder, the block moved beside it, and the
+/// placeholder closed. One alone in its window stays.
+pub fn own_window<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+) -> Result<(), Error> {
+    let (shown, _) = view(control, session)?;
+    let (window, held) = view::window_of(&shown, block).ok_or(protocol("not found"))?;
+    if held < 2 {
+        return Ok(());
+    }
+    let next = view::window_after(&shown, &window);
+    let layout = json!({"block": {"flavor": PLACEHOLDER}});
+    let ask = json!({"session_id": session, "focus": false, "layout": layout});
+    let (made, _) = control.call("session.new_window", ask)?;
+    let holder = block_ids(&made).into_iter().next();
+    let holder = holder.ok_or(protocol("no block in the new window"))?;
+    let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": holder});
+    let moved = control.call("session.move_block", ask);
+    // The placeholder goes whether the block came or not; alone, it takes
+    // the window with it.
+    let ask = json!({"session_id": session, "block_id": holder});
+    let closed = control.call("block.close", ask);
+    moved?;
+    closed?;
+    if let (Some(next), Some(made)) = (next, made["window_id"].as_str()) {
+        let ask = json!({"session_id": session, "window_id": made, "before_window_id": next});
+        control.call("session.move_window", ask)?;
+    }
+    Ok(())
+}
+
 /// Where a block asked to move went.
 #[derive(Debug)]
 pub struct Went {
@@ -405,6 +468,77 @@ mod tests {
         let ended = end(&mut control, "session:a");
         assert!(ended.is_err_and(|e| gone(&e)));
         assert_eq!(methods(&calls), ["session.attach"]);
+    }
+
+    #[test]
+    fn a_block_gets_a_window_of_its_own_after_the_one_it_leaves() {
+        let (mut control, calls) = server(|method, _| match method {
+            "session.view" => shown(
+                "session:a",
+                vec![
+                    window("w1", &["block:1", "block:2"]),
+                    window("w2", &["block:3"]),
+                ],
+            ),
+            "session.new_window" => ok(json!({"window_id": "w9", "block_ids": ["block:hold"]})),
+            _ => ok(json!({})),
+        });
+        own_window(&mut control, "session:a", "block:2").unwrap();
+        assert_eq!(
+            methods(&calls),
+            [
+                "session.view",
+                "session.new_window",
+                "session.move_block",
+                "block.close",
+                "session.move_window"
+            ]
+        );
+        let calls = calls.lock().unwrap();
+        let moved = json!({"session_id": "session:a", "block_id": "block:2",
+            "anchor_block_id": "block:hold"});
+        assert_eq!(calls[2].1, moved);
+        assert_eq!(
+            calls[3].1,
+            json!({"session_id": "session:a", "block_id": "block:hold"})
+        );
+        let placed =
+            json!({"session_id": "session:a", "window_id": "w9", "before_window_id": "w2"});
+        assert_eq!(calls[4].1, placed);
+    }
+
+    #[test]
+    fn a_block_alone_in_its_window_stays_and_a_refused_move_leaves_no_placeholder() {
+        let (mut control, calls) = server(|method, _| match method {
+            "session.view" => shown(
+                "session:a",
+                vec![
+                    window("w1", &["block:1", "block:2"]),
+                    window("w2", &["block:3"]),
+                ],
+            ),
+            "session.new_window" => ok(json!({"window_id": "w9", "block_ids": ["block:hold"]})),
+            "session.move_block" => refuse("conflict"),
+            _ => ok(json!({})),
+        });
+        own_window(&mut control, "session:a", "block:3").unwrap();
+        assert_eq!(methods(&calls), ["session.view"]);
+        assert!(own_window(&mut control, "session:a", "block:1").is_err());
+        assert_eq!(methods(&calls).last().unwrap(), "block.close");
+    }
+
+    #[test]
+    fn stacking_and_swapping_ask_the_server_for_a_vertical_split_and_a_swap() {
+        let (mut control, calls) = server(|_, _| ok(json!({})));
+        stack_under(&mut control, "session:a", "block:2", "block:1").unwrap();
+        swap_blocks(&mut control, "session:a", "block:2", "block:1").unwrap();
+        let calls = calls.lock().unwrap();
+        let stacked = json!({"session_id": "session:a", "block_id": "block:2",
+            "anchor_block_id": "block:1", "direction": "vertical", "side": "after"});
+        assert_eq!(calls[0], ("session.move_block".into(), stacked));
+        let swapped =
+            json!({"session_id": "session:a", "block_id": "block:2", "other_block_id": "block:1"});
+        assert_eq!(calls[1], ("session.swap_blocks".into(), swapped));
     }
 
     #[test]

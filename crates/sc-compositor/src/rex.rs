@@ -31,7 +31,7 @@ use sc_rex::place::{
 };
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
-use sc_rex::sessions::{self, Attached, Event, Sessions, HERE};
+use sc_rex::sessions::{self, Arrange, Attached, Event, Sessions, HERE};
 use sc_rex::verbs::{self, Went};
 use sc_rex::watch::{Effect as Call, Input, Seen};
 use sc_rex::Control;
@@ -1002,6 +1002,27 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                         _ => {}
                     }
                     Some(Told::Moved(block, went.map_err(|e| e.to_string())))
+                }
+                Ask::Session(Asked::Arrange { session, how }) => {
+                    if let Some(joined) = &mut server {
+                        let control = &mut joined.control;
+                        let done = match &how {
+                            Arrange::Under { block, above } => {
+                                verbs::stack_under(control, &session, block, above)
+                            }
+                            Arrange::Out(block) => verbs::own_window(control, &session, block),
+                            Arrange::Swap { block, other } => {
+                                verbs::swap_blocks(control, &session, block, other)
+                            }
+                        };
+                        // The arrangement here stands; the server's is what
+                        // comes back on the next start.
+                        if let Err(e) = done {
+                            dead = !matches!(e, sc_rex::Error::Rpc(_) | sc_rex::Error::Protocol(_));
+                            debug!(%e, session, ?how, "the Rex server would not arrange the block");
+                        }
+                    }
+                    None
                 }
                 Ask::Session(Asked::End(id)) => {
                     let ended = match &mut server {
@@ -2042,6 +2063,47 @@ impl State {
             self.workspaces.slot(id, at);
         }
         self.rex_stack(&session, &[block]);
+    }
+
+    /// The window of a Rex block when `other` is one of the same session:
+    /// that session, and the two blocks.
+    fn rex_pair(&self, id: ToplevelId, other: ToplevelId) -> Option<(String, String, String)> {
+        let (session, block) = self.rex_windows.get(&id)?;
+        let (theirs, other) = self.rex_windows.get(&other)?;
+        (session == theirs).then(|| (session.clone(), block.clone(), other.clone()))
+    }
+
+    /// Window `id` was stacked here under the window above it in its
+    /// column: two blocks of one session are stacked on its server too.
+    pub(crate) fn rex_stacked(&mut self, id: ToplevelId) {
+        let column = self.workspaces.column_of(id);
+        let above = column.iter().position(|w| *w == id);
+        let above = above.and_then(|i| column.get(i.checked_sub(1)?));
+        if let Some((session, block, above)) = above.and_then(|a| self.rex_pair(id, *a)) {
+            let how = Arrange::Under { block, above };
+            self.rex_take(Event::Arrange { session, how });
+        }
+    }
+
+    /// Window `id` is about to leave `column`, its stack: a block stacked
+    /// with another of its session gets a window of its own on its server.
+    pub(crate) fn rex_unstacked(&mut self, id: ToplevelId, column: &[ToplevelId]) {
+        let with = column
+            .iter()
+            .find(|w| **w != id && self.rex_pair(id, **w).is_some());
+        if let Some((session, block, _)) = with.and_then(|w| self.rex_pair(id, *w)) {
+            let how = Arrange::Out(block);
+            self.rex_take(Event::Arrange { session, how });
+        }
+    }
+
+    /// Windows `id` and `other` swapped places in their stack: two blocks
+    /// of one session swap on its server too.
+    pub(crate) fn rex_swapped(&mut self, id: ToplevelId, other: ToplevelId) {
+        if let Some((session, block, other)) = self.rex_pair(id, other) {
+            let how = Arrange::Swap { block, other };
+            self.rex_take(Event::Arrange { session, how });
+        }
     }
 
     /// Puts the windows of `blocks`, and of the blocks the session's layout
