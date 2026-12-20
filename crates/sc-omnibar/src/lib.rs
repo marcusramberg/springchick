@@ -284,6 +284,8 @@ pub use sc_layout::Side;
 pub enum Target {
     /// Opens a new window of the app.
     App(String),
+    /// Opens a new window of the browser at this address.
+    Url(String),
     Window(u64),
     Workspace(usize),
     /// A built-in action, the one `springchick run` runs by name.
@@ -318,6 +320,7 @@ pub enum Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     App,
+    Url,
     Window,
     Workspace,
     Mode,
@@ -335,6 +338,7 @@ impl Kind {
     pub fn word(self) -> &'static str {
         match self {
             Kind::App => "app",
+            Kind::Url => "url",
             Kind::Window => "window",
             Kind::Workspace => "workspace",
             Kind::Mode => "mode",
@@ -350,6 +354,7 @@ impl Kind {
     fn group(self) -> &'static str {
         match self {
             Kind::App => "apps",
+            Kind::Url => "web",
             Kind::Window => "windows",
             Kind::Workspace => "spaces",
             Kind::Mode => "modes",
@@ -829,7 +834,7 @@ impl Omnibar {
             plan.diagram = Some(diagram::diagram(f, &plan.target, side));
             plan.hints = vec![("enter", "focus".into())];
         }
-        if matches!(plan.target, Target::App(_)) && self.has_windows_here() {
+        if matches!(plan.target, Target::App(_) | Target::Url(_)) && self.has_windows_here() {
             match side {
                 Side::Left => plan.hints[0].1 = format!("{} left", r.verb),
                 // Not while it is held for something else.
@@ -1218,7 +1223,54 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
         .collect();
     best_first(&mut found);
     found.truncate(ROWS);
+    if let Some(url) = as_url(query) {
+        found.truncate(ROWS - 1);
+        found.insert(
+            0,
+            row(
+                Kind::Url,
+                &url,
+                "in a new browser window",
+                "open",
+                Target::Url(url.clone()),
+                0.0,
+            ),
+        );
+    }
     grouped(found)
+}
+
+/// The address `query` names, when it looks like one: a web URL, or a
+/// host with a dot and a name after it, or localhost or an IP address, with
+/// any port and path.
+pub fn as_url(query: &str) -> Option<String> {
+    let q = query.trim();
+    if q.is_empty() || q.contains(char::is_whitespace) {
+        return None;
+    }
+    if let Some((scheme, rest)) = q.split_once("://") {
+        let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+        return (web && !rest.is_empty()).then(|| q.to_string());
+    }
+    let end = q.find(['/', '?', '#']).unwrap_or(q.len());
+    let host = &q[..end];
+    let host = match host.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        Some(_) => return None,
+        None => host,
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Some(format!("http://{q}"));
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let named = labels.len() > 1
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|tld| tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic));
+    named.then(|| format!("https://{q}"))
 }
 
 /// Each group together, in the order of its first row.
@@ -2047,6 +2099,48 @@ mod tests {
         assert_eq!(runs.len(), groups.len(), "{runs:?}");
         assert!(runs.len() > 1);
         assert!(rows.len() <= ROWS);
+    }
+
+    #[test]
+    fn what_looks_like_an_address_is_one() {
+        for (typed, url) in [
+            ("example.com", "https://example.com"),
+            ("docs.rs/smithay?q=1", "https://docs.rs/smithay?q=1"),
+            ("fox.x.ts.net:7297/api", "https://fox.x.ts.net:7297/api"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("10.0.0.2/admin", "http://10.0.0.2/admin"),
+            ("http://a", "http://a"),
+            (" HTTPS://Code.bas.es/Marcus ", "HTTPS://Code.bas.es/Marcus"),
+        ] {
+            assert_eq!(as_url(typed).as_deref(), Some(url), "{typed}");
+        }
+        for typed in [
+            "telegram",
+            "v1.2",
+            "a b.com",
+            "ftp://x",
+            "https://",
+            "x.com:port",
+            ".com",
+            "a..b",
+        ] {
+            assert_eq!(as_url(typed), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn enter_on_an_address_opens_it_in_a_new_window() {
+        let rows = search(&facts(), "docs.rs/smithay");
+        assert_eq!(rows[0].kind, Kind::Url);
+        assert_eq!(rows[0].name, "https://docs.rs/smithay");
+        let mut o = Omnibar::default();
+        o.open(facts(), Mode::Launch, false);
+        o.field.insert("docs.rs/smithay");
+        o.edited();
+        assert_eq!(
+            o.key(Key::Enter),
+            Some(Outcome::Run(Target::Url("https://docs.rs/smithay".into())))
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ use sc_shell_model::persist;
 
 use tracing::{info, warn};
 
-use crate::launcher::spawn_app;
+use crate::launcher::spawn_command;
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
@@ -158,8 +158,13 @@ impl State {
         let Some(entry) = self.app_catalog.get(app_id).cloned() else {
             return;
         };
-        // A single-instance app D-Bus-activates the running one, which must
-        // be awake to answer.
+        self.thaw_instances(app_id);
+        self.launch(&entry, app_id, side);
+    }
+
+    /// A single-instance app D-Bus-activates the running one, which must
+    /// be awake to answer.
+    fn thaw_instances(&mut self, app_id: &str) {
         let units: Vec<_> = self
             .instances(app_id)
             .into_iter()
@@ -168,15 +173,44 @@ impl State {
         for unit in units {
             self.freezer.thaw(&unit.unit, &self.resources);
         }
-        self.launch(&entry, app_id, side);
+    }
+
+    /// In a new window of the browser that opens such links, on `side` of
+    /// the one focused now.
+    pub(crate) fn open_url(&mut self, url: &str, side: Side) {
+        let scheme = url.split_once("://").map_or("https", |(s, _)| s);
+        let mime = |scheme: &str| format!("x-scheme-handler/{}", scheme.to_ascii_lowercase());
+        let browser = sc_catalog::defaults_for(&mime(scheme), std::env::var_os)
+            .into_iter()
+            .chain(sc_catalog::defaults_for(&mime("https"), std::env::var_os))
+            .find_map(|id| self.app_catalog.get(&id).cloned());
+        let Some(entry) = browser else {
+            let said = format!("No browser opens {scheme} links: {url}");
+            self.say("browser", crate::notices::Said::News(said));
+            return;
+        };
+        self.thaw_instances(&entry.id);
+        let command = sc_catalog::open_url_command(&entry, url);
+        self.launch_with(&entry, command, &entry.id, side);
     }
 
     /// Spawns `entry` as a launch of `app_id`, which its window will be
     /// attributed to.
     pub(crate) fn launch(&mut self, entry: &sc_catalog::AppEntry, app_id: &str, side: Side) {
+        self.launch_with(entry, sc_catalog::launch_command(entry), app_id, side);
+    }
+
+    fn launch_with(
+        &mut self,
+        entry: &sc_catalog::AppEntry,
+        command: Option<sc_catalog::LaunchCommand>,
+        app_id: &str,
+        side: Side,
+    ) {
         let token = self.mint_activation_token(app_id);
         let scope = crate::launcher::next_scope(app_id);
-        if let Some(child) = spawn_app(entry, &self.wayland_socket, &token, scope.as_deref()) {
+        let socket = &self.wayland_socket;
+        if let Some(child) = spawn_command(entry, command, socket, &token, scope.as_deref()) {
             self.launching.push(Launching {
                 app_id: app_id.to_string(),
                 pid: child.id(),

@@ -1,4 +1,4 @@
-use sc_catalog::{launch_command, AppEntry};
+use sc_catalog::{AppEntry, LaunchCommand};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -56,13 +56,14 @@ pub fn next_scope(app_id: &str) -> Option<String> {
 ///
 /// `scope` puts the app and its children in one cgroup under [`APP_SLICE`].
 /// `systemd-run --scope` execs in place, so env and pid are the app's own.
-pub fn spawn_app(
+pub fn spawn_command(
     entry: &AppEntry,
+    command: Option<LaunchCommand>,
     wayland_display: &str,
     token: &str,
     scope: Option<&str>,
 ) -> Option<Child> {
-    let Some(command) = launch_command(entry) else {
+    let Some(command) = command else {
         error!(
             id = entry.id,
             exec = entry.exec,

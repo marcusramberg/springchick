@@ -47,43 +47,15 @@ pub enum Look {
     New,
 }
 
-/// `side` is where a new window opens; only [`Target::App`] opens one.
+/// `side` is where a new window opens; only [`Target::App`] and
+/// [`Target::Url`] open one.
 pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
     match target {
         Target::App(id) => {
-            let name = f
-                .apps
-                .iter()
-                .find(|a| &a.id == id)
-                .map_or(id.as_str(), |a| a.name.as_str());
-            let mut cells = row(f, f.workspace, None);
-            let at = if cells.is_empty() {
-                0
-            } else {
-                f.row_focus
-                    .get(f.workspace)
-                    .map_or(0, |&c| c + (side == Side::Right) as usize)
-            };
-            for c in &mut cells {
-                if c.look == Look::Here {
-                    c.look = Look::Plain;
-                }
-            }
-            cells.insert(
-                at.min(cells.len()),
-                Cell {
-                    title: name.to_string(),
-                    width: f.new_width,
-                    from: None,
-                    look: Look::New,
-                },
-            );
-            Diagram::Strip {
-                workspace: f.workspace,
-                label: f.label(f.workspace),
-                cells,
-            }
+            let app = f.apps.iter().find(|a| &a.id == id);
+            new_column(f, app.map_or(id.as_str(), |a| a.name.as_str()), side)
         }
+        Target::Url(url) => new_column(f, url_host(url), side),
         Target::Window(id) => {
             let ws = f.windows.iter().find(|w| w.id == *id).map(|w| w.workspace);
             stack(f, Some(*id), ws)
@@ -193,4 +165,40 @@ pub fn fraction(w: f32) -> String {
         .iter()
         .find(|(v, _)| (v - w).abs() < 1e-3)
         .map_or_else(|| format!("{:.0}%", w * 100.0), |(_, n)| n.to_string())
+}
+
+/// Your workspace's strip with a column for `name` opened on `side`.
+fn new_column(f: &Facts, name: &str, side: Side) -> Diagram {
+    let mut cells = row(f, f.workspace, None);
+    let at = if cells.is_empty() {
+        0
+    } else {
+        f.row_focus
+            .get(f.workspace)
+            .map_or(0, |&c| c + (side == Side::Right) as usize)
+    };
+    for c in &mut cells {
+        if c.look == Look::Here {
+            c.look = Look::Plain;
+        }
+    }
+    cells.insert(
+        at.min(cells.len()),
+        Cell {
+            title: name.to_string(),
+            width: f.new_width,
+            from: None,
+            look: Look::New,
+        },
+    );
+    Diagram::Strip {
+        workspace: f.workspace,
+        label: f.label(f.workspace),
+        cells,
+    }
+}
+
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }

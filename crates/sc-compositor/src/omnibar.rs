@@ -587,6 +587,7 @@ impl State {
                     self.spawn_instance(&id, origin, side);
                 }
             }
+            Target::Url(url) => self.open_url(&url, side),
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),

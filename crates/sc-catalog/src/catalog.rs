@@ -16,6 +16,8 @@ pub struct AppEntry {
     pub flatpak: Option<String>,
     /// Raw and unvalidated; [`crate::folders`] maps these.
     pub categories: Vec<String>,
+    /// The Exec of its `new-window` action, as browsers have.
+    pub new_window: Option<String>,
 }
 
 /// First entry seen for an id wins.
@@ -56,6 +58,8 @@ pub struct ExecContext<'a> {
     pub icon: &'a str,
     pub name: &'a str,
     pub desktop_file: &'a str,
+    /// What `%u`, `%U`, `%f` and `%F` expand to.
+    pub url: Option<&'a str>,
 }
 
 pub fn parse_exec_with(exec: &str, ctx: &ExecContext) -> Vec<String> {
@@ -107,11 +111,11 @@ pub fn parse_exec_with(exec: &str, ctx: &ExecContext) -> Vec<String> {
                     }
                 }
                 // Pushed whole: they may contain spaces.
-                Some(code @ ('c' | 'k')) => {
-                    let value = if code == 'c' {
-                        ctx.name
-                    } else {
-                        ctx.desktop_file
+                Some(code @ ('c' | 'k' | 'u' | 'U' | 'f' | 'F')) => {
+                    let value = match code {
+                        'c' => ctx.name,
+                        'k' => ctx.desktop_file,
+                        _ => ctx.url.unwrap_or_default(),
                     };
                     if has_current {
                         argv.push(std::mem::take(&mut current));
@@ -121,7 +125,6 @@ pub fn parse_exec_with(exec: &str, ctx: &ExecContext) -> Vec<String> {
                         argv.push(value.to_string());
                     }
                 }
-                // File/URL codes expand to nothing; we launch with no document.
                 Some(_) => {}
                 None => {}
             },
@@ -189,14 +192,16 @@ pub fn parse_desktop_in(path: &Path, contents: &str, env: &DesktopEnv) -> Option
     let (mut only_show_in, mut not_show_in) = (None, None);
     let mut flatpak = None;
     let mut categories = Vec::new();
+    let (mut in_new_window, mut new_window) = (false, None);
 
     for line in contents.lines() {
         let line = line.trim();
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
+            in_new_window = line == "[Desktop Action new-window]";
             continue;
         }
-        if !in_entry || line.starts_with('#') {
+        if line.starts_with('#') {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -204,6 +209,13 @@ pub fn parse_desktop_in(path: &Path, contents: &str, env: &DesktopEnv) -> Option
         };
         let (key, locale) = split_locale(k.trim());
         let v = unescape_value(v.trim());
+        if in_new_window && key == "Exec" {
+            new_window = Some(v);
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
 
         match key {
             "Name" => {
@@ -274,6 +286,7 @@ pub fn parse_desktop_in(path: &Path, contents: &str, env: &DesktopEnv) -> Option
         desktop_file: path.to_path_buf(),
         flatpak,
         categories,
+        new_window,
     })
 }
 
@@ -287,7 +300,22 @@ pub struct LaunchCommand {
 /// Exec-less D-Bus entries via `gio launch`. `None` if nothing is runnable,
 /// including a terminal app with no terminal installed.
 pub fn launch_command(entry: &AppEntry) -> Option<LaunchCommand> {
-    let mut argv = if entry.exec.is_empty() {
+    command_for(entry, &entry.exec, None)
+}
+
+/// Opens `url` in a new window of `entry`: its `new-window` action when it
+/// has one. An Exec with no field code for it gets `url` last.
+pub fn open_url_command(entry: &AppEntry, url: &str) -> Option<LaunchCommand> {
+    let exec = entry.new_window.as_deref().unwrap_or(&entry.exec);
+    let mut command = command_for(entry, exec, Some(url))?;
+    if !command.argv.iter().any(|a| a == url) {
+        command.argv.push(url.to_string());
+    }
+    Some(command)
+}
+
+fn command_for(entry: &AppEntry, exec: &str, url: Option<&str>) -> Option<LaunchCommand> {
+    let mut argv = if exec.is_empty() {
         if !entry.dbus_activatable {
             return None;
         }
@@ -298,11 +326,12 @@ pub fn launch_command(entry: &AppEntry) -> Option<LaunchCommand> {
         ]
     } else {
         parse_exec_with(
-            &entry.exec,
+            exec,
             &ExecContext {
                 icon: &entry.icon,
                 name: &entry.name,
                 desktop_file: &entry.desktop_file.to_string_lossy(),
+                url,
             },
         )
     };
@@ -561,6 +590,7 @@ mod tests {
             icon: "org.gnome.Maps",
             name: "Maps of the World",
             desktop_file: "/x/org.gnome.Maps.desktop",
+            url: None,
         };
         assert_eq!(
             parse_exec_with("app %i", &ctx),
@@ -710,6 +740,27 @@ mod tests {
         let command = launch_command(&entry).unwrap();
         assert_eq!(command.argv, ["app", "--flag"]);
         assert_eq!(command.cwd, Some(PathBuf::from("/var/log")));
+    }
+
+    #[test]
+    fn a_url_opens_in_the_new_window_action() {
+        let contents = "[Desktop Entry]\nType=Application\nName=Wolf\nExec=wolf --name wolf %U\n\
+            [Desktop Action new-window]\nName=New Window\nExec=wolf --new-window %U\n";
+        let entry = parse_desktop(Path::new("/x/wolf.desktop"), contents).unwrap();
+        assert_eq!(entry.exec, "wolf --name wolf %U");
+        let command = open_url_command(&entry, "https://a.b/c d").unwrap();
+        assert_eq!(command.argv, ["wolf", "--new-window", "https://a.b/c d"]);
+    }
+
+    #[test]
+    fn a_url_goes_last_when_the_exec_has_no_place_for_it() {
+        let entry = AppEntry {
+            exec: "browse --fresh".into(),
+            ..Default::default()
+        };
+        let command = open_url_command(&entry, "https://a.b").unwrap();
+        assert_eq!(command.argv, ["browse", "--fresh", "https://a.b"]);
+        assert_eq!(launch_command(&entry).unwrap().argv, ["browse", "--fresh"]);
     }
 
     #[test]
