@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sc_controls_client::{connect, CallError, Client, Event};
-use sc_controls_model::protocol::{Call, Code};
+use sc_controls_model::protocol::{Call, Code, Error, Found, Then};
 use sc_controls_model::{ExposeSecret, Message, SecretString, Session};
-use sc_controls_server::{Publisher, Server, Tool};
+use sc_controls_server::{Asker, Publisher, Server, Tool};
 use serde_json::{json, Value};
 
 const WAIT: Duration = Duration::from_secs(5);
+/// Long enough for news that was going to come to have come.
+const QUIET: Duration = Duration::from_millis(200);
 
 /// Writes down what it is asked.
 #[derive(Clone, Default)]
@@ -83,6 +85,68 @@ fn tool(name: &str) -> (PathBuf, Publisher, Heard) {
     let tool = heard.clone();
     std::thread::spawn(move || server.serve(tool));
     (path, publisher, heard)
+}
+
+/// A tool that answers the omnibar, and keeps who asked what.
+#[derive(Clone, Default)]
+struct Searcher(Arc<Mutex<Vec<(String, Asker)>>>);
+
+impl Searcher {
+    fn asked(&self) -> Vec<(String, Asker)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+fn found(id: &str) -> Found {
+    Found {
+        id: id.into(),
+        name: id.into(),
+        meta: None,
+        verb: None,
+        note: None,
+        confirm: false,
+    }
+}
+
+impl Tool for Searcher {
+    fn act(&self, _row: Option<&str>, _verb: &str) {}
+    fn answer(&self, _row: &str, _text: SecretString) {}
+    fn cancel(&self, _row: &str) {}
+    fn searches(&self) -> bool {
+        true
+    }
+    /// Answers `twice` in two lots and `hold` not at all; anything else
+    /// with one row named for it.
+    fn query(&self, asker: Asker, text: &str, _limit: usize) {
+        match text {
+            "twice" => {
+                asker.results(vec![found("first")], true);
+                asker.results(vec![found("second")], false);
+            }
+            "hold" => {}
+            text => {
+                asker.results(vec![found(text)], false);
+            }
+        }
+        self.0.lock().unwrap().push((text.into(), asker));
+    }
+    fn pick(&self, id: &str, _text: &str) -> Result<Option<Then>, Error> {
+        match id {
+            "drawer" => Ok(Some(Then::Drawer)),
+            "plain" => Ok(None),
+            id => Err(Error::new(Code::UnknownRow, format!("no row {id:?}"))),
+        }
+    }
+}
+
+/// A searching tool on a socket of its own.
+fn searcher(name: &str) -> (PathBuf, Searcher) {
+    let dir = std::env::temp_dir().join(format!("controls-{}-{name}", std::process::id()));
+    let server = Server::bind("org.example.search", &dir.join("tool.sock")).unwrap();
+    let searcher = Searcher::default();
+    let tool = searcher.clone();
+    std::thread::spawn(move || server.serve(tool));
+    (dir.join("tool.sock"), searcher)
 }
 
 fn client(path: &Path) -> (Client, Receiver<Event>) {
@@ -262,4 +326,118 @@ fn a_socket_is_for_its_owner_alone_and_only_one_tool_holds_it() {
         second.err().map(|e| e.kind()),
         Some(std::io::ErrorKind::AddrInUse)
     );
+}
+
+#[test]
+fn rows_go_to_the_client_that_asked_and_to_nobody_else() {
+    let (path, _searcher) = searcher("results");
+    let (asking, asked) = client(&path);
+    let (_other, unasked) = client(&path);
+    asking.query(7, "firef", 3);
+    assert_eq!(
+        asked.recv_timeout(WAIT).unwrap(),
+        Event::Results {
+            seq: 7,
+            rows: vec![found("firef")],
+            more: false
+        }
+    );
+    assert!(unasked.recv_timeout(QUIET).is_err());
+}
+
+#[test]
+fn a_tool_may_answer_one_query_in_two_lots() {
+    let (path, _searcher) = searcher("lots");
+    let (client, events) = client(&path);
+    client.query(1, "twice", 5);
+    let lot = |row: &str, more| Event::Results {
+        seq: 1,
+        rows: vec![found(row)],
+        more,
+    };
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), lot("first", true));
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), lot("second", false));
+}
+
+#[test]
+fn a_newer_query_takes_the_place_of_an_older_one() {
+    let (path, searcher) = searcher("newer");
+    let (client, events) = client(&path);
+    client.query(1, "hold", 5);
+    client.query(2, "hold", 5);
+    client.query(3, "", 0);
+    // The call after them has been answered, so they have all been heard.
+    client.describe().unwrap();
+    let asked = searcher.asked();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|(_, asker)| !asker.current()));
+    assert!(!asked[0].1.results(vec![found("late")], false));
+    assert!(!asked[1].1.results(vec![found("later")], false));
+    assert!(events.recv_timeout(QUIET).is_err());
+
+    client.query(4, "hold", 5);
+    client.describe().unwrap();
+    let asker = searcher.asked().pop().unwrap().1;
+    assert!(asker.current());
+    assert!(asker.results(vec![found("now")], false));
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Results {
+            seq: 4,
+            rows: vec![found("now")],
+            more: false
+        }
+    );
+}
+
+#[test]
+fn a_tool_that_does_not_search_refuses_a_query_and_a_pick() {
+    let (path, _publisher, _heard) = tool("refuses");
+    let (client, events) = client(&path);
+    client.query(5, "firef", 3);
+    match events.recv_timeout(WAIT).unwrap() {
+        Event::Refused { seq, error } => {
+            assert_eq!(seq, 5);
+            assert_eq!(error.code, Code::MethodNotFound);
+        }
+        other => panic!("{other:?}"),
+    }
+    client.pick("pkg:firefox", "firef");
+    match events.recv_timeout(WAIT).unwrap() {
+        Event::Picked(Err(error)) => assert_eq!(error.code, Code::MethodNotFound),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_pick_is_answered_with_what_the_tool_asks_of_the_shell() {
+    let (path, _searcher) = searcher("pick");
+    let (client, events) = client(&path);
+    client.pick("drawer", "x");
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Picked(Ok(Some(Then::Drawer)))
+    );
+    client.pick("plain", "x");
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::Picked(Ok(None)));
+    client.pick("nowhere", "x");
+    match events.recv_timeout(WAIT).unwrap() {
+        Event::Picked(Err(error)) => assert_eq!(error.code, Code::UnknownRow),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn describe_lists_query_and_pick_for_a_tool_that_searches() {
+    let (path, _searcher) = searcher("describes");
+    let (client, _events) = client(&path);
+    let described = client.describe().unwrap();
+    assert!(described["methods"]["query"].is_object());
+    assert!(described["methods"]["pick"].is_object());
+
+    let (path, _publisher, _heard) = tool("describes-not");
+    let (client, _events) = self::client(&path);
+    let described = client.describe().unwrap();
+    assert!(described["methods"]["query"].is_null());
+    assert!(described["methods"]["pick"].is_null());
 }

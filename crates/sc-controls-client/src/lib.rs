@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use sc_controls_model::protocol::{self, Call, Error, Reply, LINE};
+use sc_controls_model::protocol::{self, Call, Error, Found, Reply, Then, LINE};
 use sc_controls_model::{Message, Session};
 use serde_json::Value;
 
@@ -32,6 +32,17 @@ pub enum Event {
     Model(Option<Box<Model>>),
     /// The socket has gone, and why. Nothing follows.
     Gone(String),
+    /// A tool's rows for the query `seq`; each replaces its last. `more`
+    /// says another lot is coming.
+    Results {
+        seq: u64,
+        rows: Vec<Found>,
+        more: bool,
+    },
+    /// The tool would not take the query `seq`, and why.
+    Refused { seq: u64, error: Error },
+    /// What came of a pick: what the tool asks of the shell, or why not.
+    Picked(Result<Option<Then>, Error>),
 }
 
 /// Why a call has no answer.
@@ -52,7 +63,17 @@ impl std::fmt::Display for CallError {
     }
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, Sender<Result<Value, Error>>>>>;
+/// Who is to hear the answer to a call.
+enum Waiter {
+    /// A caller, waiting on its channel.
+    Call(Sender<Result<Value, Error>>),
+    /// The query `seq`, whose refusal is news.
+    Query(u64),
+    /// A pick, whose answer is news.
+    Pick,
+}
+
+type Waiting = Arc<Mutex<HashMap<u64, Waiter>>>;
 
 pub struct Client {
     out: Mutex<UnixStream>,
@@ -105,8 +126,19 @@ fn read(input: UnixStream, waiting: &Waiting, on: &dyn Fn(Event)) -> String {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&id);
-            if let Some(waiter) = waiter {
-                let _ = waiter.send(result);
+            match waiter {
+                Some(Waiter::Call(waiter)) => {
+                    let _ = waiter.send(result);
+                }
+                Some(Waiter::Query(seq)) => {
+                    if let Err(error) = result {
+                        on(Event::Refused { seq, error });
+                    }
+                }
+                Some(Waiter::Pick) => {
+                    on(Event::Picked(result.map(|value| Then::of(&value))));
+                }
+                None => {}
             }
         };
         match reply {
@@ -116,7 +148,7 @@ fn read(input: UnixStream, waiting: &Waiting, on: &dyn Fn(Event)) -> String {
                 error,
             } => answer(id, Err(error)),
             Reply::Error { id: None, .. } => {}
-            Reply::Results { .. } => {}
+            Reply::Results { seq, rows, more } => on(Event::Results { seq, rows, more }),
             // What isn't a model is not news.
             Reply::Model(model) => {
                 if let Ok(model) = serde_json::from_value::<Option<Box<Model>>>(model) {
@@ -145,7 +177,7 @@ impl Client {
             // anyone is waiting for it.
             let mut waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
             let id = self.write(call).map_err(|_| CallError::Gone)?;
-            waiting.insert(id, answer);
+            waiting.insert(id, Waiter::Call(answer));
             id
         };
         match answered.recv_timeout(ANSWER) {
@@ -157,6 +189,16 @@ impl Client {
                     .remove(&id);
                 Err(CallError::Gone)
             }
+        }
+    }
+
+    /// Writes `call` and has `waiter` hear the answer, which can't come
+    /// before anyone is waiting for it. Nothing is waited for if the write
+    /// fails: the reader says the rest.
+    fn ask(&self, call: &Call, waiter: Waiter) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
+        if let Ok(id) = self.write(call) {
+            waiting.insert(id, waiter);
         }
     }
 
@@ -188,6 +230,21 @@ impl Client {
     /// when this comes back is one to show.
     pub fn show(&self, open: bool) -> Result<(), CallError> {
         self.call(&Call::Visible { open }).map(|_| ())
+    }
+
+    /// Asks for rows for `text`, without waiting: they come as
+    /// [`Event::Results`] with this `seq`, and a refusal as
+    /// [`Event::Refused`]. An empty text tells the tool to stop.
+    pub fn query(&self, seq: u64, text: &str, limit: usize) {
+        let text = text.to_string();
+        self.ask(&Call::Query { seq, text, limit }, Waiter::Query(seq));
+    }
+
+    /// Says the row `id` was chosen, for the query `text`, without waiting.
+    /// The answer comes as [`Event::Picked`].
+    pub fn pick(&self, id: &str, text: &str) {
+        let (id, text) = (id.to_string(), text.to_string());
+        self.ask(&Call::Pick { id, text }, Waiter::Pick);
     }
 
     /// The tool's id, the protocol's version and its methods.

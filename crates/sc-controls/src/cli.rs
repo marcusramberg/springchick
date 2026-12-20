@@ -159,14 +159,19 @@ impl Session {
 
     /// Waits for the next model, up to `by`. False when none came.
     fn news(&mut self, by: Instant) -> Result<bool, Fail> {
-        let left = by.saturating_duration_since(Instant::now());
-        match self.events.recv_timeout(left) {
-            Ok(Event::Model(model)) => {
-                self.model = model.map(|model| *model);
-                Ok(true)
+        loop {
+            let left = by.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(left) {
+                Ok(Event::Model(model)) => {
+                    self.model = model.map(|model| *model);
+                    return Ok(true);
+                }
+                Ok(Event::Gone(reason)) => {
+                    return Err(Fail::new(format!("{}: {reason}", self.name)))
+                }
+                Ok(_) => {}
+                Err(_) => return Ok(false),
             }
-            Ok(Event::Gone(reason)) => Err(Fail::new(format!("{}: {reason}", self.name))),
-            Err(_) => Ok(false),
         }
     }
 

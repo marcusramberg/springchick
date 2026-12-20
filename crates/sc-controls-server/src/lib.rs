@@ -13,11 +13,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use sc_controls_model::protocol::{self, Call, Code, Error, Reply, LINE};
+use sc_controls_model::protocol::{self, Call, Code, Error, Found, Reply, Then, LINE};
 use sc_controls_model::{manifest, Message, SecretString, Session};
 use serde::Serialize;
 use serde_json::Value;
@@ -44,6 +45,43 @@ pub trait Tool: Send + Sync + 'static {
     /// The Rex sessions a shell has attached: what the client that said
     /// last and is still here said, or `None` once none of them is.
     fn sessions(&self, _sessions: Option<Vec<Session>>) {}
+    /// Whether it answers the omnibar: `describe` lists `query` and `pick`
+    /// only for a tool that does, and for any other both are no methods.
+    fn searches(&self) -> bool {
+        false
+    }
+    /// What the omnibar holds, never empty, and how many rows the shell
+    /// keeps. The rows go back through `asker`, from any thread, whenever
+    /// they are ready.
+    fn query(&self, _asker: Asker, _text: &str, _limit: usize) {}
+    /// The row `id` was chosen, for the query `text`. What it hands back is
+    /// asked of the shell.
+    fn pick(&self, _id: &str, _text: &str) -> Result<Option<Then>, Error> {
+        Ok(None)
+    }
+}
+
+/// The one client that asked a query, and the way to answer it.
+#[derive(Clone)]
+pub struct Asker {
+    out: Arc<Mutex<UnixStream>>,
+    seq: u64,
+    latest: Arc<AtomicU64>,
+}
+
+impl Asker {
+    /// Sends this query's rows, replacing any sent for it before; `more`
+    /// says another lot is coming. False when a newer query has taken its
+    /// place or the client has gone: there is nobody to work for.
+    pub fn results(&self, rows: Vec<Found>, more: bool) -> bool {
+        let seq = self.seq;
+        self.current() && write(&self.out, &Reply::Results { seq, rows, more }.line())
+    }
+
+    /// Whether this is still the client's latest query.
+    pub fn current(&self) -> bool {
+        self.latest.load(Ordering::Acquire) == self.seq
+    }
 }
 
 struct Client {
@@ -234,6 +272,7 @@ fn connection(stream: UnixStream, id: &str, shared: &Shared, tool: &dyn Tool) {
         return;
     };
     let out = Arc::new(Mutex::new(out));
+    let latest = Arc::new(AtomicU64::new(0));
     let key = {
         let mut state = shared.state();
         state.next += 1;
@@ -262,7 +301,7 @@ fn connection(stream: UnixStream, id: &str, shared: &Shared, tool: &dyn Tool) {
         }
         let text = String::from_utf8_lossy(&line);
         let (reply, model) = match Call::parse(text.trim()) {
-            Ok((call_id, call)) => match answer(call, key, id, shared, tool) {
+            Ok((call_id, call)) => match answer(call, (key, &out, &latest), id, shared, tool) {
                 Ok((value, model)) => (Reply::Ok { id: call_id, value }, model),
                 Err(error) => {
                     let id = Some(call_id);
@@ -297,17 +336,21 @@ fn connection(stream: UnixStream, id: &str, shared: &Shared, tool: &dyn Tool) {
     }
 }
 
+fn no_method(name: &str) -> Error {
+    Error::new(Code::MethodNotFound, format!("no method {name:?}"))
+}
+
 /// A call's result, and for a new subscriber the model's line to follow it.
 fn answer(
     call: Call,
-    key: u64,
+    (key, out, latest): (u64, &Arc<Mutex<UnixStream>>, &Arc<AtomicU64>),
     id: &str,
     shared: &Shared,
     tool: &dyn Tool,
 ) -> Result<(Value, Option<String>), Error> {
     let done = Ok((Value::Null, None));
     match call {
-        Call::Describe => Ok((protocol::describe(id, false), None)),
+        Call::Describe => Ok((protocol::describe(id, tool.searches()), None)),
         Call::Subscribe => {
             let mut state = shared.state();
             if let Some(client) = state.clients.iter_mut().find(|c| c.key == key) {
@@ -356,20 +399,30 @@ fn answer(
             tool.cancel(&row);
             done
         }
-        Call::Query { .. } => Err(Error::new(
-            Code::MethodNotFound,
-            format!("no method {:?}", "query"),
-        )),
-        Call::Pick { .. } => Err(Error::new(
-            Code::MethodNotFound,
-            format!("no method {:?}", "pick"),
-        )),
         Call::Message(Message::Set { row, level }) => {
             if !shared.state().rows.contains(&row) {
                 return Err(Error::new(Code::UnknownRow, format!("no row {row:?}")));
             }
             tool.set(&row, level);
             done
+        }
+        Call::Query { seq, text, limit } => {
+            if !tool.searches() {
+                return Err(no_method("query"));
+            }
+            latest.store(seq, Ordering::Release);
+            if !text.trim().is_empty() {
+                let (out, latest) = (Arc::clone(out), Arc::clone(latest));
+                tool.query(Asker { out, seq, latest }, &text, limit);
+            }
+            done
+        }
+        Call::Pick { id, text } => {
+            if !tool.searches() {
+                return Err(no_method("pick"));
+            }
+            let then = tool.pick(&id, &text)?;
+            Ok((then.map_or(Value::Null, Then::value), None))
         }
     }
 }

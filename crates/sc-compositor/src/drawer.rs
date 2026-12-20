@@ -272,6 +272,7 @@ impl Tool {
                 match event {
                     Event::Model(model) => models.push(model.map(|model| *model)),
                     Event::Gone(reason) => gone = Some(reason),
+                    Event::Results { .. } | Event::Refused { .. } | Event::Picked(_) => {}
                 }
             }
             models.into_iter().for_each(|model| self.take(model));

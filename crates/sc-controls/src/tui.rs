@@ -753,6 +753,7 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
             Ok(Event::Tool(sc_controls_client::Event::Gone(reason))) => {
                 break Err(Fail::new(format!("{name}: {reason}")))
             }
+            Ok(Event::Tool(_)) => {}
             Ok(Event::Typed(Typed::Key(key))) => {
                 let outcome = shell.key(&model, key);
                 outcome.messages.into_iter().for_each(|m| tool.send(m));
