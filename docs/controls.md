@@ -193,6 +193,26 @@ code, and the command's tests run against it.
 A tool is trusted with what it is shown. Anything typed into its prompt goes
 to it, and it runs as you. It only hears about its own drawer.
 
+A tool whose manifest has a `[search]` table also adds rows to the omnibar's
+launcher. It is sent a `query` with what is typed there and answers with a
+`results` event, which goes to the client that asked and to no other. A row
+that is picked comes back to it in a `pick`:
+
+```
+→ {"id":12,"call":"query","args":{"seq":7,"text":"firef","limit":3}}
+← {"id":12,"ok":null}
+← {"event":"results","seq":7,"rows":[{"id":"pkg:firefox","name":"Install Firefox","verb":"install"}]}
+→ {"id":14,"call":"pick","args":{"id":"pkg:firefox","text":"firef"}}
+← {"id":14,"ok":null}
+```
+
+Such a tool hears more than its own drawer: every query typed in the
+launcher goes to it, as it is typed. `[omnibar] providers` in the
+configuration says which tools may be asked, and the shell says so in a
+notice the first time one is. `docs/omnibar-providers.md` has the rest, and
+`crates/sc-controls/examples/hello-provider.py` is one that uses none of
+this code.
+
 ## A client
 
 ```rust

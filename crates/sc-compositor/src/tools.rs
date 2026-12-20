@@ -1,5 +1,6 @@
 //! The tools installed, each with this shell's link to its socket and the
-//! model it last sent: what the drawers by the rail show (`drawer.rs`).
+//! model it last sent: what the drawers by the rail show (`drawer.rs`), and
+//! whom the omnibar asks for rows (`providers.rs`).
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -64,7 +65,14 @@ pub(crate) struct Tool {
     pub(crate) vanished: bool,
     /// The Rex sessions it was last told of, on this connection.
     pub(crate) told: Option<Vec<Session>>,
+    /// Where what it says as a provider goes: to the event loop, which
+    /// wakes for it.
+    pub(crate) tell: Option<Teller>,
 }
+
+/// What a tool said as a provider, with its id.
+pub(crate) type Told = (String, Event);
+pub(crate) type Teller = calloop::channel::Sender<Told>;
 
 /// A drawer that says its tool is absent and why.
 pub(crate) fn absent(name: &str, reason: &str) -> Model {
@@ -101,6 +109,7 @@ impl Tool {
             unlisted: false,
             vanished: false,
             told: None,
+            tell: None,
         }
     }
 
@@ -139,8 +148,16 @@ impl Tool {
     /// Connects, which is also what starts a tool systemd has a socket for.
     pub(crate) fn connect(&mut self, now: Instant) {
         let (tx, events) = mpsc::channel();
+        let (tell, id) = (self.tell.clone(), self.manifest.id.clone());
         let connected = sc_controls_client::connect(&self.manifest.socket_path(), move |event| {
-            let _ = tx.send(event);
+            let provided = matches!(
+                event,
+                Event::Results { .. } | Event::Refused { .. } | Event::Picked(_)
+            );
+            match &tell {
+                Some(tell) if provided => drop(tell.send((id.clone(), event))),
+                _ => drop(tx.send(event)),
+            }
         });
         match connected {
             Ok(client) => {
@@ -186,6 +203,29 @@ impl Tool {
             changed = true;
         }
         changed
+    }
+
+    /// Connects if it never has, or if it is time to try a gone socket
+    /// again. True with the link up.
+    pub(crate) fn reach(&mut self, now: Instant) -> bool {
+        match self.link {
+            Link::Idle => self.connect(now),
+            Link::Down { retry, .. } if now >= retry => self.connect(now),
+            _ => {}
+        }
+        self.is_up()
+    }
+
+    pub(crate) fn is_up(&self) -> bool {
+        matches!(self.link, Link::Up { .. })
+    }
+
+    /// Its link's client, while it is up.
+    pub(crate) fn client(&self) -> Option<&Client> {
+        match &self.link {
+            Link::Up { client, .. } => Some(client),
+            _ => None,
+        }
     }
 
     /// What its drawer shows: its model, or that it is absent.

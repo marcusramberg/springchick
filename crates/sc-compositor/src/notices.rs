@@ -253,6 +253,11 @@ impl State {
             .collect()
     }
 
+    /// Whether there is anyone to take what [`Self::say`] says.
+    pub(crate) fn can_say(&self) -> bool {
+        self.notices.client.is_some()
+    }
+
     pub(crate) fn say(&mut self, source: &str, said: Said) {
         let (title, transient) = match said {
             Said::Done(title) => (title, true),

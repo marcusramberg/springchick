@@ -549,6 +549,8 @@ pub(crate) struct State {
     /// The Rex session and block behind a window; see [`crate::rex`].
     pub rex_windows: HashMap<usize, (String, String)>,
     pub rex: crate::rex::Rex,
+    /// The tools the omnibar asks for rows; see [`crate::providers`].
+    pub providers: crate::providers::Providers,
     /// While fingers swipe the columns or between workspaces.
     pub swiping: Option<crate::columns::Swiping>,
     /// For hit-testing during a drag.
@@ -634,7 +636,9 @@ impl State {
         let lock_on_blank = config.lock_on_blank;
         let locker = config.locker.clone();
         let rex = crate::rex::Rex::with_config(&config.rex);
-        let drawer = crate::drawer::DrawerState::with_clock(&config.clock);
+        let providers = crate::providers::Providers::new(&config.omnibar.providers);
+        let mut drawer = crate::drawer::DrawerState::with_clock(&config.clock);
+        drawer.tell = Some(providers.teller());
         let uclamp_min = config.uclamp_min;
         let gpu_min_mhz = config.gpu_min_mhz;
         let vrr = config.vrr;
@@ -960,6 +964,7 @@ impl State {
             before_map: None,
             rex_windows: HashMap::new(),
             rex,
+            providers,
             swiping: None,
             switcher_cards: Vec::new(),
             card_chrome: switcher::CardChrome::new(),
@@ -1060,6 +1065,7 @@ impl State {
         self.rail_status.reduce_motion = config.bar.reduce_motion;
         self.rail_status.order = config.bar.rail.clone();
         self.drawer.rescan();
+        self.providers.set_config(&config.omnibar.providers);
         self.drawer.clock.configure(&config.clock);
         self.skia.theme = config.theme;
         self.wallpaper.set(

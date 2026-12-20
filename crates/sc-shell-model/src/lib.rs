@@ -100,6 +100,10 @@ pub struct ShellModel {
     /// They come back empty on start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_workspaces: Vec<String>,
+    /// The tools already said to add results to the omnibar, by id: each is
+    /// said once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub announced_providers: Vec<String>,
 }
 
 /// Occupants shift toward `from`, else the nearest gap. Returns what fell off.

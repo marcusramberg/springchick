@@ -83,10 +83,12 @@ mod tests {
         m.frecency.record_launch("org.gnome.Maps", 12345);
         m.scales.insert("LG|LG 27UL850|905NTAB1C123".into(), 1.25);
         m.locked_workspaces = vec!["mail".into(), String::new()];
+        m.announced_providers = vec!["org.example.shout".into()];
         save(&m, &path).unwrap();
         let back = load(&path).unwrap();
         assert_eq!(back.scales, m.scales);
         assert_eq!(back.locked_workspaces, m.locked_workspaces);
+        assert_eq!(back.announced_providers, m.announced_providers);
         // A file from before there were scales still loads.
         std::fs::write(&path, "dock = []\n").unwrap();
         assert!(load(&path).unwrap().scales.is_empty());

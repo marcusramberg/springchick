@@ -49,6 +49,7 @@ mod pip;
 mod popups;
 mod presentation;
 mod provenance;
+mod providers;
 mod rail_status;
 mod recents;
 mod record;

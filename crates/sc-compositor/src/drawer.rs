@@ -22,7 +22,7 @@ use crate::clock::{self, ClockState, CLOCK};
 use crate::columns::RailForm;
 use crate::pip::DragInput;
 use crate::state::State;
-use crate::tools::{notice, Link, Tool, BRIGHTNESS};
+use crate::tools::{notice, Link, Teller, Tool, BRIGHTNESS};
 use crate::ui_state::UiState;
 
 /// The lit patch behind the icon of an open drawer, logical px.
@@ -108,9 +108,12 @@ fn not_installed(name: &str) -> Model {
 
 #[derive(Default)]
 pub(crate) struct DrawerState {
-    /// The tools installed, from when the rail first shows.
-    tools: Vec<Tool>,
+    /// The tools installed, from when the rail first shows or the omnibar
+    /// first has something to ask them.
+    pub(crate) tools: Vec<Tool>,
     started: bool,
+    /// What each tool is given to say its rows for the omnibar on.
+    pub(crate) tell: Option<Teller>,
     /// The open drawer: whose it is by id, and its selection, keys and typing.
     open: Option<(String, Shell)>,
     /// The clock's drawer, open in place of any tool's.
@@ -195,7 +198,26 @@ impl DrawerState {
         let mut found = manifest::manifests();
         self.tools.retain(|tool| found.contains(&tool.manifest));
         found.retain(|m| !self.tools.iter().any(|tool| tool.manifest.id == m.id));
-        self.tools.extend(found.into_iter().map(Tool::new));
+        let tell = &self.tell;
+        self.tools.extend(found.into_iter().map(|manifest| Tool {
+            tell: tell.clone(),
+            ..Tool::new(manifest)
+        }));
+    }
+
+    /// Finds the tools, once. Those with an icon on the rail are kept in
+    /// touch with, so a drawer is there the moment its icon is pressed.
+    pub(crate) fn start(&mut self, now: Instant) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        self.rescan();
+        for tool in &mut self.tools {
+            if rail_icon(&tool.manifest.id).is_some() {
+                tool.connect(now);
+            }
+        }
     }
 
     /// The tools whose drawers the omnibar lists by name: all but those with a
@@ -216,6 +238,11 @@ impl DrawerState {
 
     pub fn is_open(&self) -> bool {
         self.open.is_some() || self.clock.open.is_some()
+    }
+
+    /// Whether the open drawer is the tool `id`'s.
+    pub(crate) fn shows(&self, id: &str) -> bool {
+        self.open.as_ref().is_some_and(|(open, _)| open == id)
     }
 
     /// The rail icon of the tool whose drawer is open.
@@ -242,7 +269,7 @@ impl DrawerState {
         self.tools.iter().position(|tool| tool.manifest.is(name))
     }
 
-    fn tool(&self, id: &str) -> Option<&Tool> {
+    pub(crate) fn tool(&self, id: &str) -> Option<&Tool> {
         self.tools.iter().find(|tool| tool.manifest.id == id)
     }
 
@@ -379,8 +406,8 @@ fn key(sym: Keysym, mods: &ModifiersState) -> Option<Key> {
 }
 
 impl State {
-    /// Finds the tools when the rail first shows, so a phone never looks,
-    /// and takes their news.
+    /// Finds the tools when the rail first shows, unless the omnibar has
+    /// looked for them by then, and takes their news.
     pub(crate) fn poll_drawer(&mut self, rail_shown: bool) {
         let now = Instant::now();
         self.poll_clock(rail_shown, now);
@@ -389,15 +416,7 @@ impl State {
             if !rail_shown {
                 return;
             }
-            drawer.started = true;
-            drawer.rescan();
-            // The tools with an icon on the rail are kept in touch with,
-            // so a drawer is there the moment its icon is pressed.
-            for tool in &mut drawer.tools {
-                if rail_icon(&tool.manifest.id).is_some() {
-                    tool.connect(now);
-                }
-            }
+            drawer.start(now);
         }
         let open = drawer.open.as_ref().map(|(id, _)| id.clone());
         let wanted = drawer.wanted.as_ref().map(|(id, _)| id.clone());

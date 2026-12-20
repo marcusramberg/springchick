@@ -812,6 +812,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("insert rex news source: {e}"))?;
     }
 
+    // What the tools say as the omnibar's providers, likewise.
+    if let Some(news) = app.state.providers.take_news() {
+        event_loop
+            .handle()
+            .insert_source(news, |event, _, app| {
+                if let calloop::channel::Event::Msg(news) = event {
+                    app.state.provider_news(news);
+                }
+            })
+            .map_err(|e| format!("insert provider news source: {e}"))?;
+    }
+
     // logind's lock requests: `loginctl lock-session`, and other programs'.
     event_loop
         .handle()
@@ -903,6 +915,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         app.state.poll_rail_status();
         app.state.poll_launching();
         app.state.poll_rex();
+        app.state.poll_providers();
         app.state.tick_freeze(Instant::now());
         app.state.drain_sensor();
         app.state.sync_keyboard_focus();
