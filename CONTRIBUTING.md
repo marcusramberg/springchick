@@ -2,9 +2,9 @@
 
 ## Project overview
 
-springchick is an iOS Springboard-style Wayland compositor for mainline Linux
-phones (the development device is a Fairphone 5). It is a fused compositor: the
-shell UI (home grid, gestures, animations, task switcher) is drawn by Skia
+springchick is a mobile-first compositor for Wayland targeting phones, tablets
+and laptops primarily. It is a fused compositor: the
+shell UI (home grid, dock, gestures, animations, task switcher) is drawn by Skia
 into the same GLES context Smithay uses for client compositing. There is no
 separate shell process.
 
@@ -15,18 +15,18 @@ crates/
   sc-env/          XDG and runtime directories, the clock, PATH, a process's parents (std only)
   sc-anim/         Pure spring physics engine
   sc-input/        Pure gesture recognizer + nav state machine
-  sc-shell-model/  Pure grid data model (4x6 pages, frecency) + persist
+  sc-shell-model/  Pure grid/dock data model (4x6 pages, dock, frecency) + persist
   sc-config/       config.toml parsing (sections, include, [theme])
   sc-catalog/      .desktop scan/parse, field-code stripping, search ranking
   sc-keys/         Short/long key-press timing rules (pure; types live in sc-config)
   sc-ui/           Pure UI state, scene and switcher geometry
   sc-layout/       Pure geometry: (size, page, model) → icon rects + hit-testing
   sc-icons/        Icon resolution (filesystem IO + resvg). Returns raw RGBA pixels.
+  sc-search/       Standalone pull-down search app (eframe client, not the compositor)
   sc-compositor/   The binary. Smithay + Skia + calloop + all wiring.
 ```
 
-Every crate is `#![forbid(unsafe_code)]` except the binaries with a reason
-not to be: `sc-compositor`, `sc-osk` and `sc-notices`.
+Every crate except `sc-compositor` and `sc-search` is `#![forbid(unsafe_code)]`.
 
 Push logic into pure crates (no GPU, no Wayland deps) and test it heavily there.
 The compositor crate does integration and wiring only.
@@ -37,33 +37,32 @@ The compositor crate does integration and wiring only.
 command goes to the control socket (or `mcp` serves them); with none it picks a
 backend from `SPRINGCHICK_BACKEND`.
 
-| Module | Role |
-| --- | --- |
-| `state.rs` | The central `State`: protocol state objects, shell model, input bookkeeping, `FramePrep` render snapshot |
-| `handlers.rs` | Smithay protocol handler impls and the `delegate_dispatch2!` call |
-| `toplevel.rs` | App window lifecycle, focus, decoration, rotation |
-| `sc-ui/src/ui_state.rs` | Pure state machine: `transition(&mut state, event) -> Effect` |
-| `sc-ui/src/scene.rs` | Pure `compute_scene(state, output_size) -> Scene` (window transforms) |
-| `input_dispatch.rs`, `input_common.rs`, `touch.rs`, `keybinds.rs`, `kbd_switch.rs` | Input normalization and routing by `UiState`; held-modifier (Super+Tab) switching |
-| `arrange.rs`, `icon_menu.rs` | Home-grid reflow springs; arrange mode (long-press wiggle, drag to reorder); the long-press icon menu |
-| `library.rs` | The app library: a derived last home page of category folders |
-| `frame.rs` | Per-frame shell advance, popups, animation gating |
-| `render.rs` | Shared render path for both backends |
-| `skia_gl.rs` | Skia-on-Smithay-GLES context sharing |
-| `winit_backend.rs` / `drm_backend.rs` | The two ways to present |
-| `session.rs`, `mirror.rs` | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM |
-| `debug_input.rs` | The control socket: synthetic input, queries, the omnibar's verbs. Its client is `sc-ipc`, and `sc-cli` the command line over it |
-| `clock.rs` | The drawer under the rail's clock, which has no tool: the day the locale's week starts on, `[clock] zones`, and what systemd-timedated says of the time zone and of whether the clock is synced |
-| `drawer.rs` | The drawers by the rail, which on a phone are sheets over its foot: finds the tools installed by their manifests, connects to each one's socket as a client, draws the model it is sent and sends back what was picked |
-| `foot.rs`, `recents.rs` | A phone's own strips besides the rail's bar: the foot where the omnibar rests on Home and the recents' toolbar stands, and what the recents say of the workspace in front and of the sessions to attach |
-| `workspaces.rs`, `sc-ui/src/switcher.rs`, `switcher_input.rs` | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling |
-| `launcher.rs`, `provenance.rs`, `resources.rs` | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers |
-| `catalog_watch.rs` | inotify watch on the XDG `applications/` dirs |
-| `layer_shell.rs`, `popups.rs`, `idle_notify.rs`, `idle_inhibit.rs`, `gamma_control.rs`, `output_power.rs`, `background_effect.rs`, `content_type.rs`, `session_lock.rs`, `presentation.rs`, `pacing.rs` | Protocol extras |
-| `capture.rs`, `wlr_screencopy.rs`, `screenshot.rs` | Screen capture (see below) |
-| `rotation.rs`, `sensor.rs`, `blank.rs`, `sleep.rs`, `uclamp.rs` | Device: rotation and its accelerometer, panel blanking, blank-before-suspend, render-thread `util_min` |
-| `bar_hint.rs`, `osd.rs`, `touch_viz.rs` | Shell chrome |
-| `backend.rs`, `frame_stats.rs` | Backend selection and dev-window size; frame timing |
+| Module                                                                                                                                                                                                  | Role                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state.rs`                                                                                                                                                                                              | The central `State`: protocol state objects, shell model, input bookkeeping, `FramePrep` render snapshot                                                                                        |
+| `handlers.rs`                                                                                                                                                                                           | Smithay protocol handler impls and the `delegate_dispatch2!` call                                                                                                                               |
+| `toplevel.rs`                                                                                                                                                                                           | App window lifecycle, focus, decoration, rotation                                                                                                                                               |
+| `sc-ui/src/ui_state.rs`                                                                                                                                                                                 | Pure state machine: `transition(&mut state, event) -> Effect`                                                                                                                                   |
+| `sc-ui/src/scene.rs`                                                                                                                                                                                    | Pure `compute_scene(state, output_size) -> Scene` (window transforms)                                                                                                                           |
+| `input_dispatch.rs`, `input_common.rs`, `touch.rs`, `keybinds.rs`, `kbd_switch.rs`                                                                                                                      | Input normalization and routing by `UiState`; held-modifier (Super+Tab) switching                                                                                                               |
+| `arrange.rs`, `icon_menu.rs`                                                                                                                                                                            | Home-grid reflow springs; arrange mode (long-press wiggle, drag to reorder/pin/unpin); the long-press icon menu                                                                                 |
+| `library.rs`                                                                                                                                                                                            | The app library: a derived last home page of category folders                                                                                                                                   |
+| `frame.rs`                                                                                                                                                                                              | Per-frame shell advance, popups, animation gating                                                                                                                                               |
+| `render.rs`                                                                                                                                                                                             | Shared render path for both backends                                                                                                                                                            |
+| `skia_gl.rs`                                                                                                                                                                                            | Skia-on-Smithay-GLES context sharing                                                                                                                                                            |
+| `winit_backend.rs` / `drm_backend.rs`                                                                                                                                                                   | The two ways to present                                                                                                                                                                         |
+| `session.rs`, `mirror.rs`                                                                                                                                                                               | Wayland display/socket plumbing shared by both backends; external-display mirroring on DRM                                                                                                      |
+| `debug_input.rs`                                                                                                                                                                                        | The control socket: synthetic input, queries, the omnibar's verbs. Its client is `sc-ipc`, and `sc-cli` the command line over it                                                                |
+| `clock.rs`                                                                                                                                                                                              | The drawer under the rail's clock, which has no tool: the day the locale's week starts on, `[clock] zones`, and what systemd-timedated says of the time zone and of whether the clock is synced |
+| `drawer.rs`                                                                                                                                                                                             | The drawers by the rail: finds the tools installed by their manifests, connects to each one's socket as a client, draws the model it is sent and sends back what was picked                     |
+| `workspaces.rs`, `sc-ui/src/switcher.rs`, `switcher_input.rs`                                                                                                                                           | Workspaces (rows of windows in spatial order), the switcher deck and overview, and their touch handling                                                                                         |
+| `launcher.rs`, `provenance.rs`, `resources.rs`                                                                                                                                                          | Process spawning (one systemd scope per app); which launch a window belongs to; per-app cgroup resource tiers                                                                                   |
+| `catalog_watch.rs`                                                                                                                                                                                      | inotify watch on the XDG `applications/` dirs                                                                                                                                                   |
+| `layer_shell.rs`, `popups.rs`, `idle_notify.rs`, `idle_inhibit.rs`, `gamma_control.rs`, `output_power.rs`, `background_effect.rs`, `content_type.rs`, `session_lock.rs`, `presentation.rs`, `pacing.rs` | Protocol extras                                                                                                                                                                                 |
+| `capture.rs`, `wlr_screencopy.rs`, `screenshot.rs`                                                                                                                                                      | Screen capture (see below)                                                                                                                                                                      |
+| `rotation.rs`, `sensor.rs`, `blank.rs`, `sleep.rs`, `uclamp.rs`                                                                                                                                         | Device: rotation and its accelerometer, panel blanking, blank-before-suspend, render-thread `util_min`                                                                                          |
+| `bar_hint.rs`, `osd.rs`, `touch_viz.rs`                                                                                                                                                                 | Shell chrome                                                                                                                                                                                    |
+| `backend.rs`, `frame_stats.rs`                                                                                                                                                                          | Backend selection and dev-window size; frame timing                                                                                                                                             |
 
 ## Building
 
@@ -95,7 +94,7 @@ nix develop --command bash -c 'cargo test -p sc-compositor ui_state::' # one mod
 ```
 
 Pure crates run without a display, GPU, or Wayland. They cover layout geometry
-and hit-testing, icon resolution and placeholder fallback, grid model
+and hit-testing, icon resolution and placeholder fallback, grid/dock model
 operations, spring convergence and interruptibility, gesture classification and
 nav targets, .desktop parsing and search ranking, and key-press timing.
 
@@ -145,8 +144,8 @@ restart) and `vm-card-mask` (rounded mask on a viewported client). Each
 
 - Build the host arch and never cross-build. Cross-building runs the whole
   release tree under qemu-user emulation and SIGSEGVs rustc (`qemu: uncaught
-  target signal 11`). Match `nix eval --raw --impure --expr
-  builtins.currentSystem`.
+target signal 11`). Match `nix eval --raw --impure --expr
+builtins.currentSystem`.
 - `nix/package.nix` filters `src` to `Cargo.toml`/`Cargo.lock`/`crates/`, so
   editing `nix/`, `tests/`, or `docs/` does not rebuild the compositor.
 - Iterate live with `nix build .#checks.<sys>.vm-boot.driverInteractive` and
@@ -180,7 +179,9 @@ springchick open org.gnome.Maps && springchick windows
 `screenshot` that returns the frame:
 
 ```json
-{ "mcpServers": { "springchick": { "command": "springchick", "args": ["mcp"] } } }
+{
+  "mcpServers": { "springchick": { "command": "springchick", "args": ["mcp"] } }
+}
 ```
 
 Verbs: `tap` (alias `touch`), `swipe`, `key`, `down`/`move`/`up`, `settle`, `launch APP_ID
@@ -353,7 +354,7 @@ entry is dropped with a warning and the rest still applies. On a phone, refusing
 to start over a config typo means a recovery session, while a skipped binding is
 just a dead button.
 
-Persisted state (pages, frecency) is separate: `sc_shell_model::persist`
+Persisted state (dock, pages, frecency) is separate: `sc_shell_model::persist`
 writes `state.toml`.
 
 Environment: `SPRINGCHICK_BACKEND` (`drm`, else winit), `SPRINGCHICK_CONFIG`,
@@ -433,5 +434,5 @@ around it is per-backend (`capture_region_shm` in each of `drm_backend.rs` and
   and M5 were swapped on 2026-06-27 to de-risk the animation-perf unknown on
   real hardware first.
 - M5 (in progress): Shell features. Arrange mode (long-press wiggle, drag to
-  reorder) and pull-down search have shipped; folders and
+  reorder / pin / unpin) and pull-down search have shipped; folders and
   page-reorder are still open.
