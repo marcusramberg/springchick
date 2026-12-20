@@ -70,6 +70,7 @@ mod state;
 use sc_ui::switcher;
 mod switcher_input;
 mod term_link;
+mod tools;
 mod toplevel;
 mod touch;
 mod touch_viz;

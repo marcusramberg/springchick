@@ -3,15 +3,12 @@
 //! (`docs/controls.md`). The clock's drawer is the one with no tool
 //! (`clock.rs`). Drawn by `skia_gl::draw_drawer_overlay`.
 
-use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use sc_config::style::wash;
 use sc_config::RailIcon;
-use sc_controls_client::{Client, Event, Model};
-use sc_controls_model::{
-    manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb,
-};
+use sc_controls_client::Model;
+use sc_controls_model::{manifest, Message, ShellVerb};
 use sc_controls_shell::{metrics, Fit, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use sc_controls_skia::Fonts;
 use sc_layout::Rect;
@@ -25,6 +22,7 @@ use crate::clock::{self, ClockState, CLOCK};
 use crate::columns::RailForm;
 use crate::pip::DragInput;
 use crate::state::State;
+use crate::tools::{notice, Link, Tool, BRIGHTNESS};
 use crate::ui_state::UiState;
 
 /// The lit patch behind the icon of an open drawer, logical px.
@@ -52,8 +50,6 @@ pub(crate) const SWITCHES: &str = "org.springchick.switches";
 const ON_THE_RAIL: [&str; 8] = [
     WIFI, TAILSCALE, BATTERY, AGENTS, BLUETOOTH, SOUND, DISPLAYS, SWITCHES,
 ];
-/// The Displays drawer's slider, which the brightness keys move.
-const BRIGHTNESS: &str = "brightness";
 /// How soon the tool must answer a brightness key for the OSD to show it.
 const BRIGHTNESS_OSD: Duration = Duration::from_secs(1);
 
@@ -79,28 +75,6 @@ pub(crate) fn tool_of(icon: RailIcon) -> Option<&'static str> {
         .find(|id| rail_icon(id) == Some(icon))
 }
 
-/// The Sound tool's row for the default output, which the volume keys step.
-const VOLUME: &str = "volume";
-
-/// The rail's guess at a volume key's step, as the Sound tool does it.
-fn stepped(sound: sc_status::Sound, verb: &str) -> sc_status::Sound {
-    let level = (sound.volume * 100.0).round() / 100.0;
-    let volume = match verb {
-        "more" if level >= 1.0 => level,
-        "more" => (level + 0.05).min(1.0),
-        "less" => (level - 0.05).max(0.0),
-        _ => level,
-    };
-    sc_status::Sound {
-        volume: (volume * 100.0).round() / 100.0,
-        muted: match verb {
-            "mute" => !sound.muted,
-            _ => false,
-        },
-        failed: false,
-    }
-}
-
 /// What text on the clipboard is offered as.
 const TEXT: [&str; 5] = [
     "text/plain;charset=utf-8",
@@ -112,44 +86,6 @@ const TEXT: [&str; 5] = [
 
 /// How long a drawer asked for while its tool connects waits for the model.
 const WANTED: Duration = Duration::from_secs(3);
-/// A gone socket is retried after this long, then doubling up to `RETRY_MAX`.
-const RETRY: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(30);
-
-/// Where things stand with a tool's socket.
-enum Link {
-    /// Not asked for yet.
-    Idle,
-    Up {
-        client: Client,
-        events: Receiver<Event>,
-    },
-    /// Gone, or never there: when to try again, and the wait after that.
-    Down { retry: Instant, wait: Duration },
-}
-
-struct Tool {
-    manifest: Manifest,
-    link: Link,
-    /// `None` with nothing to control, or no tool.
-    model: Option<Model>,
-    /// Its drawer while the socket is gone or the tool has nothing to show.
-    absent: Option<Model>,
-    /// Why the tool has nothing to show, in its own words.
-    why: Option<String>,
-    /// And nothing a launcher should list either.
-    unlisted: bool,
-    /// It has just said so: a drawer open on it closes.
-    vanished: bool,
-    /// The Rex sessions it was last told of, on this connection.
-    told: Option<Vec<Session>>,
-}
-
-/// A drawer that says its tool is absent and why.
-fn absent(name: &str, reason: &str) -> Model {
-    notice(name, format!("{name} isn't there: {reason}"))
-}
-
 /// A drawer for a tool that isn't installed, which says so: an icon that
 /// does nothing when pressed says nothing at all.
 fn not_installed(name: &str) -> Model {
@@ -168,238 +104,6 @@ fn not_installed(name: &str) -> Model {
         title,
         format!("{title} isn't installed: no tool called {id} was found"),
     )
-}
-
-/// A drawer with nothing in it but what went wrong, and the way out.
-fn notice(title: &str, text: String) -> Model {
-    Model {
-        title: title.into(),
-        verbs: vec![Verb {
-            id: "close".into(),
-            key: "esc".into(),
-            label: "close".into(),
-            scope: Scope::Drawer,
-            shell: None,
-        }],
-        status: Some(Status {
-            text,
-            tone: Some(Tone::Failed),
-        }),
-        ..Model::default()
-    }
-}
-
-impl Tool {
-    fn new(manifest: Manifest) -> Tool {
-        Tool {
-            manifest,
-            link: Link::Idle,
-            model: None,
-            absent: None,
-            why: None,
-            unlisted: false,
-            vanished: false,
-            told: None,
-        }
-    }
-
-    /// Takes in what the tool says it shows, or why it has nothing to show.
-    fn take(&mut self, model: Option<Model>) {
-        let why = model.as_ref().and_then(|model| model.absent.clone());
-        self.unlisted = model.as_ref().is_some_and(|model| model.unlisted);
-        self.vanished |= why.is_some() && self.why.is_none();
-        self.absent = why.as_ref().map(|why| {
-            let title = model.as_ref().map_or(&self.manifest.name, |m| &m.title);
-            notice(title, why.clone())
-        });
-        self.model = model.filter(|model| model.absent.is_none());
-        self.why = why;
-    }
-
-    fn lost(&mut self, reason: &str, now: Instant) {
-        let wait = match self.link {
-            Link::Down { wait, .. } => (wait * 2).min(RETRY_MAX),
-            // Said once, not at every try.
-            _ => {
-                warn!(tool = self.manifest.id, reason, "drawer's tool is gone");
-                RETRY
-            }
-        };
-        self.link = Link::Down {
-            retry: now + wait,
-            wait,
-        };
-        self.model = None;
-        self.why = None;
-        self.unlisted = false;
-        self.absent = Some(absent(&self.manifest.name, reason));
-    }
-
-    /// Connects, which is also what starts a tool systemd has a socket for.
-    fn connect(&mut self, now: Instant) {
-        let (tx, events) = mpsc::channel();
-        let connected = sc_controls_client::connect(&self.manifest.socket_path(), move |event| {
-            let _ = tx.send(event);
-        });
-        match connected {
-            Ok(client) => {
-                info!(tool = self.manifest.id, "drawer's tool connected");
-                self.link = Link::Up { client, events };
-                self.absent = None;
-                self.told = None;
-            }
-            Err(e) => {
-                use std::io::ErrorKind::{ConnectionRefused, NotFound};
-                let reason = match e.kind() {
-                    NotFound | ConnectionRefused => "nothing is listening on its socket".into(),
-                    _ => e.to_string(),
-                };
-                self.lost(&reason, now)
-            }
-        }
-    }
-
-    /// Takes the tool's news, retrying its socket if `wanted`. True on change.
-    fn poll(&mut self, now: Instant, wanted: bool) -> bool {
-        let mut changed = false;
-        let mut gone = None;
-        if let Link::Up { events, .. } = &self.link {
-            // Only the last model matters: a tool that sends them faster
-            // than frames come is not drawn any faster.
-            let mut models = Vec::new();
-            for event in events.try_iter() {
-                changed = true;
-                match event {
-                    Event::Model(model) => models.push(model.map(|model| *model)),
-                    Event::Gone(reason) => gone = Some(reason),
-                    Event::Results { .. } | Event::Refused { .. } | Event::Picked(_) => {}
-                }
-            }
-            models.into_iter().for_each(|model| self.take(model));
-        }
-        if let Some(reason) = gone {
-            self.lost(&reason, now);
-        }
-        if matches!(self.link, Link::Down { retry, .. } if wanted && now >= retry) {
-            self.connect(now);
-            changed = true;
-        }
-        changed
-    }
-
-    /// What its drawer shows: its model, or that it is absent.
-    fn shown(&self) -> Option<&Model> {
-        self.model.as_ref().or(self.absent.as_ref())
-    }
-
-    fn send(&self, messages: Vec<Message>) {
-        if let Link::Up { client, .. } = &self.link {
-            messages
-                .into_iter()
-                .for_each(|message| client.send(message));
-        }
-    }
-
-    fn visible(&self, open: bool) {
-        if let Link::Up { client, .. } = &self.link {
-            client.visible(open);
-        }
-    }
-
-    /// Tells the tool which Rex sessions are attached here, if that changed.
-    fn tell(&mut self, sessions: &[Session]) {
-        if let Link::Up { client, .. } = &self.link {
-            if self.told.as_deref() != Some(sessions) {
-                client.sessions(sessions.to_vec());
-                self.told = Some(sessions.to_vec());
-            }
-        }
-    }
-
-    /// The robot as the tool has it: lit while an agent is listed.
-    fn robot(&self) -> Option<sc_status::Agents> {
-        use sc_status::Antenna;
-        let icon = self.model.as_ref()?.icon.as_object()?;
-        let antenna = match icon.get("status").and_then(|s| s.as_str()) {
-            Some("failed") => Some(Antenna::Failed),
-            Some("attention") => Some(Antenna::NeedsYou),
-            Some("progress") => Some(Antenna::Working),
-            _ => None,
-        };
-        Some(sc_status::Agents { lit: true, antenna })
-    }
-
-    /// The rune as the tool has it: none without an adapter or its socket.
-    fn rune(&self) -> Option<sc_status::Bluetooth> {
-        use sc_status::{Alert, Radio};
-        let icon = self.model.as_ref()?.icon.as_object()?;
-        let radio = match icon.get("state").and_then(|s| s.as_str()) {
-            Some("connected") => Radio::Connected,
-            Some("idle") => Radio::Idle,
-            _ => Radio::Off,
-        };
-        let status = match icon.get("status").and_then(|s| s.as_str()) {
-            Some("failed") => Some(Alert::Failed),
-            Some("attention") => Some(Alert::Attention),
-            Some("progress") => Some(Alert::Progress),
-            _ => None,
-        };
-        Some(sc_status::Bluetooth { radio, status })
-    }
-
-    /// The speaker as the Sound tool has it: none while PipeWire isn't running.
-    fn speaker(&self) -> Option<sc_status::Sound> {
-        let icon = self.model.as_ref()?.icon.as_object()?;
-        Some(sc_status::Sound {
-            volume: icon.get("volume")?.as_f64()? as f32,
-            muted: icon.get("muted").and_then(|m| m.as_bool()).unwrap_or(false),
-            failed: icon.get("status").and_then(|s| s.as_str()) == Some("failed"),
-        })
-    }
-
-    /// Sends the Sound tool a volume key; returns what the speaker comes to.
-    fn volume_key(&self, verb: &str, from: Option<sc_status::Sound>) -> Option<sc_status::Sound> {
-        let model = self.model.as_ref()?;
-        model.verb(verb)?;
-        model.row(VOLUME)?;
-        let speaker = from.or(self.speaker())?;
-        let Link::Up { client, .. } = &self.link else {
-            return None;
-        };
-        client.send(Message::Act {
-            row: Some(VOLUME.into()),
-            verb: verb.into(),
-        });
-        Some(stepped(speaker, verb))
-    }
-
-    /// The screen on its stand as the tool has it: `Some(None)` when it
-    /// has nothing to change, `None` before it has said anything.
-    fn screens(&self) -> Option<Option<sc_status::Displays>> {
-        use sc_status::Alert;
-        if self.why.is_some() {
-            return Some(None);
-        }
-        let icon = self.model.as_ref()?.icon.as_object()?;
-        let alert = match icon.get("status").and_then(|s| s.as_str()) {
-            Some("failed") => Some(Alert::Failed),
-            Some("attention") => Some(Alert::Attention),
-            _ => None,
-        };
-        let external = icon.get("external").and_then(|e| e.as_bool()) == Some(true);
-        Some(Some(sc_status::Displays { external, alert }))
-    }
-
-    /// Whether the Switches tool has anything to switch.
-    fn switches(&self) -> bool {
-        let icon = self.model.as_ref().map(|model| &model.icon);
-        icon.is_some_and(|icon| icon.is_object())
-    }
-
-    /// The brightness slider's level, while the drawer has one.
-    fn brightness(&self) -> Option<f32> {
-        self.model.as_ref()?.row(BRIGHTNESS)?.level
-    }
 }
 
 #[derive(Default)]
@@ -1382,6 +1086,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::{stepped, RETRY, RETRY_MAX};
+    use sc_controls_model::{Manifest, Tone};
 
     #[test]
     fn a_drawer_takes_its_few_keys_and_characters() {
