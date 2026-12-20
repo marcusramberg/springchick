@@ -2108,8 +2108,8 @@ impl State {
 
     /// Puts the windows of `blocks`, and of the blocks the session's layout
     /// stacks under them, where that layout has them: each under the window
-    /// of the block it names, a vertical split, or out of the stack it is
-    /// in here. One whose block above has no window yet waits for it.
+    /// of the block it names, a vertical split, or out from under the one
+    /// it is under here. One whose block above has no window yet waits.
     fn rex_stack(&mut self, session: &str, blocks: &[String]) {
         let Some(about) = self.rex.attached.get(session) else {
             return;
