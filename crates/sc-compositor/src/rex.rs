@@ -1112,6 +1112,28 @@ fn watch(endpoint: &str, id: u64, news: calloop::channel::Sender<RexNews>) -> Op
 }
 
 /// `14:02`, local time.
+/// Which of a session's `known` blocks to place for a change to `blocks`:
+/// those, and every block stacked under one of them, each with the block
+/// it is directly under.
+fn stack_places<'a>(
+    known: &'a [sc_rex::view::Block],
+    blocks: &[String],
+) -> Vec<(&'a str, Option<&'a str>)> {
+    let mut placed: Vec<&sc_rex::view::Block> =
+        known.iter().filter(|b| blocks.contains(&b.id)).collect();
+    loop {
+        let has = |id: &str| placed.iter().any(|p| p.id == id);
+        let follows = |b: &&sc_rex::view::Block| !has(&b.id) && b.over.as_deref().is_some_and(has);
+        let more: Vec<_> = known.iter().filter(follows).collect();
+        if more.is_empty() {
+            break;
+        }
+        placed.extend(more);
+    }
+    let place = |b: &'a sc_rex::view::Block| (b.id.as_str(), b.over.as_deref());
+    placed.into_iter().map(place).collect()
+}
+
 fn clock() -> String {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1517,6 +1539,7 @@ impl State {
                     beside,
                     follow,
                 } => self.rehome_block(&endpoint, &block, &to, &name, beside, follow),
+                Effect::Stack { session, blocks } => self.rex_stack(&session, &blocks),
                 Effect::Shake { endpoint, block } => {
                     if let Some(id) = self.rex_window_of(&endpoint, &block) {
                         self.rex.shake = Some((id, Instant::now()));
@@ -2011,11 +2034,51 @@ impl State {
             })
             .collect();
         let order: Vec<String> = about.blocks.iter().map(|b| b.id.clone()).collect();
-        if let Some(at) = block_slot(&order, block, &siblings) {
+        let (session, block) = (session.clone(), block.clone());
+        if let Some(at) = block_slot(&order, &block, &siblings) {
             // The siblings were counted without this window in the row.
             let from = rows[row].iter().position(|w| *w == id);
             let at = at - usize::from(from.is_some_and(|from| from < at));
             self.workspaces.slot(id, at);
+        }
+        self.rex_stack(&session, &[block]);
+    }
+
+    /// Puts the windows of `blocks`, and of the blocks the session's layout
+    /// stacks under them, where that layout has them: each under the window
+    /// of the block it names, a vertical split, or out of the stack it is
+    /// in here. One whose block above has no window yet waits for it.
+    fn rex_stack(&mut self, session: &str, blocks: &[String]) {
+        let Some(about) = self.rex.attached.get(session) else {
+            return;
+        };
+        let window = |block: &str| {
+            let of = |(id, (s, b)): (&ToplevelId, &(String, String))| {
+                (s == session && b == block).then_some(*id)
+            };
+            self.rex_windows.iter().find_map(of)
+        };
+        let places = stack_places(&about.blocks, blocks);
+        let places: Vec<(ToplevelId, Option<ToplevelId>)> = places
+            .into_iter()
+            .filter_map(|(block, over)| match over {
+                Some(over) => Some((window(block)?, Some(window(over)?))),
+                None => Some((window(block)?, None)),
+            })
+            .collect();
+        // One under another that moves follows it on the next round.
+        for _ in 0..places.len() {
+            let mut moved = false;
+            for &(id, above) in &places {
+                moved |= match above {
+                    Some(above) => self.workspaces.stack_under(id, above),
+                    None => self.workspaces.unstack(id),
+                };
+            }
+            if !moved {
+                break;
+            }
+            self.needs_render = true;
         }
     }
 
@@ -2456,6 +2519,35 @@ mod tests {
             Err("mtop is declared in the Rex server's init.lua:4".into())
         );
         assert_eq!(key("box"), Err("box is not in the host list".into()));
+    }
+
+    #[test]
+    fn a_block_s_place_in_a_stack_takes_the_blocks_under_it_along() {
+        let block = |id: &str, over: Option<&str>| sc_rex::view::Block {
+            id: id.into(),
+            label: String::new(),
+            over: over.map(str::to_owned),
+        };
+        // a, b / c / d, e: in the order they were made, not the layout's.
+        let known = [
+            block("d", Some("c")),
+            block("a", None),
+            block("b", None),
+            block("e", None),
+            block("c", Some("b")),
+        ];
+        let places = |blocks: &[&str]| {
+            let blocks: Vec<String> = blocks.iter().map(|b| (*b).to_owned()).collect();
+            let mut places = stack_places(&known, &blocks);
+            places.sort();
+            places
+        };
+        assert_eq!(
+            places(&["b"]),
+            [("b", None), ("c", Some("b")), ("d", Some("c"))]
+        );
+        assert_eq!(places(&["d", "e"]), [("d", Some("c")), ("e", None)]);
+        assert!(places(&["gone"]).is_empty());
     }
 
     #[test]

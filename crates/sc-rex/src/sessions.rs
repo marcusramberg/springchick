@@ -174,6 +174,13 @@ pub enum Effect {
         endpoint: String,
         block: String,
     },
+    /// The blocks' places in their columns' stacks changed on the server:
+    /// each window goes under the one of the block it now names, or out
+    /// of its stack.
+    Stack {
+        session: String,
+        blocks: Vec<String>,
+    },
     /// The session's workspace takes its server's label.
     Rename {
         session: String,
@@ -498,6 +505,22 @@ impl Sessions {
             if session.endpoint != endpoint || session.ended {
                 continue;
             }
+            // Only what the server changed: a stack made here stays until
+            // the session's layout says otherwise.
+            let mut restacked = Vec::new();
+            for known in &mut session.blocks {
+                let now = blocks.iter().find(|b| b.id == known.id);
+                if let Some(now) = now.filter(|now| now.over != known.over) {
+                    known.over.clone_from(&now.over);
+                    restacked.push(known.id.clone());
+                }
+            }
+            if !restacked.is_empty() {
+                effects.push(Effect::Stack {
+                    session: id.clone(),
+                    blocks: restacked,
+                });
+            }
             let new = unknown_blocks(&session.blocks, blocks);
             session.blocks.extend(new.iter().cloned());
             for block in new {
@@ -650,7 +673,9 @@ impl Sessions {
         for (id, about) in &mut self.attached {
             if about.endpoint == endpoint && *id != to {
                 if let Some(i) = about.blocks.iter().position(|b| b.id == block) {
-                    known = Some(about.blocks.remove(i));
+                    // It left its stack with its session.
+                    let left = about.blocks.remove(i);
+                    known = Some(Block { over: None, ..left });
                 }
             }
         }
@@ -659,6 +684,7 @@ impl Sessions {
             about.blocks.push(known.unwrap_or_else(|| Block {
                 id: block.clone(),
                 label: SHELL.into(),
+                over: None,
             }));
         }
         Some(Effect::Rehome {
@@ -682,6 +708,7 @@ impl Sessions {
             .map(|id| Block {
                 id: id.clone(),
                 label: SHELL.into(),
+                over: None,
             })
             .collect();
         about.blocks.extend(new);
@@ -791,6 +818,7 @@ mod tests {
         Block {
             id: id.into(),
             label: "shell".into(),
+            over: None,
         }
     }
 
@@ -1216,6 +1244,40 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_changed_on_the_server_is_told_once_for_the_blocks_it_changed() {
+        let mut desk = desk();
+        let seen = |over: &[(&str, Option<&str>)]| {
+            let mut seen = Seen::default();
+            seen.sessions.push((A.to_owned(), Some(Vec::new())));
+            let blocks = over.iter().map(|(id, over)| Block {
+                over: over.map(str::to_owned),
+                ..block(id)
+            });
+            seen.blocks.insert(A.to_owned(), blocks.collect());
+            let endpoint = FOX.to_owned();
+            Event::Seen { endpoint, seen }
+        };
+        let apart = [("block:1", None), ("block:2", None)];
+        let stacked = [("block:1", None), ("block:2", Some("block:1"))];
+        assert!(desk.take(seen(&apart)).is_empty(), "as it was known");
+        let stack = Effect::Stack {
+            session: A.into(),
+            blocks: vec!["block:2".into()],
+        };
+        assert_eq!(desk.take(seen(&stacked)), std::slice::from_ref(&stack));
+        assert_eq!(
+            desk.sessions.get(A).unwrap().blocks[1].over.as_deref(),
+            Some("block:1")
+        );
+        assert!(desk.take(seen(&stacked)).is_empty(), "told once");
+        assert_eq!(
+            desk.take(seen(&apart)),
+            [stack],
+            "and when it is pulled out"
+        );
+    }
+
+    #[test]
     fn a_session_ended_elsewhere_is_said_once_and_followed_no_more() {
         let mut desk = desk();
         let gone = || {
@@ -1446,6 +1508,7 @@ mod tests {
         let unnamed = Block {
             id: "block:run".into(),
             label: String::new(),
+            over: None,
         };
         seen.blocks.insert(A.to_owned(), vec![unnamed]);
         let seen = Event::Seen {
