@@ -1,5 +1,10 @@
 //! The browser a web block is shown in: one LibreWolf process per block,
 //! each with a profile of its own, in kiosk mode.
+//!
+//! Kiosk mode asks for the whole screen, which a web block's window is not
+//! given, and a browser that is not fullscreen shows its tabs and toolbar.
+//! So the profile hides them itself ([`files`]): the shell's band is the
+//! window's only chrome.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +37,38 @@ pub fn block_of(app_id: &str) -> Option<String> {
 /// blocks share storage.
 pub fn profile(state_home: &Path, block: &str) -> Option<PathBuf> {
     Some(state_home.join("springchick/web").join(uuid(block)?))
+}
+
+/// Lets the profile's stylesheet apply, and keeps a fresh profile from
+/// opening anything but the page asked for.
+const USER_JS: &str = r#"user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.tabs.warnOnClose", false);
+"#;
+
+/// No tabs, toolbar or menu bar.
+const USER_CHROME: &str = "#navigator-toolbox { visibility: collapse !important; }\n";
+
+/// The files a profile holds before its browser starts, each with what
+/// it says.
+pub fn files(profile: &Path) -> [(PathBuf, &'static str); 2] {
+    [
+        (profile.join("user.js"), USER_JS),
+        (profile.join("chrome/userChrome.css"), USER_CHROME),
+    ]
+}
+
+/// How long a browser may take to show its first window: a new profile
+/// is slow to start.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether a launch started `age` ago is given up on, when it is a web
+/// block's (`web`); `None` for any other, which has its own rule.
+pub fn over(web: bool, age: std::time::Duration, failed: bool) -> Option<bool> {
+    web.then_some(failed || age >= PATIENCE)
 }
 
 pub fn command(profile: &Path, url: &str) -> Vec<String> {
@@ -79,6 +116,24 @@ mod tests {
         assert_eq!(profile(home, "block:"), None);
         assert_eq!(profile(home, "session:01a2"), None);
         assert_eq!(app_id("block:a b"), None);
+    }
+
+    #[test]
+    fn a_profile_hides_the_browser_s_own_chrome() {
+        let [(prefs, js), (sheet, css)] = files(Path::new("/state/web/01a2"));
+        assert_eq!(prefs, Path::new("/state/web/01a2/user.js"));
+        assert!(js.contains("legacyUserProfileCustomizations.stylesheets\", true"));
+        assert_eq!(sheet, Path::new("/state/web/01a2/chrome/userChrome.css"));
+        assert!(css.starts_with("#navigator-toolbox"));
+    }
+
+    #[test]
+    fn a_browser_is_waited_for_longer_than_an_app() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(over(true, secs(20), false), Some(false));
+        assert_eq!(over(true, secs(20), true), Some(true));
+        assert_eq!(over(true, PATIENCE, false), Some(true));
+        assert_eq!(over(false, PATIENCE, true), None);
     }
 
     #[test]

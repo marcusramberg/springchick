@@ -476,6 +476,7 @@ impl State {
             sessions: self.rex_sessions(),
             hosts: self.rex_hosts(),
             keys: self.keys.hints.clone(),
+            web: self.web_blocks(),
             drawers: self.drawer.rows(),
         }
     }
@@ -623,6 +624,12 @@ impl State {
             Target::Notices(_) => {}
             Target::Attach(id) => self.attach_session(&id),
             Target::NewSession(key) => self.rex_start_on(&key),
+            Target::Web { block, port } => {
+                if let Err(why) = self.open_web(&block, port) {
+                    let said = format!("Can't open it as web: {why}");
+                    self.say("web", crate::notices::Said::News(said));
+                }
+            }
             Target::AddHost(entry) => self.add_host_here(&entry),
             Target::ForgetHost(entry) => self.forget_host_here(&entry),
         }

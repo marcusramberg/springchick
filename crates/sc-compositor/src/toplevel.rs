@@ -200,13 +200,14 @@ impl State {
         self.launch_with(entry, sc_catalog::launch_command(entry), app_id, side);
     }
 
-    fn launch_with(
+    /// False if nothing was started.
+    pub(crate) fn launch_with(
         &mut self,
         entry: &sc_catalog::AppEntry,
         command: Option<sc_catalog::LaunchCommand>,
         app_id: &str,
         side: Side,
-    ) {
+    ) -> bool {
         let token = self.mint_activation_token(app_id);
         let scope = crate::launcher::next_scope(app_id);
         let socket = &self.wayland_socket;
@@ -222,7 +223,9 @@ impl State {
                     Side::Right => None,
                 },
             });
+            return true;
         }
+        false
     }
 
     /// Tagged with our catalog id, which is what attribution needs back.
@@ -281,7 +284,10 @@ impl State {
         let mut done = Vec::new();
         for (i, l) in self.launching.iter_mut().enumerate() {
             let child = provenance::Child::of(&mut l.child);
-            if provenance::over(l.started.elapsed(), child) {
+            let web = sc_web::browser::block_of(&l.app_id).is_some();
+            if sc_web::browser::over(web, l.started.elapsed(), child == provenance::Child::Failed)
+                .unwrap_or_else(|| provenance::over(l.started.elapsed(), child))
+            {
                 done.push(i);
             }
         }
@@ -296,6 +302,7 @@ impl State {
         let l = self.launching.remove(i);
         self.forget_token(&l.token);
         self.children.push(l.child);
+        self.web_unopened(&l.app_id);
     }
 
     /// The window whose surface the token presented for `surface` was made
@@ -433,7 +440,8 @@ impl State {
 
         // Otherwise frecency waits for the real app_id in `app_id_changed`.
         // A Rex block is not an app to rank.
-        if id_from_launch && rex.is_none() {
+        let web = id_from_launch && sc_web::browser::block_of(&app_id).is_some();
+        if id_from_launch && rex.is_none() && !web {
             self.record_launch(&app_id);
         }
 
@@ -441,6 +449,9 @@ impl State {
         self.output.enter(surface.wl_surface());
 
         let id = self.toplevels.len();
+        if web {
+            self.web_window_came(id, &app_id);
+        }
         if let Some(block) = rex {
             self.rex_windows.insert(id, block);
             if from_term {
@@ -680,6 +691,7 @@ impl State {
             self.before_map = None;
             self.forget_pip(id);
             self.forget_beside(id);
+            self.web_closed(id);
             self.close_toplevel(id);
         }
     }

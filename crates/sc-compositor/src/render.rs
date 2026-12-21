@@ -1797,6 +1797,9 @@ pub fn draw_scene(
     if let Some(rex) = &ctx.prep.rex_view {
         ctx.skia.draw_rex_overlay(rex);
     }
+    if !ctx.prep.web_bands.is_empty() {
+        ctx.skia.draw_web_bands(&ctx.prep.web_bands);
+    }
     pass_rail(renderer, &mut *framebuffer, size, ctx, &plan)?;
     pass_pips(renderer, &mut *framebuffer, size, ctx)?;
     pass_overlays(renderer, &mut *framebuffer, size, ctx)?;

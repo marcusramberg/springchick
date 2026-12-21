@@ -2595,6 +2595,7 @@ dependencies = [
  "sc-skia",
  "sc-status",
  "sc-ui",
+ "sc-web",
  "sd-notify",
  "serde_json",
  "skia-safe",

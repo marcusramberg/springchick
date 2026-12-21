@@ -189,6 +189,12 @@ impl XdgShellHandler for State {
         // Covers the whole output, which is the only way to hide the OSK's
         // exclusive zone. The size is the rotated one, but `self.rotation` waits
         // for a landscape buffer; see [`crate::rotation`].
+        // A web block's browser asks for it as kiosk mode does, and stays in
+        // its column under its band.
+        if self.is_web_window(surface.wl_surface()) {
+            self.configure_maximized(&surface);
+            return;
+        }
         self.configure_fullscreen(&surface);
     }
 

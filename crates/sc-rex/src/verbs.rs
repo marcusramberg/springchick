@@ -62,6 +62,17 @@ pub fn clients<S: Transport>(
     control.call("session.list_clients", at(session))
 }
 
+/// What a terminal block's programs listen on: the answer of its `ports`.
+pub fn ports<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+) -> Result<Value, Error> {
+    let ask = json!({"session_id": session, "block_id": block, "args": {}});
+    let method = format!("{}.ports", crate::proto::terminal::CREATOR);
+    control.call(&method, ask).map(|(ports, _)| ports)
+}
+
 /// How the server knows this connection.
 pub fn whoami<S: Transport>(control: &mut Control<S>) -> Result<Value, Error> {
     let (me, _) = control.call("server.whoami", json!({}))?;

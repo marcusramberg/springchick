@@ -20,6 +20,26 @@ pub enum Button {
     Forward,
 }
 
+impl Button {
+    /// The keys that say it to the browser, by xkb keysym name, held
+    /// together: the first chord the keymap has every key of is the one to
+    /// send. Alt and an arrow, with either Alt since a layout may give one
+    /// away, else the key a keyboard has for it.
+    pub fn chords(self) -> [&'static [&'static str]; 3] {
+        match self {
+            Button::Back => [&["Alt_L", "Left"], &["Alt_R", "Left"], &["XF86Back"]],
+            Button::Forward => [&["Alt_L", "Right"], &["Alt_R", "Right"], &["XF86Forward"]],
+        }
+    }
+
+    /// The first of [`Self::chords`] that `code` knows every key of, as
+    /// what it gave for each.
+    pub fn chord<K>(self, mut code: impl FnMut(&str) -> Option<K>) -> Option<Vec<K>> {
+        let mut chords = self.chords().into_iter();
+        chords.find_map(|chord| chord.iter().map(|key| code(key)).collect())
+    }
+}
+
 /// Where a band's parts are, physical px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -98,6 +118,23 @@ mod tests {
         assert_eq!(hit(band(), 2.0, 104.0, 60.0), None);
         assert_eq!(hit(band(), 2.0, 400.0, 60.0), None);
         assert_eq!(hit(band(), 2.0, 120.0, 100.0), None);
+    }
+
+    #[test]
+    fn a_button_is_alt_and_an_arrow_with_whichever_alt_the_keymap_has() {
+        let all = |key: &str| Some(key.to_owned());
+        assert_eq!(Button::Back.chord(all).unwrap(), ["Alt_L", "Left"]);
+        assert_eq!(Button::Forward.chord(all).unwrap(), ["Alt_L", "Right"]);
+        let no_left_alt = |key: &str| (key != "Alt_L").then(|| key.to_owned());
+        assert_eq!(Button::Back.chord(no_left_alt).unwrap(), ["Alt_R", "Left"]);
+    }
+
+    #[test]
+    fn a_keymap_with_no_alt_sends_the_browser_key() {
+        let no_alt = |key: &str| (!key.starts_with("Alt")).then(|| key.to_owned());
+        assert_eq!(Button::Back.chord(no_alt).unwrap(), ["XF86Back"]);
+        assert_eq!(Button::Forward.chord(no_alt).unwrap(), ["XF86Forward"]);
+        assert_eq!(Button::Back.chord(|_| None::<u32>), None);
     }
 
     #[test]

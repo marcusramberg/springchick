@@ -146,6 +146,8 @@ pub(crate) struct FramePrep {
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     pub rex_view: Option<crate::rex::RexView>,
+    /// The bands over the web blocks' windows.
+    pub web_bands: Vec<crate::web::BandView>,
     /// With its alpha.
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
     /// Post-screenshot scan flash, with the captured rect.
@@ -549,6 +551,7 @@ pub(crate) struct State {
     /// The Rex session and block behind a window; see [`crate::rex`].
     pub rex_windows: HashMap<usize, (String, String)>,
     pub rex: crate::rex::Rex,
+    pub web: crate::web::Web,
     /// While fingers swipe the columns or between workspaces.
     pub swiping: Option<crate::columns::Swiping>,
     /// For hit-testing during a drag.
@@ -959,6 +962,7 @@ impl State {
             pip_pressed: None,
             before_map: None,
             rex_windows: HashMap::new(),
+            web: Default::default(),
             rex,
             swiping: None,
             switcher_cards: Vec::new(),
