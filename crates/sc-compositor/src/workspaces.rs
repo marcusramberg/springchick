@@ -96,6 +96,11 @@ impl Row {
             locked: false,
         }
     }
+
+    /// Whether none of its windows is a `block`.
+    fn free(&self, block: impl Fn(ToplevelId) -> bool) -> bool {
+        !self.windows.iter().any(|&w| block(w))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -195,27 +200,33 @@ impl Workspaces {
     }
 
     /// The workspace in view, for a session started on it to take, while it
-    /// is empty: one with windows keeps them, and the session gets its own.
-    pub fn empty_in_view(&self) -> Option<RowId> {
+    /// holds no window that is a block: windows that are none stay with it,
+    /// and no workspace holds two sessions.
+    pub fn free_in_view(&self, block: impl Fn(ToplevelId) -> bool) -> Option<RowId> {
         let row = self.row();
-        row.windows.is_empty().then_some(row.id)
+        row.free(&block).then_some(row.id)
     }
 
-    /// Where workspace `id` is, while it is there and empty.
-    pub fn empty_at(&self, id: RowId) -> Option<usize> {
+    /// Where workspace `id` is, while it is there and holds no block.
+    pub fn free_at(&self, id: RowId, block: impl Fn(ToplevelId) -> bool) -> Option<usize> {
         let row = self.index_of(id)?;
-        self.rows[row].windows.is_empty().then_some(row)
+        self.rows[row].free(&block).then_some(row)
     }
 
-    /// To the workspace for session `name`'s first window, always an empty
-    /// one: `home`, where it was started ([`Self::empty_in_view`]), else
-    /// the locked one called `name`, as one comes back on start, else the
-    /// last. An unnamed one takes the name.
-    pub fn go_to_session(&mut self, name: &str, home: Option<RowId>) {
+    /// To the workspace for session `name`'s first window, always one with
+    /// no `block` on it: `home`, where it was started
+    /// ([`Self::free_in_view`]), else the locked one called `name`, as one
+    /// comes back on start, else the last. An unnamed one takes the name.
+    pub fn go_to_session(
+        &mut self,
+        name: &str,
+        home: Option<RowId>,
+        block: impl Fn(ToplevelId) -> bool,
+    ) {
         let name = name.trim();
-        let home = home.and_then(|id| self.empty_at(id));
+        let home = home.and_then(|id| self.free_at(id, &block));
         let locked = || {
-            let named = |r: &Row| r.locked && r.windows.is_empty() && r.name == name;
+            let named = |r: &Row| r.locked && r.free(&block) && r.name == name;
             self.rows
                 .iter()
                 .position(named)
@@ -1248,6 +1259,10 @@ mod tests {
         false
     }
 
+    fn every(_: ToplevelId) -> bool {
+        true
+    }
+
     fn layout(w: &Workspaces) -> Vec<Vec<ToplevelId>> {
         w.rows.iter().map(|r| r.windows.clone()).collect()
     }
@@ -1588,11 +1603,11 @@ mod tests {
     #[test]
     fn a_session_comes_back_into_the_empty_locked_workspace_with_its_name() {
         let mut w = Workspaces::with_locked(&["mail".into(), String::new(), "work".into()]);
-        w.go_to_session("work", None);
+        w.go_to_session("work", None, every);
         assert_eq!(w.layout().1, 2);
         assert_eq!(w.names(), ["mail", "", "work", ""]);
         w.focus(1);
-        w.go_to_session("work", None);
+        w.go_to_session("work", None, every);
         assert_eq!(w.layout().1, 3, "that one is taken");
         assert_eq!(w.names(), ["mail", "", "work", "work"]);
     }
@@ -1600,10 +1615,10 @@ mod tests {
     #[test]
     fn a_session_with_no_locked_workspace_takes_the_last() {
         let mut w = Workspaces::with_locked(&["mail".into(), String::new()]);
-        w.go_to_session("chat", None);
+        w.go_to_session("chat", None, every);
         assert_eq!(w.layout().1, 2);
         assert_eq!(w.names(), ["mail", "", "chat"]);
-        w.go_to_session("", None);
+        w.go_to_session("", None, every);
         assert_eq!(
             w.layout().1,
             2,
@@ -1615,35 +1630,53 @@ mod tests {
     #[test]
     fn a_session_takes_the_workspace_it_was_started_on_only_while_that_is_empty() {
         let mut w = with(&[1]);
-        assert_eq!(w.empty_in_view(), None);
+        assert_eq!(w.free_in_view(every), None);
         w.go_to(1);
-        let home = w.empty_in_view();
+        let home = w.free_in_view(every);
         assert!(home.is_some());
         w.go_to(0);
-        w.go_to_session("chat", home);
+        w.go_to_session("chat", home, every);
         assert_eq!(w.layout().1, 1);
         w.open(2, None);
         w.go_to(0);
-        w.go_to_session("more", home);
+        w.go_to_session("more", home, every);
         assert_eq!(w.layout().1, 2, "taken since: one of its own");
         assert_eq!(w.names(), ["", "chat", "more"]);
     }
 
     #[test]
+    fn a_session_takes_a_workspace_whose_windows_are_no_blocks() {
+        let mut w = Workspaces::with_locked(&["chat".into()]);
+        w.focus(1);
+        w.open(2, None);
+        let block = |id| id == 2;
+        assert_eq!(w.free_in_view(block), None);
+        let app = |id| id == 7;
+        let home = w.free_in_view(app);
+        w.go_to(1);
+        w.go_to_session("work", home, app);
+        assert_eq!(w.layout().1, 0);
+        assert_eq!(w.names(), ["chat", ""], "a name it has stays");
+        w.go_to(1);
+        w.go_to_session("chat", None, app);
+        assert_eq!(w.layout().1, 0, "and comes back to it on start");
+    }
+
+    #[test]
     fn a_session_started_on_an_empty_locked_workspace_takes_it() {
         let mut w = Workspaces::with_locked(&[String::new(), "work".into()]);
-        let unnamed = w.empty_in_view();
+        let unnamed = w.free_in_view(every);
         w.go_to(1);
-        let work = w.empty_in_view();
-        w.go_to_session("chat", unnamed);
+        let work = w.free_in_view(every);
+        w.go_to_session("chat", unnamed, every);
         assert_eq!(w.layout().1, 0);
-        w.go_to_session("chat", work);
+        w.go_to_session("chat", work, every);
         assert_eq!(w.layout().1, 1);
         assert_eq!(w.names(), ["chat", "work", ""], "a name it has stays");
         w.go_to(0);
         w.toggle_lock();
-        assert_eq!(w.empty_at(unnamed.unwrap()), None, "gone");
-        w.go_to_session("chat", unnamed);
+        assert_eq!(w.free_at(unnamed.unwrap(), every), None, "gone");
+        w.go_to_session("chat", unnamed, every);
         assert_eq!(w.layout().1, 1);
         assert_eq!(w.names(), ["work", "chat"]);
     }

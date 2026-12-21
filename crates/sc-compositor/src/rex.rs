@@ -1997,10 +1997,11 @@ impl State {
         })
     }
 
-    /// The workspace session `id` was made on, while it is still empty.
+    /// The workspace session `id` was made on, while it holds no block.
     fn rex_home(&self, id: &str) -> Option<usize> {
         let home = self.rex.homes.get(id)?;
-        self.workspaces.empty_at(*home)
+        self.workspaces
+            .free_at(*home, |w| self.rex_windows.contains_key(&w))
     }
 
     /// Moves to the workspace a Rex block's new window belongs on, right before
@@ -2023,7 +2024,10 @@ impl State {
         let session = session.clone();
         let home = self.rex.homes.remove(&session);
         match self.rex.attached.get(&session) {
-            Some(about) => self.workspaces.go_to_session(&about.name, home),
+            Some(about) => {
+                let block = |w| w != id && self.rex_windows.contains_key(&w);
+                self.workspaces.go_to_session(&about.name, home, block)
+            }
             None => {
                 self.workspaces.go_to(usize::MAX);
             }
@@ -2310,12 +2314,14 @@ impl State {
 
     /// Makes a session on the server at `endpoint`, the one called `host`,
     /// on a thread; [`Self::rex_created`] opens it. It takes the
-    /// workspace in view and its name when that is empty, else one of its
-    /// own: no workspace holds two sessions. `cmd` runs instead when none
+    /// workspace in view and its name when no block is on it, else one of
+    /// its own: no workspace holds two sessions. `cmd` runs instead when none
     /// comes.
     fn start_session(&mut self, endpoint: String, host: String, cmd: Option<String>) -> bool {
         let (_, current) = self.workspaces.layout();
-        let home = self.workspaces.empty_in_view();
+        let home = self
+            .workspaces
+            .free_in_view(|w| self.rex_windows.contains_key(&w));
         let name = home.map(|_| self.workspaces.names().swap_remove(current));
         let label = name.filter(|n| !n.is_empty());
         let (ask, tx) = (self.rex.number(), self.rex.news.tell.clone());
