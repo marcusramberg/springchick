@@ -46,6 +46,12 @@ pub fn attach_all<S: Transport>(control: &mut Control<S>) -> Result<(Value, u64)
     control.call("session.attach_all", json!({"event_scope": "session"}))
 }
 
+/// [`attach_all`], with what the sessions' blocks say of themselves too:
+/// a block's ports change in a `block_event`.
+pub fn watch_all<S: Transport>(control: &mut Control<S>) -> Result<(Value, u64), Error> {
+    control.call("session.attach_all", json!({"event_scope": "all"}))
+}
+
 pub fn list<S: Transport>(control: &mut Control<S>) -> Result<(Value, u64), Error> {
     control.call("session.list", json!({}))
 }
@@ -438,6 +444,17 @@ mod tests {
         );
         assert_eq!(find(&mut control, "block:2").unwrap(), None);
         let scope = json!({"event_scope": "session"});
+        assert_eq!(
+            calls.lock().unwrap()[0],
+            ("session.attach_all".into(), scope)
+        );
+    }
+
+    #[test]
+    fn a_watch_asks_for_the_blocks_events_too() {
+        let (mut control, calls) = server(|_, _| ok(json!({"sessions": []})));
+        watch_all(&mut control).unwrap();
+        let scope = json!({"event_scope": "all"});
         assert_eq!(
             calls.lock().unwrap()[0],
             ("session.attach_all".into(), scope)

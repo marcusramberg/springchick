@@ -770,7 +770,7 @@ fn join(
     let link = sc_rex::connect(endpoint)?;
     link.set_timeout(Some(WATCH_TIMEOUT))?;
     let mut control = Control::open(link, "springchick", token)?;
-    let (list, seq) = verbs::attach_all(&mut control)?;
+    let (list, seq) = verbs::watch_all(&mut control)?;
     Ok((control, list, seq))
 }
 
