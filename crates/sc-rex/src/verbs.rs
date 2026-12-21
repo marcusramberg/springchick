@@ -148,6 +148,24 @@ pub fn swap_blocks<S: Transport>(
     control.call("session.swap_blocks", ask).map(|_| ())
 }
 
+/// Puts the windows of `blocks` in their order among the session's windows,
+/// each moved before the next from the back; others keep their places.
+pub fn order_windows<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    blocks: &[String],
+) -> Result<(), Error> {
+    let (shown, _) = view(control, session)?;
+    let Some(windows) = view::reordered(&shown, blocks) else {
+        return Ok(());
+    };
+    for pair in windows.windows(2).rev() {
+        let ask = json!({"session_id": session, "window_id": pair[0], "before_window_id": pair[1]});
+        control.call("session.move_window", ask)?;
+    }
+    Ok(())
+}
+
 /// Takes `block` out of the splits it is in, into a window of its own
 /// directly after the one it leaves. The server has no call for that: a
 /// window is made around a placeholder, the block moved beside it, and the

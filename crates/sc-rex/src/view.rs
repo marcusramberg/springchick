@@ -93,6 +93,26 @@ pub fn window_after(view: &Value, window: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The windows of `blocks`, each once, in the order of `blocks`; `None`
+/// when the session already has them in that order.
+pub fn reordered(view: &Value, blocks: &[String]) -> Option<Vec<String>> {
+    let mut wanted: Vec<String> = Vec::new();
+    for block in blocks {
+        if let Some((window, _)) = window_of(view, block) {
+            if !wanted.contains(&window) {
+                wanted.push(window);
+            }
+        }
+    }
+    let now: Vec<&str> = view["windows"]
+        .as_array()?
+        .iter()
+        .filter_map(|w| w["window_id"].as_str())
+        .filter(|w| wanted.iter().any(|x| x == w))
+        .collect();
+    (now != wanted).then_some(wanted)
+}
+
 /// Whether `view` is session `id`'s own view and shows no window: what a
 /// session is ended on. An answer of any other shape is not empty.
 pub fn is_empty(view: &Value, id: &str) -> bool {
@@ -108,6 +128,26 @@ pub fn is_empty(view: &Value, id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn windows_are_reordered_only_when_out_of_order() {
+        let window = |id: &str, blocks: &[&str]| {
+            let blocks: Vec<Value> = blocks.iter().map(|b| json!({"block_id": b})).collect();
+            json!({"window_id": id, "layers": [{"blocks": blocks}]})
+        };
+        let view = json!({"windows": [
+            window("w1", &["a", "b"]),
+            window("w2", &["c"]),
+            window("w3", &["d"]),
+        ]});
+        let blocks = |ids: &[&str]| ids.iter().map(|b| b.to_string()).collect::<Vec<_>>();
+        assert_eq!(reordered(&view, &blocks(&["a", "b", "d"])), None);
+        assert_eq!(
+            reordered(&view, &blocks(&["d", "b", "a", "c"])),
+            Some(vec!["w3".into(), "w1".into(), "w2".into()])
+        );
+        assert_eq!(reordered(&view, &blocks(&["zz"])), None);
+    }
 
     #[test]
     fn blocks_come_in_layout_order_and_only_terminals() {

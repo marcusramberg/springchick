@@ -55,6 +55,8 @@ pub enum Arrange {
     Out(String),
     /// The two swap places.
     Swap { block: String, other: String },
+    /// The blocks' windows go in this order among the session's windows.
+    Order(Vec<String>),
 }
 
 /// What a watch is asked.

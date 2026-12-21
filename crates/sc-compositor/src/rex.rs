@@ -1014,6 +1014,9 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                             Arrange::Swap { block, other } => {
                                 verbs::swap_blocks(control, &session, block, other)
                             }
+                            Arrange::Order(blocks) => {
+                                verbs::order_windows(control, &session, blocks)
+                            }
                         };
                         // The arrangement here stands; the server's is what
                         // comes back on the next start.
@@ -2040,7 +2043,7 @@ impl State {
     /// focused window ([`Self::open_beside`]).
     pub(crate) fn place_block(&mut self, id: ToplevelId) {
         if self.rex.beside.remove(&id) {
-            return;
+            return self.rex_reordered(id);
         }
         let Some((session, block)) = self.rex_windows.get(&id) else {
             return;
@@ -2099,6 +2102,36 @@ impl State {
             let how = Arrange::Out(block);
             self.rex_take(Event::Arrange { session, how });
         }
+    }
+
+    /// Window `id` moved in its row: its session's windows go in the row's
+    /// order on its server too, which is the order they come back in.
+    pub(crate) fn rex_reordered(&mut self, id: ToplevelId) {
+        let Some((session, _)) = self.rex_windows.get(&id) else {
+            return;
+        };
+        let (rows, _) = self.workspaces.layout();
+        let Some(row) = rows.iter().find(|r| r.contains(&id)) else {
+            return;
+        };
+        let blocks: Vec<String> = row
+            .iter()
+            .filter_map(|w| self.rex_windows.get(w))
+            .filter(|(s, _)| s == session)
+            .map(|(_, b)| b.clone())
+            .collect();
+        let known = self.rex.attached.get(session).map(|about| {
+            let ids = about.blocks.iter().map(|b| &b.id);
+            ids.filter(|b| blocks.contains(b))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        if blocks.len() < 2 || known.as_ref() == Some(&blocks) {
+            return;
+        }
+        let session = session.clone();
+        let how = Arrange::Order(blocks);
+        self.rex_take(Event::Arrange { session, how });
     }
 
     /// Windows `id` and `other` swapped places in their stack: two blocks
