@@ -111,6 +111,10 @@ pub enum DebugCmd {
     HostAdd(String),
     /// Stops asking a Rex server added here.
     HostForget(String),
+    /// Opens a Rex terminal block's server as a web block, on `port` of the
+    /// several it may listen on; with no block, lists the ones open
+    /// ([`State::web_dump`]).
+    Web(Option<(String, Option<u16>)>),
     /// A phone's foot as drawn ([`State::foot_dump`]).
     Foot,
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
@@ -367,6 +371,22 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
                 _ => DebugCmd::HostForget(address),
             }
         }
+        "web" => match tok.next() {
+            None => DebugCmd::Web(None),
+            Some(block) => {
+                let port = match tok.next() {
+                    None => None,
+                    Some(port) => Some(
+                        port.parse::<u16>()
+                            .ok()
+                            .filter(|port| *port != 0)
+                            .ok_or("parse: not a port")?,
+                    ),
+                };
+                done(tok)?;
+                DebugCmd::Web(Some((block.to_string(), port)))
+            }
+        },
         "omnibar" => {
             use sc_omnibar::Mode;
             let mode = match tok.next() {
@@ -591,6 +611,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Hosts
             | DebugCmd::HostAdd(_)
             | DebugCmd::HostForget(_)
+            | DebugCmd::Web(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -615,6 +636,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 | DebugCmd::Rename(_)
                 | DebugCmd::HostAdd(_)
                 | DebugCmd::HostForget(_)
+                | DebugCmd::Web(Some(_))
                 | DebugCmd::Omnibar(_)
         )
     {
@@ -934,6 +956,15 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::HostForget(address) => {
             let _ = match state.rex_forget_host(&address) {
+                Ok(()) => reply.send("ok\n".into()),
+                Err(why) => reply.send(format!("err {why}\n")),
+            };
+        }
+        DebugCmd::Web(None) => {
+            let _ = reply.send(format!("ok {}\n", state.web_dump()));
+        }
+        DebugCmd::Web(Some((block, port))) => {
+            let _ = match state.open_web(&block, port) {
                 Ok(()) => reply.send("ok\n".into()),
                 Err(why) => reply.send(format!("err {why}\n")),
             };
@@ -1525,6 +1556,22 @@ mod tests {
         );
         assert!(p("keydown").is_err());
         assert!(p("keyup Super_L extra").is_err());
+    }
+
+    #[test]
+    fn parses_web_with_a_block_a_port_or_neither() {
+        assert_eq!(p("web"), Ok(DebugCmd::Web(None)));
+        assert_eq!(
+            p("web block:01a2"),
+            Ok(DebugCmd::Web(Some(("block:01a2".into(), None))))
+        );
+        assert_eq!(
+            p("web block:01a2 8000"),
+            Ok(DebugCmd::Web(Some(("block:01a2".into(), Some(8000)))))
+        );
+        assert!(p("web block:01a2 0").is_err());
+        assert!(p("web block:01a2 http").is_err());
+        assert!(p("web block:01a2 8000 extra").is_err());
     }
 
     #[test]

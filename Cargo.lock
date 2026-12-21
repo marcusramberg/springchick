@@ -2595,6 +2595,7 @@ dependencies = [
  "sc-skia",
  "sc-status",
  "sc-ui",
+ "sc-web",
  "sd-notify",
  "serde_json",
  "skia-safe",
@@ -3025,6 +3026,13 @@ dependencies = [
  "sc-input",
  "sc-layout",
  "tracing",
+]
+
+[[package]]
+name = "sc-web"
+version = "0.1.0"
+dependencies = [
+ "sc-layout",
 ]
 
 [[package]]

@@ -74,6 +74,7 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
         | Target::Notices(_)
         | Target::Attach(_)
         | Target::NewSession(_)
+        | Target::Web { .. }
         | Target::AddHost(_)
         | Target::ForgetHost(_) => stack(f, None, None),
         Target::Detach | Target::End => stack(f, None, Some(f.workspace)),

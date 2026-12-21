@@ -628,7 +628,9 @@ impl State {
         let share = 1.0 / of as f32;
         let (y0, y1) = stack_edges(area.y, area.h, gap, place as f32 * share, share);
         let px = |v: f32| (v as f64 / self.dpi).round() as i32;
-        (px((area.w - gap) * frac - gap), px(y1 - y0))
+        // A web block's band takes the top of its window's place.
+        let band = tid.map_or(0.0, |t| self.web_band(t));
+        (px((area.w - gap) * frac - gap), px(y1 - y0 - band))
     }
 
     /// The focused column's rect, while columns are tiled.
@@ -692,7 +694,10 @@ impl State {
                 let mut rects = column_rects(&placed, self.column_scroll.value, area, gap);
                 let now = std::time::Instant::now();
                 for (t, r) in &mut rects {
-                    r.y += dy;
+                    // The window sits under its band, if it has one.
+                    let band = self.web_band(*t).min(r.h);
+                    r.y += dy + band;
+                    r.h -= band;
                     r.x += self.rex_shake(*t, now).round();
                 }
                 rects
@@ -781,7 +786,7 @@ impl State {
     /// A press beside the focused column: on another column it takes the
     /// focus, on the rail see [`Self::press_rail`]. False if it was neither.
     pub(crate) fn press_columns(&mut self, x: f32, y: f32) -> bool {
-        if self.press_rail(x, y) {
+        if self.press_rail(x, y) || self.press_web_band(x, y) {
             return true;
         }
         let front = ui_state::desired_focus(&self.ui);

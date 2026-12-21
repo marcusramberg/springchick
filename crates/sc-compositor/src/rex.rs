@@ -199,6 +199,8 @@ pub(crate) enum RexNews {
         watch: u64,
         told: Told,
     },
+    /// What a web block's forward tells.
+    Web(crate::web::Told),
 }
 
 /// The channel the Rex threads tell on. Each sends on a clone of `tell`,
@@ -322,6 +324,11 @@ impl Rex {
     /// The threads' news, for the event loop to wait on; once.
     pub(crate) fn take_news(&mut self) -> Option<calloop::channel::Channel<RexNews>> {
         self.news.told.take()
+    }
+
+    /// For a thread that is no Rex thread to tell on the same channel.
+    pub(crate) fn teller(&self) -> calloop::channel::Sender<RexNews> {
+        self.news.tell.clone()
     }
 
     fn number(&mut self) -> u64 {
@@ -792,7 +799,7 @@ fn join(
     let link = sc_rex::connect(endpoint)?;
     link.set_timeout(Some(WATCH_TIMEOUT))?;
     let mut control = Control::open(link, "springchick", token)?;
-    let (list, seq) = verbs::attach_all(&mut control)?;
+    let (list, seq) = verbs::watch_all(&mut control)?;
     Ok((control, list, seq))
 }
 
@@ -880,6 +887,18 @@ impl Joined {
                     Err(e) => return Err(e),
                 };
                 self.take(Input::Clients { id, others, seq }, now);
+            }
+            Call::Ports { session, block } => {
+                let ports = match verbs::ports(&mut self.control, &session, &block) {
+                    Ok(reply) => sc_rex::ports::listening(&reply),
+                    Err(sc_rex::Error::Rpc(e)) => {
+                        debug!(%e.message, block, "the Rex server would not list a block's ports");
+                        Vec::new()
+                    }
+                    Err(e) => return Err(e),
+                };
+                let block = block.as_str();
+                self.take(Input::Ports { block, ports }, now);
             }
             Call::End(id) => match verbs::end(&mut self.control, &id) {
                 Ok(()) => {
@@ -1261,6 +1280,7 @@ impl State {
                 watch,
                 told,
             } => self.rex_told(endpoint, watch, told, now),
+            RexNews::Web(told) => self.web_told(told),
         }
     }
 
@@ -1658,7 +1678,10 @@ impl State {
                 rtt,
                 clock: clock(),
             },
-            Told::Seen(seen) => Event::Seen { endpoint, seen },
+            Told::Seen(seen) => {
+                self.web_ports(&endpoint, &seen.ports);
+                Event::Seen { endpoint, seen }
+            }
             Told::Labelled(session) => Event::Labelled { endpoint, session },
             Told::Ended(session, how) => Event::Ended { session, how },
             Told::Emptied(session) => Event::Emptied(session),
@@ -1709,6 +1732,39 @@ impl State {
         };
         let label = name.to_owned();
         self.rex_take(Event::Relabel { session, label });
+    }
+
+    /// Where `block` is, among the sessions attached here and then the
+    /// ones the last search found: its session, its server, and what to
+    /// call it, which is its window's title while it has one.
+    pub(crate) fn rex_block_place(&self, block: &str) -> Option<(String, String, String)> {
+        let of = |blocks: &[sc_rex::view::Block]| {
+            let found = blocks.iter().find(|b| b.id == block);
+            found.map(|b| b.label.clone())
+        };
+        let attached = self.rex.attached.iter().find_map(|(id, about)| {
+            let label = of(&about.blocks)?;
+            Some((id.clone(), about.endpoint.clone(), label))
+        });
+        let (session, endpoint, label) = attached.or_else(|| {
+            self.rex.found.iter().find_map(|f| {
+                let label = of(&f.blocks)?;
+                Some((f.session.id.clone(), f.endpoint.clone(), label))
+            })
+        })?;
+        let title = self
+            .rex_window_of(&endpoint, block)
+            .map(|id| self.toplevel_title(id))
+            .filter(|title| !title.is_empty());
+        Some((session, endpoint, title.unwrap_or(label)))
+    }
+
+    /// The attached sessions' blocks, each with its session.
+    pub(crate) fn rex_blocks(&self) -> impl Iterator<Item = (&Attached, &str)> {
+        self.rex.attached.iter().flat_map(|(_, about)| {
+            let blocks = about.blocks.iter();
+            blocks.map(move |b| (about, b.id.as_str()))
+        })
     }
 
     fn rex_window_of(&self, endpoint: &str, block: &str) -> Option<ToplevelId> {

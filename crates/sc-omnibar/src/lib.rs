@@ -125,6 +125,19 @@ impl Session {
     }
 }
 
+/// A terminal block of a session attached here whose programs listen on
+/// a port, and so can be opened as web.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Web {
+    pub block: String,
+    /// What the block is called: its window's title.
+    pub title: String,
+    /// Its session's name.
+    pub session: String,
+    /// The ports it listens on, lowest first.
+    pub ports: Vec<u16>,
+}
+
 /// A Rex server a session can be started on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
@@ -234,6 +247,8 @@ pub struct Facts {
     pub now: u64,
     pub sessions: Vec<Session>,
     pub hosts: Vec<Host>,
+    /// The blocks that can be opened as web.
+    pub web: Vec<Web>,
     /// The keys bound to an action, as its row shows them.
     pub keys: Vec<(Action, String)>,
     /// The drawers of the tools installed besides the built-in rows': each
@@ -315,6 +330,12 @@ pub enum Target {
     AddHost(String),
     /// No longer asks the server added as this; the sheet stays.
     ForgetHost(String),
+    /// Opens the terminal block's server in a browser window of its own:
+    /// the one port it listens on, or this one of several.
+    Web {
+        block: String,
+        port: Option<u16>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1353,6 +1374,20 @@ fn everything(f: &Facts) -> Vec<Row> {
             0.0,
         ));
     }
+    for w in &f.web {
+        for port in &w.ports {
+            let block = w.block.clone();
+            let port = (w.ports.len() > 1).then_some(*port);
+            rows.push(row(
+                Kind::Action,
+                &format!("open as web: {}", w.title),
+                &format!("port {} · {}", port.unwrap_or(w.ports[0]), w.session),
+                "open",
+                Target::Web { block, port },
+                0.0,
+            ));
+        }
+    }
     for h in f.hosts.iter().filter(|h| h.reach == Reach::Answering) {
         rows.push(row(
             Kind::Host,
@@ -1798,6 +1833,47 @@ fn row(kind: Kind, name: &str, meta: &str, verb: &'static str, target: Target, s
 mod tests {
     use super::*;
 
+    fn listening(ports: &[u16]) -> Facts {
+        let web = Web {
+            block: "block:1".into(),
+            title: "api".into(),
+            session: "work".into(),
+            ports: ports.to_vec(),
+        };
+        Facts {
+            web: vec![web],
+            ..Facts::default()
+        }
+    }
+
+    #[test]
+    fn a_block_that_listens_has_a_row_to_open_it_as_web() {
+        let none = Facts::default();
+        assert!(!search(&none, "web").iter().any(|r| r.verb == "open"));
+
+        let f = listening(&[8000]);
+        let rows = search(&f, "as web");
+        let block = "block:1".to_owned();
+        assert_eq!(rows[0].name, "open as web: api");
+        assert_eq!(rows[0].meta, "port 8000 · work");
+        assert_eq!(rows[0].target, Target::Web { block, port: None });
+        assert_eq!(search(&f, "api")[0].name, "open as web: api");
+    }
+
+    #[test]
+    fn a_block_that_listens_on_several_ports_has_a_row_for_each() {
+        let rows = search(&listening(&[3000, 8000]), "as web");
+        let rows: Vec<(String, Target)> = rows.into_iter().map(|r| (r.meta, r.target)).collect();
+        let row = |meta: &str, port: u16| {
+            let (block, port) = ("block:1".to_owned(), Some(port));
+            (meta.to_owned(), Target::Web { block, port })
+        };
+        assert_eq!(
+            rows,
+            [row("port 3000 · work", 3000), row("port 8000 · work", 8000)]
+        );
+    }
+
     #[test]
     fn a_bar_at_rest_steps_through_three_modes_and_stops_at_the_ends() {
         assert_eq!(Mode::Launch.step(1), Mode::Overview);
@@ -1867,6 +1943,7 @@ mod tests {
             sessions: Vec::new(),
             hosts: Vec::new(),
             keys: vec![(Action::Lock, "Super+l".into())],
+            web: Vec::new(),
             drawers: Vec::new(),
         }
     }
