@@ -947,10 +947,13 @@ impl State {
         if !matches!(self.ui, UiState::App { .. }) {
             return;
         }
-        if self.columns_mode() {
-            self.workspaces.move_focused_in_row(dx);
+        let moved = if self.columns_mode() {
+            self.workspaces.move_focused_in_row(dx)
         } else {
-            self.workspaces.move_focused_window(dx);
+            self.workspaces.move_focused_window(dx)
+        };
+        if let Some(id) = self.workspaces.focused().filter(|_| moved) {
+            self.rex_reordered(id);
         }
         self.show_minimap();
     }
