@@ -1,10 +1,10 @@
 //! The browser a web block is shown in: one LibreWolf process per block,
-//! each with a profile of its own, in kiosk mode.
+//! each with a profile of its own that hides the browser's chrome
+//! ([`files`]), so the shell's band is the window's only chrome.
 //!
-//! Kiosk mode asks for the whole screen, which a web block's window is not
-//! given, and a browser that is not fullscreen shows its tabs and toolbar.
-//! So the profile hides them itself ([`files`]): the shell's band is the
-//! window's only chrome.
+//! Not `--kiosk`: it asks for the whole screen, which a web block's window
+//! is not given, and LibreWolf 162 refused it stops painting once its
+//! window has lost the focus and has it back.
 
 use std::path::{Path, PathBuf};
 
@@ -49,8 +49,10 @@ user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("browser.tabs.warnOnClose", false);
 "#;
 
-/// No tabs, toolbar or menu bar.
-const USER_CHROME: &str = "#navigator-toolbox { visibility: collapse !important; }\n";
+/// No tabs, toolbar or menu bar, and no width the window won't go under.
+const USER_CHROME: &str = "#navigator-toolbox { visibility: collapse !important; }
+:root { min-width: 0 !important; }
+";
 
 /// The files a profile holds before its browser starts, each with what
 /// it says.
@@ -73,16 +75,9 @@ pub fn over(web: bool, age: std::time::Duration, failed: bool) -> Option<bool> {
 
 pub fn command(profile: &Path, url: &str) -> Vec<String> {
     let profile = profile.to_string_lossy();
-    [
-        BROWSER,
-        "--new-instance",
-        "--profile",
-        &profile,
-        "--kiosk",
-        url,
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    [BROWSER, "--new-instance", "--profile", &profile, url]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 #[cfg(test)]
@@ -137,11 +132,11 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_runs_alone_on_the_profile_in_kiosk_mode() {
+    fn the_browser_runs_alone_on_the_profile() {
         let words = command(Path::new("/state/web/01a2"), "http://localhost:4000");
         assert_eq!(
             words.join(" "),
-            "librewolf --new-instance --profile /state/web/01a2 --kiosk http://localhost:4000"
+            "librewolf --new-instance --profile /state/web/01a2 http://localhost:4000"
         );
     }
 }

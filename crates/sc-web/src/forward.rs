@@ -80,12 +80,13 @@ pub fn url(line: &str) -> Option<String> {
     (plain && !rest.is_empty()).then(|| line.to_owned())
 }
 
-/// Why a forward ended, from what it wrote to stderr: its last line,
-/// without the CLI's own prefix.
+/// Why a forward ended, from what it wrote to stderr: the CLI's error
+/// without its prefix, or else its last line.
 pub fn why(stderr: &str) -> String {
-    let last = stderr.lines().rev().find(|l| !l.trim().is_empty());
-    let last = last.unwrap_or("the forward ended").trim();
-    let said = last.strip_prefix("Error: ").unwrap_or(last);
+    let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
+    let error = lines().find_map(|l| l.strip_prefix("Error: "));
+    let said = error.or_else(|| lines().next_back());
+    let said = said.unwrap_or("the forward ended").trim_end_matches(':');
     said.chars().filter(|c| !c.is_control()).take(160).collect()
 }
 
@@ -164,5 +165,11 @@ mod tests {
         let said = "warning: slow\nError: block target \"block:2\" not found\n\n";
         assert_eq!(why(said), "block target \"block:2\" not found");
         assert_eq!(why(""), "the forward ended");
+        let several = "Error: the programs listen on 2 ports; forward one with:\n  rex forward open 127.0.0.1:1\n";
+        assert_eq!(
+            why(several),
+            "the programs listen on 2 ports; forward one with"
+        );
+        assert_eq!(why("a\nb\n"), "b");
     }
 }

@@ -5,11 +5,12 @@
 //! attributed to the block ([`sc_web::browser::app_id`]). What is open, and
 //! what each step does next, is [`sc_web::life`].
 //!
-//! The browser runs in kiosk mode, so the window has a band of the shell's
-//! over it with back and forward ([`sc_web::band`]).
+//! The browser shows no chrome of its own, so the window has a band of the
+//! shell's over it with back and forward ([`sc_web::band`]).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -61,14 +62,6 @@ impl Web {
     fn ports_of(&self, endpoint: &str, block: &str) -> &[u16] {
         let ports = self.ports.get(endpoint).and_then(|of| of.get(block));
         ports.map_or(&[], Vec::as_slice)
-    }
-}
-
-impl Drop for Web {
-    fn drop(&mut self) {
-        for (_, (_, child)) in self.forwards.drain() {
-            interrupt(&child);
-        }
     }
 }
 
@@ -155,12 +148,22 @@ impl State {
         let Some((program, args)) = command.split_first() else {
             return;
         };
-        let spawned = Command::new(program)
+        let mut forward = Command::new(program);
+        forward
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+            .stderr(Stdio::piped());
+        // Interrupted when the compositor goes, however it goes: a forward
+        // left running would keep its tunnel open with nothing to show it.
+        // SAFETY: between fork and exec this only makes one prctl call.
+        unsafe {
+            forward.pre_exec(|| {
+                let term = Some(rustix::process::Signal::TERM);
+                Ok(rustix::process::set_parent_process_death_signal(term)?)
+            });
+        }
+        let spawned = forward.spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {
