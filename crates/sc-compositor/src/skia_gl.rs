@@ -1067,6 +1067,19 @@ impl SkiaGl {
         });
     }
 
+    /// The bands over the web blocks' windows; see [`crate::web_draw`].
+    pub fn draw_web_bands(&mut self, bands: &[crate::web::BandView]) {
+        let Some(font) = self.mono_font() else {
+            return;
+        };
+        let (theme, scale) = (self.theme, self.scale);
+        self.with_overlay_canvas(|canvas| {
+            for band in bands {
+                crate::web_draw::draw(canvas, band, &font, theme, scale);
+            }
+        });
+    }
+
     pub fn draw_minimap_overlay(&mut self, map: &crate::minimap::Minimap, alpha: f32) {
         if alpha <= 0.0 {
             return;

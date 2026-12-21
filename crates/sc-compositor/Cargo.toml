@@ -19,6 +19,7 @@ sc-omnibar = { path = "../sc-omnibar" }
 sc-cli = { path = "../sc-cli" }
 sc-notices = { path = "../sc-notices", default-features = false }
 sc-rex = { path = "../sc-rex" }
+sc-web = { path = "../sc-web" }
 sc-status = { path = "../sc-status" }
 sc-layout = { path = "../sc-layout" }
 sc-skia = { path = "../sc-skia" }
@@ -71,7 +72,7 @@ smithay = { git = "https://github.com/Smithay/smithay.git", rev = "8a270232f1bfc
 libc = "0.2"
 
 # inotify + poll for the app-catalog watch (already in the tree via smithay).
-rustix = { version = "1", features = ["fs", "event", "pipe", "net"] }
+rustix = { version = "1", features = ["fs", "event", "pipe", "net", "process"] }
 
 # iio-sensor-proxy client (accelerometer orientation) over the system bus.
 # Bindings to libdbus rather than a pure-Rust stack: 3 transitive crates against

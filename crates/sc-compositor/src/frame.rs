@@ -803,6 +803,7 @@ impl State {
             recents: self.recents_view(osd_now),
             rail: self.rail(),
             rex_view: self.rex_view(osd_now),
+            web_bands: self.web_view(),
             // Only under an app: the switcher shows the workspaces itself.
             minimap_view: (self.minimap.is_active(osd_now)
                 && matches!(self.ui, UiState::App { .. }))

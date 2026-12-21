@@ -227,6 +227,28 @@ pub const COMMANDS: &[Command] = &[
         examples: &["host-forget fox.example.ts.net:7297"],
     },
     Command {
+        name: "web",
+        group: Group::Shell,
+        args: &[
+            opt(
+                "BLOCK",
+                Kind::Hint(&[]),
+                "A terminal block's id, as `rex block ls --short=false` shows it",
+            ),
+            opt(
+                "PORT",
+                Kind::Int,
+                "One of the ports the block listens on, when it has several",
+            ),
+        ],
+        help: "Open a Rex terminal block's server in a browser window of its own; without a block, list the ones open: BLOCK STAGE [WINDOW] [URL]",
+        examples: &[
+            "web",
+            "web block:01a29601-1579-7de5-8239-becea79613f3",
+            "web block:01a29601-1579-7de5-8239-becea79613f3 8000",
+        ],
+    },
+    Command {
         name: "workspaces",
         group: Group::Shell,
         args: &[],

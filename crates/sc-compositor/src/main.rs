@@ -78,6 +78,8 @@ mod trust;
 mod uclamp;
 pub use sc_ui::ui_state;
 mod wallpaper;
+mod web;
+mod web_draw;
 mod winit_backend;
 mod wlr_screencopy;
 mod workspaces;
