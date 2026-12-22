@@ -1,0 +1,934 @@
+//! A window that is the window of a Rex block: what is said to `rex`, what
+//! is believed of its answers, and what of the page is told to the block.
+//! Nothing here runs anything; `link.rs` does.
+//!
+//! The block is of the kind `com.fjordxy.web`. It keeps the page (address,
+//! title, back and forward) and says where its profile's proxy listens on
+//! the Rex server's machine.
+
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// The program that speaks to Rex: `$WEBXY_REX` if set, else `rex` from
+/// `PATH`. Naming another is for a `rex` that is not on `PATH`, and for
+/// trying webxy against a stand-in.
+pub const REX_ENV: &str = "WEBXY_REX";
+pub const REX: &str = "rex";
+/// The server of the session, when `--server` does not say.
+pub const SERVER_ENV: &str = "REX_SERVER";
+
+pub const CREATOR: &str = "com.fjordxy.web";
+const ASKED: &str = "navigate_asked";
+pub const BLANK: &str = "about:blank";
+/// The most a block keeps of a page's back and forward, in base64.
+pub const SESSION_MOST: usize = 1024 * 1024;
+/// The most of it a report carries: Rex refuses a request over 1024 KiB.
+pub const SESSION_SENT: usize = 900 * 1024;
+/// The longest address a block takes.
+pub const URL_MOST: usize = 8192;
+/// At most one report to the block in this long.
+pub const REPORT_EVERY: Duration = Duration::from_millis(500);
+
+/// Which block the window is, in which session, on which server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Ids {
+    pub block: String,
+    pub session: String,
+    pub server: Option<String>,
+}
+
+impl Ids {
+    /// Whether these are ids as Rex writes them, and a server that could
+    /// not be read as an option of `rex`.
+    pub fn sound(&self) -> bool {
+        let server = self.server.as_deref();
+        id("block", &self.block).is_some()
+            && id("session", &self.session).is_some()
+            && server.is_none_or(|s| !s.is_empty() && !s.starts_with('-'))
+    }
+
+    /// The stream of events these are followed in.
+    pub fn stream(&self) -> (Option<String>, String) {
+        (self.server.clone(), self.session.clone())
+    }
+}
+
+fn uuid(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let lengths = [8, 4, 4, 4, 12];
+    parts.len() == lengths.len()
+        && parts.iter().zip(lengths).all(|(part, length)| {
+            part.len() == length && part.chars().all(|c| c.is_ascii_hexdigit())
+        })
+}
+
+/// `kind:UUID` as Rex writes an id, or nothing.
+pub fn id(kind: &str, text: &str) -> Option<String> {
+    let rest = text.strip_prefix(kind)?.strip_prefix(':')?;
+    uuid(rest).then(|| text.to_owned())
+}
+
+/// An address a page can be at for a block: the empty page, or the web.
+pub fn page_url(text: &str) -> Option<String> {
+    if text == BLANK {
+        return Some(text.to_owned());
+    }
+    let lower = text.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))?;
+    let plain = !text.contains(|c: char| c.is_whitespace() || c.is_control());
+    (plain && !rest.is_empty() && !rest.starts_with('/')).then(|| text.to_owned())
+}
+
+pub fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+pub fn base64(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
+/// How the proxy is reached from here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The server is this machine's, and so is the proxy's loopback.
+    Direct,
+    /// The server is elsewhere: a Rex forward carries a port here to the
+    /// proxy's on the server's loopback.
+    Forward,
+}
+
+/// A server reached over a Unix socket, or rex's own default, is on this
+/// machine. Anything else (an https address, a host's label) is not.
+pub fn route(server: Option<&str>) -> Route {
+    match server {
+        None => Route::Direct,
+        Some(server) if server.starts_with("unix:") || server.starts_with('/') => Route::Direct,
+        Some(_) => Route::Forward,
+    }
+}
+
+/// The start of every command: the program and which server. A server that
+/// is not there is never started for a block that then could not be in it.
+fn rex(program: &str, ids: &Ids) -> Vec<String> {
+    let mut out = vec![program.to_owned()];
+    if let Some(server) = &ids.server {
+        out.extend(["-S".to_owned(), server.clone()]);
+    }
+    out.push("--autostart=false".to_owned());
+    out
+}
+
+fn with(mut command: Vec<String>, rest: &[&str]) -> Vec<String> {
+    command.extend(rest.iter().map(|part| (*part).to_owned()));
+    command
+}
+
+/// Calls a method of the block that takes nothing (`state`, `proxy`).
+pub fn asks(program: &str, ids: &Ids, method: &str) -> Vec<String> {
+    let call = ["block", "call", "-s", &ids.session, "-b", &ids.block];
+    with(with(rex(program, ids), &call), &[method, "{}"])
+}
+
+/// Calls a method of the block with what is written to the command's
+/// input: a report can be longer than an argument may be, and where the
+/// user is browsing is not for other users' `ps`.
+pub fn tells(program: &str, ids: &Ids, method: &str) -> Vec<String> {
+    let call = ["block", "call", "-s", &ids.session, "-b", &ids.block];
+    with(with(rex(program, ids), &call), &[method, "-"])
+}
+
+/// Follows what happens in the session, a line an event.
+pub fn follows(program: &str, ids: &Ids) -> Vec<String> {
+    with(rex(program, ids), &["events", "-s", &ids.session, "--json"])
+}
+
+/// Carries a free port on this machine's loopback to `port` on the
+/// server's, and prints where it listens.
+pub fn forwards(program: &str, ids: &Ids, port: u16) -> Vec<String> {
+    let open = ["forward", "open", "--url-only", "--session", &ids.session];
+    with(
+        with(rex(program, ids), &open),
+        &[&format!("127.0.0.1:{port}")],
+    )
+}
+
+/// `127.0.0.1:PORT` or `[::1]:PORT`, and the port.
+pub fn loopback(address: &str) -> Option<u16> {
+    let port = address
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| address.strip_prefix("[::1]:"))?;
+    let digits = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    port.parse().ok().filter(|port| digits && *port != 0)
+}
+
+/// Where a forward listens, from the line it printed: an address of this
+/// machine's loopback and nothing else.
+pub fn forwarded(line: &str) -> Option<String> {
+    let address = line.trim().strip_prefix("http://")?;
+    let address = address.strip_suffix('/').unwrap_or(address);
+    // The forward listens on 127.0.0.1 and is said to be at localhost.
+    let address = match address.strip_prefix("localhost:") {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => address.to_owned(),
+    };
+    loopback(&address).map(|_| address)
+}
+
+fn object(answer: &str, method: &str) -> Result<Value, String> {
+    match serde_json::from_str(answer.trim()) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        _ => Err(format!("the block's answer to {method} is not understood")),
+    }
+}
+
+/// The page as the block has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub url: String,
+    pub title: String,
+    /// The engine's back and forward, in base64, or nothing.
+    pub session: String,
+    pub revision: u64,
+}
+
+/// The block's answer to `state`. An address that is not a page's is
+/// refused; back and forward that cannot be what the engine wrote are
+/// left out, and the page opens without them.
+pub fn state(answer: &str) -> Result<Page, String> {
+    let value = object(answer, "state")?;
+    let url = value["url"]
+        .as_str()
+        .and_then(page_url)
+        .ok_or("the block's page has no address a window can open")?;
+    let session = value["session"].as_str().unwrap_or_default();
+    let kept = session.len() <= SESSION_MOST && base64(session);
+    Ok(Page {
+        url,
+        title: one_line(value["title"].as_str().unwrap_or_default()),
+        session: if kept { session } else { "" }.to_owned(),
+        revision: value["revision"].as_u64().unwrap_or_default(),
+    })
+}
+
+/// Where the profile's proxy listens on the server's machine, and what it
+/// takes to be let in and to believe it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Reach {
+    pub address: String,
+    pub port: u16,
+    pub token: String,
+    pub ca_pem: String,
+    pub profile: String,
+}
+
+/// The block's answer to `proxy`, believed only when every part is what a
+/// proxy's would be: the token is sent to the address, and the certificate
+/// becomes the only one the engine trusts.
+pub fn proxy(answer: &str) -> Result<Reach, String> {
+    let value = object(answer, "proxy")?;
+    let text = |name: &str| value[name].as_str().unwrap_or_default();
+    let address = text("address");
+    let port = loopback(address)
+        .ok_or("the block's proxy is not at 127.0.0.1:PORT on its server's machine")?;
+    let token = text("token");
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    if token.len() != 64 || !token.chars().all(hex) {
+        return Err("the block's proxy token is not 64 lowercase hex digits".to_owned());
+    }
+    let ca_pem = text("ca_pem");
+    if !ca_pem.contains("-----BEGIN CERTIFICATE-----") {
+        return Err("the block's proxy gave no certificate".to_owned());
+    }
+    Ok(Reach {
+        address: address.to_owned(),
+        port,
+        token: token.to_owned(),
+        ca_pem: ca_pem.to_owned(),
+        profile: one_line(text("profile")),
+    })
+}
+
+/// What a line of the session's events means to this block's window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Someone asked the page to go somewhere.
+    Go(String),
+    /// The block is closed, and so is its window.
+    Closed,
+}
+
+/// Reads a line of `rex events --json` for the session of `ids`: which
+/// block it is about, and what it means to that block's window. Lines
+/// about other sessions or other kinds of block, and lines that are not
+/// events, mean nothing.
+pub fn event(line: &str, ids: &Ids) -> Option<(String, Event)> {
+    let outer: Value = serde_json::from_str(line.trim()).ok()?;
+    let inner = if outer["type"] == "session_event" {
+        let session = &outer["payload"]["session_id"];
+        if !session.is_null() && session != ids.session.as_str() {
+            return None;
+        }
+        &outer["payload"]["event"]
+    } else {
+        &outer
+    };
+    let payload = &inner["payload"];
+    let block = id("block", payload["block_id"].as_str()?)?;
+    let event = match inner["type"].as_str()? {
+        "block_closed" => Event::Closed,
+        "block_event" if payload["creator_name"] == CREATOR && payload["name"] == ASKED => {
+            Event::Go(payload["payload"]["url"].as_str().and_then(page_url)?)
+        }
+        _ => return None,
+    };
+    Some((block, event))
+}
+
+/// What the window tells the block the page now is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub url: String,
+    pub title: String,
+    pub session: String,
+}
+
+impl Report {
+    /// The arguments of the block's `report`. Back and forward too long
+    /// for the block are left out, and the block keeps what it had.
+    pub fn json(&self) -> String {
+        let mut args = json!({ "url": self.url, "title": self.title });
+        if !self.session.is_empty() && self.session.len() <= SESSION_SENT {
+            args["session"] = json!(self.session);
+        }
+        args.to_string()
+    }
+}
+
+/// What the address of a page that settled is to the block. A page shown
+/// in place of one that failed is at the address that failed; any other
+/// page that is not the web's (the engine's own) is no one's business.
+pub fn reported_url(uri: &str, failed: Option<&str>) -> Option<String> {
+    if uri != BLANK {
+        if let Some(url) = page_url(uri) {
+            return Some(url);
+        }
+    }
+    failed
+        .and_then(page_url)
+        .or_else(|| (uri == BLANK).then(|| BLANK.to_owned()))
+}
+
+/// What of the page the window has told, and what it must not tell.
+#[derive(Default)]
+pub struct Reporting {
+    /// A page of the web has shown. Until one has, the empty page the
+    /// engine starts on is not reported over what the block has.
+    shown: bool,
+    failed: Option<String>,
+    last: Option<Report>,
+}
+
+impl Reporting {
+    /// A load of `uri` failed, and a page saying so is shown in its place.
+    pub fn failed(&mut self, uri: &str) {
+        self.failed = Some(uri.to_owned());
+    }
+
+    /// A load of `uri` began. Showing the page that says a load failed is
+    /// itself a load of the address that failed.
+    pub fn began(&mut self, uri: &str) {
+        if self.failed.as_deref() != Some(uri) {
+            self.failed = None;
+        }
+    }
+
+    /// The page settled. What to tell the block, if it is news.
+    pub fn settled(&mut self, uri: &str, title: &str, session: &str) -> Option<Report> {
+        let url = reported_url(uri, self.failed.as_deref())?;
+        if (url == BLANK && !self.shown) || url.len() > URL_MOST {
+            return None;
+        }
+        self.shown = true;
+        let report = Report {
+            url,
+            title: one_line(title),
+            session: session.to_owned(),
+        };
+        if self.last.as_ref() == Some(&report) {
+            return None;
+        }
+        self.last = Some(report.clone());
+        Some(report)
+    }
+}
+
+/// When the next report goes to the block: at most one in `every`, and of
+/// those that wait only the last.
+pub struct Pace {
+    every: Duration,
+    sent: Option<Instant>,
+    waiting: Option<Report>,
+}
+
+impl Pace {
+    pub fn new(every: Duration) -> Self {
+        Pace {
+            every,
+            sent: None,
+            waiting: None,
+        }
+    }
+
+    pub fn offer(&mut self, report: Report) {
+        self.waiting = Some(report);
+    }
+
+    /// How long until the report that waits may go; nothing if none waits.
+    pub fn wait(&self, now: Instant) -> Option<Duration> {
+        self.waiting.as_ref()?;
+        let since = self.sent.map(|sent| now.saturating_duration_since(sent));
+        Some(since.map_or(Duration::ZERO, |since| self.every.saturating_sub(since)))
+    }
+
+    /// The report to send now, if one waits and its time has come.
+    pub fn due(&mut self, now: Instant) -> Option<Report> {
+        if self.wait(now)? > Duration::ZERO {
+            return None;
+        }
+        self.sent = Some(now);
+        self.waiting.take()
+    }
+
+    /// The report that waits, whatever the time: the window is closing.
+    pub fn last(&mut self) -> Option<Report> {
+        self.waiting.take()
+    }
+}
+
+/// How long to wait before looking for the session's server again.
+pub fn backoff(tries: u32) -> Duration {
+    Duration::from_secs(1 << tries.min(5)).min(Duration::from_secs(30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: &str = "block:0f8fad5b-d9cb-469f-a165-70867728950e";
+    const SESSION: &str = "session:7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    fn ids(server: Option<&str>) -> Ids {
+        Ids {
+            block: BLOCK.to_owned(),
+            session: SESSION.to_owned(),
+            server: server.map(str::to_owned),
+        }
+    }
+
+    fn report(url: &str, title: &str, session: &str) -> Report {
+        Report {
+            url: url.to_owned(),
+            title: title.to_owned(),
+            session: session.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_id_is_its_kind_and_a_uuid() {
+        assert_eq!(id("block", BLOCK).as_deref(), Some(BLOCK));
+        assert_eq!(id("session", SESSION).as_deref(), Some(SESSION));
+        assert_eq!(id("block", SESSION), None);
+        assert_eq!(id("block", "block:c2a9f3"), None);
+        assert_eq!(id("block", &BLOCK[6..]), None);
+        assert_eq!(id("block", &format!("{BLOCK} -S evil")), None);
+        assert_eq!(id("block", &BLOCK.replace('a', "g")), None);
+        assert_eq!(
+            id("block", "block:0f8fad5bd9cb-469f-a165-70867728950e-"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_page_is_at_the_empty_address_or_on_the_web() {
+        assert_eq!(page_url("about:blank").as_deref(), Some("about:blank"));
+        assert_eq!(
+            page_url("HTTPS://Example.com/a?b#c").as_deref(),
+            Some("HTTPS://Example.com/a?b#c")
+        );
+        assert!(page_url("http://localhost:8000").is_some());
+        for bad in [
+            "",
+            "about:config",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "example.com",
+            "http://",
+            "http:///x",
+            "https://a.example/ b",
+            "https://a.example/\n",
+        ] {
+            assert_eq!(page_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_server_on_a_socket_or_unnamed_is_here_and_any_other_is_forwarded_to() {
+        assert_eq!(route(None), Route::Direct);
+        assert_eq!(
+            route(Some("unix:///run/user/1000/rex/server.sock")),
+            Route::Direct
+        );
+        assert_eq!(route(Some("/run/user/1000/rex/server.sock")), Route::Direct);
+        assert_eq!(route(Some("https://box.example:7443")), Route::Forward);
+        assert_eq!(route(Some("box")), Route::Forward);
+        assert_eq!(route(Some("10.0.0.2:7443")), Route::Forward);
+    }
+
+    #[test]
+    fn a_method_without_arguments_is_called_on_the_block_of_the_session() {
+        let server = "unix:///run/user/1000/rex/server.sock";
+        assert_eq!(
+            asks("rex", &ids(Some(server)), "state"),
+            [
+                "rex",
+                "-S",
+                server,
+                "--autostart=false",
+                "block",
+                "call",
+                "-s",
+                SESSION,
+                "-b",
+                BLOCK,
+                "state",
+                "{}"
+            ]
+        );
+        assert_eq!(
+            asks("/opt/rex", &ids(None), "proxy"),
+            [
+                "/opt/rex",
+                "--autostart=false",
+                "block",
+                "call",
+                "-s",
+                SESSION,
+                "-b",
+                BLOCK,
+                "proxy",
+                "{}"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_report_goes_to_the_commands_input_and_not_its_arguments() {
+        let command = tells("rex", &ids(Some("https://box:7443")), "report");
+        assert_eq!(
+            command,
+            [
+                "rex",
+                "-S",
+                "https://box:7443",
+                "--autostart=false",
+                "block",
+                "call",
+                "-s",
+                SESSION,
+                "-b",
+                BLOCK,
+                "report",
+                "-"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sessions_events_are_followed_as_json() {
+        assert_eq!(
+            follows("rex", &ids(None)),
+            [
+                "rex",
+                "--autostart=false",
+                "events",
+                "-s",
+                SESSION,
+                "--json"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_forward_goes_to_the_proxys_port_on_the_servers_loopback() {
+        assert_eq!(
+            forwards("rex", &ids(Some("https://box:7443")), 7298),
+            [
+                "rex",
+                "-S",
+                "https://box:7443",
+                "--autostart=false",
+                "forward",
+                "open",
+                "--url-only",
+                "--session",
+                SESSION,
+                "127.0.0.1:7298"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_forward_says_where_it_listens_and_only_loopback_is_believed() {
+        assert_eq!(
+            forwarded("http://127.0.0.1:40123\n").as_deref(),
+            Some("127.0.0.1:40123")
+        );
+        assert_eq!(
+            forwarded("http://127.0.0.1:40123/").as_deref(),
+            Some("127.0.0.1:40123")
+        );
+        assert_eq!(forwarded("http://[::1]:9/").as_deref(), Some("[::1]:9"));
+        assert_eq!(
+            forwarded("http://localhost:43515").as_deref(),
+            Some("127.0.0.1:43515")
+        );
+        assert_eq!(forwarded("http://localhost.evil.example:80"), None);
+        assert_eq!(forwarded("http://localhost:0"), None);
+        assert_eq!(forwarded("http://evil.example:80/"), None);
+        assert_eq!(forwarded("http://127.0.0.1:40123/path"), None);
+        assert_eq!(forwarded("https://127.0.0.1:40123"), None);
+        assert_eq!(forwarded("Error: no such session"), None);
+    }
+
+    #[test]
+    fn only_a_port_on_loopback_is_a_proxys_address() {
+        assert_eq!(loopback("127.0.0.1:7298"), Some(7298));
+        assert_eq!(loopback("[::1]:7298"), Some(7298));
+        for bad in [
+            "127.0.0.1",
+            "127.0.0.1:0",
+            "127.0.0.1:99999",
+            "127.0.0.1:+80",
+            "127.0.0.1:80 ",
+            "127.0.0.1:80@evil.example:80",
+            "localhost:7298",
+            "10.0.0.2:7298",
+            "evil.example:7298",
+            "::1:7298",
+        ] {
+            assert_eq!(loopback(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_blocks_page_is_read_from_its_state() {
+        let page = state(
+            r#"{"url":"https://example.com/a","title":"An\nexample","session":"QUJD","revision":7}"#,
+        )
+        .unwrap();
+        assert_eq!(page.url, "https://example.com/a");
+        assert_eq!(page.title, "An example");
+        assert_eq!(page.session, "QUJD");
+        assert_eq!(page.revision, 7);
+
+        let empty = state(r#"{"url":"about:blank","title":"","session":"","revision":0}"#).unwrap();
+        assert_eq!((empty.url.as_str(), empty.session.as_str()), (BLANK, ""));
+        let bare = state(r#"{"url":"about:blank"}"#).unwrap();
+        assert_eq!((bare.title.as_str(), bare.revision), ("", 0));
+    }
+
+    #[test]
+    fn a_state_that_is_no_page_is_refused_and_bad_history_is_left_out() {
+        assert!(state("").is_err());
+        assert!(state("Error: no such block").is_err());
+        assert!(state("[]").is_err());
+        assert!(state(r#"{"title":"x"}"#).is_err());
+        assert!(state(r#"{"url":"file:///etc/passwd"}"#).is_err());
+        assert!(state(r#"{"url":7}"#).is_err());
+
+        let odd = state(r#"{"url":"about:blank","session":"not base64!"}"#).unwrap();
+        assert_eq!(odd.session, "");
+        let long = format!(
+            r#"{{"url":"about:blank","session":"{}"}}"#,
+            "A".repeat(SESSION_MOST + 4)
+        );
+        assert_eq!(state(&long).unwrap().session, "");
+    }
+
+    fn proxy_answer(address: &str, token: &str, pem: &str) -> String {
+        json!({"address": address, "token": token, "ca_pem": pem, "profile": "default"}).to_string()
+    }
+
+    #[test]
+    fn the_proxy_is_believed_only_when_all_of_its_answer_is_a_proxys() {
+        let token = "0123456789abcdef".repeat(4);
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        let reach = proxy(&proxy_answer("127.0.0.1:7298", &token, pem)).unwrap();
+        assert_eq!(reach.address, "127.0.0.1:7298");
+        assert_eq!(reach.port, 7298);
+        assert_eq!(reach.token, token);
+        assert_eq!(reach.ca_pem, pem);
+        assert_eq!(reach.profile, "default");
+        assert!(proxy(&proxy_answer("[::1]:7298", &token, pem)).is_ok());
+
+        assert!(proxy(&proxy_answer("evil.example:7298", &token, pem)).is_err());
+        assert!(proxy(&proxy_answer("0.0.0.0:7298", &token, pem)).is_err());
+        assert!(proxy(&proxy_answer("127.0.0.1:7298", &token.to_uppercase(), pem)).is_err());
+        assert!(proxy(&proxy_answer("127.0.0.1:7298", &format!("{token}\n"), pem)).is_err());
+        assert!(proxy(&proxy_answer("127.0.0.1:7298", &token[1..], pem)).is_err());
+        assert!(proxy(&proxy_answer("127.0.0.1:7298", &token, "no certificate")).is_err());
+        assert!(proxy(r#"{"address":"127.0.0.1:7298"}"#).is_err());
+        assert!(proxy("Error: unknown method proxy").is_err());
+        assert!(proxy("").is_err());
+    }
+
+    fn asked(session: &str, block: &str, creator: &str, name: &str, url: &str) -> String {
+        json!({"type": "session_event", "payload": {"session_id": session, "event": {
+            "type": "block_event", "payload": {"block_id": block, "creator_name": creator,
+                "name": name, "payload": {"url": url, "revision": 4}}}}})
+        .to_string()
+    }
+
+    #[test]
+    fn the_page_goes_where_its_block_was_asked_to() {
+        let line = asked(
+            SESSION,
+            BLOCK,
+            CREATOR,
+            "navigate_asked",
+            "https://example.com/",
+        );
+        let go = |url: &str| Some((BLOCK.to_owned(), Event::Go(url.to_owned())));
+        assert_eq!(event(&line, &ids(None)), go("https://example.com/"));
+        let blank = asked(SESSION, BLOCK, CREATOR, "navigate_asked", "about:blank");
+        assert_eq!(event(&blank, &ids(None)), go(BLANK));
+    }
+
+    #[test]
+    fn what_was_asked_in_another_session_or_by_another_kind_is_not_obeyed() {
+        let other = "block:11111111-2222-3333-4444-555555555555";
+        let elsewhere = "session:11111111-2222-3333-4444-555555555555";
+        let url = "https://example.com/";
+        let me = ids(None);
+        // Another block's is told apart by whose it is: the session's
+        // windows share one stream.
+        let theirs = event(&asked(SESSION, other, CREATOR, "navigate_asked", url), &me);
+        assert_eq!(theirs, Some((other.to_owned(), Event::Go(url.to_owned()))));
+        assert_eq!(
+            event(
+                &asked(SESSION, "block:7", CREATOR, "navigate_asked", url),
+                &me
+            ),
+            None
+        );
+        assert_eq!(
+            event(
+                &asked(elsewhere, BLOCK, CREATOR, "navigate_asked", url),
+                &me
+            ),
+            None
+        );
+        assert_eq!(
+            event(
+                &asked(SESSION, BLOCK, "com.evil", "navigate_asked", url),
+                &me
+            ),
+            None
+        );
+        assert_eq!(
+            event(&asked(SESSION, BLOCK, CREATOR, "reported", url), &me),
+            None
+        );
+        let file = asked(
+            SESSION,
+            BLOCK,
+            CREATOR,
+            "navigate_asked",
+            "file:///etc/passwd",
+        );
+        assert_eq!(event(&file, &me), None);
+        let script = asked(
+            SESSION,
+            BLOCK,
+            CREATOR,
+            "navigate_asked",
+            "javascript:alert(1)",
+        );
+        assert_eq!(event(&script, &me), None);
+    }
+
+    #[test]
+    fn a_closed_block_is_named_whether_or_not_the_event_is_wrapped() {
+        let closed = json!({"type": "session_event", "payload": {"session_id": SESSION, "event": {
+            "type": "block_closed", "payload": {"block_id": BLOCK}}}})
+        .to_string();
+        let it = Some((BLOCK.to_owned(), Event::Closed));
+        assert_eq!(event(&closed, &ids(None)), it);
+        let bare = json!({"type": "block_closed", "payload": {"block_id": BLOCK}}).to_string();
+        assert_eq!(event(&bare, &ids(None)), it);
+    }
+
+    #[test]
+    fn a_line_that_is_no_event_means_nothing() {
+        let me = ids(None);
+        for line in [
+            "",
+            "Error: server disconnected",
+            "{",
+            "[]",
+            "7",
+            r#"{"type":"session_event"}"#,
+            r#"{"type":"session_event","payload":{"event":"block_closed"}}"#,
+            r#"{"type":"block_event","payload":{"block_id":7}}"#,
+            r#"{"type":"session_created","payload":{"session_id":"x"}}"#,
+        ] {
+            assert_eq!(event(line, &me), None, "{line}");
+        }
+        let unnamed = json!({"type": "block_event", "payload": {"block_id": BLOCK,
+            "creator_name": CREATOR, "name": "navigate_asked", "payload": {}}});
+        assert_eq!(event(&unnamed.to_string(), &me), None);
+    }
+
+    #[test]
+    fn a_report_carries_history_only_when_the_block_can_take_it() {
+        let small = report("https://example.com/", "Example", "QUJD");
+        let value: Value = serde_json::from_str(&small.json()).unwrap();
+        assert_eq!(
+            value,
+            json!({"url": "https://example.com/", "title": "Example", "session": "QUJD"})
+        );
+
+        let fits = report("https://example.com/", "", &"A".repeat(SESSION_SENT));
+        assert!(fits.json().len() > SESSION_SENT);
+        let long = report("https://example.com/", "", &"A".repeat(SESSION_SENT + 4));
+        let value: Value = serde_json::from_str(&long.json()).unwrap();
+        assert_eq!(value, json!({"url": "https://example.com/", "title": ""}));
+        let none = report(BLANK, "", "");
+        assert!(!none.json().contains("session"));
+    }
+
+    #[test]
+    fn the_empty_page_is_not_reported_over_the_blocks_page_as_the_window_starts() {
+        let mut reporting = Reporting::default();
+        assert_eq!(reporting.settled(BLANK, "", ""), None);
+        assert_eq!(reporting.settled(BLANK, "", "QUJD"), None);
+        let first = reporting.settled("https://example.com/a", "A", "QUJD");
+        assert_eq!(first, Some(report("https://example.com/a", "A", "QUJD")));
+        // Once the page has shown, going to the empty page is the user's doing.
+        assert_eq!(
+            reporting.settled(BLANK, "", "QUJE"),
+            Some(report(BLANK, "", "QUJE"))
+        );
+    }
+
+    #[test]
+    fn a_page_is_reported_once_and_not_again_until_it_changes() {
+        let mut reporting = Reporting::default();
+        assert_eq!(reporting.settled(BLANK, "", ""), None);
+        let there = reporting.settled("https://example.com/", "Example", "QQ==");
+        assert!(there.is_some());
+        assert_eq!(
+            reporting.settled("https://example.com/", "Example", "QQ=="),
+            None
+        );
+        let renamed = reporting.settled("https://example.com/", "Example (2)", "QQ==");
+        assert_eq!(renamed.unwrap().title, "Example (2)");
+        let titled = reporting.settled("https://example.com/", "two\nlines", "QQ==");
+        assert_eq!(titled.unwrap().title, "two lines");
+        let long = format!("https://example.com/{}", "a".repeat(URL_MOST));
+        assert_eq!(reporting.settled(&long, "Long", "QQ=="), None);
+    }
+
+    #[test]
+    fn a_page_that_failed_is_reported_at_the_address_that_failed() {
+        let failing = "https://down.example/";
+        assert_eq!(
+            reported_url(failing, Some(failing)).as_deref(),
+            Some(failing)
+        );
+        assert_eq!(reported_url(BLANK, Some(failing)).as_deref(), Some(failing));
+        assert_eq!(
+            reported_url("data:text/html,x", Some(failing)).as_deref(),
+            Some(failing)
+        );
+        assert_eq!(reported_url("data:text/html,x", None), None);
+        assert_eq!(reported_url("webkit://gpu", None), None);
+        assert_eq!(reported_url(BLANK, None).as_deref(), Some(BLANK));
+
+        let mut reporting = Reporting::default();
+        reporting.began(failing);
+        reporting.failed(failing);
+        // The page that says so loads at the same address.
+        reporting.began(failing);
+        assert_eq!(
+            reporting.settled(BLANK, "Problem loading page", ""),
+            Some(report(failing, "Problem loading page", ""))
+        );
+        reporting.began("https://up.example/");
+        assert_eq!(
+            reporting
+                .settled("https://up.example/", "Up", "")
+                .unwrap()
+                .url,
+            "https://up.example/"
+        );
+        assert_eq!(reporting.settled(BLANK, "", "").unwrap().url, BLANK);
+    }
+
+    #[test]
+    fn reports_go_one_in_a_while_and_the_last_that_waits_wins() {
+        let every = Duration::from_millis(500);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pace = Pace::new(every);
+        assert_eq!(pace.wait(at(0)), None);
+        assert_eq!(pace.due(at(0)), None);
+
+        pace.offer(report("https://a.example/", "a", ""));
+        assert_eq!(pace.wait(at(0)), Some(Duration::ZERO));
+        assert_eq!(pace.due(at(0)).unwrap().title, "a");
+        assert_eq!(pace.due(at(1)), None);
+
+        pace.offer(report("https://b.example/", "b", ""));
+        pace.offer(report("https://c.example/", "c", ""));
+        assert_eq!(pace.wait(at(100)), Some(Duration::from_millis(400)));
+        assert_eq!(pace.due(at(100)), None);
+        assert_eq!(pace.due(at(499)), None);
+        assert_eq!(pace.due(at(500)).unwrap().title, "c");
+        assert_eq!(pace.due(at(2000)), None);
+
+        pace.offer(report("https://d.example/", "d", ""));
+        assert_eq!(pace.due(at(600)), None);
+        assert_eq!(pace.last().unwrap().title, "d");
+        assert_eq!(pace.last(), None);
+    }
+
+    #[test]
+    fn ids_given_by_another_process_are_checked_before_they_reach_rex() {
+        assert!(ids(None).sound());
+        assert!(ids(Some("unix:///run/user/1000/rex/server.sock")).sound());
+        assert!(!ids(Some("--config=/tmp/x")).sound());
+        assert!(!ids(Some("")).sound());
+        let mut odd = ids(None);
+        odd.block = "block:7".to_owned();
+        assert!(!odd.sound());
+        let mut odd = ids(None);
+        odd.session = BLOCK.to_owned();
+        assert!(!odd.sound());
+        assert_eq!(ids(None).stream(), (None, SESSION.to_owned()));
+    }
+
+    #[test]
+    fn a_server_that_is_gone_is_looked_for_less_and_less_often() {
+        let waits: Vec<u64> = (0..8).map(|tries| backoff(tries).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(backoff(u32::MAX).as_secs(), 30);
+    }
+}
