@@ -11,6 +11,7 @@ mod remote;
 
 use std::cell::RefCell;
 use std::io::Read;
+use std::net::TcpStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -29,7 +30,9 @@ page here and keeps no cookies of its own. What sites store in it comes from
 the proxy when the window opens and goes back when it closes, so one window
 has it at a time.
 
-  --proxy  the profile's webxy-proxy (default: $WEBXY_PROXY, or 127.0.0.1:7298)
+  --proxy  the profile's webxy-proxy (default: $WEBXY_PROXY, or 127.0.0.1:7298).
+           With neither given, the profile is this machine's: if no proxy is
+           running here, one is started and left running.
   --take   take the site storage from a window that has it elsewhere; what
            that window stored since it opened is then not kept
 ";
@@ -44,23 +47,30 @@ const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 const HOME: &str = "about:blank";
+const LOCAL: &str = "127.0.0.1:7298";
 
 struct Args {
     proxy: String,
+    local: bool,
     take: bool,
     address: Option<String>,
 }
 
 fn args() -> Result<Args, String> {
+    let named = std::env::var("WEBXY_PROXY").ok().filter(|p| !p.is_empty());
     let mut out = Args {
-        proxy: std::env::var("WEBXY_PROXY").unwrap_or_else(|_| "127.0.0.1:7298".to_owned()),
+        local: named.is_none(),
+        proxy: named.unwrap_or_else(|| LOCAL.to_owned()),
         take: false,
         address: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--proxy" => out.proxy = it.next().ok_or("--proxy needs a value")?,
+            "--proxy" => {
+                out.proxy = it.next().ok_or("--proxy needs a value")?;
+                out.local = false;
+            }
             "--take" => out.take = true,
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("unknown argument {other}")),
@@ -87,6 +97,40 @@ fn name(text: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+/// Starts this machine's proxy if none is running, and leaves it running for
+/// the windows that come after.
+fn start_local() -> Result<(), String> {
+    if TcpStream::connect(LOCAL).is_ok() {
+        return Ok(());
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("webxy-proxy"))
+        .filter(|path| path.exists());
+    let program = beside.unwrap_or_else(|| PathBuf::from("webxy-proxy"));
+    let dir = runtime_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let log = std::fs::File::create(dir.join("proxy.log")).map_err(|e| e.to_string())?;
+    Command::new(&program)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", program.display()))?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        if TcpStream::connect(LOCAL).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "this machine's proxy did not start; see {}",
+        dir.join("proxy.log").display()
+    ))
 }
 
 /// The proxy's own certificate authority, asked of the proxy in the clear.
@@ -184,7 +228,11 @@ fn put_back(proxy: &str, holder: &str, taken: &Taken) -> Result<(), String> {
 /// The process the user started: it takes the storage out, runs the window
 /// as a child, and puts the storage back once the engine has let go of it.
 fn keep(args: &Args) -> ExitCode {
-    if let Err(why) = authority(&args.proxy).and_then(|pem| trust(&pem, &args.proxy)) {
+    let ready = if args.local { start_local() } else { Ok(()) };
+    if let Err(why) = ready
+        .and_then(|()| authority(&args.proxy))
+        .and_then(|pem| trust(&pem, &args.proxy))
+    {
         eprintln!("webxy: {why}");
         return ExitCode::FAILURE;
     }
@@ -353,8 +401,8 @@ fn main() -> ExitCode {
         });
     });
 
+    glib::set_prgname(Some("webxy"));
     let app = gtk::Application::builder()
-        .application_id("webxy")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let Args { proxy, address, .. } = args;

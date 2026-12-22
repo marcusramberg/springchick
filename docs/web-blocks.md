@@ -31,11 +31,16 @@ runs the engine and draws the page.
   `storage/PROFILE` in its state folder.
 
 ```bash
-webxy-proxy                                   # on the server: 127.0.0.1:7298
-webxy example.com                        # on the same machine
-ssh -N -L 7298:127.0.0.1:7298 SERVER &         # from another machine
+webxy example.com                          # the profile is this machine's
+ssh -N -L 7298:127.0.0.1:7298 SERVER &     # from another machine
 webxy example.com
 ```
+
+With no `--proxy` and no `$WEBXY_PROXY`, `webxy` uses `127.0.0.1:7298` and,
+if nothing answers there, starts `webxy-proxy` itself and leaves it running
+(its messages go to `$XDG_RUNTIME_DIR/webxy/proxy.log`). So on one machine
+it is a browser like any other, and the same profile is there for another
+machine that forwards the port.
 
 Log in on one machine, open the site on the other, and it is logged in.
 
@@ -61,8 +66,7 @@ Not there yet:
   4). It is WebKit's own layout, so another engine could not read it, and it
   travels whole and unpacked into memory each time.
 - Open tabs and history are not kept on the server; one window is one page.
-- The window is an app of its own, not yet a block in a session (step 5),
-  and nothing starts the proxy for you.
+- The window is an app of its own, not yet a block in a session (step 5).
 - The trust rests on `NIX_SSL_CERT_FILE`, which nixpkgs' GnuTLS reads.
 - No sound or video: the package brings no GStreamer plugins.
 
