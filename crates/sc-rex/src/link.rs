@@ -68,15 +68,17 @@ pub enum State {
 }
 
 impl State {
-    /// A session still attaching says so whatever its link does; a link that
-    /// is not answering comes before who else is there.
+    /// A link that is not answering comes first: a block on its way (a
+    /// page's window may take 90 seconds) must not hide that the session's
+    /// machine is gone, and leave its other windows taking keys. Then a
+    /// session still attaching says so, before who else is there.
     pub fn of(attaching: bool, link: Link, others: &[String]) -> State {
         match link {
-            _ if attaching => State::Attaching,
             Link::Stalled { since } => State::Reconnecting {
                 secs: since.as_secs().max(1),
             },
             Link::Down => State::Offline,
+            _ if attaching => State::Attaching,
             Link::Ok { rtt } if others.is_empty() => State::Attached { rtt },
             Link::Ok { rtt } => State::Shared {
                 rtt,
@@ -177,7 +179,7 @@ mod tests {
             since: Duration::from_millis(3200),
         };
 
-        let attaching = State::of(true, Link::Down, &mac);
+        let attaching = State::of(true, ok, &mac);
         assert_eq!(attaching, State::Attaching);
         assert_eq!(attaching.tone(), Some(Tone::Progress));
         assert!(!attaching.cut());
@@ -201,6 +203,19 @@ mod tests {
         assert_eq!(offline.tone(), Some(Tone::Failed));
         assert!(offline.cut());
         assert_eq!(offline.says(true, "14:02"), "offline since 14:02");
+    }
+
+    #[test]
+    fn a_dead_link_wins_over_a_block_on_its_way() {
+        let stalled = Link::Stalled {
+            since: Duration::from_secs(2),
+        };
+        let reconnecting = State::of(true, stalled, &[]);
+        assert_eq!(reconnecting, State::Reconnecting { secs: 2 });
+        assert!(reconnecting.cut());
+        let offline = State::of(true, Link::Down, &[]);
+        assert_eq!(offline, State::Offline);
+        assert!(offline.cut());
     }
 
     #[test]
