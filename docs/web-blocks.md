@@ -1,5 +1,54 @@
 # Web blocks
 
+Two prototypes live on `feat/web-block`.
+
+1. **A browser whose profile lives on a server**: the spec at
+   <https://claude.ai/artifact/9ronnwWTA4eTbncFu7fVeq>. `sc-web-proxy` and
+   `sc-web-view`, below.
+2. **A terminal block's server opened as web**, from the platform overview:
+   LibreWolf on a Rex forward. The rest of this page, from "A block's server".
+
+## A browser whose profile lives on a server
+
+Nothing drawn crosses between machines. The server fetches and keeps the
+cookies; each machine runs the engine and draws the page.
+
+- `sc-web-proxy` runs where the profile lives. It answers HTTPS with a
+  private authority made on first run, adds the profile's cookies to each
+  request and keeps the ones that come back, in SQLite under
+  `~/.local/state/springchick/web-proxy`. A cookie marked `HttpOnly` never
+  reaches a client. The others are what a page's scripts may read, so a
+  client is given them, and what its scripts set is kept.
+- `sc-web-view [ADDRESS]` is the window: WebKitGTK with no stored cookies,
+  an address field (an address, or a search), back, forward and reload. It
+  asks the proxy for its authority at `http://web-block.proxy/ca.pem` and
+  trusts only that.
+
+```bash
+sc-web-proxy                                   # on the server: 127.0.0.1:7298
+sc-web-view example.com                        # on the same machine
+ssh -N -L 7298:127.0.0.1:7298 SERVER &         # from another machine
+sc-web-view example.com
+```
+
+Log in on one machine, open the site on the other, and it is logged in.
+
+Anyone who reaches the proxy is logged in as its owner on every site, and it
+asks for nothing, so it listens on `127.0.0.1` unless told otherwise
+(`--listen`). `--profile NAME` keeps a separate set of cookies.
+
+Not there yet:
+
+- localStorage, IndexedDB and service workers stay in the engine and are
+  gone when the window closes (the spec's step 4).
+- Open tabs and history are not kept on the server; one window is one page.
+- The window is an app of its own, not yet a block in a session (step 5),
+  and nothing starts the proxy for you.
+- The trust rests on `NIX_SSL_CERT_FILE`, which nixpkgs' GnuTLS reads.
+- No sound or video: the package brings no GStreamer plugins.
+
+## A block's server
+
 A terminal block whose program listens on a TCP port can be opened as web:
 its server shown in a browser window of its own, in a column, under a band
 of the shell's with back and forward. A prototype; `feat/web-block`.
