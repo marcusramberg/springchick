@@ -2120,13 +2120,9 @@ impl State {
             .filter(|(s, _)| s == session)
             .map(|(_, b)| b.clone())
             .collect();
-        let known = self.rex.attached.get(session).map(|about| {
-            let ids = about.blocks.iter().map(|b| &b.id);
-            ids.filter(|b| blocks.contains(b))
-                .cloned()
-                .collect::<Vec<_>>()
-        });
-        if blocks.len() < 2 || known.as_ref() == Some(&blocks) {
+        // Whether they are in that order already is the server's to say: what
+        // is known of the blocks here keeps the order they were attached in.
+        if blocks.len() < 2 {
             return;
         }
         let session = session.clone();
