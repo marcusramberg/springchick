@@ -211,6 +211,9 @@ rustPlatform.buildRustPackage {
     "sc-controls-switches"
     "-p"
     "termxy"
+    # The server half of a web block.
+    "-p"
+    "sc-web-proxy"
   ];
 
   cargoTestFlags = [ "--workspace" ];
