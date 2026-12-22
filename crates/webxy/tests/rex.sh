@@ -13,7 +13,9 @@
 #   api call       the same, with the API's method.
 #   events         prints the contents of `events`, and stays with `stay`.
 #
-# With `refuse`, a call fails with that file's words.
+# What stays does for a minute, should a test fail before it ends it.
+# With `refuse`, a call fails with that file's words. With `slow`, it takes
+# that many seconds to answer.
 
 dir= asked= what= words=
 while [ $# -gt 0 ]; do
@@ -31,15 +33,15 @@ done
 
 case "$what" in
   forward)
-    [ ! -e "$dir/mute" ] || exec sleep 600
+    [ ! -e "$dir/mute" ] || exec sleep 60
     port=${asked:-$(cat "$dir/port")}
     [ -z "$asked" ] || [ ! -e "$dir/moves" ] || port=$((asked + 1))
     echo "http://localhost:$port/"
-    exec sleep 600
+    exec sleep 60
     ;;
   events)
     [ ! -e "$dir/events" ] || cat "$dir/events"
-    [ ! -e "$dir/stay" ] || exec sleep 600
+    [ ! -e "$dir/stay" ] || exec sleep 60
     ;;
   block | api)
     # words: " call METHOD ARGS"
@@ -51,6 +53,7 @@ case "$what" in
       dir=$(printf '%s' "$args" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p')
     fi
     echo "$method $args" >>"$dir/told"
+    [ ! -e "$dir/slow" ] || sleep "$(cat "$dir/slow")"
     if [ -e "$dir/refuse" ]; then
       echo "Error: $(cat "$dir/refuse")" >&2
       exit 1

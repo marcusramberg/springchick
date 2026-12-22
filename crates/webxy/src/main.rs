@@ -100,6 +100,9 @@ const WATCH_EVERY: u32 = 5;
 const HOST_IDLE: Duration = Duration::from_secs(10);
 /// How long what the windows said as they closed is waited for.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+/// How long the blocks get to take the last reports of their windows,
+/// before the storage goes back without waiting for them.
+const LAST_REPORTS: Duration = Duration::from_secs(10);
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -726,6 +729,11 @@ enum Msg {
     Ready(wire::Window, Result<(block::Page, String), String>),
     Said(wire::Said),
     News(Stream, link::News),
+    /// A block was asked to go to this address and its window did not hear
+    /// of it, as the block's answer to a report shows.
+    Missed(wire::Window, String),
+    /// A block's page, read again once its session's server is back.
+    State(wire::Window, block::Page),
     /// What a session answered when a block's window asked for a new
     /// window, and who opens the window of a page it made.
     Added(wire::Window, block::Opener, Result<block::Ids, String>),
@@ -847,8 +855,7 @@ impl Desk {
                 title,
                 session,
             }) => {
-                let block = self.windows.get(&id).and_then(|shown| shown.block.as_ref());
-                if let Some(reporter) = block.and_then(|block| block.reporter.as_ref()) {
+                if let Some(reporter) = self.reporter(id) {
                     reporter.offer(block::Report {
                         url,
                         title,
@@ -859,8 +866,48 @@ impl Desk {
             Msg::Said(wire::Said::New { id }) => self.another(id),
             Msg::Said(wire::Said::End { id }) => self.ended(id),
             Msg::News(stream, news) => self.news(&stream, news),
+            Msg::Missed(id, url) => self.go(id, url),
+            Msg::State(id, page) => {
+                let reporter = self.reporter(id);
+                if let Some(url) = reporter.and_then(|reporter| reporter.caught_up(&page)) {
+                    self.go(id, url);
+                }
+            }
             Msg::Added(from, opener, made) => self.added(from, opener, made),
         }
+    }
+
+    /// What tells a window's block, if the window is open and has one.
+    fn reporter(&self, id: wire::Window) -> Option<&link::Reporter> {
+        self.windows.get(&id)?.block.as_ref()?.reporter.as_ref()
+    }
+
+    /// Sends an open window somewhere.
+    fn go(&mut self, id: wire::Window, url: String) {
+        if self.windows.get(&id).is_some_and(|shown| shown.open) {
+            self.tell(&wire::Told::Go { id, url });
+        }
+    }
+
+    /// Asks the blocks of these windows for their pages again, off the main
+    /// loop and one after another. One that does not answer is left: its
+    /// server is down again and will be back again, or its window's next
+    /// report finds out.
+    fn read_again(&self, windows: &[wire::Window]) {
+        let rex = |id: &wire::Window| {
+            let block = self.windows.get(id)?.block.as_ref()?;
+            Some((*id, block.rex.clone()))
+        };
+        let asks: Vec<_> = windows.iter().filter_map(rex).collect();
+        let hears = self.hears.clone();
+        std::thread::spawn(move || {
+            for (id, rex) in asks {
+                match rex.state() {
+                    Ok(page) => drop(hears.send(Msg::State(id, page))),
+                    Err(why) => note!("webxy: {why}"),
+                }
+            }
+        });
     }
 
     fn asked(&mut self, request: wire::Request, stream: UnixStream) {
@@ -919,8 +966,7 @@ impl Desk {
         let rex = Arc::new(self.rex.like(ids));
         let (asks, hears) = (rex.clone(), self.hears.clone());
         std::thread::spawn(move || {
-            let page = asks.ask("state").and_then(|answer| block::state(&answer));
-            let _ = hears.send(Msg::Ready(id, page.map(|page| (page, token))));
+            let _ = hears.send(Msg::Ready(id, asks.state().map(|page| (page, token))));
         });
         let block = Blocked {
             rex,
@@ -1020,7 +1066,9 @@ impl Desk {
         let Some(block) = shown.block.as_mut() else {
             return;
         };
-        block.reporter = Some(link::Reporter::start(block.rex.clone()));
+        let (known, hears) = (block::Known(page.revision), self.hears.clone());
+        let missed = move |url| drop(hears.send(Msg::Missed(id, url)));
+        block.reporter = Some(link::Reporter::start(block.rex.clone(), known, missed));
         shown.open = true;
         let answered = shown.asker.say(&wire::Reply::Opened);
         let ids = block.rex.ids.clone();
@@ -1086,10 +1134,11 @@ impl Desk {
                 .collect()
         };
         match news {
-            link::News::Event(block, block::Event::Go(url)) => {
+            link::News::Event(block, block::Event::Go { url, revision }) => {
                 for id in windows(self, Some(&block)) {
-                    let url = url.clone();
-                    self.tell(&wire::Told::Go { id, url });
+                    if self.reporter(id).is_none_or(|r| r.asked(revision)) {
+                        self.go(id, url.clone());
+                    }
                 }
             }
             link::News::Event(block, block::Event::Closed) => {
@@ -1101,7 +1150,13 @@ impl Desk {
                 }
             }
             link::News::Server(text) => {
-                for id in windows(self, None) {
+                let windows = windows(self, None);
+                if text.is_empty() {
+                    // Someone may have asked a page to go somewhere while
+                    // no one listened.
+                    self.read_again(&windows);
+                }
+                for id in windows {
                     let text = text.clone();
                     self.tell(&wire::Told::Server { id, text });
                 }
@@ -1407,9 +1462,11 @@ fn serve(
     for (_, (follower, _)) in desk.followers.drain() {
         follower.stop();
     }
-    // Every block has its last report before the storage goes back.
+    // Every block that answers has its last report before the storage goes
+    // back.
+    let until = Instant::now() + LAST_REPORTS;
     for reporter in desk.done.drain(..) {
-        reporter.join();
+        reporter.join(until);
     }
 
     let Ok(taken) = &taken else {
@@ -2610,6 +2667,91 @@ mod tests {
         assert_eq!(desk.windows.len(), 0);
         assert_eq!(next_line(&mut told), "");
         assert!(desk.child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_blocks_window_is_sent_where_it_was_asked_to_go_once_however_it_hears_of_it() {
+        let (rex, dir) = link::tests::stand_in("desk");
+        let answers = |text: String| {
+            // Whole or not at all: a `rex` may be reading it.
+            std::fs::write(dir.join("next"), text).unwrap();
+            std::fs::rename(dir.join("next"), dir.join("answer")).unwrap();
+        };
+        let page = |name: &str, revision: u64, asked: u64| {
+            let url = format!("https://{name}.example/");
+            format!(r#"{{"url":"{url}","revision":{revision},"asked":{asked}}}"#)
+        };
+        std::fs::write(dir.join("stay"), "").unwrap();
+        answers(page("a", 3, 2));
+        let (mut desk, mut told) = desk();
+        let (hears, heard) = mpsc::channel();
+        let ids = rex.ids.clone();
+        (desk.rex, desk.hears) = (rex, hears);
+        let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        let go = |name: &str| {
+            let url = format!("https://{name}.example/");
+            Some(wire::Told::Go { id: 1, url })
+        };
+
+        let (_stub, hosts) = UnixStream::pair().unwrap();
+        let request = wire::Request {
+            token: String::new(),
+            address: None,
+            block: Some(ids.clone()),
+            springchick: false,
+        };
+        desk.take(Msg::Asked(request, hosts));
+        desk.take(next());
+        assert!(matches!(
+            wire::told(&next_line(&mut told)),
+            Some(wire::Told::Open { id: 1, url, .. }) if url == "https://a.example/"
+        ));
+
+        // By the event, and not again by the same one.
+        let event = |name: &str, revision| {
+            let url = format!("https://{name}.example/");
+            let revision = Some(revision);
+            let event = block::Event::Go { url, revision };
+            Msg::News(ids.stream(), link::News::Event(ids.block.clone(), event))
+        };
+        desk.take(event("b", 4));
+        assert_eq!(wire::told(&next_line(&mut told)), go("b"));
+        desk.take(event("b", 4));
+
+        // By the state, once the server is back.
+        answers(page("c", 6, 6));
+        let back = || Msg::News(ids.stream(), link::News::Server(String::new()));
+        desk.take(back());
+        assert!(matches!(
+            wire::told(&next_line(&mut told)),
+            Some(wire::Told::Server { id: 1, .. })
+        ));
+        desk.take(next());
+        assert_eq!(wire::told(&next_line(&mut told)), go("c"));
+
+        // By the answer to a report made without knowing of it.
+        answers(r#"{"revision":8,"stale":true,"url":"https://d.example/"}"#.to_owned());
+        desk.take(Msg::Said(wire::Said::Report {
+            id: 1,
+            url: "https://c.example/".to_owned(),
+            title: String::new(),
+            session: String::new(),
+        }));
+        desk.take(next());
+        assert_eq!(wire::told(&next_line(&mut told)), go("d"));
+        let reported = link::tests::reported(&dir);
+        assert_eq!(reported, [("https://c.example/".to_owned(), 6)]);
+        // The event that comes after all is old news.
+        desk.take(event("d", 8));
+
+        desk.take(Msg::Said(wire::Said::End { id: 1 }));
+        for reporter in desk.done.drain(..) {
+            reporter.join(Instant::now() + Duration::from_secs(20));
+        }
+        desk.take(Msg::Missed(1, "https://e.example/".to_owned()));
+        desk.close();
+        assert_eq!(next_line(&mut told), "");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

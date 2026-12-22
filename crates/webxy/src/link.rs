@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::block::{self, Event, Ids, Pace, Report};
+use crate::block::{self, Event, Ids, Known, Pace, Page, Report};
 use crate::notes::note;
 
 /// The variables that say which authorities a program believes. The host
@@ -124,9 +124,14 @@ impl Rex {
             .map_err(|why| format!("{} did not answer {method}: {why}", self.ids.block))
     }
 
-    fn tell(&self, method: &str, args: &str) -> Result<(), String> {
+    /// The block's page.
+    pub fn state(&self) -> Result<Page, String> {
+        self.ask("state").and_then(|answer| block::state(&answer))
+    }
+
+    /// The block's answer to a method that is given something.
+    fn tell(&self, method: &str, args: &str) -> Result<String, String> {
         self.run(&block::tells(&self.program, &self.ids, method), Some(args))
-            .map(drop)
     }
 
     /// Has the block's session make an empty page in a window of its own,
@@ -246,23 +251,34 @@ impl Forward {
 }
 
 struct Mail {
-    pace: Pace,
+    /// The reports, each with the revision the window knew of when it was
+    /// made.
+    pace: Pace<(Report, u64)>,
+    known: Known,
     /// The window is closed: send what waits, or drop it, and stop.
     closing: Option<bool>,
 }
 
 /// Tells one block what its window reports, off the host's main loop: a
-/// `rex` that is slow or fails holds up nothing but the next report.
+/// `rex` that is slow or fails holds up nothing but the next report. One
+/// that fails is sent again until the block takes it.
 pub struct Reporter {
     mail: Arc<(Mutex<Mail>, Condvar)>,
     sender: JoinHandle<()>,
 }
 
 impl Reporter {
-    pub fn start(rex: Arc<Rex>) -> Reporter {
+    /// `known` is the revision the window opened on. `missed` is given the
+    /// address the block was asked to go to when its answer to a report
+    /// shows that the window did not hear of it.
+    pub fn start<F>(rex: Arc<Rex>, known: Known, missed: F) -> Reporter
+    where
+        F: Fn(String) + Send + 'static,
+    {
         let mail = Arc::new((
             Mutex::new(Mail {
                 pace: Pace::new(block::REPORT_EVERY),
+                known,
                 closing: None,
             }),
             Condvar::new(),
@@ -270,35 +286,46 @@ impl Reporter {
         let sent = mail.clone();
         let sender = std::thread::spawn(move || {
             let (lock, wake) = &*sent;
-            let mut failing = false;
-            let mut send = |report: Report| match rex.tell("report", &report.json()) {
-                Ok(()) => failing = false,
-                // Said once for each time the block stops taking reports.
-                Err(why) if !failing => {
-                    failing = true;
-                    let block = &rex.ids.block;
-                    note!("webxy: {block} was not told where its page is: {why}");
-                }
-                Err(_) => {}
-            };
+            let send = |(report, base): &(Report, u64)| rex.tell("report", &report.json(*base));
             let mut mail = held(lock);
             loop {
                 if let Some(last) = mail.closing {
                     let waiting = mail.pace.last();
                     drop(mail);
-                    if let Some(report) = waiting.filter(|_| last) {
-                        send(report);
+                    // One try: a server that does not answer must not keep
+                    // the host.
+                    if let Some(Err(why)) = waiting.filter(|_| last).map(|report| send(&report)) {
+                        let block = &rex.ids.block;
+                        note!("webxy: {block} was not told where its page was at the end: {why}");
                     }
                     return;
                 }
-                let now = Instant::now();
-                if let Some(report) = mail.pace.due(now) {
+                if let Some(report) = mail.pace.due(Instant::now()) {
                     drop(mail);
-                    send(report);
+                    let answer = send(&report);
                     mail = held(lock);
+                    match answer {
+                        Ok(answer) => {
+                            mail.pace.taken();
+                            if let Some(url) = mail.known.answered(&answer) {
+                                missed(url);
+                            }
+                        }
+                        // Said once for each time the block stops taking
+                        // reports.
+                        Err(why) => {
+                            if mail.pace.failed(report, Instant::now()) {
+                                let block = &rex.ids.block;
+                                note!(
+                                    "webxy: {block} was not told where its page is: {why}; \
+                                     trying again"
+                                );
+                            }
+                        }
+                    }
                     continue;
                 }
-                mail = match mail.pace.wait(now) {
+                mail = match mail.pace.wait(Instant::now()) {
                     Some(wait) => match wake.wait_timeout(mail, wait) {
                         Ok((mail, _)) => mail,
                         Err(poisoned) => poisoned.into_inner().0,
@@ -310,9 +337,22 @@ impl Reporter {
         Reporter { mail, sender }
     }
 
+    /// The window says where its page is, knowing what it knows now.
     pub fn offer(&self, report: Report) {
-        held(&self.mail.0).pace.offer(report);
+        let mut mail = held(&self.mail.0);
+        let base = mail.known.0;
+        mail.pace.offer((report, base));
         self.mail.1.notify_all();
+    }
+
+    /// See [`Known::asked`].
+    pub fn asked(&self, revision: Option<u64>) -> bool {
+        held(&self.mail.0).known.asked(revision)
+    }
+
+    /// See [`Known::caught_up`].
+    pub fn caught_up(&self, page: &Page) -> Option<String> {
+        held(&self.mail.0).known.caught_up(page)
     }
 
     /// The window has closed. Its last report is sent if `last` (a closed
@@ -322,16 +362,21 @@ impl Reporter {
         self.mail.1.notify_all();
     }
 
-    /// Waits until what was to be sent has been. After [`Reporter::close`].
-    pub fn join(self) {
-        let _ = self.sender.join();
+    /// Waits, no longer than `until`, for what was to be sent: the report
+    /// that is on its way and the last one, each tried once. After
+    /// [`Reporter::close`].
+    pub fn join(self, until: Instant) {
+        while !self.sender.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
 /// What a session has for its blocks' windows.
 pub enum News {
     Event(String, Event),
-    /// What to say of the session's server; empty when it answers.
+    /// What to say of the session's server; empty when it answers again,
+    /// and events may have been missed until then.
     Server(String),
 }
 
@@ -347,10 +392,18 @@ impl Follower {
     where
         F: Fn(News) + Send + Sync + 'static,
     {
+        Self::steady(rex, news, STEADY)
+    }
+
+    /// `steady` is how long a stream lasts before its server is back.
+    fn steady<F>(rex: Rex, news: F, steady: Duration) -> Follower
+    where
+        F: Fn(News) + Send + Sync + 'static,
+    {
         let stop = Arc::new(AtomicBool::new(false));
         let pid = Arc::new(Mutex::new(None));
         let (stopped, running) = (stop.clone(), pid.clone());
-        std::thread::spawn(move || follow(&rex, Arc::new(news), &stopped, &running));
+        std::thread::spawn(move || follow(&rex, Arc::new(news), steady, &stopped, &running));
         Follower { stop, pid }
     }
 
@@ -380,6 +433,7 @@ fn rest(wait: Duration, stop: &AtomicBool) -> bool {
 fn follow(
     rex: &Rex,
     news: Arc<dyn Fn(News) + Send + Sync>,
+    steady: Duration,
     stop: &Arc<AtomicBool>,
     running: &Mutex<Option<u32>>,
 ) {
@@ -410,8 +464,8 @@ fn follow(
                     let (run, gone, news, stop) =
                         (run.clone(), gone.clone(), news.clone(), stop.clone());
                     std::thread::spawn(move || {
-                        let steady = rest(STEADY, &stop) && run.load(Ordering::Relaxed) == this;
-                        if steady && gone.swap(false, Ordering::Relaxed) {
+                        let lasted = rest(steady, &stop) && run.load(Ordering::Relaxed) == this;
+                        if lasted && gone.swap(false, Ordering::Relaxed) {
                             news(News::Server(String::new()));
                         }
                     });
@@ -438,7 +492,7 @@ fn follow(
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if began.elapsed() >= STEADY {
+        if began.elapsed() >= steady {
             tries = 0;
         }
         if !gone.swap(true, Ordering::Relaxed) {
@@ -454,7 +508,7 @@ fn follow(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -552,6 +606,202 @@ mod tests {
         assert!(why.contains("127.0.0.1:41001"), "{why}");
         assert!(forward.gone());
         forward.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Waits for something another thread does.
+    fn until(what: &str, mut there: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !there() {
+            assert!(Instant::now() < until, "waited for nothing: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn at(url: &str) -> Report {
+        Report {
+            url: url.to_owned(),
+            title: String::new(),
+            session: String::new(),
+        }
+    }
+
+    /// The reports the stand-in was given: the address and the base.
+    pub(crate) fn reported(dir: &std::path::Path) -> Vec<(String, u64)> {
+        let told = std::fs::read_to_string(dir.join("told")).unwrap_or_default();
+        // The last line may be half written.
+        told.split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .filter_map(|line| line.strip_prefix("report "))
+            .map(|args| {
+                let args: serde_json::Value = serde_json::from_str(args).unwrap();
+                let url = args["url"].as_str().unwrap().to_owned();
+                (url, args["base"].as_u64().unwrap())
+            })
+            .collect()
+    }
+
+    fn known(reporter: &Reporter) -> u64 {
+        held(&reporter.mail.0).known.0
+    }
+
+    /// Whether a report waits, and so has failed if none was offered since.
+    fn waits(reporter: &Reporter) -> bool {
+        let mail = held(&reporter.mail.0);
+        mail.pace.wait(Instant::now()).is_some()
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(20)
+    }
+
+    #[test]
+    fn a_report_says_which_revision_it_is_based_on() {
+        let (rex, dir) = stand_in("base");
+        std::fs::write(dir.join("answer"), r#"{"revision":8}"#).unwrap();
+        let reporter = Reporter::start(Arc::new(rex), Known(3), |url| panic!("sent to {url}"));
+        reporter.offer(at("https://a.example/"));
+        until("the answer", || known(&reporter) == 8);
+        reporter.offer(at("https://b.example/"));
+        until("the second", || reported(&dir).len() == 2);
+        // One made before an event the window then follows keeps its base.
+        reporter.offer(at("https://c.example/"));
+        assert!(reporter.asked(Some(9)));
+        reporter.close(true);
+        reporter.join(soon());
+        let all = [("a", 3), ("b", 8), ("c", 8)];
+        let all = all.map(|(name, base)| (format!("https://{name}.example/"), base));
+        assert_eq!(reported(&dir), all);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_report_that_was_refused_is_sent_again() {
+        let (rex, dir) = stand_in("again");
+        std::fs::write(dir.join("answer"), r#"{"revision":4}"#).unwrap();
+        std::fs::write(dir.join("refuse"), "no server").unwrap();
+        let reporter = Reporter::start(Arc::new(rex), Known(3), |url| panic!("sent to {url}"));
+        reporter.offer(at("https://a.example/"));
+        until("the refusal", || {
+            !reported(&dir).is_empty() && waits(&reporter)
+        });
+        std::fs::remove_file(dir.join("refuse")).unwrap();
+        until("the second try", || known(&reporter) == 4);
+        assert!(!waits(&reporter));
+        // As it was made, and taken once.
+        let one = ("https://a.example/".to_owned(), 3);
+        let all = reported(&dir);
+        assert!(all.len() >= 2 && all.iter().all(|report| *report == one));
+        reporter.close(true);
+        reporter.join(soon());
+        assert_eq!(reported(&dir).len(), all.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stale_report_sends_the_window_where_the_block_was_asked_to_go() {
+        let (rex, dir) = stand_in("stale");
+        let answer = r#"{"revision":6,"stale":true,"url":"https://b.example/"}"#;
+        std::fs::write(dir.join("answer"), answer).unwrap();
+        let (sent, went) = mpsc::channel();
+        let reporter = Reporter::start(Arc::new(rex), Known(3), move |url| {
+            sent.send(url).unwrap();
+        });
+        reporter.offer(at("https://a.example/"));
+        let to = went.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(to, "https://b.example/");
+        // The next one knows of it.
+        reporter.offer(at("https://b.example/"));
+        until("the next", || reported(&dir).len() == 2);
+        assert_eq!(reported(&dir)[1].1, 6);
+        reporter.close(false);
+        reporter.join(soon());
+        assert!(went.try_recv().is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_closes_has_its_last_report_tried_once_and_not_waited_on_for_long() {
+        let (rex, dir) = stand_in("last");
+        std::fs::write(dir.join("refuse"), "no server").unwrap();
+        let rex = Arc::new(rex);
+        let started = || Reporter::start(rex.clone(), Known(3), |_| {});
+        // How many tries there were when the window closed, and after.
+        let closed = |last: bool| {
+            let before = reported(&dir).len();
+            let reporter = started();
+            reporter.offer(at("https://a.example/"));
+            until("the refusal", || {
+                reported(&dir).len() > before && waits(&reporter)
+            });
+            reporter.close(last);
+            let tried = reported(&dir).len();
+            let began = Instant::now();
+            while !reporter.sender.is_finished() {
+                assert!(began.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            (tried, reported(&dir).len())
+        };
+        // Refused again, it is not tried a third time.
+        let (before, after) = closed(true);
+        assert_eq!(after, before + 1);
+        // A closed block is told nothing.
+        let (before, after) = closed(false);
+        assert_eq!(after, before);
+
+        // A `rex` that does not come back is left.
+        std::fs::write(dir.join("slow"), "3").unwrap();
+        let before = reported(&dir).len();
+        let reporter = started();
+        reporter.offer(at("https://b.example/"));
+        until("the report", || reported(&dir).len() > before);
+        reporter.close(true);
+        let began = Instant::now();
+        reporter.join(began + Duration::from_millis(100));
+        assert!(began.elapsed() < Duration::from_secs(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sessions_events_are_followed_again_when_they_end_and_not_when_stopped() {
+        let (rex, dir) = stand_in("events");
+        let block = rex.ids.block.clone();
+        let line = format!(
+            r#"{{"type":"block_event","payload":{{"block_id":"{block}","creator_name":"{}","name":"navigate_asked","payload":{{"url":"https://a.example/","revision":4}}}}}}"#,
+            block::CREATOR
+        );
+        std::fs::write(dir.join("events"), format!("not an event\n{line}\n")).unwrap();
+        let (says, said) = mpsc::channel();
+        let says = Mutex::new(says);
+        let follower = Follower::steady(
+            rex,
+            move |news| drop(held(&says).send(news)),
+            Duration::from_millis(200),
+        );
+        let next = || match said.recv_timeout(Duration::from_secs(20)).unwrap() {
+            News::Event(of, Event::Go { url, revision }) => {
+                assert_eq!((of.as_str(), revision), (block.as_str(), Some(4)));
+                url
+            }
+            News::Event(_, Event::Closed) => "closed".to_owned(),
+            News::Server(text) => text,
+        };
+        assert_eq!(next(), "https://a.example/");
+        assert_eq!(next(), GONE);
+        // The second stream ends too, which is not said again; the third
+        // stays, and its server is back.
+        assert_eq!(next(), "https://a.example/");
+        until("the second end", || held(&follower.pid).is_none());
+        std::fs::write(dir.join("stay"), "").unwrap();
+        assert_eq!(next(), "https://a.example/");
+        assert_eq!(next(), "");
+
+        follower.stop();
+        until("the end of rex", || held(&follower.pid).is_none());
+        // Nothing is started or said after that.
+        let end = said.recv_timeout(Duration::from_secs(20)).err();
+        assert_eq!(end, Some(mpsc::RecvTimeoutError::Disconnected));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

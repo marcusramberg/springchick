@@ -258,6 +258,9 @@ pub struct Page {
     /// The engine's back and forward, in base64, or nothing.
     pub session: String,
     pub revision: u64,
+    /// The revision of the last time someone asked the page to go
+    /// somewhere, 0 when no one has.
+    pub asked: u64,
 }
 
 /// The block's answer to `state`. An address that is not a page's is
@@ -276,6 +279,7 @@ pub fn state(answer: &str) -> Result<Page, String> {
         title: one_line(value["title"].as_str().unwrap_or_default()),
         session: if kept { session } else { "" }.to_owned(),
         revision: value["revision"].as_u64().unwrap_or_default(),
+        asked: value["asked"].as_u64().unwrap_or_default(),
     })
 }
 
@@ -320,8 +324,9 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
 /// What a line of the session's events means to this block's window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Someone asked the page to go somewhere.
-    Go(String),
+    /// Someone asked the page to go somewhere, which made the block's page
+    /// this revision.
+    Go { url: String, revision: Option<u64> },
     /// The block is closed, and so is its window.
     Closed,
 }
@@ -346,7 +351,11 @@ pub fn event(line: &str, ids: &Ids) -> Option<(String, Event)> {
     let event = match inner["type"].as_str()? {
         "block_closed" => Event::Closed,
         "block_event" if payload["creator_name"] == CREATOR && payload["name"] == ASKED => {
-            Event::Go(payload["payload"]["url"].as_str().and_then(page_url)?)
+            let asked = &payload["payload"];
+            Event::Go {
+                url: asked["url"].as_str().and_then(page_url)?,
+                revision: asked["revision"].as_u64(),
+            }
         }
         _ => return None,
     };
@@ -362,14 +371,59 @@ pub struct Report {
 }
 
 impl Report {
-    /// The arguments of the block's `report`. Back and forward too long
-    /// for the block are left out, and the block keeps what it had.
-    pub fn json(&self) -> String {
-        let mut args = json!({ "url": self.url, "title": self.title });
+    /// The arguments of the block's `report`, made when the window knew of
+    /// revision `base`. Back and forward too long for the block are left
+    /// out, and the block keeps what it had.
+    pub fn json(&self, base: u64) -> String {
+        let mut args = json!({ "url": self.url, "title": self.title, "base": base });
         if !self.session.is_empty() && self.session.len() <= SESSION_SENT {
             args["session"] = json!(self.session);
         }
         args.to_string()
+    }
+}
+
+/// The newest revision of the block's page a window knows of. Every
+/// `navigate` up to it is one the window was sent on, or opened after, so a
+/// report based on it writes over none that the window missed.
+///
+/// The block's `state_changed` does not count: the first one after a gap in
+/// the events would hide a `navigate` that was lost in the gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Known(pub u64);
+
+impl Known {
+    fn learns(&mut self, revision: u64) -> bool {
+        let news = revision > self.0;
+        self.0 = self.0.max(revision);
+        news
+    }
+
+    /// Someone asked the page to go somewhere: whether the window is to go.
+    /// Not if it was sent there already, by an answer or a state that was
+    /// ahead of the event.
+    pub fn asked(&mut self, revision: Option<u64>) -> bool {
+        revision.is_none_or(|revision| self.learns(revision))
+    }
+
+    /// The block's answer to a report. A report the block found stale was
+    /// made before someone asked the page to go somewhere; if the window
+    /// has not heard of that since, this is where it is to go.
+    pub fn answered(&mut self, answer: &str) -> Option<String> {
+        let value = object(answer, "report").ok()?;
+        let news = self.learns(value["revision"].as_u64()?);
+        let stale = value["stale"] == true;
+        (stale && news)
+            .then(|| value["url"].as_str().and_then(page_url))
+            .flatten()
+    }
+
+    /// The block's page, read after events may have been missed: where the
+    /// window is to go, if it was asked to meanwhile.
+    pub fn caught_up(&mut self, page: &Page) -> Option<String> {
+        let missed = page.asked > self.0;
+        self.learns(page.revision.max(page.asked));
+        missed.then(|| page.url.clone())
     }
 }
 
@@ -432,49 +486,73 @@ impl Reporting {
 }
 
 /// When the next report goes to the block: at most one in `every`, and of
-/// those that wait only the last.
-pub struct Pace {
+/// those that wait only the last. One that failed waits longer each time,
+/// until it is taken or a newer one is there.
+pub struct Pace<T> {
     every: Duration,
     sent: Option<Instant>,
-    waiting: Option<Report>,
+    waiting: Option<T>,
+    /// When what waits may go, if it has failed.
+    again: Option<Instant>,
+    failed: u32,
 }
 
-impl Pace {
+impl<T> Pace<T> {
     pub fn new(every: Duration) -> Self {
         Pace {
             every,
             sent: None,
             waiting: None,
+            again: None,
+            failed: 0,
         }
     }
 
-    pub fn offer(&mut self, report: Report) {
+    pub fn offer(&mut self, report: T) {
         self.waiting = Some(report);
+        self.again = None;
     }
 
     /// How long until the report that waits may go; nothing if none waits.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.waiting.as_ref()?;
-        let since = self.sent.map(|sent| now.saturating_duration_since(sent));
-        Some(since.map_or(Duration::ZERO, |since| self.every.saturating_sub(since)))
+        let next = self.sent.map(|sent| sent + self.every).max(self.again);
+        Some(next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
     }
 
     /// The report to send now, if one waits and its time has come.
-    pub fn due(&mut self, now: Instant) -> Option<Report> {
+    pub fn due(&mut self, now: Instant) -> Option<T> {
         if self.wait(now)? > Duration::ZERO {
             return None;
         }
         self.sent = Some(now);
+        self.again = None;
         self.waiting.take()
     }
 
+    /// The report that was due was taken.
+    pub fn taken(&mut self) {
+        self.failed = 0;
+    }
+
+    /// The report that was due did not get there. It waits again, unless a
+    /// newer one does. True the first time since one was taken.
+    pub fn failed(&mut self, report: T, now: Instant) -> bool {
+        if self.waiting.is_none() {
+            self.waiting = Some(report);
+            self.again = Some(now + backoff(self.failed));
+        }
+        self.failed = self.failed.saturating_add(1);
+        self.failed == 1
+    }
+
     /// The report that waits, whatever the time: the window is closing.
-    pub fn last(&mut self) -> Option<Report> {
+    pub fn last(&mut self) -> Option<T> {
         self.waiting.take()
     }
 }
 
-/// How long to wait before looking for the session's server again.
+/// How long to wait before trying the session's server again.
 pub fn backoff(tries: u32) -> Duration {
     Duration::from_secs(1 << tries.min(5)).min(Duration::from_secs(30))
 }
@@ -789,18 +867,18 @@ mod tests {
     #[test]
     fn the_blocks_page_is_read_from_its_state() {
         let page = state(
-            r#"{"url":"https://example.com/a","title":"An\nexample","session":"QUJD","revision":7}"#,
+            r#"{"url":"https://example.com/a","title":"An\nexample","session":"QUJD","revision":7,"asked":5}"#,
         )
         .unwrap();
         assert_eq!(page.url, "https://example.com/a");
         assert_eq!(page.title, "An example");
         assert_eq!(page.session, "QUJD");
-        assert_eq!(page.revision, 7);
+        assert_eq!((page.revision, page.asked), (7, 5));
 
         let empty = state(r#"{"url":"about:blank","title":"","session":"","revision":0}"#).unwrap();
         assert_eq!((empty.url.as_str(), empty.session.as_str()), (BLANK, ""));
         let bare = state(r#"{"url":"about:blank"}"#).unwrap();
-        assert_eq!((bare.title.as_str(), bare.revision), ("", 0));
+        assert_eq!((bare.title.as_str(), bare.revision, bare.asked), ("", 0, 0));
     }
 
     #[test]
@@ -864,7 +942,10 @@ mod tests {
             "navigate_asked",
             "https://example.com/",
         );
-        let go = |url: &str| Some((BLOCK.to_owned(), Event::Go(url.to_owned())));
+        let go = |url: &str| {
+            let (url, revision) = (url.to_owned(), Some(4));
+            Some((BLOCK.to_owned(), Event::Go { url, revision }))
+        };
         assert_eq!(event(&line, &ids(None)), go("https://example.com/"));
         let blank = asked(SESSION, BLOCK, CREATOR, "navigate_asked", "about:blank");
         assert_eq!(event(&blank, &ids(None)), go(BLANK));
@@ -879,7 +960,7 @@ mod tests {
         // Another block's is told apart by whose it is: the session's
         // windows share one stream.
         let theirs = event(&asked(SESSION, other, CREATOR, "navigate_asked", url), &me);
-        assert_eq!(theirs, Some((other.to_owned(), Event::Go(url.to_owned()))));
+        assert_eq!(theirs.map(|(block, _)| block).as_deref(), Some(other));
         assert_eq!(
             event(
                 &asked(SESSION, "block:7", CREATOR, "navigate_asked", url),
@@ -958,19 +1039,23 @@ mod tests {
     #[test]
     fn a_report_carries_history_only_when_the_block_can_take_it() {
         let small = report("https://example.com/", "Example", "QUJD");
-        let value: Value = serde_json::from_str(&small.json()).unwrap();
+        let value: Value = serde_json::from_str(&small.json(7)).unwrap();
         assert_eq!(
             value,
-            json!({"url": "https://example.com/", "title": "Example", "session": "QUJD"})
+            json!({"url": "https://example.com/", "title": "Example", "session": "QUJD",
+                "base": 7})
         );
 
         let fits = report("https://example.com/", "", &"A".repeat(SESSION_SENT));
-        assert!(fits.json().len() > SESSION_SENT);
+        assert!(fits.json(0).len() > SESSION_SENT);
         let long = report("https://example.com/", "", &"A".repeat(SESSION_SENT + 4));
-        let value: Value = serde_json::from_str(&long.json()).unwrap();
-        assert_eq!(value, json!({"url": "https://example.com/", "title": ""}));
+        let value: Value = serde_json::from_str(&long.json(0)).unwrap();
+        assert_eq!(
+            value,
+            json!({"url": "https://example.com/", "title": "", "base": 0})
+        );
         let none = report(BLANK, "", "");
-        assert!(!none.json().contains("session"));
+        assert!(!none.json(0).contains("session"));
     }
 
     #[test]
@@ -1067,6 +1152,97 @@ mod tests {
         assert_eq!(pace.due(at(600)), None);
         assert_eq!(pace.last().unwrap().title, "d");
         assert_eq!(pace.last(), None);
+    }
+
+    #[test]
+    fn a_report_that_failed_goes_again_later_and_later_until_a_newer_one_is_there() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pace = Pace::new(Duration::from_millis(500));
+        pace.offer("a");
+        assert_eq!(pace.due(at(0)), Some("a"));
+        // Said once, however often it fails.
+        assert!(pace.failed("a", at(100)));
+        assert_eq!(pace.wait(at(100)), Some(Duration::from_secs(1)));
+        assert_eq!(pace.due(at(1000)), None);
+        assert_eq!(pace.due(at(1100)), Some("a"));
+        assert!(!pace.failed("a", at(1200)));
+        assert_eq!(pace.due(at(3100)), None);
+
+        // A newer one does not wait for the old one's time.
+        pace.offer("b");
+        assert_eq!(pace.due(at(3100)), Some("b"));
+        // One that came while another was failing is the one that goes.
+        pace.offer("c");
+        assert!(!pace.failed("b", at(3200)));
+        assert_eq!(pace.due(at(3600)), Some("c"));
+        pace.taken();
+        assert_eq!(pace.wait(at(9000)), None);
+
+        // The next that fails starts from the beginning, and what waits to
+        // go again is what is left when the window closes.
+        pace.offer("d");
+        assert_eq!(pace.due(at(9000)), Some("d"));
+        assert!(pace.failed("d", at(9000)));
+        assert_eq!(pace.wait(at(9000)), Some(Duration::from_secs(1)));
+        assert_eq!(pace.last(), Some("d"));
+    }
+
+    #[test]
+    fn a_report_from_before_a_navigate_says_where_the_window_should_have_gone() {
+        let stale = r#"{"revision":6,"stale":true,"url":"https://b.example/"}"#;
+        let mut known = Known(3);
+        assert_eq!(known.answered(r#"{"revision":4}"#), None);
+        assert_eq!(known, Known(4));
+        assert_eq!(known.answered(stale).as_deref(), Some("https://b.example/"));
+        assert_eq!(known, Known(6));
+        // Another old report's answer, and the event itself, when they come
+        // after it: the window is on its way.
+        assert_eq!(known.answered(stale), None);
+        assert!(!known.asked(Some(6)));
+        // The event first: the old report's answer is no news.
+        assert!(known.asked(Some(8)));
+        assert_eq!(
+            known.answered(r#"{"revision":8,"stale":true,"url":"https://c.example/"}"#),
+            None
+        );
+        assert!(known.asked(None));
+        assert_eq!(known, Known(8));
+
+        for odd in [
+            "",
+            "ok",
+            "{}",
+            r#"{"revision":"9"}"#,
+            r#"{"revision":9,"stale":true,"url":"file:///etc/passwd"}"#,
+        ] {
+            assert_eq!(known.answered(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_window_goes_where_it_was_asked_to_while_it_heard_nothing() {
+        let page = |revision, asked| Page {
+            url: "https://b.example/".to_owned(),
+            title: String::new(),
+            session: String::new(),
+            revision,
+            asked,
+        };
+        let mut known = Known(4);
+        // Changed by reports alone, or by a navigate it was told of.
+        assert_eq!(known.caught_up(&page(4, 4)), None);
+        assert_eq!(known.caught_up(&page(5, 4)), None);
+        assert_eq!(known, Known(5));
+        // Asked, and reported on by another window since.
+        let there = known.caught_up(&page(7, 6));
+        assert_eq!(there.as_deref(), Some("https://b.example/"));
+        assert_eq!(known, Known(7));
+        assert_eq!(known.caught_up(&page(7, 6)), None);
+        // Read before an event that has been heard since.
+        assert!(known.asked(Some(9)));
+        assert_eq!(known.caught_up(&page(8, 8)), None);
+        assert_eq!(known, Known(9));
     }
 
     #[test]
