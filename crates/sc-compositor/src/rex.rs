@@ -1,5 +1,6 @@
-//! Rex sessions as workspaces. A session's terminal blocks open as windows
-//! on a workspace of the session's own. The server keeps the session:
+//! Rex sessions as workspaces. A session's terminal blocks, and its web
+//! pages ([`crate::rex_page`]), open as windows on a workspace of the
+//! session's own. The server keeps the session:
 //! closing the windows detaches from it and ends nothing.
 //!
 //! Servers (this machine's, the hosts in its server's list, and the
@@ -34,6 +35,7 @@ use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
 use sc_rex::sessions::{self, Arrange, Attached, Event, Sessions, HERE};
 use sc_rex::verbs::{self, Went};
+use sc_rex::view::Kind;
 use sc_rex::watch::{Effect as Call, Input, Seen};
 use sc_rex::Control;
 use serde_json::{json, Value};
@@ -86,7 +88,7 @@ pub(crate) struct Found {
     session: Session,
     /// For [`sc_rex::connect`].
     endpoint: String,
-    /// Its terminal blocks, in the session's order.
+    /// Its blocks that are shown, in the session's order.
     blocks: Vec<sc_rex::view::Block>,
 }
 
@@ -149,6 +151,13 @@ enum Ask {
     /// which is already attached and spared the dial-and-handshake a fresh
     /// one costs.
     NewBlock(String),
+    /// A new web page on `url` in the session, in a window of its own as a
+    /// new shell is; asked as `ask`.
+    NewPage {
+        ask: u64,
+        session: String,
+        url: String,
+    },
 }
 
 /// What a watch tells. A failure comes as the words to say.
@@ -167,6 +176,8 @@ pub(crate) enum Told {
     Moved(String, Result<Went, String>),
     /// The blocks asked for in a session, or why none came.
     Made(Made),
+    /// The page asked for as `ask`, or why none came.
+    Paged { ask: u64, made: Made },
 }
 
 /// Everything a Rex thread tells the compositor.
@@ -273,6 +284,7 @@ pub(crate) struct Rex {
     /// The terminal key makes a session on this machine's server.
     local_terminals: bool,
     pub(crate) term: crate::term_link::TermLink,
+    pub(crate) pages: crate::rex_page::Pages,
     /// By the number each was asked as.
     creating: HashMap<u64, Creating>,
     /// By session id: the empty workspace it was made on.
@@ -404,7 +416,7 @@ fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Erro
 
 /// Session `id` as its `view` shows it; `None` when nothing could be shown.
 fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
-    let blocks = sc_rex::view::terminals(view);
+    let blocks = sc_rex::view::blocks(view);
     if blocks.is_empty() {
         return None;
     }
@@ -846,7 +858,7 @@ impl Joined {
             }
             Call::Clients(id) => {
                 let id = id.as_str();
-                let ours = [crate::term_link::NAME];
+                let ours = [crate::term_link::NAME, sc_rex::page::PROGRAM];
                 let (others, seq) = match verbs::clients(&mut self.control, id) {
                     Ok((clients, seq)) => (link::others(&clients, &self.me, &ours), seq),
                     Err(e) if verbs::gone(&e) => {
@@ -993,6 +1005,26 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                         }
                     };
                     Some(Told::Made(made.map(|blocks| (session, blocks))))
+                }
+                Ask::NewPage { ask, session, url } => {
+                    let made = match &mut server {
+                        None => Err("the Rex server is not answering".to_string()),
+                        Some(joined) => {
+                            let block = sc_rex::page::block(&url);
+                            let made = verbs::new_window(&mut joined.control, &session, block);
+                            let made = made.map_err(|e| {
+                                dead = !matches!(e, sc_rex::Error::Rpc(_));
+                                sc_rex::page::refused(&e)
+                            });
+                            let none = || "the Rex server made no block".to_string();
+                            made.and_then(|blocks| match blocks.is_empty() {
+                                true => Err(none()),
+                                false => Ok(blocks),
+                            })
+                        }
+                    };
+                    let made = made.map(|blocks| (session, blocks));
+                    Some(Told::Paged { ask, made })
                 }
                 Ask::Session(Asked::Label { session, label }) => {
                     if let Some(joined) = &mut server {
@@ -1274,6 +1306,7 @@ impl State {
         self.rex_restore();
         let now = Instant::now();
         self.poll_term(now);
+        self.poll_pages(now);
         self.rex_closed(now);
         let view = self.rex_view(now);
         let marks = self.rex_marks(now);
@@ -1585,6 +1618,7 @@ impl State {
                     follow,
                 } => self.rehome_block(&endpoint, &block, &to, &name, beside, follow),
                 Effect::Stack { session, blocks } => self.rex_stack(&session, &blocks),
+                Effect::Shut { session, block } => self.shut_page(&session, &block),
                 Effect::Shake { endpoint, block } => {
                     if let Some(id) = self.rex_window_of(&endpoint, &block) {
                         self.rex.shake = Some((id, Instant::now()));
@@ -1618,6 +1652,10 @@ impl State {
     /// Takes what the server's watch `watch` told, unless the watch is one
     /// dropped since.
     fn rex_told(&mut self, endpoint: String, watch: u64, told: Told, now: Instant) {
+        // Its asker waits, whatever became of the watch.
+        if let Told::Paged { ask, made } = &told {
+            self.page_answered(*ask, made);
+        }
         if self.rex.watches.get(&endpoint).map(|w| w.id) != Some(watch) {
             return;
         }
@@ -1644,7 +1682,22 @@ impl State {
                     went,
                 }
             }
-            Told::Made(Ok((session, blocks))) => Event::Made { session, blocks },
+            Told::Made(Ok((session, blocks))) => Event::Made {
+                session,
+                blocks,
+                kind: Kind::Terminal,
+            },
+            Told::Paged { made, .. } => match made {
+                Ok((session, blocks)) => Event::Made {
+                    session,
+                    blocks,
+                    kind: Kind::Web,
+                },
+                Err(e) => {
+                    warn!(e, "the Rex server would not make a page");
+                    return;
+                }
+            },
             Told::Made(Err(e)) => {
                 warn!(e, "the Rex server would not make a block");
                 self.say("rex", Said::News("no block from the server".into()));
@@ -1725,7 +1778,8 @@ impl State {
         let ours = |s: &str| attached.get(s).is_some_and(|a| a.endpoint == endpoint);
         let mut launching = false;
         let coming = self.rex.term.coming.iter_mut().map(|c| &mut c.block);
-        for (s, b) in coming {
+        let pages = self.rex.pages.coming.iter_mut().map(|c| &mut c.block);
+        for (s, b) in coming.chain(pages) {
             if b == block && ours(s) {
                 // It maps on its new session's workspace.
                 to.clone_into(s);
@@ -1780,7 +1834,8 @@ impl State {
     }
 
     fn rex_state(&self, id: &str, session: &Attached, now: Instant) -> link::State {
-        let attaching = self.rex.term.coming.iter().any(|c| c.block.0 == id);
+        let attaching = self.rex.term.coming.iter().any(|c| c.block.0 == id)
+            || self.rex.pages.coming.iter().any(|c| c.block.0 == id);
         self.rex.attached.state(session, attaching, now)
     }
 
@@ -1907,6 +1962,7 @@ impl State {
     pub(crate) fn rex_animating(&self, now: Instant) -> bool {
         let shaking = |(_, at): &(ToplevelId, Instant)| now.saturating_duration_since(*at) < SHAKE;
         self.rex.shake.as_ref().is_some_and(shaking)
+            || self.rex.pages.waiting()
             || self.rex.marked.iter().flatten().any(Mark::breathes)
     }
 
@@ -1973,11 +2029,17 @@ impl State {
     /// The session and block of every Rex window here or on its way.
     fn rex_open(&self) -> impl Iterator<Item = &(String, String)> {
         let coming = self.rex.term.coming.iter().map(|c| &c.block);
-        self.rex_windows.values().chain(coming)
+        let pages = self.rex.pages.coming.iter().map(|c| &c.block);
+        self.rex_windows.values().chain(coming).chain(pages)
     }
 
     pub(crate) fn rex_endpoint(&self, session: &str) -> Option<&str> {
         Some(self.rex.attached.get(session)?.endpoint.as_str())
+    }
+
+    /// Whether the session is attached here and not on its way out.
+    pub(crate) fn rex_holds(&self, session: &str) -> bool {
+        self.rex.attached.get(session).is_some_and(|a| !a.ended)
     }
 
     /// The block's window is to map without moving the screen.
@@ -2367,6 +2429,33 @@ impl State {
         true
     }
 
+    /// A new web page on the address `typed` names, in the session in view:
+    /// a block of its own window there, as a new shell is, which opens
+    /// beside the focused window. `reply` hears the new block or why there
+    /// is none, when the server has answered; what is wrong before it is
+    /// asked comes back here.
+    pub(crate) fn rex_page(
+        &mut self,
+        typed: &str,
+        reply: Option<std::sync::mpsc::SyncSender<String>>,
+    ) -> Result<(), String> {
+        let url = sc_omnibar::as_url(typed).ok_or(format!("{typed} is not a web address"))?;
+        let none = "no Rex session on this workspace";
+        let session = self.session_in_view().ok_or(none)?;
+        let about = self.rex.attached.get(&session).ok_or(none)?;
+        if self.rex_state(&session, about, Instant::now()).cut() {
+            return Err(format!("{} is not answering", about.host));
+        }
+        let endpoint = about.endpoint.clone();
+        let ask = self.rex.number();
+        let gone = "the session's server is not watched";
+        let watch = self.rex.watches.get(&endpoint).ok_or(gone)?;
+        let page = Ask::NewPage { ask, session, url };
+        watch.ask.send(page).map_err(|_| gone)?;
+        self.rex.pages.ask(ask, reply);
+        Ok(())
+    }
+
     /// A new session on this machine's server ([`Self::start_session`]).
     /// `cmd` runs instead when no session comes.
     fn rex_new_session(&mut self, cmd: &str) -> bool {
@@ -2519,12 +2608,18 @@ impl State {
         self.rex.beside.remove(&id);
     }
 
-    /// Has termxy open a window on the session's `block`, unless one is
-    /// already here or on its way: beside the focused window with `beside`,
-    /// else where the session's order has it.
+    /// Has termxy open a window on the session's `block`, or starts the
+    /// window of a web page ([`Self::open_page`]), unless one is already
+    /// here or on its way: beside the focused window with `beside`, else
+    /// where the session's order has it.
     fn open_block(&mut self, session: &str, block: &str, beside: bool) {
         if self.rex_open().any(|(s, b)| s == session && b == block) {
             return;
+        }
+        let known = self.rex.attached.get(session);
+        let known = known.and_then(|about| about.blocks.iter().find(|b| b.id == block));
+        if known.is_some_and(|b| b.kind == Kind::Web) {
+            return self.open_page(session, block, beside);
         }
         let block = (session.to_owned(), block.to_owned());
         let coming = crate::term_link::Coming::new(block, beside);
@@ -2556,6 +2651,18 @@ mod tests {
     fn a_session_s_view_is_found_only_with_a_terminal() {
         let view = json!({"label": "work", "windows": []});
         assert!(found(HERE, "/run/rex.sock", "session:a", &view).is_none());
+    }
+
+    #[test]
+    fn a_session_of_one_page_is_found() {
+        let page = json!({"block_id": "block:p", "label": "page",
+            "creator_name": "com.fjordxy.web", "flavor": "com.fjordxy.web.page"});
+        let files = json!({"block_id": "block:f", "creator_name": "com.superlogical.fs"});
+        let layer = json!({"layout": {"block_id": "block:p"}, "blocks": [page, files]});
+        let view = json!({"label": "read", "windows": [{"layers": [layer]}]});
+        let found = found(HERE, "/run/rex.sock", "session:a", &view).unwrap();
+        assert_eq!(found.session.blocks, 1);
+        assert_eq!(found.blocks[0].kind, Kind::Web);
     }
 
     #[test]
@@ -2682,6 +2789,7 @@ mod tests {
         let block = |id: &str, over: Option<&str>| sc_rex::view::Block {
             id: id.into(),
             label: String::new(),
+            kind: Kind::Terminal,
             over: over.map(str::to_owned),
         };
         // a, b / c / d, e: in the order they were made, not the layout's.

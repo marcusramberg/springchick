@@ -242,16 +242,14 @@ impl State {
     /// survives wrappers that drop the token), then a launch handed off to
     /// the running app the window's client is. Removing the entry stops the
     /// pulse and prevents a second window claiming it.
+    ///
+    /// A window of the process that draws every web page is its token's
+    /// launch alone ([`provenance::claim`]): its ancestry names only the
+    /// page that started the process.
     fn claim_launch(&mut self, surface: &WlSurface) -> Option<Launching> {
-        if let Some(token) = self.pending_activation.remove(surface) {
-            if let Some(i) = self.launching.iter().position(|l| l.token == token) {
-                return Some(self.launching.remove(i));
-            }
-        }
-        let pid = surface.client()?.get_credentials(&self.dh).ok()?.pid;
-        let chain = provenance::ancestry(pid.try_into().ok()?);
-        let pids: Vec<u32> = self.launching.iter().map(|l| l.pid).collect();
-        if let Some(i) = provenance::match_ancestry(&pids, &chain) {
+        let claim = self.launch_claim(surface, true);
+        self.pending_activation.remove(surface);
+        if let provenance::Claim::Launch(i) = claim {
             return Some(self.launching.remove(i));
         }
         let app_id = &self
@@ -285,7 +283,10 @@ impl State {
         for (i, l) in self.launching.iter_mut().enumerate() {
             let child = provenance::Child::of(&mut l.child);
             let web = sc_web::browser::block_of(&l.app_id).is_some();
+            let page = sc_rex::page::block_of(&l.app_id).is_some();
+            let running = child == provenance::Child::Running;
             if sc_web::browser::over(web, l.started.elapsed(), child == provenance::Child::Failed)
+                .or_else(|| sc_rex::page::over(page, l.started.elapsed(), running))
                 .unwrap_or_else(|| provenance::over(l.started.elapsed(), child))
             {
                 done.push(i);
@@ -303,6 +304,7 @@ impl State {
         self.forget_token(&l.token);
         self.children.push(l.child);
         self.web_unopened(&l.app_id);
+        self.page_unopened(&l.app_id);
     }
 
     /// The window whose surface the token presented for `surface` was made
@@ -415,7 +417,10 @@ impl State {
             .flatten()
             .filter(|&origin| !self.comes_forward_from(origin));
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
-        let beside = coming.as_ref().is_some_and(|c| c.beside);
+        // A web page's window is its block's, as a terminal's is.
+        let page = claimed.as_ref().and_then(|l| self.claim_page(&l.app_id));
+        let beside =
+            coming.as_ref().is_some_and(|c| c.beside) || page.as_ref().is_some_and(|p| p.beside);
         let claimed_app_id = claimed
             .map(|l| {
                 info!(
@@ -425,10 +430,16 @@ impl State {
                 );
                 self.forget_token(&l.token);
                 self.children.push(l.child);
+                if page.is_some() {
+                    return crate::rex::REX_APP_ID.to_owned();
+                }
                 l.app_id
             })
             .or_else(|| from_term.then(|| crate::rex::REX_APP_ID.to_owned()));
-        let rex = coming.map(|c| c.block);
+        if let Some(page) = &page {
+            self.page_window_came(self.toplevels.len(), page, &surface);
+        }
+        let rex = coming.map(|c| c.block).or(page.map(|p| p.block));
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if let Some(id) = claimed_app_id {
             id
@@ -691,6 +702,7 @@ impl State {
             self.before_map = None;
             self.forget_pip(id);
             self.forget_beside(id);
+            self.page_window_went(id);
             self.web_closed(id);
             self.close_toplevel(id);
         }

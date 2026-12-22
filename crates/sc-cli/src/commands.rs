@@ -249,6 +249,17 @@ pub const COMMANDS: &[Command] = &[
         ],
     },
     Command {
+        name: "page",
+        group: Group::Shell,
+        args: &[req(
+            "URL",
+            Kind::Hint(&[]),
+            "A web address; example.com is https://example.com",
+        )],
+        help: "Open a web page as a new block of the Rex session on the current workspace: answers its block id",
+        examples: &["page example.com", "page https://docs.rs/smithay"],
+    },
+    Command {
         name: "workspaces",
         group: Group::Shell,
         args: &[],

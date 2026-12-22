@@ -56,6 +56,8 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
             new_column(f, app.map_or(id.as_str(), |a| a.name.as_str()), side)
         }
         Target::Url(url) => new_column(f, url_host(url), side),
+        // Beside the focused window, as a new shell of the session is.
+        Target::Page(url) => new_column(f, url_host(url), Side::Right),
         Target::Window(id) => {
             let ws = f.windows.iter().find(|w| w.id == *id).map(|w| w.workspace);
             stack(f, Some(*id), ws)

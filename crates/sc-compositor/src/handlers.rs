@@ -122,6 +122,10 @@ impl XdgShellHandler for State {
         if self.is_from_term(surface.wl_surface()) {
             return;
         }
+        // One of the process that draws every page: its token says whose.
+        if self.park_page_window(&surface) {
+            return;
+        }
         // Registered first, so the configure knows the window's column.
         self.register_toplevel(surface.clone());
         self.configure_maximized(&surface);
@@ -433,6 +437,9 @@ impl XdgActivationHandler for State {
         // is no longer the one the user is in. Otherwise the token is
         // identity: it names the launch or the origin. The surface may not be
         // registered yet, so park it for `register_toplevel`.
+        if self.page_token_came(&surface, token.as_str()) {
+            return;
+        }
         let origin = token_data
             .surface
             .as_ref()

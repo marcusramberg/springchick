@@ -40,6 +40,14 @@ pub mod terminal {
     pub const WRITE: &str = "com.superlogical.terminal.write";
 }
 
+/// The names of the creator of web page blocks, a plugin's, and of the
+/// flavor it makes.
+pub mod web {
+    /// A web block's `creator_name`.
+    pub const CREATOR: &str = "com.fjordxy.web";
+    pub const PAGE: &str = "com.fjordxy.web.page";
+}
+
 /// A failed call. Branch on `code`; `message` is for people and its wording
 /// changes between releases.
 #[derive(Debug, Clone, PartialEq)]

@@ -115,6 +115,9 @@ pub enum DebugCmd {
     /// several it may listen on; with no block, lists the ones open
     /// ([`State::web_dump`]).
     Web(Option<(String, Option<u16>)>),
+    /// A new web page block on this address, in the Rex session of the
+    /// workspace in view. Answers `ok BLOCK` once its server has made it.
+    Page(String),
     /// A phone's foot as drawn ([`State::foot_dump`]).
     Foot,
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
@@ -387,6 +390,11 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
                 DebugCmd::Web(Some((block.to_string(), port)))
             }
         },
+        "page" => {
+            let url = tok.next().ok_or("parse: missing address")?.to_string();
+            done(tok)?;
+            DebugCmd::Page(url)
+        }
         "omnibar" => {
             use sc_omnibar::Mode;
             let mode = match tok.next() {
@@ -612,6 +620,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::HostAdd(_)
             | DebugCmd::HostForget(_)
             | DebugCmd::Web(_)
+            | DebugCmd::Page(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -637,6 +646,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 | DebugCmd::HostAdd(_)
                 | DebugCmd::HostForget(_)
                 | DebugCmd::Web(Some(_))
+                | DebugCmd::Page(_)
                 | DebugCmd::Omnibar(_)
         )
     {
@@ -968,6 +978,12 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 Ok(()) => reply.send("ok\n".into()),
                 Err(why) => reply.send(format!("err {why}\n")),
             };
+        }
+        DebugCmd::Page(url) => {
+            // Answered when the session's server has: `State::page_answered`.
+            if let Err(why) = state.rex_page(&url, Some(reply.clone())) {
+                let _ = reply.send(format!("err {why}\n"));
+            }
         }
         DebugCmd::Foot => {
             let _ = reply.send(format!("ok {}\n", state.foot_dump()));
@@ -1560,6 +1576,12 @@ mod tests {
 
     #[test]
     fn parses_web_with_a_block_a_port_or_neither() {
+        assert_eq!(
+            p("page example.com"),
+            Ok(DebugCmd::Page("example.com".into()))
+        );
+        assert!(p("page").is_err());
+        assert!(p("page example.com again").is_err());
         assert_eq!(p("web"), Ok(DebugCmd::Web(None)));
         assert_eq!(
             p("web block:01a2"),

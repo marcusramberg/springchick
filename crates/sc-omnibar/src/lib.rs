@@ -301,6 +301,8 @@ pub enum Target {
     App(String),
     /// Opens a new window of the browser at this address.
     Url(String),
+    /// Opens the address as a web page block of the session in view.
+    Page(String),
     Window(u64),
     Workspace(usize),
     /// A built-in action, the one `springchick run` runs by name.
@@ -1245,7 +1247,14 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
     best_first(&mut found);
     found.truncate(ROWS);
     if let Some(url) = as_url(query) {
-        found.truncate(ROWS - 1);
+        // On a Rex session's workspace the address is a page of it too.
+        let session = facts.session().is_some();
+        found.truncate(ROWS - 1 - usize::from(session));
+        if session {
+            let page = Target::Page(url.clone());
+            let meta = "a block of this session";
+            found.insert(0, row(Kind::Url, &url, meta, "open as page", page, 0.0));
+        }
         found.insert(
             0,
             row(
@@ -2218,6 +2227,33 @@ mod tests {
             o.key(Key::Enter),
             Some(Outcome::Run(Target::Url("https://docs.rs/smithay".into())))
         );
+    }
+
+    #[test]
+    fn an_address_on_a_session_s_workspace_is_a_page_of_it_too() {
+        let mut f = facts();
+        assert!(search(&f, "docs.rs/smithay")
+            .iter()
+            .all(|r| !matches!(r.target, Target::Page(_))));
+        f.sessions.push(Session {
+            id: "session:a".into(),
+            name: "work".into(),
+            host: "here".into(),
+            blocks: 1,
+            attached: true,
+            workspace: Some(f.workspace),
+        });
+        let rows = search(&f, "docs.rs/smithay");
+        assert_eq!(
+            rows[0].target,
+            Target::Url("https://docs.rs/smithay".into())
+        );
+        assert_eq!(
+            rows[1].target,
+            Target::Page("https://docs.rs/smithay".into())
+        );
+        assert_eq!((rows[1].kind, rows[1].verb), (Kind::Url, "open as page"));
+        assert!(rows.len() <= ROWS);
     }
 
     #[test]
