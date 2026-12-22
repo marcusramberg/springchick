@@ -498,6 +498,7 @@ fn shell_block(endpoint: &str, app: Option<&App>) -> Value {
         let options = &mut block["options"];
         options["command"] = json!(app.argv);
         options["shell"] = json!("none");
+        options["login"] = json!(false);
         if let Some(cwd) = &app.cwd {
             options["cwd"] = json!(cwd);
         }
@@ -2611,6 +2612,7 @@ mod tests {
         assert_eq!(block["label"], "mju");
         assert_eq!(block["options"]["command"], json!(["mju", "resume"]));
         assert_eq!(block["options"]["shell"], "none");
+        assert_eq!(block["options"]["login"], false);
         assert_eq!(block["options"]["cwd"], "/music");
         assert_eq!(block["options"]["env"]["BROWSER"], "rex-open");
     }
