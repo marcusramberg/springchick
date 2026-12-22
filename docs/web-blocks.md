@@ -2,39 +2,39 @@
 
 Two prototypes live on `feat/web-block`.
 
-1. **A browser whose profile lives on a server**: the spec at
-   <https://claude.ai/artifact/9ronnwWTA4eTbncFu7fVeq>. `sc-web-proxy` and
-   `sc-web-view`, below.
+1. **Webxy, a browser whose profile lives on a server**: the spec at
+   <https://claude.ai/artifact/9ronnwWTA4eTbncFu7fVeq>. `webxy-proxy` and
+   `webxy`, below.
 2. **A terminal block's server opened as web**, from the platform overview:
    LibreWolf on a Rex forward. The rest of this page, from "A block's server".
 
-## A browser whose profile lives on a server
+## Webxy: a browser whose profile lives on a server
 
 Nothing drawn crosses between machines. The server fetches, keeps the
 cookies and, between windows, what sites store in the browser; each machine
 runs the engine and draws the page.
 
-- `sc-web-proxy` runs where the profile lives. It answers HTTPS with a
+- `webxy-proxy` runs where the profile lives. It answers HTTPS with a
   private authority made on first run, adds the profile's cookies to each
   request and keeps the ones that come back, in SQLite under
-  `~/.local/state/springchick/web-proxy`. A cookie marked `HttpOnly` never
+  `~/.local/state/webxy`. A cookie marked `HttpOnly` never
   reaches a client. The others are what a page's scripts may read, so a
   client is given them, and what its scripts set is kept.
-- `sc-web-view [ADDRESS]` is the window: WebKitGTK with no stored cookies,
+- `webxy [ADDRESS]` is the window: WebKitGTK with no stored cookies,
   an address field (an address, or a search), back, forward and reload. It
-  asks the proxy for its authority at `http://web-block.proxy/ca.pem` and
+  asks the proxy for its authority at `http://webxy.proxy/ca.pem` and
   trusts only that.
 - What sites store in the engine (localStorage, IndexedDB, service workers)
   is the engine's data folder. The window takes it from the proxy when it
-  opens, unpacks it under `$XDG_RUNTIME_DIR/sc-web-view`, and sends it back
+  opens, unpacks it under `$XDG_RUNTIME_DIR/webxy`, and sends it back
   and removes it when it closes. The proxy keeps it packed under
   `storage/PROFILE` in its state folder.
 
 ```bash
-sc-web-proxy                                   # on the server: 127.0.0.1:7298
-sc-web-view example.com                        # on the same machine
+webxy-proxy                                   # on the server: 127.0.0.1:7298
+webxy example.com                        # on the same machine
 ssh -N -L 7298:127.0.0.1:7298 SERVER &         # from another machine
-sc-web-view example.com
+webxy example.com
 ```
 
 Log in on one machine, open the site on the other, and it is logged in.
@@ -44,14 +44,14 @@ asks for nothing, so it listens on `127.0.0.1` unless told otherwise
 (`--listen`). `--profile NAME` keeps a separate set of cookies and storage.
 
 One window has the storage at a time. A second window says who has it and
-runs without: what sites store in it is not kept. `sc-web-view --take` takes
+runs without: what sites store in it is not kept. `webxy --take` takes
 the storage from a window elsewhere, and what that window stored since it
 opened is then refused when it closes. A window that says nothing for 90
 seconds (a crash, a closed lid) has lost its hold. Cookies are not part of
 this: every window has them at once.
 
 The storage goes back only when the window closes, so a crash or a lost
-connection loses what was stored since it opened. `sc-web-view` is two
+connection loses what was stored since it opened. `webxy` is two
 processes for this: the one that was started puts the storage back after
 the one with the window, and the engine under it, have ended.
 

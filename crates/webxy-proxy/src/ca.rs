@@ -39,7 +39,7 @@ fn make() -> Result<(String, String), hudsucker::rcgen::Error> {
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let mut name = DistinguishedName::new();
-    name.push(DnType::CommonName, "springchick web blocks");
+    name.push(DnType::CommonName, "webxy");
     name.push(DnType::OrganizationName, "springchick");
     params.distinguished_name = name;
     let cert = params.self_signed(&key)?;
@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn the_authority_is_made_once_and_read_back() {
-        let dir = std::env::temp_dir().join(format!("sc-web-proxy-ca-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("webxy-proxy-ca-{}", std::process::id()));
         crate::store::private_dir(&dir).unwrap();
         let first = load_or_make(&dir).unwrap();
         let second = load_or_make(&dir).unwrap();

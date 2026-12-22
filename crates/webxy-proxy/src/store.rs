@@ -59,7 +59,7 @@ pub fn state_dir() -> PathBuf {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("springchick/web-proxy")
+    base.join("webxy")
 }
 
 pub fn private_dir(dir: &Path) -> io::Result<()> {
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn a_profile_keeps_its_cookies_and_no_one_elses() {
-        let dir = std::env::temp_dir().join(format!("sc-web-proxy-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("webxy-proxy-test-{}", std::process::id()));
         private_dir(&dir).unwrap();
         let url = Url::parse("https://example.com/").unwrap();
 

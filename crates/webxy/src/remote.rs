@@ -29,7 +29,7 @@ pub fn ask(proxy: &str, method: &str, path: &str, body: &[u8]) -> Result<Answer,
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
     let head = format!(
-        "{method} http://web-block.proxy{path} HTTP/1.1\r\nHost: web-block.proxy\r\n\
+        "{method} http://webxy.proxy{path} HTTP/1.1\r\nHost: webxy.proxy\r\n\
          Connection: close\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
@@ -41,7 +41,7 @@ pub fn ask(proxy: &str, method: &str, path: &str, body: &[u8]) -> Result<Answer,
     stream
         .read_to_end(&mut raw)
         .map_err(|e| format!("{proxy}: {e}"))?;
-    parse(&raw).ok_or_else(|| format!("{proxy} is not a web block's proxy"))
+    parse(&raw).ok_or_else(|| format!("{proxy} is not a webxy proxy"))
 }
 
 fn parse(raw: &[u8]) -> Option<Answer> {

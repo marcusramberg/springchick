@@ -1,6 +1,6 @@
-//! The client half of a web block: an engine that draws the page here and
+//! The client half of webxy: an engine that draws the page here and
 //! keeps nothing once its window is closed. Every request goes to the
-//! profile's proxy (`sc-web-proxy`), which holds the cookies, and what sites
+//! profile's proxy (`webxy-proxy`), which holds the cookies, and what sites
 //! store in the engine is taken from the proxy when the window opens and
 //! sent back when it closes.
 
@@ -22,22 +22,22 @@ use gtk::{gio, glib};
 use webkit::prelude::*;
 
 const USAGE: &str = "\
-usage: sc-web-view [--proxy HOST:PORT] [--take] [ADDRESS]
+usage: webxy [--proxy HOST:PORT] [--take] [ADDRESS]
 
 A browser window whose profile lives on the proxy's machine. It draws the
 page here and keeps no cookies of its own. What sites store in it comes from
 the proxy when the window opens and goes back when it closes, so one window
 has it at a time.
 
-  --proxy  the profile's sc-web-proxy (default: $SC_WEB_PROXY, or 127.0.0.1:7298)
+  --proxy  the profile's webxy-proxy (default: $WEBXY_PROXY, or 127.0.0.1:7298)
   --take   take the site storage from a window that has it elsewhere; what
            that window stored since it opened is then not kept
 ";
 
 /// Set for the process that draws the window: the engine's data folder, or
 /// nothing when the storage is not this window's to keep.
-const DATA: &str = "SC_WEB_VIEW_DATA";
-const NOTICE: &str = "SC_WEB_VIEW_NOTICE";
+const DATA: &str = "WEBXY_DATA";
+const NOTICE: &str = "WEBXY_NOTICE";
 const VERSION: &str = "x-storage-version";
 const HOLD_EVERY: u32 = 30;
 const SIGINT: i32 = 2;
@@ -53,7 +53,7 @@ struct Args {
 
 fn args() -> Result<Args, String> {
     let mut out = Args {
-        proxy: std::env::var("SC_WEB_PROXY").unwrap_or_else(|_| "127.0.0.1:7298".to_owned()),
+        proxy: std::env::var("WEBXY_PROXY").unwrap_or_else(|_| "127.0.0.1:7298".to_owned()),
         take: false,
         address: None,
     };
@@ -79,7 +79,7 @@ fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("sc-web-view")
+        .join("webxy")
 }
 
 fn name(text: &str) -> String {
@@ -94,7 +94,7 @@ fn authority(proxy: &str) -> Result<String, String> {
     let answer = remote::ask(proxy, "GET", "/ca.pem", &[])?;
     let pem = String::from_utf8_lossy(&answer.body).into_owned();
     if answer.status != 200 || !pem.contains("-----BEGIN CERTIFICATE-----") {
-        return Err(format!("{proxy} is not a web block's proxy"));
+        return Err(format!("{proxy} is not a webxy proxy"));
     }
     Ok(pem)
 }
@@ -185,7 +185,7 @@ fn put_back(proxy: &str, holder: &str, taken: &Taken) -> Result<(), String> {
 /// as a child, and puts the storage back once the engine has let go of it.
 fn keep(args: &Args) -> ExitCode {
     if let Err(why) = authority(&args.proxy).and_then(|pem| trust(&pem, &args.proxy)) {
-        eprintln!("sc-web-view: {why}");
+        eprintln!("webxy: {why}");
         return ExitCode::FAILURE;
     }
     let holder = holder();
@@ -196,11 +196,11 @@ fn keep(args: &Args) -> ExitCode {
         .err()
         .map(|why| format!("{why} What sites store in this window is not kept."));
     if let Some(notice) = &notice {
-        eprintln!("sc-web-view: {notice}");
+        eprintln!("webxy: {notice}");
     }
 
     let Ok(exe) = std::env::current_exe() else {
-        eprintln!("sc-web-view: cannot find itself to open the window");
+        eprintln!("webxy: cannot find itself to open the window");
         return ExitCode::FAILURE;
     };
     let data = taken
@@ -217,7 +217,7 @@ fn keep(args: &Args) -> ExitCode {
     let child = match child {
         Ok(child) => child,
         Err(why) => {
-            eprintln!("sc-web-view: the window did not open: {why}");
+            eprintln!("webxy: the window did not open: {why}");
             return ExitCode::FAILURE;
         }
     };
@@ -230,7 +230,7 @@ fn keep(args: &Args) -> ExitCode {
             std::thread::sleep(Duration::from_millis(50));
         }
         if let Err(why) = put_back(&args.proxy, &holder, taken) {
-            eprintln!("sc-web-view: what sites stored in this window was not kept: {why}");
+            eprintln!("webxy: what sites stored in this window was not kept: {why}");
         }
         let _ = remote::ask(
             &args.proxy,
@@ -296,7 +296,7 @@ fn wait(child: Child, held: Option<(&String, &String)>) -> bool {
             ) {
                 Ok(answer) if answer.status == 409 => {
                     eprintln!(
-                        "sc-web-view: another window took the site storage ({}); \
+                        "webxy: another window took the site storage ({}); \
                          what this one stores is not kept",
                         answer.text()
                     );
@@ -334,7 +334,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(why) => {
-            eprintln!("sc-web-view: {why}\n\n{USAGE}");
+            eprintln!("webxy: {why}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -354,7 +354,7 @@ fn main() -> ExitCode {
     });
 
     let app = gtk::Application::builder()
-        .application_id("springchick.web")
+        .application_id("webxy")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let Args { proxy, address, .. } = args;

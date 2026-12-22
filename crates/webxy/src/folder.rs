@@ -25,7 +25,7 @@ mod tests {
 
     #[test]
     fn a_folder_comes_back_as_it_went() {
-        let base = std::env::temp_dir().join(format!("sc-web-folder-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("webxy-folder-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let from = base.join("from");
         fs::create_dir_all(from.join("storage/a")).unwrap();

@@ -1,4 +1,4 @@
-//! The server half of a web block: a proxy that does a browser's fetching
+//! The server half of webxy: a proxy that does a browser's fetching
 //! and keeps its cookies and, between windows, what sites store in it, so
 //! the profile stays on this machine whichever machine draws the page.
 
@@ -29,7 +29,7 @@ use shelf::{Refused, Shelf};
 use store::Store;
 
 /// A name no site has: the proxy itself answers here, in the clear.
-const OWN_HOST: &str = "web-block.proxy";
+const OWN_HOST: &str = "webxy.proxy";
 
 struct Shared {
     jar: Mutex<Jar>,
@@ -41,7 +41,7 @@ struct Shared {
 impl Shared {
     fn save(&self, jar: &Jar) {
         if let Err(err) = self.store.lock().unwrap().save(jar) {
-            eprintln!("sc-web-proxy: the cookies were not saved: {err}");
+            eprintln!("webxy-proxy: the cookies were not saved: {err}");
         }
     }
 }
@@ -174,7 +174,7 @@ async fn own_page(url: &Url, req: Request<Body>, shared: &Shared) -> Response<Bo
         ("GET", "/") => plain(
             StatusCode::OK,
             format!(
-                "springchick web proxy\ncookies kept: {}\nstorage version: {}\n",
+                "webxy proxy\ncookies kept: {}\nstorage version: {}\n",
                 shared.jar.lock().unwrap().len(),
                 shared.shelf.lock().unwrap().version()
             ),
@@ -227,9 +227,9 @@ struct Args {
 }
 
 const USAGE: &str = "\
-usage: sc-web-proxy [--listen ADDR:PORT] [--profile NAME] [--state DIR]
+usage: webxy-proxy [--listen ADDR:PORT] [--profile NAME] [--state DIR]
 
-The server half of a web block. A browser that sends its traffic here keeps
+The server half of webxy. A browser that sends its traffic here keeps
 no cookies of its own: they stay in this machine's profile, and so does
 what sites store in the browser while no window has it out.
 
@@ -237,7 +237,7 @@ what sites store in the browser while no window has it out.
              is logged in as you on every site, so keep it off open networks.
   --profile  which profile's cookies to use (default: default)
   --state    where the profiles and the certificate authority are kept
-             (default: ~/.local/state/springchick/web-proxy)
+             (default: ~/.local/state/webxy)
 ";
 
 fn args() -> Result<Args, String> {
@@ -273,14 +273,14 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(why) => {
-            eprintln!("sc-web-proxy: {why}\n\n{USAGE}");
+            eprintln!("webxy-proxy: {why}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
     match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("sc-web-proxy: {why}");
+            eprintln!("webxy-proxy: {why}");
             ExitCode::FAILURE
         }
     }
