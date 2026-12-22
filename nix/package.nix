@@ -30,6 +30,11 @@
   nerd-fonts,
   xdg-utils,
   libghostty-vt,
+  gtk4,
+  webkitgtk_6_0,
+  glib-networking,
+  gsettings-desktop-schemas,
+  adwaita-icon-theme,
   src ? ../.,
   version ? "0.1.0",
 }:
@@ -170,6 +175,9 @@ rustPlatform.buildRustPackage {
     aws-lc
     # termxy's terminal state.
     libghostty-vt
+    # webxy's engine.
+    gtk4
+    webkitgtk_6_0
   ];
 
   env = {
@@ -211,6 +219,12 @@ rustPlatform.buildRustPackage {
     "sc-controls-switches"
     "-p"
     "termxy"
+    # The server half of a web block.
+    "-p"
+    "webxy-proxy"
+    # And the client half, which draws the page.
+    "-p"
+    "webxy"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -225,6 +239,11 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/sc-osk \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --prefix XDG_DATA_DIRS : "$out/share"
+
+    # TLS for WebKit's network process, GTK's settings and its icons.
+    wrapProgram $out/bin/webxy \
+      --prefix GIO_EXTRA_MODULES : "${glib-networking}/lib/gio/modules" \
+      --prefix XDG_DATA_DIRS : "${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name}:${gtk4}/share/gsettings-schemas/${gtk4.name}:${adwaita-icon-theme}/share"
 
     wrapProgram $out/bin/sc-lock \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
