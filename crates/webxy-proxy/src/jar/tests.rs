@@ -638,7 +638,13 @@ fn a_cookie_a_script_makes_is_kept_sent_and_given_to_other_windows() {
     // Under where it was seen, it does.
     let other = round(&mut jar, &mut two, "w2", SITE, &typed(), "sln", &[]);
     assert_eq!(other.upstream.as_deref(), Some("theme=dark"));
-    assert_eq!(theirs(&other.to_client), ["theme=dark; Path=/"]);
+    // The end the script gave it is not known either: it is kept as long
+    // as any cookie may be, and does not end with the browser session.
+    let given = theirs(&other.to_client);
+    assert!(given[0].starts_with("theme=dark; Path=/; Expires="));
+    assert_eq!(given.len(), 1);
+    assert!(!jar.end_session());
+    assert_eq!(jar.len(), 1);
     let gone = page(&mut jar, &mut one, "w1", "https://example.com/a/c", &[]);
     assert!(gone.changed);
     assert_eq!(jar.len(), 0);

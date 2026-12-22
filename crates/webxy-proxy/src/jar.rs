@@ -30,6 +30,9 @@ use url::Url;
 /// and `_n`. They are never kept and never sent on.
 pub const SENTINEL: &str = "__webxy_";
 
+/// How long a cookie a script made is kept: the longest a browser keeps one.
+const SCRIPTED: cookie::time::Duration = cookie::time::Duration::days(400);
+
 /// A window that has asked for nothing for this long is forgotten.
 const IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -721,8 +724,12 @@ impl Jar {
                 continue;
             }
             // New, from a script. Where the script put it is not known.
+            // Nor is the end the script gave it: it is kept as long as a
+            // browser keeps any cookie, and not ended with the session, as
+            // a login a script keeps would be after a day off.
             let raw = RawCookie::build((name.to_owned(), value.to_owned()))
                 .path("/")
+                .max_age(SCRIPTED)
                 .build();
             if store.insert_raw(&raw, url).is_ok() {
                 changed = true;
