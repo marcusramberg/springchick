@@ -147,53 +147,100 @@ impl Rex {
 /// A port of this machine carried to the proxy's on the server's.
 pub struct Forward {
     child: Child,
+    rex: Rex,
+    /// The proxy's port on the server, and where this machine's end
+    /// listens: the engine was told that address once and looks nowhere
+    /// else.
+    port: u16,
+    address: String,
+}
+
+/// Starts `rex forward open` and waits for it to say where it listens.
+fn forward(rex: &Rex, port: u16, on: Option<u16>) -> Result<(Child, String), String> {
+    let line = block::forwards(&rex.program, &rex.ids, port, on);
+    let mut child = rex
+        .command(&line)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", line[0]))?;
+    let (said, hears) = mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            // Read to its end, so the forward never writes to no one.
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = said.send(line);
+            }
+        });
+    }
+    let first = hears.recv_timeout(FORWARD_STARTS).ok();
+    match first.as_deref().and_then(block::forwarded) {
+        Some(address) => Ok((child, address)),
+        None => {
+            stop(&mut child);
+            Err(format!(
+                "no forward to the proxy on the session's server (port {port} there): \
+                 rex forward did not say where it listens"
+            ))
+        }
+    }
+}
+
+/// Ends a `rex` this process started: asked to, then made to.
+fn stop(child: &mut Child) {
+    end(child.id());
+    let until = Instant::now() + ENDS;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.wait();
 }
 
 impl Forward {
-    /// Starts the forward and waits for it to say where it listens.
-    pub fn open(rex: &Rex, port: u16) -> Result<(Forward, String), String> {
-        let line = block::forwards(&rex.program, &rex.ids, port);
-        let mut child = rex
-            .command(&line)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", line[0]))?;
-        let (said, hears) = mpsc::channel();
-        if let Some(out) = child.stdout.take() {
-            std::thread::spawn(move || {
-                // Read to its end, so the forward never writes to no one.
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let _ = said.send(line);
-                }
-            });
+    /// Starts the forward on a free port of this machine and waits for it
+    /// to say where it listens.
+    pub fn open(rex: Rex, port: u16) -> Result<(Forward, String), String> {
+        let (child, address) = forward(&rex, port, None)?;
+        let forward = Forward {
+            child,
+            rex,
+            port,
+            address: address.clone(),
+        };
+        Ok((forward, address))
+    }
+
+    /// Whether the forward has ended by itself: its server restarted, the
+    /// network went, or someone closed it.
+    pub fn gone(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Opens an ended forward again, on the address it had. One that
+    /// comes up anywhere else is no use and is ended: the port may have
+    /// been taken meanwhile.
+    pub fn reopen(&mut self) -> Result<(), String> {
+        let _ = self.child.wait();
+        let on = block::loopback(&self.address);
+        let (mut child, address) = forward(&self.rex, self.port, on)?;
+        if address != self.address {
+            stop(&mut child);
+            return Err(format!(
+                "the forward to the proxy came back on {address}, not on {}",
+                self.address
+            ));
         }
-        let first = hears.recv_timeout(FORWARD_STARTS).ok();
-        let forward = Forward { child };
-        match first.as_deref().and_then(block::forwarded) {
-            Some(address) => Ok((forward, address)),
-            None => {
-                forward.close();
-                Err(format!(
-                    "no forward to the proxy on the session's server (port {port} there): \
-                     rex forward did not say where it listens"
-                ))
-            }
-        }
+        self.child = child;
+        Ok(())
     }
 
     /// Ends the forward with the host.
     pub fn close(mut self) {
-        end(self.child.id());
-        let until = Instant::now() + ENDS;
-        while matches!(self.child.try_wait(), Ok(None)) {
-            if Instant::now() >= until {
-                let _ = self.child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = self.child.wait();
+        stop(&mut self.child);
     }
 }
 
@@ -450,6 +497,61 @@ mod tests {
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args[0], "--autostart=false");
         assert!(!set.iter().any(|(name, _)| *name == "WEBXY_TOKEN"));
+    }
+
+    /// A `rex` that is `tests/rex.sh`, for a session that is a folder of
+    /// this test's: the files there say what it answers.
+    pub(crate) fn stand_in(name: &str) -> (Rex, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("webxy-rex-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rex = Rex {
+            program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex.sh").to_owned(),
+            ids: Ids {
+                block: "block:0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
+                session: dir.to_str().unwrap().to_owned(),
+                server: None,
+            },
+            trust: Vec::new(),
+        };
+        (rex, dir)
+    }
+
+    fn ended(forward: &mut Forward) -> bool {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !forward.gone() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        forward.gone()
+    }
+
+    #[test]
+    fn a_forward_that_ended_is_seen_and_opened_again_where_it_was() {
+        let (rex, dir) = stand_in("forward");
+        std::fs::write(dir.join("port"), "41000").unwrap();
+        let (mut forward, address) = Forward::open(rex, 7298).unwrap();
+        assert_eq!(address, "127.0.0.1:41000");
+        assert!(!forward.gone());
+
+        // The server restarted, or someone closed it.
+        forward.child.kill().unwrap();
+        assert!(ended(&mut forward));
+        // It asks for the port it had, not for the one a new forward gets.
+        std::fs::write(dir.join("port"), "42000").unwrap();
+        forward.reopen().unwrap();
+        assert!(!forward.gone());
+        assert_eq!(forward.address, "127.0.0.1:41000");
+
+        // One that comes back somewhere else is no way to the proxy: the
+        // engine would go on asking the old address.
+        forward.child.kill().unwrap();
+        assert!(ended(&mut forward));
+        std::fs::write(dir.join("moves"), "").unwrap();
+        let why = forward.reopen().unwrap_err();
+        assert!(why.contains("127.0.0.1:41001"), "{why}");
+        assert!(forward.gone());
+        forward.close();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

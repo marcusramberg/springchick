@@ -153,10 +153,14 @@ pub fn follows(program: &str, ids: &Ids) -> Vec<String> {
     with(rex(program, ids), &["events", "-s", &ids.session, "--json"])
 }
 
-/// Carries a free port on this machine's loopback to `port` on the
-/// server's, and prints where it listens.
-pub fn forwards(program: &str, ids: &Ids, port: u16) -> Vec<String> {
-    let open = ["forward", "open", "--url-only", "--session", &ids.session];
+/// Carries a port on this machine's loopback to `port` on the server's,
+/// and prints where it listens: a free port, or `on` for a forward that is
+/// opened again where the engine already looks for it.
+pub fn forwards(program: &str, ids: &Ids, port: u16, on: Option<u16>) -> Vec<String> {
+    let on = on.map(|port| format!("--port={port}"));
+    let mut open = vec!["forward", "open", "--url-only"];
+    open.extend(on.as_deref());
+    open.extend(["--session", &ids.session]);
     with(
         with(rex(program, ids), &open),
         &[&format!("127.0.0.1:{port}")],
@@ -709,7 +713,7 @@ mod tests {
     #[test]
     fn a_forward_goes_to_the_proxys_port_on_the_servers_loopback() {
         assert_eq!(
-            forwards("rex", &ids(Some("https://box:7443")), 7298),
+            forwards("rex", &ids(Some("https://box:7443")), 7298, None),
             [
                 "rex",
                 "-S",
@@ -718,6 +722,20 @@ mod tests {
                 "forward",
                 "open",
                 "--url-only",
+                "--session",
+                SESSION,
+                "127.0.0.1:7298"
+            ]
+        );
+        // Opened again, it listens where the engine already looks for it.
+        let again = forwards("rex", &ids(None), 7298, Some(41000));
+        assert_eq!(
+            again[2..],
+            [
+                "forward",
+                "open",
+                "--url-only",
+                "--port=41000",
                 "--session",
                 SESSION,
                 "127.0.0.1:7298"
