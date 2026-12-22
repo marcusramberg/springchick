@@ -331,6 +331,15 @@ fn key_input(
                         state.keys.swallowed.insert(keysym);
                         PressOutcome::Swallow
                     }
+                    crate::blank::KeyWhileBlanked::Normal
+                        if crate::shortcuts_inhibit::bypasses_bindings(
+                            state.shortcuts_inhibited(),
+                            hardware,
+                            state.session_lock.is_locked(),
+                        ) =>
+                    {
+                        PressOutcome::Forward
+                    }
                     crate::blank::KeyWhileBlanked::Normal => {
                         state.keys.tracker.on_press(keysym, mask, now)
                     }

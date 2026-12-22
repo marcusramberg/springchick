@@ -448,6 +448,8 @@ pub(crate) struct State {
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     pub idle_notify: idle_notify::IdleNotify,
     pub idle_inhibit: idle_inhibit::IdleInhibit,
+    pub shortcuts_inhibit:
+        smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
     #[allow(dead_code)]
     pub content_type: content_type::ContentType,
     #[allow(dead_code)]
@@ -766,6 +768,7 @@ impl State {
 
         let idle_notify = idle_notify::IdleNotify::new(&dh, std::time::Instant::now());
         let idle_inhibit = idle_inhibit::IdleInhibit::new(&dh);
+        let shortcuts_inhibit = crate::shortcuts_inhibit::new_state(&dh);
         let content_type = content_type::ContentType::new(&dh);
         let background_effect = background_effect::BackgroundEffect::new(&dh);
         let session_lock = session_lock::SessionLock::new(&dh);
@@ -901,6 +904,7 @@ impl State {
             foreign_toplevels,
             idle_notify,
             idle_inhibit,
+            shortcuts_inhibit,
             content_type,
             background_effect,
             session_lock,
