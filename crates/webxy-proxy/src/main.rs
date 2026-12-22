@@ -32,7 +32,7 @@ use url::Url;
 
 use gate::{Gate, Tunnel};
 use jar::{Carry, Fetch, Jar};
-use shelf::{Refused, Shelf};
+use shelf::{Engine, Refused, Shelf};
 use store::Store;
 
 /// The most a window may put back as its storage.
@@ -259,6 +259,8 @@ fn fetch_of(req: &Request<Body>) -> Fetch {
 }
 
 const VERSION: &str = "x-storage-version";
+/// Which engine wrote the copy, when the window that put it back said.
+const ENGINE: &str = "x-storage-engine";
 
 fn answer(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Body> {
     let body: Bytes = body.into();
@@ -352,10 +354,14 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
         ("POST", "/storage/take") => {
             let force = ask("force").is_some();
             match on_shelf(shared, move |shelf| shelf.take(&holder, force, now)).await {
-                Ok(Ok(Ok((version, bytes)))) => {
-                    let mut res = answer(StatusCode::OK, "application/x-tar", bytes);
+                Ok(Ok(Ok(copy))) => {
+                    let mut res = answer(StatusCode::OK, "application/x-tar", copy.bytes);
                     res.headers_mut()
-                        .insert(VERSION, HeaderValue::from(version));
+                        .insert(VERSION, HeaderValue::from(copy.version));
+                    let engine = copy.engine.as_ref().map(|e| e.as_str().parse());
+                    if let Some(Ok(engine)) = engine {
+                        res.headers_mut().insert(ENGINE, engine);
+                    }
                     res
                 }
                 Ok(Ok(Err(why))) => refused(why),
@@ -384,6 +390,13 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
             let Some(base) = ask("base").and_then(|b| b.parse().ok()) else {
                 return plain(StatusCode::BAD_REQUEST, "no base\n");
             };
+            let engine = match ask("engine").map(|name| Engine::new(&name)) {
+                None => None,
+                Some(Some(engine)) => Some(engine),
+                Some(None) => {
+                    return plain(StatusCode::BAD_REQUEST, "engine is not a plain name\n")
+                }
+            };
             let too_large = || plain(StatusCode::PAYLOAD_TOO_LARGE, "too large\n");
             let said = req.headers().get(CONTENT_LENGTH);
             let said = said.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
@@ -398,7 +411,9 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                 Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => return too_large(),
                 Err(err) => return plain(StatusCode::BAD_REQUEST, format!("{err}\n")),
             };
-            match on_shelf(shared, move |shelf| shelf.put(&holder, base, &bytes, now)).await {
+            let put =
+                move |shelf: &mut Shelf| shelf.put(&holder, base, &bytes, engine.as_ref(), now);
+            match on_shelf(shared, put).await {
                 Ok(Ok(Ok(version))) => plain(StatusCode::OK, format!("{version}\n")),
                 Ok(Ok(Err(why))) => refused(why),
                 Ok(Err(err)) => failed(err),
