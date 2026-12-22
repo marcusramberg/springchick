@@ -59,6 +59,7 @@ mod resources;
 mod rex;
 mod rex_draw;
 mod rotation;
+mod shortcuts_inhibit;
 pub use sc_ui::scene;
 mod screenshot;
 mod sensor;
