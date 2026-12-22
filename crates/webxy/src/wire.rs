@@ -19,6 +19,10 @@ pub struct Request {
     pub address: Option<String>,
     /// The block the window is the window of.
     pub block: Option<Ids>,
+    /// A springchick answers where this `webxy` was run: it opens the
+    /// window of a page the block's session gets, and the host does not.
+    #[serde(default)]
+    pub springchick: bool,
 }
 
 /// What the host answers, and later says of the window.
@@ -71,6 +75,11 @@ pub enum Told {
         id: Window,
         text: String,
     },
+    /// Why something the window asked for did not happen.
+    Notice {
+        id: Window,
+        text: String,
+    },
 }
 
 /// What the process that draws the windows says. The engine's processes
@@ -84,6 +93,9 @@ pub enum Said {
         title: String,
         session: String,
     },
+    /// Another window is asked for from this one: the empty page, and a
+    /// block of the same session if this one is a block's.
+    New { id: Window },
     /// The window is closed; nothing more comes of it.
     End { id: Window },
 }
@@ -144,7 +156,7 @@ pub fn said(line: &str) -> Option<Said> {
                 String::new()
             },
         }),
-        end => Some(end),
+        other => Some(other),
     }
 }
 
@@ -170,6 +182,7 @@ mod tests {
             token: "tok\twith \"odd\"\nletters\u{1b} æ\\".to_owned(),
             address: Some("fjord weather\n".to_owned()),
             block: None,
+            springchick: false,
         };
         let written = line(&asked);
         assert!(one_line_of(&written));
@@ -179,12 +192,18 @@ mod tests {
             token: String::new(),
             address: None,
             block: Some(ids()),
+            springchick: true,
         };
+        assert!(line(&block).contains("\"springchick\":true"));
         assert_eq!(request(&line(&block)), Some(block));
+        // Left out, there is none: the host then opens what is asked for.
+        let unsaid = r#"{"token":"","address":"example.com","block":null}"#;
+        assert_eq!(request(unsaid).map(|r| r.springchick), Some(false));
         let bare = Request {
             token: String::new(),
             address: None,
             block: None,
+            springchick: false,
         };
         assert_eq!(request(&line(&bare)), Some(bare));
     }
@@ -202,12 +221,14 @@ mod tests {
             token: String::new(),
             address: None,
             block: Some(odd),
+            springchick: false,
         };
         assert_eq!(request(&line(&asked)), None);
         let both = Request {
             token: String::new(),
             address: Some("example.com".to_owned()),
             block: Some(ids()),
+            springchick: false,
         };
         assert_eq!(request(&line(&both)), None);
     }
@@ -250,6 +271,10 @@ mod tests {
                 id: 4,
                 text: String::new(),
             },
+            Told::Notice {
+                id: 5,
+                text: "No new window: session:… made no new page:\n\"refused\"".to_owned(),
+            },
         ];
         for one in all {
             let written = line(&one);
@@ -275,6 +300,11 @@ mod tests {
             said(&said_line(&Said::End { id: 9 })),
             Some(Said::End { id: 9 })
         );
+
+        let new = said_line(&Said::New { id: 4 });
+        assert_eq!(new, "webxy\t{\"new\":{\"id\":4}}\n");
+        assert_eq!(said(&new), Some(Said::New { id: 4 }));
+        assert_eq!(said("webxy\t{\"new\":{}}"), None);
 
         assert_eq!(said("** (WebKitWebProcess:7): WARNING **: x"), None);
         assert_eq!(said(r#"{"end":{"id":9}}"#), None);

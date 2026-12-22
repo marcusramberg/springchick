@@ -368,6 +368,7 @@ mod tests {
             token: "tok".to_owned(),
             address: Some("example.com".to_owned()),
             block: None,
+            springchick: false,
         };
         let (_stream, reply) = asks(&sock, &request).unwrap();
         assert_eq!(reply, Reply::Opened);

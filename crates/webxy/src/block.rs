@@ -6,6 +6,8 @@
 //! title, back and forward) and says where its profile's proxy listens on
 //! the Rex server's machine.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,8 @@ pub const REX: &str = "rex";
 pub const SERVER_ENV: &str = "REX_SERVER";
 
 pub const CREATOR: &str = "com.fjordxy.web";
+/// The kind of block a page is, as a session is asked for one.
+pub const FLAVOR: &str = "com.fjordxy.web.page";
 const ASKED: &str = "navigate_asked";
 pub const BLANK: &str = "about:blank";
 /// The most a block keeps of a page's back and forward, in base64.
@@ -157,6 +161,60 @@ pub fn forwards(program: &str, ids: &Ids, port: u16) -> Vec<String> {
         with(rex(program, ids), &open),
         &[&format!("127.0.0.1:{port}")],
     )
+}
+
+/// Asks the session for a window of its own with an empty page in it,
+/// where a new shell would go. The session is told in the arguments, which
+/// is what `rex api call` attaches by.
+pub fn adds(program: &str, ids: &Ids) -> Vec<String> {
+    let args = json!({
+        "session_id": ids.session,
+        "layout": { "block": { "flavor": FLAVOR, "label": "web", "options": {} } },
+    });
+    let call = ["api", "call", "session.new_window", &args.to_string()];
+    with(rex(program, ids), &call)
+}
+
+/// The session's answer to [`adds`]: the id of the page it made.
+pub fn added(answer: &str) -> Result<String, String> {
+    let value: Value = serde_json::from_str(answer.trim()).unwrap_or_default();
+    let made = match value["block_ids"].as_array().map(Vec::as_slice) {
+        Some([one]) => one.as_str().and_then(|made| id("block", made)),
+        _ => None,
+    };
+    made.ok_or_else(|| "the session did not say which page it made".to_owned())
+}
+
+/// Who opens the window of a page that a window asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opener {
+    /// The host, among its own windows.
+    Host,
+    /// The shell: springchick starts a `webxy --block` for each page of a
+    /// session it shows, so a window opened here too would be a second.
+    Shell,
+}
+
+/// A window that is no block's has no one but the host to open another. A
+/// block's new page is opened by springchick where there is one, and by
+/// the host where there is not.
+pub fn opener(block: bool, springchick: bool) -> Opener {
+    if block && springchick {
+        Opener::Shell
+    } else {
+        Opener::Host
+    }
+}
+
+/// Where a springchick would answer, as its own clients find it (`sc-ipc`):
+/// the socket it was told, else the one in the runtime folder.
+pub fn springchick_socket(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let named = |name: &str| var(name).filter(|value| !value.is_empty());
+    if let Some(path) = named("SPRINGCHICK_IPC_SOCK").or_else(|| named("SPRINGCHICK_DEBUG_SOCK")) {
+        return path.into();
+    }
+    let runtime = named("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(runtime).join("springchick-ipc.sock")
 }
 
 /// `127.0.0.1:PORT` or `[::1]:PORT`, and the port.
@@ -489,6 +547,89 @@ mod tests {
         assert_eq!(route(Some("https://box.example:7443")), Route::Forward);
         assert_eq!(route(Some("box")), Route::Forward);
         assert_eq!(route(Some("10.0.0.2:7443")), Route::Forward);
+    }
+
+    #[test]
+    fn a_new_page_is_asked_of_the_session_as_a_window_of_its_own() {
+        let server = "unix:///run/user/1000/rex/server.sock";
+        let args = format!(
+            "{{\"layout\":{{\"block\":{{\"flavor\":\"com.fjordxy.web.page\",\
+             \"label\":\"web\",\"options\":{{}}}}}},\"session_id\":\"{SESSION}\"}}"
+        );
+        assert_eq!(
+            adds("rex", &ids(Some(server))),
+            [
+                "rex",
+                "-S",
+                server,
+                "--autostart=false",
+                "api",
+                "call",
+                "session.new_window",
+                &args
+            ]
+        );
+        let local = adds("/opt/rex", &ids(None));
+        assert_eq!(local[..2], ["/opt/rex", "--autostart=false"]);
+        assert_eq!(local.len(), 6);
+        // Nothing of the window that asked goes along: not its block, not
+        // where it is browsing.
+        assert!(!local.iter().any(|part| part.contains(BLOCK)));
+    }
+
+    #[test]
+    fn the_page_a_session_made_is_the_one_block_of_its_answer() {
+        let other = "block:11111111-2222-3333-4444-555555555555";
+        let answer = |blocks: &str| {
+            format!("{{\"window_id\":\"window:x\",\"block_ids\":{blocks},\"revision\":7}}\n")
+        };
+        assert_eq!(
+            added(&answer(&format!("[\"{other}\"]"))).as_deref(),
+            Ok(other)
+        );
+        for bad in [
+            answer("[]"),
+            answer("null"),
+            answer(&format!("[\"{other}\",\"{BLOCK}\"]")),
+            answer("[\"block:7 --server evil\"]"),
+            answer("[null]"),
+            "created".to_owned(),
+            String::new(),
+        ] {
+            assert!(added(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_host_opens_a_new_window_unless_a_springchick_shows_the_blocks_session() {
+        assert_eq!(opener(false, false), Opener::Host);
+        // A window that is no block's is not springchick's to open.
+        assert_eq!(opener(false, true), Opener::Host);
+        assert_eq!(opener(true, false), Opener::Host);
+        assert_eq!(opener(true, true), Opener::Shell);
+    }
+
+    #[test]
+    fn a_springchick_is_looked_for_where_its_clients_look() {
+        let at = |set: &[(&str, &str)]| {
+            springchick_socket(|name| {
+                let found = set.iter().find(|(known, _)| *known == name);
+                found.map(|(_, value)| OsString::from(value))
+            })
+        };
+        let run = ("XDG_RUNTIME_DIR", "/run/user/1000");
+        let there = PathBuf::from("/run/user/1000/springchick-ipc.sock");
+        assert_eq!(at(&[run]), there);
+        assert_eq!(
+            at(&[run, ("SPRINGCHICK_IPC_SOCK", "/a/b.sock")]),
+            PathBuf::from("/a/b.sock")
+        );
+        assert_eq!(
+            at(&[run, ("SPRINGCHICK_DEBUG_SOCK", "/c.sock")]),
+            PathBuf::from("/c.sock")
+        );
+        assert_eq!(at(&[run, ("SPRINGCHICK_IPC_SOCK", "")]), there);
+        assert_eq!(at(&[]), PathBuf::from("/tmp/springchick-ipc.sock"));
     }
 
     #[test]

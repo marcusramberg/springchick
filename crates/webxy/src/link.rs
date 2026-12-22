@@ -127,6 +127,21 @@ impl Rex {
         self.run(&block::tells(&self.program, &self.ids, method), Some(args))
             .map(drop)
     }
+
+    /// Has the block's session make an empty page in a window of its own,
+    /// on the same server. The new page's ids.
+    pub fn add(&self) -> Result<Ids, String> {
+        let made = self
+            .run(&block::adds(&self.program, &self.ids), None)
+            .and_then(|answer| block::added(&answer));
+        match made {
+            Ok(block) => Ok(Ids {
+                block,
+                ..self.ids.clone()
+            }),
+            Err(why) => Err(format!("{} made no new page: {why}", self.ids.session)),
+        }
+    }
 }
 
 /// A port of this machine carried to the proxy's on the server's.

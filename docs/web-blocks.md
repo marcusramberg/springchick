@@ -95,6 +95,14 @@ than packed half written. Then the host ends. A `webxy` run while a host is
 ending waits for it (45 seconds at most) and starts the next. Folders left
 by a host that crashed are removed by the next `webxy` that starts.
 
+Ctrl+N in a window opens another on the empty page, with the address field
+ready. The host opens it in the same drawing process, so no `webxy` is run
+for it and none stays for it: it is one of the host's windows like the
+others, the host does not end while it is open, and closing the window it
+was asked from leaves it. No shell launched it, so it shows with no launch's
+token. The other keys are Ctrl+L (the address field), Ctrl+R (reload) and
+Alt+Left and Alt+Right (back and forward).
+
 So one machine has the storage at a time, however many windows it has open.
 A host on a second machine says who has it and runs without: what sites
 store in its windows is not kept. `webxy --take` takes the storage from the
@@ -235,6 +243,15 @@ it.
   address; `block_closed` closes it. While the stream is down the window
   says under its address field that the session's server is not answering,
   and the host tries again.
+- Ctrl+N asks the session for a page in a window of its own, where a new
+  shell would go, so the new window is a block too and is kept with the
+  session: `rex api call session.new_window` with a `com.fjordxy.web.page`
+  block and no address. Under springchick that is all, since springchick
+  starts the window of every page of the session. The `webxy` that was run
+  tells the host whether a springchick answers on its socket
+  (`$SPRINGCHICK_IPC_SOCK`, else `$XDG_RUNTIME_DIR/springchick-ipc.sock`);
+  where none does, the host opens the new block's window itself. If Rex
+  refuses, the window says so under its address field and nothing opens.
 - A shell that started it gave it `XDG_ACTIVATION_TOKEN`. The `webxy` that
   was run reads it from what it was started with and the host presents the
   new window with it, which is how a compositor knows whose window it is

@@ -573,6 +573,9 @@ enum Msg {
     Ready(wire::Window, Result<(block::Page, String), String>),
     Said(wire::Said),
     News(Stream, link::News),
+    /// What a session answered when a block's window asked for a new
+    /// window, and who opens the window of a page it made.
+    Added(wire::Window, block::Opener, Result<block::Ids, String>),
 }
 
 /// A session whose events are followed: its server and its id.
@@ -585,12 +588,35 @@ struct Blocked {
     reporter: Option<link::Reporter>,
     /// The block is closed: it takes no last report.
     closed: bool,
+    /// The `webxy` that asked for the window found a springchick.
+    springchick: bool,
+    /// Its session is being asked for a new page.
+    adding: bool,
+}
+
+/// Who asked for a window.
+enum Asker {
+    /// A `webxy` that was run, which is told when the window has closed.
+    Stub(UnixStream),
+    /// A window of the host's, from which a new one was asked for. No
+    /// `webxy` stays for the new window: it is the host's like any other,
+    /// and the host does not end while it is open.
+    Window(wire::Window),
+}
+
+impl Asker {
+    /// Says something to the `webxy` that asked; false if it is gone.
+    fn say(&self, reply: &wire::Reply) -> bool {
+        match self {
+            Asker::Stub(stream) => host::say(stream, reply),
+            Asker::Window(_) => true,
+        }
+    }
 }
 
 /// A window, to the host.
 struct Shown {
-    /// Its `webxy`, which is told when it has closed.
-    stream: UnixStream,
+    asker: Asker,
     block: Option<Blocked>,
     /// The process that draws has been told of it.
     open: bool,
@@ -657,8 +683,10 @@ impl Desk {
                     });
                 }
             }
+            Msg::Said(wire::Said::New { id }) => self.another(id),
             Msg::Said(wire::Said::End { id }) => self.ended(id),
             Msg::News(stream, news) => self.news(&stream, news),
+            Msg::Added(from, opener, made) => self.added(from, opener, made),
         }
     }
 
@@ -674,44 +702,119 @@ impl Desk {
         host::watch(&stream, move || {
             let _ = hears.send(Msg::Hung(id));
         });
-        let mut shown = Shown {
-            stream,
+        let asker = Asker::Stub(stream);
+        match request.block {
+            None => self.plain(id, asker, request.token, request.address),
+            Some(ids) => self.blocks(id, asker, request.token, ids, request.springchick),
+        }
+    }
+
+    /// Opens a window that is no block's.
+    fn plain(&mut self, id: wire::Window, asker: Asker, token: String, address: Option<String>) {
+        self.tell(&wire::Told::Open {
+            id,
+            token,
+            url: address.unwrap_or_default(),
+            session: String::new(),
+            block: false,
+        });
+        let answered = asker.say(&wire::Reply::Opened);
+        let shown = Shown {
+            asker,
             block: None,
+            open: true,
+            hung: false,
+        };
+        self.windows.insert(id, shown);
+        if !answered {
+            // Its `webxy` was gone before it was answered.
+            self.tell(&wire::Told::Close { id });
+        }
+    }
+
+    /// Starts on a block's window. The block is asked off the main loop;
+    /// the window opens when it has answered. The launch's token waits
+    /// with it.
+    fn blocks(
+        &mut self,
+        id: wire::Window,
+        asker: Asker,
+        token: String,
+        ids: block::Ids,
+        springchick: bool,
+    ) {
+        let rex = Arc::new(self.rex.like(ids));
+        let (asks, hears) = (rex.clone(), self.hears.clone());
+        std::thread::spawn(move || {
+            let page = asks.ask("state").and_then(|answer| block::state(&answer));
+            let _ = hears.send(Msg::Ready(id, page.map(|page| (page, token))));
+        });
+        let block = Blocked {
+            rex,
+            reporter: None,
+            closed: false,
+            springchick,
+            adding: false,
+        };
+        let shown = Shown {
+            asker,
+            block: Some(block),
             open: false,
             hung: false,
         };
-        match request.block {
-            None => {
-                self.tell(&wire::Told::Open {
-                    id,
-                    token: request.token,
-                    url: request.address.unwrap_or_default(),
-                    session: String::new(),
-                    block: false,
-                });
-                shown.open = true;
-                let answered = host::say(&shown.stream, &wire::Reply::Opened);
-                self.windows.insert(id, shown);
-                if !answered {
-                    // Its `webxy` was gone before it was answered.
-                    self.tell(&wire::Told::Close { id });
-                }
+        self.windows.insert(id, shown);
+    }
+
+    /// A window asks for another. From one that is no block's the host
+    /// opens it. From a block's, the block's session is asked for a page,
+    /// off the main loop, and [`Desk::added`] goes on from its answer.
+    fn another(&mut self, from: wire::Window) {
+        if self.closing {
+            return;
+        }
+        let Some(shown) = self.windows.get_mut(&from).filter(|shown| shown.open) else {
+            return;
+        };
+        let Some(block) = shown.block.as_mut() else {
+            let id = self.next;
+            self.next += 1;
+            return self.plain(id, Asker::Window(from), String::new(), None);
+        };
+        if std::mem::replace(&mut block.adding, true) {
+            // One answer at a time: a key held down is not a row of pages.
+            return;
+        }
+        let opener = block::opener(true, block.springchick);
+        let (rex, hears) = (block.rex.clone(), self.hears.clone());
+        std::thread::spawn(move || {
+            let _ = hears.send(Msg::Added(from, opener, rex.add()));
+        });
+    }
+
+    /// The session answered a window that asked for another.
+    fn added(
+        &mut self,
+        from: wire::Window,
+        opener: block::Opener,
+        made: Result<block::Ids, String>,
+    ) {
+        let asked = self.windows.get_mut(&from).and_then(|s| s.block.as_mut());
+        if let Some(block) = asked {
+            block.adding = false;
+        }
+        match made {
+            Err(why) => {
+                eprintln!("webxy: {why}");
+                let text = format!("No new window: {why}");
+                self.tell(&wire::Told::Notice { id: from, text });
             }
-            Some(ids) => {
-                // The block is asked off the main loop; the window opens
-                // when it has answered. The launch's token waits with it.
-                let rex = Arc::new(self.rex.like(ids));
-                let (asks, hears) = (rex.clone(), self.hears.clone());
-                std::thread::spawn(move || {
-                    let page = asks.ask("state").and_then(|answer| block::state(&answer));
-                    let _ = hears.send(Msg::Ready(id, page.map(|page| (page, request.token))));
-                });
-                shown.block = Some(Blocked {
-                    rex,
-                    reporter: None,
-                    closed: false,
-                });
-                self.windows.insert(id, shown);
+            // The page is in the session, and its window is not the host's
+            // to open, or the host is ending and opens none.
+            Ok(_) if opener == block::Opener::Shell || self.closing => {}
+            Ok(ids) => {
+                let id = self.next;
+                self.next += 1;
+                self.blocks(id, Asker::Window(from), String::new(), ids, false);
             }
         }
     }
@@ -722,14 +825,22 @@ impl Desk {
         };
         let (page, token) = match page {
             Ok(page) if !shown.hung && !self.closing => page,
-            Ok(_) => {
-                host::say(&shown.stream, &wire::Reply::Closing);
-                self.windows.remove(&id);
-                return;
-            }
-            Err(why) => {
-                host::say(&shown.stream, &wire::Reply::Refused { why });
-                self.windows.remove(&id);
+            unopened => {
+                let asker = self.windows.remove(&id).map(|shown| shown.asker);
+                match (asker, unopened) {
+                    (Some(Asker::Stub(stream)), Ok(_)) => {
+                        host::say(&stream, &wire::Reply::Closing);
+                    }
+                    (Some(Asker::Stub(stream)), Err(why)) => {
+                        host::say(&stream, &wire::Reply::Refused { why });
+                    }
+                    (Some(Asker::Window(from)), Err(why)) => {
+                        eprintln!("webxy: {why}");
+                        let text = format!("No new window: {why}");
+                        self.tell(&wire::Told::Notice { id: from, text });
+                    }
+                    _ => {}
+                }
                 return;
             }
         };
@@ -738,7 +849,7 @@ impl Desk {
         };
         block.reporter = Some(link::Reporter::start(block.rex.clone()));
         shown.open = true;
-        let answered = host::say(&shown.stream, &wire::Reply::Opened);
+        let answered = shown.asker.say(&wire::Reply::Opened);
         let ids = block.rex.ids.clone();
         let stream = ids.stream();
         match self.followers.get_mut(&stream) {
@@ -785,7 +896,7 @@ impl Desk {
                 }
             }
         }
-        host::say(&shown.stream, &wire::Reply::Closed);
+        shown.asker.say(&wire::Reply::Closed);
     }
 
     fn news(&mut self, stream: &Stream, news: link::News) {
@@ -1184,6 +1295,14 @@ fn launch_token(started_with: &[u8]) -> String {
         .to_owned()
 }
 
+/// Whether a springchick answers where its clients look for one. Said by
+/// the `webxy` that was run, which is started where its window is to show;
+/// the host may have been started somewhere else. A socket left by one
+/// that is gone refuses, and is none.
+fn springchick_answers() -> bool {
+    UnixStream::connect(block::springchick_socket(|name| std::env::var_os(name))).is_ok()
+}
+
 /// What a `webxy` that was run asks of the profile's host, and which host
 /// that is. For a block the block is asked where its proxy is, which is
 /// what tells the profile.
@@ -1193,6 +1312,7 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
         token: launch_token(&started_with),
         address: args.address.clone(),
         block: args.block.clone(),
+        springchick: args.block.is_some() && springchick_answers(),
     };
     let Some(ids) = &args.block else {
         return Ok(host::Asked {
@@ -1308,6 +1428,8 @@ struct Drawn {
     label: gtk::Label,
     /// What is said of this window's session's server.
     server: String,
+    /// What is said of something this window asked for.
+    asked: String,
     reporting: Option<Rc<RefCell<block::Reporting>>>,
 }
 
@@ -1324,9 +1446,9 @@ thread_local! {
 }
 
 /// What a window says under its address field: of the storage, which is
-/// every window's, and of its own session.
-fn notice_text(storage: &str, server: &str) -> String {
-    let said: Vec<&str> = [storage, server]
+/// every window's, of its own session, and of what it asked for itself.
+fn notice_text(storage: &str, server: &str, asked: &str) -> String {
+    let said: Vec<&str> = [storage, server, asked]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect();
@@ -1336,6 +1458,20 @@ fn notice_text(storage: &str, server: &str) -> String {
 fn show_notice(label: &gtk::Label, text: &str) {
     label.set_label(text);
     label.set_visible(!text.is_empty());
+}
+
+/// Says in one window what became of something it asked for; nothing
+/// takes it away again.
+fn show_asked(id: wire::Window, text: &str) {
+    STAGE.with_borrow_mut(|stage| {
+        if let Some(drawn) = stage.windows.get_mut(&id) {
+            if drawn.asked != text {
+                drawn.asked = text.to_owned();
+                let said = notice_text(&stage.storage, &drawn.server, &drawn.asked);
+                show_notice(&drawn.label, &said);
+            }
+        }
+    });
 }
 
 /// Says something to the host: a marked line on this process's output.
@@ -1439,15 +1575,18 @@ fn obey(told: wire::Told) {
         wire::Told::Storage { text } => STAGE.with_borrow_mut(|stage| {
             stage.storage = text;
             for drawn in stage.windows.values() {
-                show_notice(&drawn.label, &notice_text(&stage.storage, &drawn.server));
+                let said = notice_text(&stage.storage, &drawn.server, &drawn.asked);
+                show_notice(&drawn.label, &said);
             }
         }),
         wire::Told::Server { id, text } => STAGE.with_borrow_mut(|stage| {
             if let Some(drawn) = stage.windows.get_mut(&id) {
                 drawn.server = text;
-                show_notice(&drawn.label, &notice_text(&stage.storage, &drawn.server));
+                let said = notice_text(&stage.storage, &drawn.server, &drawn.asked);
+                show_notice(&drawn.label, &said);
             }
         }),
+        wire::Told::Notice { id, text } => show_asked(id, &text),
     }
 }
 
@@ -1696,9 +1835,13 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         back,
         #[weak]
         forward,
-        move |view, _| {
+        move |view, event| {
             back.set_sensitive(view.can_go_back());
             forward.set_sensitive(view.can_go_forward());
+            if event == webkit::LoadEvent::Started {
+                // Going somewhere else: what was asked before is old news.
+                show_asked(id, "");
+            }
         }
     ));
     view.connect_title_notify(glib::clone!(
@@ -1802,6 +1945,15 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             move || view.reload()
         )),
     );
+    // Another window: the host opens it, or has the block's session make
+    // the page it is the window of.
+    key(
+        "<Control>n",
+        Box::new(move || {
+            show_asked(id, "");
+            say(&wire::Said::New { id });
+        }),
+    );
     window.add_controller(keys);
     window.connect_close_request(move |_| {
         farewell(id);
@@ -1835,6 +1987,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             view,
             label,
             server: String::new(),
+            asked: String::new(),
             reporting,
         };
         stage.windows.insert(id, drawn);
@@ -2050,12 +2203,136 @@ mod tests {
         assert!(host_done(2, true, none, Some(LAST_WORDS)));
     }
 
+    /// A desk whose windows are drawn by `cat`: what it is told comes
+    /// back a line at a time.
+    fn desk() -> (Desk, BufReader<std::process::ChildStdout>) {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let told = BufReader::new(child.stdout.take().unwrap());
+        let desk = Desk {
+            child,
+            rex: link::Rex::new(block::Ids::default()),
+            hears: mpsc::channel().0,
+            windows: BTreeMap::new(),
+            next: 1,
+            followers: HashMap::new(),
+            done: Vec::new(),
+            served: false,
+            closing: false,
+            lost: false,
+        };
+        (desk, told)
+    }
+
+    fn next_line(from: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn a_window_asked_for_from_a_window_is_the_hosts_until_it_closes() {
+        let (mut desk, mut told) = desk();
+        let open = |id| wire::Told::Open {
+            id,
+            token: String::new(),
+            url: String::new(),
+            session: String::new(),
+            block: false,
+        };
+        let new = |id| Msg::Said(wire::Said::New { id });
+        let end = |id| Msg::Said(wire::Said::End { id });
+        let stays = |desk: &Desk| !host_done(desk.windows.len(), desk.served, HOST_IDLE, None);
+
+        let (stub, hosts) = UnixStream::pair().unwrap();
+        stub.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut stub = BufReader::new(stub);
+        let request = wire::Request {
+            token: String::new(),
+            address: None,
+            block: None,
+            springchick: false,
+        };
+        desk.take(Msg::Asked(request, hosts));
+        assert_eq!(wire::told(&next_line(&mut told)), Some(open(1)));
+        assert_eq!(
+            wire::reply(&next_line(&mut stub)),
+            Some(wire::Reply::Opened)
+        );
+
+        // No `webxy` was run for the second; it opens on the empty page
+        // with no launch's token, and is a window like the first.
+        desk.take(new(1));
+        assert_eq!(wire::told(&next_line(&mut told)), Some(open(2)));
+        assert_eq!(desk.windows.len(), 2);
+        // A window that is not there asks for nothing.
+        desk.take(new(7));
+        assert_eq!(desk.windows.len(), 2);
+
+        // The first closes: its `webxy` is told, and the host stays for
+        // the one no `webxy` waits on.
+        desk.take(end(1));
+        assert_eq!(
+            wire::reply(&next_line(&mut stub)),
+            Some(wire::Reply::Closed)
+        );
+        assert_eq!(desk.windows.len(), 1);
+        assert!(stays(&desk));
+        desk.take(new(2));
+        assert_eq!(wire::told(&next_line(&mut told)), Some(open(3)));
+        desk.take(end(2));
+        assert!(stays(&desk));
+        desk.take(end(3));
+        assert!(!stays(&desk));
+
+        // A host that is ending opens no more.
+        desk.take(new(3));
+        desk.close();
+        desk.take(new(3));
+        assert_eq!(desk.windows.len(), 0);
+        assert_eq!(next_line(&mut told), "");
+        assert!(desk.child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_page_the_shell_opens_or_that_was_not_made_opens_no_window_here() {
+        let (mut desk, mut told) = desk();
+        let ids = block::Ids {
+            block: "block:0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
+            session: "session:7c9e6679-7425-40de-944b-e07fc1f90ae7".to_owned(),
+            server: None,
+        };
+        // Springchick starts the window of the page: nothing is told.
+        desk.take(Msg::Added(4, block::Opener::Shell, Ok(ids)));
+        assert_eq!(desk.windows.len(), 0);
+        assert_eq!(desk.next, 1);
+        // The session refused: the window that asked says so.
+        let why = "session:… made no new page: server is not answering".to_owned();
+        desk.take(Msg::Added(4, block::Opener::Host, Err(why.clone())));
+        assert_eq!(
+            wire::told(&next_line(&mut told)),
+            Some(wire::Told::Notice {
+                id: 4,
+                text: format!("No new window: {why}"),
+            })
+        );
+        assert_eq!(desk.windows.len(), 0);
+        desk.close();
+        assert_eq!(next_line(&mut told), "");
+    }
+
     #[test]
     fn a_window_says_of_the_storage_and_of_its_own_session() {
-        assert_eq!(notice_text("", ""), "");
-        assert_eq!(notice_text("Storage.", ""), "Storage.");
-        assert_eq!(notice_text("", "Server."), "Server.");
-        assert_eq!(notice_text("Storage.", "Server."), "Storage.\nServer.");
+        assert_eq!(notice_text("", "", ""), "");
+        assert_eq!(notice_text("Storage.", "", ""), "Storage.");
+        assert_eq!(notice_text("", "Server.", ""), "Server.");
+        assert_eq!(notice_text("Storage.", "Server.", ""), "Storage.\nServer.");
+        assert_eq!(notice_text("", "", "No new window."), "No new window.");
+        assert_eq!(notice_text("Storage.", "", "Asked."), "Storage.\nAsked.");
     }
 
     #[test]
