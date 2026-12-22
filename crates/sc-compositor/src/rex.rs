@@ -152,11 +152,13 @@ enum Ask {
     /// one costs.
     NewBlock(String),
     /// A new web page on `url` in the session, in a window of its own as a
-    /// new shell is; asked as `ask`.
+    /// new shell is; asked as `ask`. Its asker is told there is none at
+    /// `until`, and none is made after.
     NewPage {
         ask: u64,
         session: String,
         url: String,
+        until: Instant,
     },
 }
 
@@ -1008,8 +1010,13 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                     };
                     Some(Told::Made(made.map(|blocks| (session, blocks))))
                 }
-                Ask::NewPage { ask, session, url } => {
-                    let made = match &mut server {
+                Ask::NewPage {
+                    ask,
+                    session,
+                    url,
+                    until,
+                } => {
+                    let made = match server.as_mut().filter(|_| now < until) {
                         None => Err("the Rex server is not answering".to_string()),
                         Some(joined) => {
                             let block = sc_rex::page::block(&url);
@@ -2431,16 +2438,13 @@ impl State {
         true
     }
 
-    /// A new web page on the address `typed` names, in the session in view:
+    /// A new web page on the address `asker` typed, in the session in view:
     /// a block of its own window there, as a new shell is, which opens
-    /// beside the focused window. `reply` hears the new block or why there
+    /// beside the focused window. `asker` hears the new block or why there
     /// is none, when the server has answered; what is wrong before it is
     /// asked comes back here.
-    pub(crate) fn rex_page(
-        &mut self,
-        typed: &str,
-        reply: Option<std::sync::mpsc::SyncSender<String>>,
-    ) -> Result<(), String> {
+    pub(crate) fn rex_page(&mut self, asker: crate::rex_page::Asker) -> Result<(), String> {
+        let typed = asker.url();
         let url = sc_omnibar::as_url(typed).ok_or(format!("{typed} is not a web address"))?;
         let none = "no Rex session on this workspace";
         let session = self.session_in_view().ok_or(none)?;
@@ -2452,9 +2456,15 @@ impl State {
         let ask = self.rex.number();
         let gone = "the session's server is not watched";
         let watch = self.rex.watches.get(&endpoint).ok_or(gone)?;
-        let page = Ask::NewPage { ask, session, url };
+        let until = Instant::now() + crate::rex_page::ANSWER;
+        let page = Ask::NewPage {
+            ask,
+            session,
+            url,
+            until,
+        };
         watch.ask.send(page).map_err(|_| gone)?;
-        self.rex.pages.ask(ask, reply);
+        self.rex.pages.ask(ask, asker, until);
         Ok(())
     }
 

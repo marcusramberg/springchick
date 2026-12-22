@@ -12,10 +12,11 @@
 //! the scope of the launch that started the shared process holds every
 //! page's window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
+use sc_layout::Side;
 use sc_rex::page;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
@@ -28,7 +29,7 @@ use crate::state::{Launching, State};
 use crate::ui_state::ToplevelId;
 
 /// How long the server has to make a page before its asker is answered.
-const ANSWER: Duration = Duration::from_secs(5);
+pub(crate) const ANSWER: Duration = Duration::from_secs(5);
 
 /// A page whose window is on its way.
 pub(crate) struct Coming {
@@ -39,11 +40,59 @@ pub(crate) struct Coming {
     shut: bool,
 }
 
+/// Who asked for a new page on `url`, as it was typed.
+pub(crate) enum Asker {
+    /// The control socket's `page`, which `reply` answers.
+    Socket {
+        url: String,
+        reply: SyncSender<String>,
+    },
+    /// The omnibar's address, to open on `side` of the focused window.
+    Address { url: String, side: Side },
+}
+
+impl Asker {
+    pub(crate) fn url(&self) -> &str {
+        match self {
+            Asker::Socket { url, .. } | Asker::Address { url, .. } => url,
+        }
+    }
+
+    /// What is done for the asker once the server made its page, or why
+    /// there is none.
+    fn told(&self, made: &Result<(String, Vec<String>), String>) -> Outcome {
+        match (self, made) {
+            (Asker::Socket { .. }, made) => Outcome::Answer(answer(made)),
+            (Asker::Address { side, .. }, Ok((_, blocks))) => Outcome::Opens(blocks.clone(), *side),
+            (Asker::Address { url, side }, Err(why)) => Outcome::Browse {
+                url: url.clone(),
+                side: *side,
+                says: format!("no page · {why}"),
+            },
+        }
+    }
+}
+
+/// What an asker gets.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// Its line on the control socket, and nothing else.
+    Answer(String),
+    /// The blocks' windows, on this side of the focused one.
+    Opens(Vec<String>, Side),
+    /// The address in the browser after all, on the side it was asked for.
+    Browse {
+        url: String,
+        side: Side,
+        says: String,
+    },
+}
+
 /// A new page asked of a watch, and who waits to hear of it.
 struct Asked {
     ask: u64,
-    since: Instant,
-    reply: Option<SyncSender<String>>,
+    until: Instant,
+    asker: Asker,
 }
 
 #[derive(Default)]
@@ -54,6 +103,9 @@ pub(crate) struct Pages {
     /// Windows of such a process waiting for their token, and since when.
     parked: Vec<(ToplevelSurface, Instant)>,
     asked: Vec<Asked>,
+    /// The blocks made for an address that opens left of the focused window,
+    /// until each one's window is started.
+    left: HashSet<String>,
     /// That `webxy` could not be started was said, and it has not started
     /// since.
     said_missing: bool,
@@ -66,10 +118,10 @@ impl Pages {
         !self.parked.is_empty()
     }
 
-    /// A page was asked of a watch as `ask`; `reply` hears how it went.
-    pub(crate) fn ask(&mut self, ask: u64, reply: Option<SyncSender<String>>) {
-        let since = Instant::now();
-        self.asked.push(Asked { ask, since, reply });
+    /// A page was asked of a watch as `ask`; `asker` hears how it went, by
+    /// `until` at the latest.
+    pub(crate) fn ask(&mut self, ask: u64, asker: Asker, until: Instant) {
+        self.asked.push(Asked { ask, until, asker });
     }
 }
 
@@ -102,7 +154,11 @@ impl State {
             ..Default::default()
         };
         let command = sc_catalog::LaunchCommand { argv, cwd: None };
-        if !self.launch_with(&entry, Some(command), &launch, sc_layout::Side::Right) {
+        let side = match self.rex.pages.left.remove(block) {
+            true => Side::Left,
+            false => Side::Right,
+        };
+        if !self.launch_with(&entry, Some(command), &launch, side) {
             warn!(block, program, "a page's window could not be started");
             self.say_no_page_window();
             return;
@@ -251,7 +307,7 @@ impl State {
             .extract_if(.., |(_, since)| over(since))
             .map(|(surface, _)| surface)
             .collect();
-        let silent = |a: &mut Asked| now.saturating_duration_since(a.since) >= ANSWER;
+        let silent = |a: &mut Asked| now >= a.until;
         let unanswered: Vec<Asked> = pages.asked.extract_if(.., silent).collect();
         for surface in late {
             info!("a page host's window came without a token");
@@ -259,7 +315,7 @@ impl State {
         }
         for asked in unanswered {
             let none = Err("the Rex server is not answering".to_owned());
-            self.tell_asker(asked, &none);
+            self.tell_asker(&asked.asker, &none);
         }
     }
 
@@ -270,16 +326,24 @@ impl State {
             return;
         };
         let asked = asked.remove(at);
-        self.tell_asker(asked, made);
+        self.tell_asker(&asked.asker, made);
     }
 
-    /// The control socket's asker gets its line; the omnibar's is told only
-    /// what went wrong.
-    fn tell_asker(&mut self, asked: Asked, made: &Result<(String, Vec<String>), String>) {
-        match (asked.reply, made) {
-            (Some(reply), made) => drop(reply.send(answer(made))),
-            (None, Err(why)) => self.say("rex", Said::News(format!("no page · {why}"))),
-            (None, Ok(_)) => {}
+    /// Does what the asker gets ([`Asker::told`]). A page's window is started
+    /// after this, by its session.
+    fn tell_asker(&mut self, asker: &Asker, made: &Result<(String, Vec<String>), String>) {
+        match asker.told(made) {
+            Outcome::Answer(line) => {
+                if let Asker::Socket { reply, .. } = asker {
+                    let _ = reply.send(line);
+                }
+            }
+            Outcome::Opens(blocks, Side::Left) => self.rex.pages.left.extend(blocks),
+            Outcome::Opens(_, Side::Right) => {}
+            Outcome::Browse { url, side, says } => {
+                self.say("rex", Said::News(says));
+                self.open_url_as(&url, side, false);
+            }
         }
     }
 }
@@ -293,5 +357,33 @@ mod tests {
         let made = Ok(("session:s".to_owned(), vec!["block:b".to_owned()]));
         assert_eq!(answer(&made), "ok block:b\n");
         assert_eq!(answer(&Err("no creator".into())), "err no creator\n");
+    }
+
+    #[test]
+    fn a_typed_address_with_no_page_opens_in_the_browser_on_its_side() {
+        let asker = Asker::Address {
+            url: "https://example.org".into(),
+            side: Side::Left,
+        };
+        let made = Ok(("session:s".to_owned(), vec!["block:b".to_owned()]));
+        let opens = Outcome::Opens(vec!["block:b".into()], Side::Left);
+        assert_eq!(asker.told(&made), opens);
+        let browse = Outcome::Browse {
+            url: "https://example.org".into(),
+            side: Side::Left,
+            says: "no page · no creator".into(),
+        };
+        assert_eq!(asker.told(&Err("no creator".into())), browse);
+    }
+
+    #[test]
+    fn the_control_socket_is_answered_and_never_sent_to_the_browser() {
+        let (reply, _heard) = std::sync::mpsc::sync_channel(1);
+        let url = "https://example.org".into();
+        let asker = Asker::Socket { url, reply };
+        let err = Outcome::Answer("err no creator\n".into());
+        assert_eq!(asker.told(&Err("no creator".into())), err);
+        let made = Ok(("session:s".to_owned(), vec!["block:b".to_owned()]));
+        assert_eq!(asker.told(&made), Outcome::Answer("ok block:b\n".into()));
     }
 }
