@@ -196,12 +196,7 @@ impl State {
         let hosts = &self.rex.pages.hosts;
         let shared = pid.is_some_and(|pid| hosts.values().any(|host| *host == pid))
             || ancestor.is_some_and(|i| page(&self.launching[i]));
-        let mut pages = self.launching.iter().enumerate().filter(|(_, l)| page(l));
-        let lone = match (pages.next(), pages.next()) {
-            (Some((i, _)), None) => Some(i),
-            _ => None,
-        };
-        provenance::claim(token, ancestor, shared, waited, lone)
+        provenance::claim(token, ancestor, shared, waited)
     }
 
     /// Whether a new window is kept back until its token comes: one of the

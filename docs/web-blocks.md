@@ -274,9 +274,9 @@ server at `$XDG_RUNTIME_DIR/rex/server.sock`. The window is the block's by
 the activation token of its launch. One process draws every page, so a new
 window of that process waits (a quarter of a second at most) for a token
 that is a launch's, and one GTK made for itself does not end the wait. A
-window that waited it out is the one page still on its way, or nobody's
-when several are: an ordinary window, as a plain `webxy` that joined the
-host is.
+window that waited it out is nobody's: an ordinary window, as a plain
+`webxy` that joined the host is, and as a dialog or a Ctrl+N window of the
+drawing process is. It never takes the block of a page still on its way.
 
 ```bash
 springchick page example.com    # ok block:…  a new page in the session in view
@@ -374,7 +374,8 @@ Limits, plainly:
 - Whoever may call a block's methods gets the profile's token from `proxy`:
   any client of the session.
 - A token that comes later than the quarter second finds its window already
-  placed as nobody's, when several pages were on their way.
+  placed as nobody's. Its page is then given up on as one that showed no
+  window, and comes back when the session is attached again.
 - A plugin's own `bad_request` reaches a client as `internal`; it says
   `invalid_input`, which the server passes on as `bad_request`.
 - The session may be 1 MiB, but a Rex request may be 1024 KiB in all, so a
