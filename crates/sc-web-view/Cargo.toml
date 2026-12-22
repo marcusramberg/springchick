@@ -7,4 +7,5 @@ license.workspace = true
 [dependencies]
 sc-omnibar = { path = "../sc-omnibar" }
 gtk = { package = "gtk4", version = "0.10" }
+tar = { version = "0.4", default-features = false }
 webkit = { package = "webkit6", version = "0.5", features = ["v2_42"] }

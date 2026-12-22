@@ -1,44 +1,67 @@
 //! The client half of a web block: an engine that draws the page here and
-//! keeps nothing. Every request goes to the profile's proxy (`sc-web-proxy`),
-//! which holds the cookies.
+//! keeps nothing once its window is closed. Every request goes to the
+//! profile's proxy (`sc-web-proxy`), which holds the cookies, and what sites
+//! store in the engine is taken from the proxy when the window opens and
+//! sent back when it closes.
 
 #![forbid(unsafe_code)]
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::Duration;
+mod folder;
+mod remote;
+
+use std::cell::RefCell;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use webkit::prelude::*;
 
 const USAGE: &str = "\
-usage: sc-web-view [--proxy HOST:PORT] [ADDRESS]
+usage: sc-web-view [--proxy HOST:PORT] [--take] [ADDRESS]
 
 A browser window whose profile lives on the proxy's machine. It draws the
-page here and keeps no cookies of its own.
+page here and keeps no cookies of its own. What sites store in it comes from
+the proxy when the window opens and goes back when it closes, so one window
+has it at a time.
 
   --proxy  the profile's sc-web-proxy (default: $SC_WEB_PROXY, or 127.0.0.1:7298)
+  --take   take the site storage from a window that has it elsewhere; what
+           that window stored since it opened is then not kept
 ";
+
+/// Set for the process that draws the window: the engine's data folder, or
+/// nothing when the storage is not this window's to keep.
+const DATA: &str = "SC_WEB_VIEW_DATA";
+const NOTICE: &str = "SC_WEB_VIEW_NOTICE";
+const VERSION: &str = "x-storage-version";
+const HOLD_EVERY: u32 = 30;
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
 
 const HOME: &str = "about:blank";
 
 struct Args {
     proxy: String,
+    take: bool,
     address: Option<String>,
 }
 
 fn args() -> Result<Args, String> {
     let mut out = Args {
         proxy: std::env::var("SC_WEB_PROXY").unwrap_or_else(|_| "127.0.0.1:7298".to_owned()),
+        take: false,
         address: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--proxy" => out.proxy = it.next().ok_or("--proxy needs a value")?,
+            "--take" => out.take = true,
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("unknown argument {other}")),
             other => out.address = Some(other.to_owned()),
@@ -52,39 +75,240 @@ fn args() -> Result<Args, String> {
     Ok(out)
 }
 
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("sc-web-view")
+}
+
+fn name(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 /// The proxy's own certificate authority, asked of the proxy in the clear.
 fn authority(proxy: &str) -> Result<String, String> {
-    let mut stream = TcpStream::connect(proxy).map_err(|e| format!("{proxy}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    stream
-        .write_all(
-            b"GET http://web-block.proxy/ca.pem HTTP/1.1\r\nHost: web-block.proxy\r\nConnection: close\r\n\r\n",
-        )
-        .map_err(|e| e.to_string())?;
-    let mut answer = String::new();
-    let _ = stream.read_to_string(&mut answer);
-    let start = answer
-        .find("-----BEGIN CERTIFICATE-----")
-        .ok_or_else(|| format!("{proxy} is not a web block's proxy"))?;
-    Ok(answer[start..].to_owned())
+    let answer = remote::ask(proxy, "GET", "/ca.pem", &[])?;
+    let pem = String::from_utf8_lossy(&answer.body).into_owned();
+    if answer.status != 200 || !pem.contains("-----BEGIN CERTIFICATE-----") {
+        return Err(format!("{proxy} is not a web block's proxy"));
+    }
+    Ok(pem)
 }
 
 /// The engine's network process reads its trusted authorities from these.
 fn trust(pem: &str, proxy: &str) -> Result<(), String> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("sc-web-view");
+    let dir = runtime_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name: String = proxy
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let path = dir.join(format!("{name}.pem"));
+    let path = dir.join(format!("{}.pem", name(proxy)));
     std::fs::write(&path, pem).map_err(|e| e.to_string())?;
     std::env::set_var("NIX_SSL_CERT_FILE", &path);
     std::env::set_var("SSL_CERT_FILE", &path);
     Ok(())
+}
+
+/// Who this window is to the proxy: the machine and the process.
+fn holder() -> String {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    format!("{}-{}", name(&host), std::process::id())
+}
+
+/// The process group in a line of `/proc/PID/stat`.
+fn group_of(stat: &str) -> Option<u32> {
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(2)?.parse().ok()
+}
+
+fn group_lives(group: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path().join("stat"))
+            .ok()
+            .and_then(|stat| group_of(&stat))
+            == Some(group)
+    })
+}
+
+/// What the storage this window took is, and where it is unpacked.
+struct Taken {
+    version: u64,
+    data: PathBuf,
+}
+
+fn take(proxy: &str, holder: &str, force: bool, work: &Path) -> Result<Taken, String> {
+    let force = if force { "&force=1" } else { "" };
+    let answer = remote::ask(
+        proxy,
+        "POST",
+        &format!("/storage/take?holder={holder}{force}"),
+        &[],
+    )?;
+    match answer.status {
+        200 => {
+            let version = answer
+                .header(VERSION)
+                .and_then(|v| v.parse().ok())
+                .ok_or("the proxy did not say which storage it sent")?;
+            let data = work.join("data");
+            folder::unpack(&answer.body, &data).map_err(|e| e.to_string())?;
+            Ok(Taken { version, data })
+        }
+        409 => Err(format!(
+            "Site storage is in use by {}.",
+            answer.text().trim_start_matches("held ")
+        )),
+        _ => Err("This proxy keeps no site storage.".to_owned()),
+    }
+}
+
+fn put_back(proxy: &str, holder: &str, taken: &Taken) -> Result<(), String> {
+    let packed = folder::pack(&taken.data).map_err(|e| e.to_string())?;
+    let answer = remote::ask(
+        proxy,
+        "PUT",
+        &format!("/storage?holder={holder}&base={}", taken.version),
+        &packed,
+    )?;
+    if answer.status == 200 {
+        Ok(())
+    } else {
+        Err(answer.text())
+    }
+}
+
+/// The process the user started: it takes the storage out, runs the window
+/// as a child, and puts the storage back once the engine has let go of it.
+fn keep(args: &Args) -> ExitCode {
+    if let Err(why) = authority(&args.proxy).and_then(|pem| trust(&pem, &args.proxy)) {
+        eprintln!("sc-web-view: {why}");
+        return ExitCode::FAILURE;
+    }
+    let holder = holder();
+    let work = runtime_dir().join(&holder);
+    let taken = take(&args.proxy, &holder, args.take, &work);
+    let notice = taken
+        .as_ref()
+        .err()
+        .map(|why| format!("{why} What sites store in this window is not kept."));
+    if let Some(notice) = &notice {
+        eprintln!("sc-web-view: {notice}");
+    }
+
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("sc-web-view: cannot find itself to open the window");
+        return ExitCode::FAILURE;
+    };
+    let data = taken
+        .as_ref()
+        .map(|t| t.data.as_os_str())
+        .unwrap_or_default();
+    let child = Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env(DATA, data)
+        .env(NOTICE, notice.unwrap_or_default())
+        .stdin(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let child = match child {
+        Ok(child) => child,
+        Err(why) => {
+            eprintln!("sc-web-view: the window did not open: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let group = child.id();
+    let ok = wait(child, taken.is_ok().then_some((&args.proxy, &holder)));
+
+    if let Ok(taken) = &taken {
+        let until = Instant::now() + Duration::from_secs(5);
+        while group_lives(group) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Err(why) = put_back(&args.proxy, &holder, taken) {
+            eprintln!("sc-web-view: what sites stored in this window was not kept: {why}");
+        }
+        let _ = remote::ask(
+            &args.proxy,
+            "POST",
+            &format!("/storage/release?holder={holder}"),
+            &[],
+        );
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Runs until the window's process ends, telling the proxy this window still
+/// has the storage. A signal to stop closes the window first.
+fn wait(child: Child, held: Option<(&String, &String)>) -> bool {
+    let child = Rc::new(RefCell::new(child));
+    let ok = Rc::new(RefCell::new(false));
+    let main_loop = glib::MainLoop::new(None, false);
+    for signal in [SIGINT, SIGTERM] {
+        glib::unix_signal_add_local(
+            signal,
+            glib::clone!(
+                #[strong]
+                child,
+                move || {
+                    child.borrow_mut().stdin.take();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+    glib::timeout_add_local(
+        Duration::from_millis(200),
+        glib::clone!(
+            #[strong]
+            child,
+            #[strong]
+            ok,
+            #[strong]
+            main_loop,
+            move || match child.borrow_mut().try_wait() {
+                Ok(None) => glib::ControlFlow::Continue,
+                ended => {
+                    *ok.borrow_mut() = ended.is_ok_and(|s| s.is_some_and(|s| s.success()));
+                    main_loop.quit();
+                    glib::ControlFlow::Break
+                }
+            }
+        ),
+    );
+    if let Some((proxy, holder)) = held {
+        let (proxy, holder) = (proxy.clone(), holder.clone());
+        glib::timeout_add_seconds_local(HOLD_EVERY, move || {
+            match remote::ask(
+                &proxy,
+                "POST",
+                &format!("/storage/hold?holder={holder}"),
+                &[],
+            ) {
+                Ok(answer) if answer.status == 409 => {
+                    eprintln!(
+                        "sc-web-view: another window took the site storage ({}); \
+                         what this one stores is not kept",
+                        answer.text()
+                    );
+                    glib::ControlFlow::Break
+                }
+                _ => glib::ControlFlow::Continue,
+            }
+        });
+    }
+    main_loop.run();
+    let ok = *ok.borrow();
+    ok
 }
 
 /// What typing into the address field means: an address, or a search.
@@ -114,17 +338,35 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(why) = authority(&args.proxy).and_then(|pem| trust(&pem, &args.proxy)) {
-        eprintln!("sc-web-view: {why}");
-        return ExitCode::FAILURE;
-    }
+    let Some(data) = std::env::var_os(DATA) else {
+        return keep(&args);
+    };
+    let data = data.into_string().ok().filter(|d| !d.is_empty());
+    let notice = std::env::var(NOTICE).ok().filter(|n| !n.is_empty());
+
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().lock().read_to_end(&mut Vec::new());
+        glib::idle_add_once(|| {
+            if let Some(app) = gio::Application::default() {
+                app.quit();
+            }
+        });
+    });
 
     let app = gtk::Application::builder()
         .application_id("springchick.web")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    let Args { proxy, address } = args;
-    app.connect_activate(move |app| window(app, &proxy, address.as_deref()));
+    let Args { proxy, address, .. } = args;
+    app.connect_activate(move |app| {
+        window(
+            app,
+            &proxy,
+            address.as_deref(),
+            data.as_deref(),
+            notice.as_deref(),
+        )
+    });
     if app.run_with_args::<&str>(&[]) == glib::ExitCode::SUCCESS {
         ExitCode::SUCCESS
     } else {
@@ -132,8 +374,20 @@ fn main() -> ExitCode {
     }
 }
 
-fn window(app: &gtk::Application, proxy: &str, address: Option<&str>) {
-    let session = webkit::NetworkSession::new_ephemeral();
+fn window(
+    app: &gtk::Application,
+    proxy: &str,
+    address: Option<&str>,
+    data: Option<&str>,
+    notice: Option<&str>,
+) {
+    let session = match data {
+        Some(data) => {
+            let cache = Path::new(data).with_file_name("cache");
+            webkit::NetworkSession::new(Some(data), cache.to_str())
+        }
+        None => webkit::NetworkSession::new_ephemeral(),
+    };
     let settings = webkit::NetworkProxySettings::new(Some(&format!("http://{proxy}")), &[]);
     session.set_proxy_settings(webkit::NetworkProxyMode::Custom, Some(&settings));
     let view = webkit::WebView::builder()
@@ -170,6 +424,18 @@ fn window(app: &gtk::Application, proxy: &str, address: Option<&str>) {
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&bar);
+    if let Some(notice) = notice {
+        let label = gtk::Label::builder()
+            .label(notice)
+            .wrap(true)
+            .xalign(0.0)
+            .margin_start(10)
+            .margin_end(10)
+            .margin_bottom(4)
+            .build();
+        label.add_css_class("dim-label");
+        column.append(&label);
+    }
     column.append(&view);
 
     let window = gtk::ApplicationWindow::builder()
@@ -316,7 +582,14 @@ fn window(app: &gtk::Application, proxy: &str, address: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::destination;
+    use super::{destination, group_of};
+
+    #[test]
+    fn a_process_group_is_read_past_a_name_with_spaces_and_brackets() {
+        let stat = "4242 (Web (x) Content) S 4100 4101 4101 0 -1 4194560 1 0";
+        assert_eq!(group_of(stat), Some(4101));
+        assert_eq!(group_of("nonsense"), None);
+    }
 
     #[test]
     fn an_address_is_gone_to_and_anything_else_is_searched_for() {
