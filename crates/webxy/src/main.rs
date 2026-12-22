@@ -1370,7 +1370,27 @@ fn run(args: &Args) -> ExitCode {
     }
 }
 
-/// What typing into the address field means: an address, or a search.
+/// Whether text that is no web address is something to search for. Not
+/// what names a place of its own: an address of another scheme
+/// (`file:///home/me/notes.html`, `mailto:me@example.org`) or a path. A
+/// file opened with webxy, or a link of a kind it does not open, would
+/// otherwise have its name sent to the search engine.
+fn searched(typed: &str) -> bool {
+    let schemed = typed.split_once(':').is_some_and(|(scheme, rest)| {
+        let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        named && (rest.starts_with("//") || !typed.contains(char::is_whitespace))
+    });
+    let path = ["/", "~/", "./", "../"]
+        .iter()
+        .any(|start| typed.starts_with(start));
+    !schemed && !path
+}
+
+/// What typing into the address field means: an address, or a search, or
+/// nothing for what is neither ([`searched`]).
 fn destination(typed: &str) -> Option<String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -1379,10 +1399,10 @@ fn destination(typed: &str) -> Option<String> {
     if typed.starts_with("about:") {
         return Some(typed.to_owned());
     }
-    Some(sc_omnibar::as_url(typed).unwrap_or_else(|| {
+    sc_omnibar::as_url(typed).or_else(|| {
         let query: String = glib::Uri::escape_string(typed, None, true).into();
-        format!("https://duckduckgo.com/?q={query}")
-    }))
+        searched(typed).then(|| format!("https://duckduckgo.com/?q={query}"))
+    })
 }
 
 /// The proxy as the engine is given it: its address and nothing more.
@@ -2034,6 +2054,33 @@ mod tests {
             Some("https://duckduckgo.com/?q=fjord%20weather")
         );
         assert_eq!(destination("  "), None);
+    }
+
+    #[test]
+    fn a_file_or_an_address_of_another_scheme_is_never_searched_for() {
+        for local in [
+            "file:///home/me/notes.html",
+            "/home/me/notes.html",
+            "~/notes.html",
+            "./notes.html",
+            "../notes.html",
+            "mailto:me@example.org",
+            "javascript:alert(1)",
+            "data:text/html,secret",
+            "ftp://files.example.org/a",
+            "smb://nas/share/my notes.html",
+        ] {
+            assert_eq!(destination(local), None, "{local}");
+        }
+        // Words with a colon in them are words still.
+        assert_eq!(
+            destination("rust: the book").as_deref(),
+            Some("https://duckduckgo.com/?q=rust%3A%20the%20book")
+        );
+        assert_eq!(
+            destination("localhost:8000").as_deref(),
+            Some("http://localhost:8000")
+        );
     }
 
     #[test]
