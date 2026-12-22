@@ -14,6 +14,12 @@ use crate::Error;
 /// The program that shows a page, and what its Rex clients are called.
 pub const PROGRAM: &str = "webxy";
 
+/// Whether the app with desktop id `app` is the program that shows pages:
+/// links it would open are then pages of the session in view.
+pub fn is_browser(app: &str) -> bool {
+    app == PROGRAM
+}
+
 /// What a new page's block is called.
 const LABEL: &str = "web";
 
@@ -85,6 +91,13 @@ pub fn refused(e: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_webxy_s_links_are_pages() {
+        assert!(is_browser("webxy"));
+        assert!(!is_browser("librewolf"));
+        assert!(!is_browser("org.gnome.Epiphany"));
+    }
     use crate::proto::RpcError;
 
     const SOCK: &str = "/run/user/1000/rex/server.sock";

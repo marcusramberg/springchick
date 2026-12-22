@@ -271,8 +271,13 @@ holding one page block (`session.new_window`, where a new shell goes too),
 which opens beside the focused window. It answers `err` with the reason when
 the workspace in view is no session's, the address is none, the session's
 machine is not answering, or the server has no `com.fjordxy.web` creator.
-On a session's workspace the omnibar offers a typed address twice: the
-browser's row, and under it the row that opens it as a page.
+
+The omnibar has one row for a typed address, which opens it in the browser
+that opens links (`x-scheme-handler/https` in `mimeapps.list`). When that
+browser is webxy (`webxy.desktop`, which the package installs) and the
+workspace in view is a session's, the address opens as a page of the
+session; on any other workspace, and from a link another program opens, it
+is a window of webxy that is no block.
 
 - Closing a page's window by hand closes the window only, as with a
   terminal: the block stays in its session, and no window comes back for it
@@ -321,7 +326,7 @@ comes from the GPU.
 Seen in a nested springchick (winit, columns, 1920x1080, `dpi` 1 and 2) on
 a Rex 1.0.2 server of its own, all on one machine, launches without systemd
 scopes: a terminal and pages as columns of one session; `springchick page`
-and the omnibar's row; several pages asked for at once, with a page in
+and an omnibar row that has since gone; several pages asked for at once, with a page in
 focus and without, each window its own block's; one host, one drawing
 process and one hold on the storage for all of them; `navigate` and the
 page's own address field, each told to the block; `rex block close` closing

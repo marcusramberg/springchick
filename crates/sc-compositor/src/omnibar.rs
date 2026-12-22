@@ -589,12 +589,6 @@ impl State {
                 }
             }
             Target::Url(url) => self.open_url(&url, side),
-            Target::Page(url) => {
-                if let Err(why) = self.rex_page(&url, None) {
-                    let said = crate::notices::Said::News(format!("no page · {why}"));
-                    self.say("rex", said);
-                }
-            }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),
