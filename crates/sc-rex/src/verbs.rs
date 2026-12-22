@@ -503,6 +503,33 @@ mod tests {
     }
 
     #[test]
+    fn windows_moved_and_moved_back_are_in_order_on_the_server_each_time() {
+        let order = Arc::new(Mutex::new(vec!["a", "b", "c"]));
+        let kept = order.clone();
+        let (mut control, calls) = server(move |method, ask| {
+            let mut order = kept.lock().unwrap();
+            if method == "session.move_window" {
+                let at = |order: &[&str], key: &str| order.iter().position(|w| ask[key] == *w);
+                let from = at(&order, "window_id").unwrap();
+                let window = order.remove(from);
+                let before = at(&order, "before_window_id").unwrap();
+                order.insert(before, window);
+                return ok(json!({}));
+            }
+            shown("session:a", order.iter().map(|w| window(w, &[w])).collect())
+        });
+        let mut put = |blocks: [&str; 3]| {
+            order_windows(&mut control, "session:a", &blocks.map(String::from)).unwrap();
+            assert_eq!(*order.lock().unwrap(), blocks);
+        };
+        put(["b", "c", "a"]);
+        put(["a", "b", "c"]);
+        let asked = calls.lock().unwrap().len();
+        put(["a", "b", "c"]);
+        assert_eq!(calls.lock().unwrap().len(), asked + 1, "only looked");
+    }
+
+    #[test]
     fn a_block_gets_a_window_of_its_own_after_the_one_it_leaves() {
         let (mut control, calls) = server(|method, _| match method {
             "session.view" => shown(
