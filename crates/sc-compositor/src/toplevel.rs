@@ -466,7 +466,8 @@ impl State {
         };
 
         // Otherwise frecency waits for the real app_id in `app_id_changed`.
-        // A Rex block is not an app to rank.
+        // A Rex block is not an app to rank; an app in one is counted when
+        // its block is made.
         if id_from_launch && rex.is_none() {
             self.record_launch(&app_id);
         }
@@ -1103,7 +1104,7 @@ impl State {
         self.ui.retag_app(id, &new_id);
     }
 
-    fn record_launch(&mut self, app_id: &str) {
+    pub(crate) fn record_launch(&mut self, app_id: &str) {
         self.model
             .frecency
             .record_launch(app_id, sc_env::unix_secs());
