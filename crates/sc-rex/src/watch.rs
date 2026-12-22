@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::empty::Empties;
 use crate::link::BEAT;
-use crate::view::{self, Block};
+use crate::view::{self, Block, Kind};
 
 #[derive(Debug)]
 pub enum Input<'a> {
@@ -70,7 +70,8 @@ pub struct Seen {
     pub sessions: Vec<(String, Option<Vec<String>>)>,
     /// Every session's label on the server, by id.
     pub labels: HashMap<String, String>,
-    /// Each one's terminal blocks, as its view shows them.
+    /// Each one's blocks that are shown, terminals and web pages, as its
+    /// view has them.
     pub blocks: HashMap<String, Vec<Block>>,
     /// Every block's session, by block id, followed or not.
     pub homes: HashMap<String, String>,
@@ -252,14 +253,16 @@ impl Server {
             session.label = view["label"].as_str().unwrap_or_default().to_owned();
         }
         session.revision = revision;
-        let blocks = view::terminals(view);
+        let blocks = view::blocks(view);
         // The events say where a block went after this was read.
         for block in &blocks {
             let home = self.homes.entry(block.id.clone());
             home.or_insert_with(|| id.to_owned());
         }
         let mut effects = Vec::new();
-        for block in blocks.iter().filter(|_| watched) {
+        // Only a terminal has ports to ask for.
+        let terminals = blocks.iter().filter(|b| b.kind == Kind::Terminal);
+        for block in terminals.filter(|_| watched) {
             if self.asked.insert(block.id.clone()) {
                 let (session, block) = (id.to_owned(), block.id.clone());
                 effects.push(Effect::Ports { session, block });
@@ -842,6 +845,34 @@ mod tests {
         assert_eq!(watch.server.next(), None);
         let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
         assert!(watch.event(changed).is_empty());
+    }
+
+    #[test]
+    fn a_page_is_one_of_a_session_s_blocks_and_is_not_asked_for_ports() {
+        let mut watch = watching();
+        let mut shown = view(A, 2, &["block:1", "block:p"]);
+        shown["windows"][0]["layers"][0]["blocks"][1]["creator_name"] =
+            crate::proto::web::CREATOR.into();
+        let seq = watch.seq;
+        let effects = watch.take(Input::Viewed {
+            id: A,
+            view: &shown,
+            seq,
+        });
+        assert!(effects.is_empty(), "no ports of a page: {effects:?}");
+        let seen = watch.server.seen();
+        let kinds: Vec<(&str, Kind)> = seen.blocks[A]
+            .iter()
+            .map(|b| (b.id.as_str(), b.kind))
+            .collect();
+        assert_eq!(kinds, [("block:1", Kind::Terminal), ("block:p", Kind::Web)]);
+        assert_eq!(seen.homes["block:p"], A);
+        // Closed, it is in no session.
+        let fields = json!({"block_id": "block:p", "creator_name": "com.fjordxy.web",
+            "flavor": "com.fjordxy.web.page", "label": "page", "reason": "request"});
+        let effects = watch.event(in_session(A, "block_closed", fields));
+        assert_eq!(effects, [Effect::View(A.into())]);
+        assert!(!watch.server.seen().homes.contains_key("block:p"));
     }
 
     fn ports_changed(session: &str, block: &str, ports: &[u16]) -> Value {

@@ -58,6 +58,7 @@ mod render_scale;
 mod resources;
 mod rex;
 mod rex_draw;
+mod rex_page;
 mod rotation;
 mod shortcuts_inhibit;
 pub use sc_ui::scene;
