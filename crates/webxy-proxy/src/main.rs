@@ -10,6 +10,7 @@ mod jar;
 mod secret;
 mod shelf;
 mod store;
+mod wire;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -22,7 +23,7 @@ use hudsucker::certificate_authority::RcgenAuthority;
 use hudsucker::hyper::body::Bytes;
 use hudsucker::hyper::header::{
     HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, PROXY_AUTHENTICATE,
-    PROXY_AUTHORIZATION, SET_COOKIE,
+    PROXY_AUTHORIZATION, SET_COOKIE, UPGRADE,
 };
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
 use hudsucker::rustls::crypto::aws_lc_rs;
@@ -157,7 +158,20 @@ impl HttpHandler for Handler {
         if let Some(lines) = out.bounce {
             return bounce(&url, &lines).into();
         }
-        if let Some(value) = out.header.and_then(|h| HeaderValue::from_str(&h).ok()) {
+        let header = out.header.and_then(|all| {
+            if !to_websocket(&req) {
+                return Some(all);
+            }
+            let (kept, fewer) = wire::ascii_only(&all);
+            if fewer {
+                eprintln!(
+                    "webxy-proxy: a WebSocket of {} goes without its cookies that are not ASCII",
+                    url.host_str().unwrap_or_default()
+                );
+            }
+            kept
+        });
+        if let Some(value) = header.and_then(|h| cookie_value(&h, &url)) {
             req.headers_mut().insert(COOKIE, value);
         }
         self.asked = Some(Asked {
@@ -182,7 +196,7 @@ impl HttpHandler for Handler {
             .headers()
             .get_all(SET_COOKIE)
             .iter()
-            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .map(wire::read)
             .collect();
         res.headers_mut().remove(SET_COOKIE);
         let got = lock(&self.shared.jar).incoming(
@@ -196,7 +210,7 @@ impl HttpHandler for Handler {
             self.shared.dirty();
         }
         for line in got.to_client {
-            if let Ok(value) = HeaderValue::from_str(&line) {
+            if let Some(value) = cookie_value(&line, &asked.url) {
                 res.headers_mut().append(SET_COOKIE, value);
             }
         }
@@ -205,13 +219,27 @@ impl HttpHandler for Handler {
 }
 
 fn cookie_header(req: &Request<Body>) -> Option<String> {
-    let parts: Vec<&str> = req
-        .headers()
-        .get_all(COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .collect();
+    let all = req.headers().get_all(COOKIE);
+    let parts: Vec<String> = all.iter().map(wire::read).collect();
     (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// A line of cookies as a header. One no header can hold is said, without
+/// what is in it.
+fn cookie_value(line: &str, url: &Url) -> Option<HeaderValue> {
+    let value = wire::write(line);
+    if value.is_none() {
+        eprintln!(
+            "webxy-proxy: cookies of {} do not fit in a header and are left out",
+            url.host_str().unwrap_or_default()
+        );
+    }
+    value
+}
+
+fn to_websocket(req: &Request<Body>) -> bool {
+    let to = req.headers().get(UPGRADE).and_then(|v| v.to_str().ok());
+    to.is_some_and(|to| to.trim().eq_ignore_ascii_case("websocket"))
 }
 
 /// What the engine said of a request besides its cookies.
@@ -269,7 +297,7 @@ fn bounce(url: &Url, lines: &[String]) -> Response<Body> {
     res.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     for line in lines {
-        if let Ok(value) = HeaderValue::from_str(line) {
+        if let Some(value) = cookie_value(line, url) {
             res.headers_mut().append(SET_COOKIE, value);
         }
     }

@@ -1050,6 +1050,30 @@ fn a_window_does_not_bring_back_a_cookie_that_ended_with_the_session() {
 }
 
 #[test]
+fn a_cookie_that_is_not_ascii_is_kept_and_sent_back_byte_for_byte() {
+    use crate::wire;
+    use hudsucker::hyper::header::HeaderValue;
+    // UTF-8 whose last byte is 0xA0, and Latin-1.
+    for value in ["voil\u{e0}".as_bytes(), b"bl\xe5b\xe6r\x85"] {
+        let bytes = [b"city=", value].concat();
+        let line = wire::read(&HeaderValue::from_bytes(&bytes).unwrap());
+        let (mut jar, mut engine) = (Jar::new(), Engine::default());
+        let got = page(&mut jar, &mut engine, "w", SITE, &[&line]);
+        let given = wire::write(theirs(&got.to_client)[0]).unwrap();
+        assert_eq!(given.as_bytes(), bytes);
+        let sent = |got: Round| wire::write(&got.upstream.unwrap()).unwrap();
+        let next = page(&mut jar, &mut engine, "w", SITE, &[]);
+        assert!(!next.changed);
+        assert_eq!(sent(next).as_bytes(), bytes);
+        // And after a restart, to another window.
+        let mut jar = Jar::load(&jar.save()).unwrap();
+        let mut other = Engine::default();
+        let got = round(&mut jar, &mut other, "w2", SITE, &typed(), "", &[]);
+        assert_eq!(sent(got).as_bytes(), bytes);
+    }
+}
+
+#[test]
 fn a_window_that_has_long_asked_for_nothing_is_forgotten() {
     let mut jar = Jar::new();
     let start = Instant::now();
