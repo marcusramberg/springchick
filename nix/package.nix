@@ -225,6 +225,9 @@ rustPlatform.buildRustPackage {
     # And the client half, which draws the page.
     "-p"
     "webxy"
+    # And the Rex plugin that makes a page a block of a session.
+    "-p"
+    "webxy-block"
   ];
 
   cargoTestFlags = [ "--workspace" ];
