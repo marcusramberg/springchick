@@ -141,12 +141,21 @@ fn text<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, Refusal> {
     }
 }
 
-/// Base64's letters, of either alphabet. The blob is not decoded: it may be
-/// a megabyte, and only the window reads it.
+/// Base64 as the window writes it: the standard alphabet, in fours, with
+/// `=` only as the last one or two. Empty is none. The blob is not decoded:
+/// it may be a megabyte, and only the window reads it.
 fn session_ok(session: &str) -> bool {
-    session
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
+    let bytes = session.as_bytes();
+    let padding = bytes
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|&&b| b == b'=')
+        .count();
+    bytes.len().is_multiple_of(4)
+        && bytes[..bytes.len() - padding]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
 }
 
 fn cut(title: &str) -> &str {
@@ -204,17 +213,9 @@ impl Page {
     /// The window says what the page now is. A title left out stays while
     /// the address does, and is forgotten with it; a session left out stays.
     pub fn report(&mut self, args: &Value) -> Result<Outcome, Refusal> {
-        let url = match args.get("url") {
-            Some(Value::String(url)) => url.as_str(),
-            Some(_) => return Err(Refusal::bad("url must be a string")),
-            None => return Err(Refusal::bad("url is required")),
-        };
-        if url.len() > URL_MAX {
-            return Err(Refusal::bad(format!(
-                "url is {} bytes, more than {URL_MAX}",
-                url.len()
-            )));
-        }
+        // What is stored here is what another window opens, so it is held to
+        // the same rule as what is asked for.
+        let url = address(args.get("url"))?;
         let title = match text(args, "title")? {
             Some(title) => cut(title),
             None if url == self.url => self.title.as_str(),
@@ -237,7 +238,7 @@ impl Page {
                 changed: false,
             });
         }
-        let (url, title, session) = (url.to_owned(), title.to_owned(), session.to_owned());
+        let (title, session) = (title.to_owned(), session.to_owned());
         self.url = url;
         self.title = title;
         self.session = session;
@@ -447,13 +448,48 @@ mod tests {
     }
 
     #[test]
-    fn a_window_may_report_an_address_nobody_may_ask_for() {
-        let mut page = page("about:blank");
-        let outcome = page.report(&json!({"url": "file:///tmp/a.html"})).unwrap();
-        assert!(outcome.changed);
-        assert!(page
-            .navigate(&json!({"url": "file:///tmp/a.html"}))
-            .is_err());
+    fn a_report_is_held_to_the_addresses_that_may_be_asked_for() {
+        let mut page = page("https://example.org/");
+        let before = page.clone();
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hello",
+        ] {
+            let refusal = page
+                .report(&json!({"url": url, "title": "x", "session": "AAEC"}))
+                .unwrap_err();
+            assert_eq!(refusal.code, BAD, "{url}");
+            assert_eq!(
+                refusal.message,
+                "url must be about:blank or start with http:// or https://"
+            );
+            // A refusal carries no events, and nothing moved.
+            assert_eq!(page, before);
+        }
+        for url in ["about:blank", "https://example.org/two"] {
+            assert!(page.report(&json!({"url": url})).unwrap().changed);
+        }
+    }
+
+    #[test]
+    fn a_session_is_well_formed_base64_of_the_standard_alphabet() {
+        // "", "f", "fo", "foo", "foobar" and three bytes of high bits.
+        for good in ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYmFy", "+/+/"] {
+            assert!(session_ok(good), "{good:?}");
+        }
+        for bad in [
+            "Z", "Zg", "Zm8", "Zm9vY", "Zg=", "Z===", "====", "=Zm9", "Zg==Zm9v", "Zm=v", "-_-_",
+            "+/-_", "Zm9\n",
+        ] {
+            assert!(!session_ok(bad), "{bad:?}");
+            let mut page = page("about:blank");
+            let refusal = page
+                .report(&json!({"url": "https://a/", "session": bad}))
+                .unwrap_err();
+            assert_eq!(refusal.message, "session must be base64");
+            assert_eq!(page.revision, 0);
+        }
     }
 
     #[test]
