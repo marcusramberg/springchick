@@ -5,7 +5,7 @@
 //! `block_closed`. The ports a followed session's blocks listen on are asked
 //! for once, and then kept from `ports_changed`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use serde_json::Value;
@@ -32,8 +32,9 @@ pub enum Input<'a> {
         others: Vec<String>,
         seq: u64,
     },
-    /// The answer of a terminal block's `ports`, or nothing when the server
-    /// would not say.
+    /// The answer of a terminal block's `ports`, or none when the server
+    /// would not say. One that did not come in time is not told: what was
+    /// known stands, and `ports_changed` says the rest.
     Ports { block: &'a str, ports: Vec<u16> },
     /// The server would not show the session's view.
     Unread(&'a str),
@@ -61,6 +62,16 @@ pub enum Effect {
     },
     /// End the session: it had no window for a beat.
     End(String),
+}
+
+impl Effect {
+    /// Takes the call to make next: a block's ports only once nothing else
+    /// is left, so that a server slow to look for them holds up no more.
+    pub fn next(calls: &mut VecDeque<Effect>) -> Option<Effect> {
+        let ports = |call: &Effect| matches!(call, Effect::Ports { .. });
+        let at = calls.iter().position(|call| !ports(call));
+        calls.remove(at.unwrap_or(0))
+    }
 }
 
 /// The followed sessions as they are now.
@@ -900,6 +911,15 @@ mod tests {
             [ports_of(A, "block:3")]
         );
         assert!(watch.viewed(B, 2, &["block:2", "block:5"]).is_empty());
+    }
+
+    #[test]
+    fn ports_are_asked_for_after_every_other_call() {
+        let (one, two) = (ports_of(A, "block:1"), ports_of(A, "block:2"));
+        let view = Effect::View(A.into());
+        let mut calls = VecDeque::from([one.clone(), view.clone(), two.clone(), Effect::List]);
+        let order: Vec<Effect> = std::iter::from_fn(|| Effect::next(&mut calls)).collect();
+        assert_eq!(order, [view, Effect::List, one, two]);
     }
 
     #[test]

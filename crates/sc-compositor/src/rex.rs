@@ -836,8 +836,9 @@ impl Joined {
         end
     }
 
-    /// Makes one call and tells the sessions its answer.
-    fn make(&mut self, call: Call, told: &Teller) -> Result<(), sc_rex::Error> {
+    /// Makes one call and tells the sessions its answer. False when none
+    /// came in time to a call the watch can do without.
+    fn make(&mut self, call: Call, told: &Teller) -> Result<bool, sc_rex::Error> {
         let now = Instant::now();
         match call {
             Call::List => {
@@ -863,7 +864,7 @@ impl Joined {
                     Ok((clients, seq)) => (link::others(&clients, &self.me, &ours), seq),
                     Err(e) if verbs::gone(&e) => {
                         self.take(Input::Gone(id), now);
-                        return Ok(());
+                        return Ok(true);
                     }
                     // The server answered, and the session is there.
                     Err(sc_rex::Error::Rpc(_)) => (Vec::new(), 0),
@@ -872,13 +873,9 @@ impl Joined {
                 self.take(Input::Clients { id, others, seq }, now);
             }
             Call::Ports { session, block } => {
-                let ports = match verbs::ports(&mut self.control, &session, &block) {
-                    Ok(reply) => sc_rex::ports::listening(&reply),
-                    Err(sc_rex::Error::Rpc(e)) => {
-                        debug!(%e.message, block, "the Rex server would not list a block's ports");
-                        Vec::new()
-                    }
-                    Err(e) => return Err(e),
+                let Some(ports) = verbs::ports(&mut self.control, &session, &block)? else {
+                    debug!(block, "the Rex server did not list a block's ports in time");
+                    return Ok(false);
                 };
                 let block = block.as_str();
                 self.take(Input::Ports { block, ports }, now);
@@ -900,17 +897,22 @@ impl Joined {
                 Err(e) => return Err(e),
             },
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Takes the events and makes the calls they ask for, until none is left.
+    /// Takes the events and makes the calls they ask for, until none is left
+    /// or the server let one's time run out: the beat is due by then, and its
+    /// ping tells a slow server from one that is gone. The rest, all of them
+    /// for ports, come after it.
     fn settle(&mut self, told: &Teller) -> Result<(), sc_rex::Error> {
         loop {
             self.drain()?;
-            let Some(call) = self.calls.pop_front() else {
+            let Some(call) = Call::next(&mut self.calls) else {
                 return Ok(());
             };
-            self.make(call, told)?;
+            if !self.make(call, told)? {
+                return Ok(());
+            }
         }
     }
 
