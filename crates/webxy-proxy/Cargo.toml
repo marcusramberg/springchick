@@ -12,3 +12,6 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 cookie = "0.18"
 cookie_store = "0.22"
 url = "2"
+publicsuffix = "2"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.22"

@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::store::{private_dir, write_private};
+use crate::store::{private_dir, profile_ok, write_private};
 
 /// A window that has said nothing for this long has lost its hold.
 pub const LAPSE: Duration = Duration::from_secs(90);
@@ -32,17 +32,12 @@ pub struct Shelf {
 
 impl Shelf {
     pub fn open(state: &Path, profile: &str) -> io::Result<Self> {
-        let name: String = profile
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let dir = state.join("storage").join(name);
+        if !profile_ok(profile) {
+            return Err(io::Error::other("not a profile name"));
+        }
+        let all = state.join("storage");
+        private_dir(&all)?;
+        let dir = all.join(profile);
         private_dir(&dir)?;
         Ok(Self { dir, held: None })
     }
@@ -79,25 +74,28 @@ impl Shelf {
         self.dir.join(format!("{version}.tar"))
     }
 
+    /// Gives `holder` the storage. If the stored copy cannot be read that is
+    /// an error and nobody is given it: an empty copy handed out under the
+    /// stored one's version would later be put back over it.
     pub fn take(
         &mut self,
         holder: &str,
         force: bool,
         now: Instant,
-    ) -> Result<(u64, Vec<u8>), Refused> {
+    ) -> io::Result<Result<(u64, Vec<u8>), Refused>> {
         if !force {
             if let Some(other) = self.other(holder, now) {
-                return Err(Refused::Held(other.to_owned()));
+                return Ok(Err(Refused::Held(other.to_owned())));
             }
         }
-        self.grant(holder, now);
         let version = self.version();
         let bytes = if version == 0 {
             Vec::new()
         } else {
-            fs::read(self.path(version)).unwrap_or_default()
+            fs::read(self.path(version))?
         };
-        Ok((version, bytes))
+        self.grant(holder, now);
+        Ok(Ok((version, bytes)))
     }
 
     pub fn hold(&mut self, holder: &str, now: Instant) -> Result<(), Refused> {
@@ -126,6 +124,7 @@ impl Shelf {
         let partial = self.dir.join("incoming");
         write_private(&partial, bytes)?;
         fs::rename(&partial, self.path(next))?;
+        fs::File::open(&self.dir)?.sync_all()?;
         if current != 0 {
             let _ = fs::remove_file(self.path(current));
         }
@@ -154,10 +153,13 @@ mod tests {
     fn what_one_window_puts_back_the_next_takes_out() {
         let (mut shelf, dir) = shelf("round");
         let now = Instant::now();
-        assert_eq!(shelf.take("a", false, now), Ok((0, Vec::new())));
+        assert_eq!(shelf.take("a", false, now).unwrap(), Ok((0, Vec::new())));
         assert_eq!(shelf.put("a", 0, b"one", now).unwrap(), Ok(1));
         shelf.release("a");
-        assert_eq!(shelf.take("b", false, now), Ok((1, b"one".to_vec())));
+        assert_eq!(
+            shelf.take("b", false, now).unwrap(),
+            Ok((1, b"one".to_vec()))
+        );
         assert_eq!(shelf.put("b", 1, b"two", now).unwrap(), Ok(2));
         assert_eq!(Shelf::open(&dir, "default").unwrap().version(), 2);
         assert!(!dir.join("storage/default/1.tar").exists());
@@ -168,9 +170,9 @@ mod tests {
     fn a_second_window_is_refused_until_the_first_lets_go_or_falls_silent() {
         let (mut shelf, dir) = shelf("held");
         let now = Instant::now();
-        shelf.take("a", false, now).unwrap();
+        shelf.take("a", false, now).unwrap().unwrap();
         assert_eq!(
-            shelf.take("b", false, now),
+            shelf.take("b", false, now).unwrap(),
             Err(Refused::Held("a".to_owned()))
         );
         assert_eq!(shelf.hold("b", now), Err(Refused::Held("a".to_owned())));
@@ -179,10 +181,10 @@ mod tests {
             Err(Refused::Held("a".to_owned()))
         );
         assert_eq!(shelf.hold("a", now + LAPSE / 2), Ok(()));
-        assert!(shelf.take("b", false, now + LAPSE).is_err());
-        assert!(shelf.take("b", false, now + LAPSE * 2).is_ok());
+        assert!(shelf.take("b", false, now + LAPSE).unwrap().is_err());
+        assert!(shelf.take("b", false, now + LAPSE * 2).unwrap().is_ok());
         shelf.release("b");
-        assert!(shelf.take("c", false, now + LAPSE * 2).is_ok());
+        assert!(shelf.take("c", false, now + LAPSE * 2).unwrap().is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -190,12 +192,51 @@ mod tests {
     fn a_window_whose_copy_was_overtaken_cannot_put_it_back() {
         let (mut shelf, dir) = shelf("stale");
         let now = Instant::now();
-        shelf.take("a", false, now).unwrap();
-        shelf.take("b", true, now).unwrap();
+        shelf.take("a", false, now).unwrap().unwrap();
+        shelf.take("b", true, now).unwrap().unwrap();
         assert_eq!(shelf.put("b", 0, b"b's", now).unwrap(), Ok(1));
         shelf.release("b");
         assert_eq!(shelf.put("a", 0, b"a's", now).unwrap(), Err(Refused::Stale));
-        assert_eq!(shelf.take("c", false, now), Ok((1, b"b's".to_vec())));
+        assert_eq!(
+            shelf.take("c", false, now).unwrap(),
+            Ok((1, b"b's".to_vec()))
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stored_copy_that_cannot_be_read_is_an_error_and_is_not_given_out() {
+        let (mut shelf, dir) = shelf("unreadable");
+        let now = Instant::now();
+        // A folder where the copy should be: reading it fails.
+        fs::create_dir(dir.join("storage/default/3.tar")).unwrap();
+        assert!(shelf.take("a", false, now).is_err());
+        assert!(shelf.take("a", true, now).is_err());
+        // Nobody was given it, so the next window is not told "held a".
+        assert!(shelf.hold("b", now).is_ok());
+        assert_eq!(shelf.version(), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_does_not_have_the_storage_releases_nothing() {
+        let (mut shelf, dir) = shelf("release");
+        let now = Instant::now();
+        shelf.take("a", false, now).unwrap().unwrap();
+        shelf.release("b");
+        assert_eq!(shelf.hold("b", now), Err(Refused::Held("a".to_owned())));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_storage_folders_are_the_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, dir) = shelf("modes");
+        for sub in ["storage", "storage/default"] {
+            let mode = fs::metadata(dir.join(sub)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{sub}");
+        }
+        assert!(Shelf::open(&dir, "a/b").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
