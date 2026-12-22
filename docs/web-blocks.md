@@ -102,13 +102,20 @@ Three kinds of process run the one program.
   one engine under it. A second window is a second window of that process,
   so both see the same localStorage at once.
 
+What the host, the windows' process and the engine say goes to
+`host-….log` beside the host's socket. A host adds to what the one before
+it said, and starts the file over when it is larger than 1 MiB. A `webxy`
+whose host would not start says why, or names that file.
+
 The host takes the storage from the proxy when it starts, unpacks it in its
 folder under `$XDG_RUNTIME_DIR/webxy`, tells the proxy every 30 seconds that
 it still has the version it took, and puts it back when its last window has
 closed and the engine has let go of the folder. It waits 30 seconds for the
 process that draws the windows and the engine under it, then asks them to
 end, and five seconds later kills them with their group: what a killed
-engine leaves is packed as what a crashed one leaves would be read. Then
+engine leaves is packed as what a crashed one leaves would be read. A put
+says which engine wrote it, and a host that takes storage a newer WebKitGTK
+wrote says so under its windows' address fields and goes on with it. Then
 the host ends. A `webxy` run while a host is ending waits for it (45
 seconds at most) and starts the next.
 
@@ -304,12 +311,19 @@ it.
   open`, for as long as it runs.
 - The window opens on the block's `state`: the address and, when the
   engine can read them, back and forward. What it browses to it tells the
-  block with `report`, at most twice a second and off its main loop.
+  block with `report`, at most twice a second and off its main loop, with
+  the revision it is based on. A report that fails is sent again, 1 to 30
+  seconds apart, until the block takes it or a newer one replaces it. The
+  last one at closing gets one try, and a host that is ending waits ten
+  seconds at most for all of them. Told that a report was stale, the window
+  goes where its block was asked to go.
 - The host follows `rex events -s SESSION --json`, once for each session
   with a window. `navigate_asked` makes the block's window load the
   address; `block_closed` closes it. While the stream is down the window
   says under its address field that the session's server is not answering,
-  and the host tries again.
+  and the host tries again. Once the stream has held for five seconds the
+  host reads each block's `state` and sends a window where its block was
+  asked to go meanwhile.
 - Ctrl+N asks the session for a page in a window of its own, where a new
   shell would go, so the new window is a block too and is kept with the
   session: `rex api call session.new_window` with a `com.fjordxy.web.page`
@@ -441,8 +455,16 @@ Limits, plainly:
   that started them, so every page of the profile shares that page's scope,
   its accounting and its limits; the later pages' own scopes hold only the
   small `webxy` that was run.
-- A `navigate` asked while the host's events stream is down is missed by
-  the window: the block has the new address and the window the old page.
+- A `navigate` asked while the host's events stream is down reaches the
+  window when the stream is back, or with the answer to the window's next
+  report. A block closed in that time is not noticed: its window stays
+  open, and its reports are tried again every 30 seconds.
+- A report the block refuses for good (a page that is at no web address)
+  is tried again every 30 seconds until the page changes or the window
+  closes.
+- A line of the engine's output that is not UTF-8 ends the host's reading
+  of the windows' process: it then hears of no more reports or closed
+  windows.
 - The proxy outlives the plugin, the server and springchick. Nothing stops
   it.
 - Whoever may call a block's methods gets the profile's token from `proxy`:
