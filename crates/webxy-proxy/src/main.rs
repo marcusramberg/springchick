@@ -69,6 +69,12 @@ impl Shared {
         let store = lock(&self.store);
         let cookies = {
             let mut jar = lock(&self.jar);
+            if !jar.asked() {
+                // Nothing has changed, and to date the cookies anew would
+                // pass for use.
+                return;
+            }
+            jar.end_if_silent(Instant::now());
             jar.prune();
             jar.save()
         };

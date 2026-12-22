@@ -944,6 +944,111 @@ fn the_jar_survives_being_saved() {
     assert_eq!(names(got.upstream), "keepsid");
 }
 
+const TWO_KINDS: [&str; 2] = ["sid=abc; Path=/", "keep=1; Path=/; Max-Age=864000"];
+
+/// One request some time after the others, without a response.
+fn later(jar: &mut Jar, engine: &Engine, window: &str, now: Instant) -> Outgoing {
+    let header = engine.header("sln");
+    let fetch = script("same-origin");
+    jar.outgoing(window, &url(SITE), header.as_deref(), &fetch, now)
+}
+
+#[test]
+fn a_session_cookie_lasts_while_windows_ask_at_least_once_a_day() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &TWO_KINDS);
+    let start = Instant::now();
+    let most = SESSION_END - Duration::from_secs(60);
+    for days in 1..4 {
+        let out = later(&mut jar, &engine, "w", start + most * days);
+        assert!(!out.changed);
+        assert_eq!(names(out.header), "keepsid");
+    }
+    assert_eq!(Jar::load(&jar.save()).unwrap().len(), 2);
+}
+
+#[test]
+fn a_silent_day_ends_the_session_cookies_and_no_others() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &TWO_KINDS);
+    page(&mut jar, &mut engine, "w", SITE, &["hid=1; HttpOnly"]);
+    let over = Instant::now() + SESSION_END;
+    let out = jar.outgoing("new", &url(SITE), None, &typed(), over);
+    assert!(out.changed);
+    assert_eq!(out.header.as_deref(), Some("keep=1"));
+    assert_eq!(jar.len(), 1);
+    let again = jar.outgoing("new", &url(SITE), None, &typed(), over);
+    assert!(!again.changed);
+
+    // Where the first request is sent round, the change is told all the same.
+    page(&mut jar, &mut engine, "w", SITE, &["sid=2"]);
+    let blind = Fetch {
+        safe: true,
+        get: true,
+        navigating: true,
+        ..Fetch::default()
+    };
+    let plain = url("http://plain.example/");
+    let out = jar.outgoing("x", &plain, None, &blind, over + SESSION_END);
+    assert!(out.bounce.is_some() && out.changed);
+
+    // A jar nothing has asked since it was loaded ends nothing by this.
+    page(&mut jar, &mut engine, "w", SITE, &["sid=3"]);
+    let mut loaded = Jar::load(&jar.save()).unwrap();
+    assert!(!loaded.asked());
+    assert!(!loaded.end_if_silent(over + SESSION_END * 9));
+    assert_eq!(loaded.len(), 2);
+}
+
+/// The window still holds `sid` and asks: it is not sent on nor kept, and
+/// the window is told to drop it.
+fn stays_ended(jar: &mut Jar, engine: &mut Engine, now: Instant) {
+    assert!(engine.header("sln").unwrap().contains("sid=abc"));
+    let out = later(jar, engine, "w", now);
+    assert_eq!(out.header.as_deref(), Some("keep=1"));
+    let got = jar.incoming("w", &url(SITE), &[], &out.carry, now);
+    assert!(got
+        .to_client
+        .contains(&"sid=; Path=/; Max-Age=0".to_owned()));
+    engine.take(&got.to_client);
+    let next = later(jar, engine, "w", now);
+    assert_eq!(next.header.as_deref(), Some("keep=1"));
+    assert!(!next.changed);
+    assert_eq!(jar.len(), 1);
+
+    // A script that sets it anew afterwards is making a new cookie.
+    engine.script_sets("sid", Some("abc"));
+    let anew = later(jar, engine, "w", now);
+    assert!(anew.changed);
+    assert_eq!(names(anew.header), "keepsid");
+}
+
+#[test]
+fn a_window_does_not_bring_back_a_cookie_that_ended_with_the_session() {
+    let over = Instant::now() + SESSION_END * 2;
+    let fresh = || {
+        let (mut jar, mut engine) = (Jar::new(), Engine::default());
+        page(&mut jar, &mut engine, "w", SITE, &TWO_KINDS);
+        page(&mut jar, &mut engine, "w", SITE, &[]);
+        (jar, engine)
+    };
+    // The first to ask after the silence.
+    let (mut jar, mut engine) = fresh();
+    stays_ended(&mut jar, &mut engine, over);
+
+    // Another window asked first, and what this one held was forgotten.
+    let (mut jar, mut engine) = fresh();
+    jar.outgoing("new", &url(SITE), None, &typed(), over);
+    assert!(!jar.windows.contains_key("w"));
+    stays_ended(&mut jar, &mut engine, over);
+
+    // The session ended while no proxy ran.
+    let (jar, mut engine) = fresh();
+    let mut jar = Jar::load(&jar.save()).unwrap();
+    assert!(jar.end_session());
+    stays_ended(&mut jar, &mut engine, over);
+}
+
 #[test]
 fn a_window_that_has_long_asked_for_nothing_is_forgotten() {
     let mut jar = Jar::new();
