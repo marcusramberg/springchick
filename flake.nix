@@ -133,6 +133,9 @@
             pkgs.vim
             pkgs.wl-clipboard
             pkgs.wtype
+            # sc-web-view's engine.
+            pkgs.gtk4
+            pkgs.webkitgtk_6_0
           ];
           # bindgen for skia-safe needs libclang. winit/EGL dlopen their libs at
           # runtime, hence LD_LIBRARY_PATH.
@@ -152,6 +155,9 @@
                 pkgs.libgbm
               ]
             }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            # sc-web-view: TLS for WebKit's network process, and GTK's settings.
+            export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
+            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
             # There's no rustup; these must match the rustc that built the binaries.
             export LLVM_COV="${rust}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin/llvm-cov"
             export LLVM_PROFDATA="${rust}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin/llvm-profdata"

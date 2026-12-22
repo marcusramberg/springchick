@@ -24,6 +24,7 @@ members = [
   "crates/sc-rex",
   "crates/sc-web",
   "crates/sc-web-proxy",
+  "crates/sc-web-view",
   "crates/sc-osk",
   "crates/sc-notices",
   "crates/sc-status",
