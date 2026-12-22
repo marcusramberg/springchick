@@ -10,8 +10,9 @@ Two prototypes live on `feat/web-block`.
 
 ## A browser whose profile lives on a server
 
-Nothing drawn crosses between machines. The server fetches and keeps the
-cookies; each machine runs the engine and draws the page.
+Nothing drawn crosses between machines. The server fetches, keeps the
+cookies and, between windows, what sites store in the browser; each machine
+runs the engine and draws the page.
 
 - `sc-web-proxy` runs where the profile lives. It answers HTTPS with a
   private authority made on first run, adds the profile's cookies to each
@@ -23,6 +24,11 @@ cookies; each machine runs the engine and draws the page.
   an address field (an address, or a search), back, forward and reload. It
   asks the proxy for its authority at `http://web-block.proxy/ca.pem` and
   trusts only that.
+- What sites store in the engine (localStorage, IndexedDB, service workers)
+  is the engine's data folder. The window takes it from the proxy when it
+  opens, unpacks it under `$XDG_RUNTIME_DIR/sc-web-view`, and sends it back
+  and removes it when it closes. The proxy keeps it packed under
+  `storage/PROFILE` in its state folder.
 
 ```bash
 sc-web-proxy                                   # on the server: 127.0.0.1:7298
@@ -35,12 +41,25 @@ Log in on one machine, open the site on the other, and it is logged in.
 
 Anyone who reaches the proxy is logged in as its owner on every site, and it
 asks for nothing, so it listens on `127.0.0.1` unless told otherwise
-(`--listen`). `--profile NAME` keeps a separate set of cookies.
+(`--listen`). `--profile NAME` keeps a separate set of cookies and storage.
+
+One window has the storage at a time. A second window says who has it and
+runs without: what sites store in it is not kept. `sc-web-view --take` takes
+the storage from a window elsewhere, and what that window stored since it
+opened is then refused when it closes. A window that says nothing for 90
+seconds (a crash, a closed lid) has lost its hold. Cookies are not part of
+this: every window has them at once.
+
+The storage goes back only when the window closes, so a crash or a lost
+connection loses what was stored since it opened. `sc-web-view` is two
+processes for this: the one that was started puts the storage back after
+the one with the window, and the engine under it, have ended.
 
 Not there yet:
 
-- localStorage, IndexedDB and service workers stay in the engine and are
-  gone when the window closes (the spec's step 4).
+- Site storage is whole-folder and one window at a time (the spec's step
+  4). It is WebKit's own layout, so another engine could not read it, and it
+  travels whole and unpacked into memory each time.
 - Open tabs and history are not kept on the server; one window is one page.
 - The window is an app of its own, not yet a block in a session (step 5),
   and nothing starts the proxy for you.
