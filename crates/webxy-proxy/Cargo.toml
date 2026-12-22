@@ -15,3 +15,6 @@ url = "2"
 publicsuffix = "2"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "sync", "time"] }

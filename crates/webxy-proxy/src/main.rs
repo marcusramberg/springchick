@@ -12,8 +12,9 @@ mod shelf;
 mod store;
 mod wire;
 
+use std::future::Future;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,6 +29,7 @@ use hudsucker::hyper::header::{
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::{Body, HttpContext, HttpHandler, Proxy, RequestOrResponse};
+use tokio::net::TcpListener;
 use url::Url;
 
 use gate::{Gate, Tunnel};
@@ -499,33 +501,95 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> Result<(), String> {
-    store::private_dir(&args.state).map_err(|e| format!("{}: {e}", args.state.display()))?;
-    // Before anything of the profile is read: kept until the process ends.
-    let _claim = match store::claim(&args.state, &args.profile) {
+/// A profile that is this process's, read and ready to serve.
+struct Opened {
+    /// Kept until the proxy has ended.
+    _claim: store::Claim,
+    authority: ca::Authority,
+    token: String,
+    jar: Jar,
+    store: Store,
+    shelf: Shelf,
+}
+
+fn open(state: &Path, profile: &str) -> Result<Opened, String> {
+    store::private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    // Before anything of the profile is read.
+    let claim = match store::claim(state, profile) {
         Ok(Ok(claim)) => claim,
         Ok(Err(who)) => {
             return Err(format!(
-                "profile {} is in use by another webxy-proxy (pid {who}) on {}; \
+                "profile {profile} is in use by another webxy-proxy (pid {who}) on {}; \
                  one proxy serves a profile, so use that one or another --profile",
-                args.profile,
-                args.state.display()
+                state.display()
             ))
         }
         Err(e) => return Err(format!("the profile's lock: {e}")),
     };
-    let authority = ca::load_or_make(&args.state).map_err(|e| format!("the authority: {e}"))?;
-    let store = Store::open(&args.state, &args.profile).map_err(|e| format!("the profile: {e}"))?;
+    let authority = ca::load_or_make(state).map_err(|e| format!("the authority: {e}"))?;
+    let store = Store::open(state, profile).map_err(|e| format!("the profile: {e}"))?;
     let token = {
         // Made once, as the authority is: a proxy of another profile may be
         // starting on the same new folder.
-        let lock = store::exclusive(&args.state.join("token.lock"));
+        let lock = store::exclusive(&state.join("token.lock"));
         let _one_at_a_time = lock.map_err(|e| format!("the token: {e}"))?;
-        secret::load_or_make(&args.state).map_err(|e| format!("the token: {e}"))?
+        secret::load_or_make(state).map_err(|e| format!("the token: {e}"))?
     };
     let jar = store.jar()?;
-    let kept = jar.len();
-    let shelf = Shelf::open(&args.state, &args.profile).map_err(|e| format!("the storage: {e}"))?;
+    let shelf = Shelf::open(state, profile).map_err(|e| format!("the storage: {e}"))?;
+    Ok(Opened {
+        _claim: claim,
+        authority,
+        token,
+        jar,
+        store,
+        shelf,
+    })
+}
+
+async fn run(args: Args) -> Result<(), String> {
+    let opened = open(&args.state, &args.profile)?;
+    let listener = TcpListener::bind(args.listen)
+        .await
+        .map_err(|e| format!("{}: {e}", args.listen))?;
+    println!(
+        "listening on {} · profile {} · {} cookies · authority {} · token {}",
+        args.listen,
+        args.profile,
+        opened.jar.len(),
+        args.state.join(ca::CERT).display(),
+        args.state.join(secret::TOKEN).display()
+    );
+    serve(opened, listener, told_to_stop()).await
+}
+
+async fn told_to_stop() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut ended) => tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = ended.recv() => {}
+        },
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+/// Serves the profile on `listener` until `stop`, then saves its cookies.
+async fn serve(
+    opened: Opened,
+    listener: TcpListener,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
+    let Opened {
+        _claim,
+        authority,
+        token,
+        jar,
+        store,
+        shelf,
+    } = opened;
     let (changed, changes) = mpsc::channel();
     let shared = Arc::new(Shared {
         jar: Mutex::new(jar),
@@ -533,13 +597,15 @@ async fn run(args: Args) -> Result<(), String> {
         shelf: Mutex::new(shelf),
         cert_pem: authority.cert_pem,
         token,
-        listen: args.listen,
+        listen: listener
+            .local_addr()
+            .map_err(|e| format!("the proxy: {e}"))?,
         changed,
     });
     saver(Arc::clone(&shared), changes);
 
     let proxy = Proxy::builder()
-        .with_addr(args.listen)
+        .with_listener(listener)
         .with_ca(RcgenAuthority::new(
             authority.issuer,
             1_000,
@@ -551,29 +617,13 @@ async fn run(args: Args) -> Result<(), String> {
             tunnel: None,
             asked: None,
         })
-        .with_graceful_shutdown(async {
-            use tokio::signal::unix::{signal, SignalKind};
-            match signal(SignalKind::terminate()) {
-                Ok(mut ended) => tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = ended.recv() => {}
-                },
-                Err(_) => {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
-            }
-        })
+        .with_graceful_shutdown(stop)
         .build()
         .map_err(|e| format!("the proxy: {e}"))?;
-
-    println!(
-        "listening on {} · profile {} · {kept} cookies · authority {} · token {}",
-        args.listen,
-        args.profile,
-        args.state.join(ca::CERT).display(),
-        args.state.join(secret::TOKEN).display()
-    );
     let ended = proxy.start().await.map_err(|e| e.to_string());
     shared.save();
     ended
 }
+
+#[cfg(test)]
+mod tests;
