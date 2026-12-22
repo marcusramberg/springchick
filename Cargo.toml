@@ -25,6 +25,7 @@ members = [
   "crates/sc-web",
   "crates/webxy-proxy",
   "crates/webxy",
+  "crates/webxy-block",
   "crates/sc-osk",
   "crates/sc-notices",
   "crates/sc-status",

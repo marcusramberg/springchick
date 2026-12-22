@@ -1251,7 +1251,7 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
             row(
                 Kind::Url,
                 &url,
-                "in a new browser window",
+                "in the browser",
                 "open",
                 Target::Url(url.clone()),
                 0.0,

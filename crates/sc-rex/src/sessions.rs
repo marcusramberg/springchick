@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::link::{self, Link};
 use crate::verbs::Went;
-use crate::view::Block;
+use crate::view::{Block, Kind};
 use crate::watch::Seen;
 
 /// The host of a session on this machine.
@@ -21,6 +21,7 @@ pub const HERE: &str = "here";
 
 /// What a block is called until its server says.
 const SHELL: &str = "shell";
+const PAGE: &str = "page";
 
 /// A window, as the desktop names it.
 pub type Window = usize;
@@ -34,7 +35,7 @@ pub struct Attached {
     pub name: String,
     pub host: String,
     pub endpoint: String,
-    /// Terminal blocks, in the session's order.
+    /// The blocks shown, terminals and web pages, in the session's order.
     pub blocks: Vec<Block>,
     /// Other clients attached to it, as its watch told last.
     pub others: Vec<String>,
@@ -121,10 +122,12 @@ pub enum Event {
         block: String,
         went: Result<Went, String>,
     },
-    /// The server made the blocks, asked for here, in the session.
+    /// The server made the blocks of one kind, asked for here, in the
+    /// session.
     Made {
         session: String,
         blocks: Vec<String>,
+        kind: Kind,
     },
     /// Name the session as its workspace was named here.
     Relabel { session: String, label: String },
@@ -198,6 +201,12 @@ pub enum Effect {
         session: String,
         blocks: Vec<String>,
     },
+    /// A web page's block is no longer in its session, closed or taken out
+    /// of every window there: its window, here or on its way, closes.
+    Shut {
+        session: String,
+        block: String,
+    },
     /// The session's workspace takes its server's label.
     Rename {
         session: String,
@@ -238,6 +247,9 @@ pub struct Sessions {
     /// without moving the view or the focus: which block made them, and so
     /// whether the user is in it, is not known.
     aside: HashSet<(String, String)>,
+    /// Web pages made from here, by session, that no view has shown yet: a
+    /// view read before one was made does not say it is gone.
+    unseen: HashSet<(String, String)>,
 }
 
 impl<'a> IntoIterator for &'a Sessions {
@@ -329,7 +341,11 @@ impl Sessions {
                 block,
                 went,
             } => self.moved(endpoint, block, went),
-            Event::Made { session, blocks } => self.made(&session, &blocks),
+            Event::Made {
+                session,
+                blocks,
+                kind,
+            } => self.made(&session, &blocks, kind),
             Event::Relabel { session, label } => self.relabel(session, label),
             Event::Arrange { session, how } => self.arrange(session, how),
             Event::End(session) => self.end(session),
@@ -344,6 +360,7 @@ impl Sessions {
                 let gone = (session, block);
                 self.quiet.remove(&gone);
                 self.aside.remove(&gone);
+                self.unseen.remove(&gone);
                 if !open.iter().any(|(s, _)| *s == gone.0) {
                     self.attached.remove(&gone.0);
                 }
@@ -539,6 +556,23 @@ impl Sessions {
                     blocks: restacked,
                 });
             }
+            // A page the view showed and shows no more, and that went to no
+            // other session, has nothing left to show. A terminal's window
+            // is its client's to close.
+            let shows = |block: &str| blocks.iter().any(|b| b.id == block);
+            self.unseen.retain(|(s, b)| *s != id || !shows(b));
+            let unseen = &self.unseen;
+            let shut = |known: &Block| {
+                let here = seen.homes.get(&known.id).is_none_or(|home| *home == id);
+                let made = unseen.contains(&(id.clone(), known.id.clone()));
+                known.kind == Kind::Web && here && !made && !shows(&known.id)
+            };
+            let (gone, kept): (Vec<Block>, Vec<Block>) = session.blocks.drain(..).partition(shut);
+            session.blocks = kept;
+            effects.extend(gone.into_iter().map(|block| Effect::Shut {
+                session: id.clone(),
+                block: block.id,
+            }));
             let new = unknown_blocks(&session.blocks, blocks);
             session.blocks.extend(new.iter().cloned());
             for block in new {
@@ -702,6 +736,7 @@ impl Sessions {
             about.blocks.push(known.unwrap_or_else(|| Block {
                 id: block.clone(),
                 label: SHELL.into(),
+                kind: Kind::Terminal,
                 over: None,
             }));
         }
@@ -716,19 +751,28 @@ impl Sessions {
     }
 
     /// The blocks the server just made in an attached session open.
-    fn made(&mut self, session: &str, blocks: &[String]) -> Vec<Effect> {
+    fn made(&mut self, session: &str, blocks: &[String], kind: Kind) -> Vec<Effect> {
         let Some(about) = self.attached.get_mut(session) else {
             return Vec::new();
+        };
+        let label = match kind {
+            Kind::Terminal => SHELL,
+            Kind::Web => PAGE,
         };
         let new: Vec<Block> = blocks
             .iter()
             .filter(|b| !about.blocks.iter().any(|known| known.id == **b))
             .map(|id| Block {
                 id: id.clone(),
-                label: SHELL.into(),
+                label: label.into(),
+                kind,
                 over: None,
             })
             .collect();
+        if kind == Kind::Web {
+            let made = new.iter().map(|b| (session.to_owned(), b.id.clone()));
+            self.unseen.extend(made);
+        }
         about.blocks.extend(new);
         let open = |block: &String| Effect::Open {
             session: session.to_owned(),
@@ -848,7 +892,15 @@ mod tests {
         Block {
             id: id.into(),
             label: "shell".into(),
+            kind: Kind::Terminal,
             over: None,
+        }
+    }
+
+    fn page(id: &str) -> Block {
+        Block {
+            kind: Kind::Web,
+            ..block(id)
         }
     }
 
@@ -1562,6 +1614,7 @@ mod tests {
         let unnamed = Block {
             id: "block:run".into(),
             label: String::new(),
+            kind: Kind::Terminal,
             over: None,
         };
         seen.blocks.insert(A.to_owned(), vec![unnamed]);
@@ -1578,6 +1631,7 @@ mod tests {
         let made = Event::Made {
             session: A.into(),
             blocks: vec!["block:new".into()],
+            kind: Kind::Terminal,
         };
         assert_eq!(desk.take(made), [opens(A, FOX, "block:new", true)]);
         assert_eq!(desk.blocks(A), ["block:1", "block:2", "block:new"]);
@@ -1587,8 +1641,98 @@ mod tests {
         let nowhere = Event::Made {
             session: "session:none".into(),
             blocks: vec!["block:x".into()],
+            kind: Kind::Terminal,
         };
         assert!(desk.take(nowhere).is_empty());
+    }
+
+    /// What a watch tells of session `A`: its blocks, each at home there.
+    fn showing(blocks: Vec<Block>) -> Event {
+        let mut seen = Seen::default();
+        seen.sessions.push((A.to_owned(), Some(Vec::new())));
+        let homes = blocks.iter().map(|b| (b.id.clone(), A.to_owned()));
+        seen.homes.extend(homes);
+        seen.blocks.insert(A.to_owned(), blocks);
+        let endpoint = FOX.to_owned();
+        Event::Seen { endpoint, seen }
+    }
+
+    fn shut(block: &str) -> Effect {
+        Effect::Shut {
+            session: A.into(),
+            block: block.into(),
+        }
+    }
+
+    #[test]
+    fn a_session_of_one_page_attaches_and_opens_it() {
+        let mut desk = Desk::new();
+        let about = Attached {
+            blocks: vec![page("block:p")],
+            ..about("one", FOX, &[])
+        };
+        let effects = desk.attach(A, about, true);
+        assert!(effects.contains(&opens(A, FOX, "block:p", false)));
+        assert_eq!(desk.sessions.get(A).unwrap().blocks[0].kind, Kind::Web);
+    }
+
+    #[test]
+    fn a_page_made_elsewhere_opens_in_its_place_as_a_terminal_does() {
+        let mut desk = desk();
+        let all = vec![block("block:1"), page("block:p"), block("block:2")];
+        assert_eq!(desk.take(showing(all)), [opens(A, FOX, "block:p", false)]);
+        let known = &desk.sessions.get(A).unwrap().blocks;
+        assert_eq!(known.last().map(|b| b.kind), Some(Kind::Web));
+        assert!(desk
+            .sessions
+            .take_aside(&(A.to_owned(), "block:p".to_owned())));
+    }
+
+    #[test]
+    fn a_page_made_from_here_opens_beside_and_is_not_shut_by_a_view_read_before_it() {
+        let mut desk = desk();
+        let made = Event::Made {
+            session: A.into(),
+            blocks: vec!["block:p".into()],
+            kind: Kind::Web,
+        };
+        assert_eq!(desk.take(made), [opens(A, FOX, "block:p", true)]);
+        let known = desk.sessions.get(A).unwrap().blocks.last().unwrap();
+        assert_eq!((known.kind, known.label.as_str()), (Kind::Web, "page"));
+        let before = || vec![block("block:1"), block("block:2")];
+        assert!(desk.take(showing(before())).is_empty(), "read before it");
+        let with = vec![block("block:1"), block("block:2"), page("block:p")];
+        assert!(desk.take(showing(with)).is_empty());
+        assert_eq!(desk.take(showing(before())), [shut("block:p")]);
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
+        assert!(desk.take(showing(before())).is_empty(), "told once");
+    }
+
+    #[test]
+    fn a_page_gone_from_its_session_is_shut_and_a_terminal_is_its_client_s() {
+        let mut desk = desk();
+        let all = vec![block("block:1"), block("block:2"), page("block:p")];
+        desk.take(showing(all));
+        // The terminal and the page both closed on the server.
+        let left = vec![block("block:1")];
+        assert_eq!(desk.take(showing(left)), [shut("block:p")]);
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
+    }
+
+    #[test]
+    fn a_page_that_went_to_another_session_moves_and_is_not_shut() {
+        let mut desk = desk();
+        let all = vec![block("block:1"), block("block:2"), page("block:p")];
+        desk.take(showing(all));
+        let Event::Seen { endpoint, mut seen } = showing(vec![block("block:1"), block("block:2")])
+        else {
+            unreachable!()
+        };
+        seen.homes.insert("block:p".into(), B.into());
+        let effects = desk.take(Event::Seen { endpoint, seen });
+        assert_eq!(effects, [rehome("block:p", B, "two", None, false)]);
+        let moved = desk.sessions.get(B).unwrap().blocks.last().unwrap();
+        assert_eq!((moved.id.as_str(), moved.kind), ("block:p", Kind::Web));
     }
 
     fn labelled(desk: &mut Desk, id: &str, label: &str) -> Vec<Effect> {

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Webxy
+GenericName=Web Browser
+Comment=A browser whose profile lives on your server
+Exec=webxy %u
+Icon=web-browser
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
+StartupNotify=true

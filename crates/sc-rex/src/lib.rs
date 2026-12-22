@@ -14,6 +14,7 @@ pub mod hosts;
 mod io;
 pub mod link;
 pub mod open;
+pub mod page;
 pub mod place;
 pub mod ports;
 pub mod probe;

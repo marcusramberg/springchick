@@ -2,21 +2,59 @@
 
 use serde_json::Value;
 
-use crate::proto::terminal::CREATOR;
+use crate::proto::{terminal, web};
+
+/// What a block shows, by its creator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Terminal,
+    /// A web page ([`web::CREATOR`]).
+    Web,
+}
+
+impl Kind {
+    /// The kind of a block as a view lists it; `None` for a creator
+    /// nothing here shows. Only `creator_name` says: a server may or may
+    /// not list a `ui` for the block.
+    fn of(about: &Value) -> Option<Kind> {
+        match about["creator_name"].as_str()? {
+            terminal::CREATOR => Some(Kind::Terminal),
+            web::CREATOR => Some(Kind::Web),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub id: String,
     pub label: String,
+    pub kind: Kind,
     /// The block it is stacked directly under, as the lower part of a
     /// split in the vertical direction; `None` at the top of its column.
     pub over: Option<String>,
 }
 
-/// The session's terminal blocks in reading order: window by window, each
-/// layout's splits first side first, then any block no layout places.
-/// Each names the one it is stacked under, if any ([`columns`]).
+/// The session's blocks that are shown, terminals and web pages, in
+/// reading order: window by window, each layout's splits first side first,
+/// then any block its layer lists and no layout places. Each names the one
+/// it is stacked under, if any ([`columns`]).
+///
+/// A block is shown whatever its `availability`: one whose creator is down
+/// comes back by itself under the same id. A detached block is in no
+/// window, so no view lists it and it is not shown.
+pub fn blocks(view: &Value) -> Vec<Block> {
+    shown(view, |_| true)
+}
+
+/// [`blocks`], of the terminals alone: a web page is passed over as any
+/// other creator's block is.
 pub fn terminals(view: &Value) -> Vec<Block> {
+    shown(view, |kind| kind == Kind::Terminal)
+}
+
+fn shown(view: &Value, wanted: impl Fn(Kind) -> bool) -> Vec<Block> {
     let mut found = Vec::new();
     let layers = view["windows"]
         .as_array()
@@ -33,14 +71,15 @@ pub fn terminals(view: &Value) -> Vec<Block> {
             let mut over = None;
             for id in column {
                 let about = blocks.iter().find(|b| b["block_id"] == id);
-                let terminal = about.is_some_and(|b| b["creator_name"] == CREATOR);
-                if terminal && !found.iter().any(|b: &Block| b.id == id) {
+                let kind = about.and_then(Kind::of).filter(|kind| wanted(*kind));
+                let (Some(about), Some(kind)) = (about, kind) else {
+                    continue;
+                };
+                if !found.iter().any(|b: &Block| b.id == id) {
                     found.push(Block {
                         id: id.to_owned(),
-                        label: about.unwrap()["label"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
+                        label: about["label"].as_str().unwrap_or_default().to_owned(),
+                        kind,
                         over: over.replace(id.to_owned()),
                     });
                 }
@@ -127,7 +166,112 @@ pub fn is_empty(view: &Value, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto::terminal::CREATOR;
     use serde_json::json;
+
+    /// `session.view` of a 1.0.2 server with a terminal and a web page side
+    /// by side, as it sent it.
+    const BESIDE: &str = include_str!("fixtures/view_terminal_and_page.json");
+    const SHELL: &str = "block:01a29edf-fada-745b-a034-bab6a434571c";
+    const PAGE: &str = "block:01a29ee3-1cd8-7760-b5fb-1db967077d55";
+
+    fn beside() -> Value {
+        serde_json::from_str(BESIDE).unwrap()
+    }
+
+    fn seen(view: &Value) -> Vec<(String, Kind, Option<String>)> {
+        let all = blocks(view).into_iter();
+        all.map(|b| (b.id, b.kind, b.over)).collect()
+    }
+
+    #[test]
+    fn a_page_beside_a_terminal_is_a_block_of_its_own_kind() {
+        let view = beside();
+        assert_eq!(
+            seen(&view),
+            [
+                (SHELL.to_owned(), Kind::Terminal, None),
+                (PAGE.to_owned(), Kind::Web, None)
+            ]
+        );
+        assert_eq!(blocks(&view)[1].label, "page");
+        let terminals: Vec<String> = terminals(&view).into_iter().map(|b| b.id).collect();
+        assert_eq!(terminals, [SHELL]);
+    }
+
+    #[test]
+    fn a_page_stacks_with_a_terminal_as_a_terminal_does() {
+        let mut view = beside();
+        let layer = &mut view["windows"][0]["layers"][0];
+        layer["layout"]["split"]["direction"] = "vertical".into();
+        assert_eq!(
+            seen(&view),
+            [
+                (SHELL.to_owned(), Kind::Terminal, None),
+                (PAGE.to_owned(), Kind::Web, Some(SHELL.to_owned()))
+            ]
+        );
+        // Without the page the terminal is alone in its column.
+        assert_eq!(terminals(&view)[0].over, None);
+    }
+
+    #[test]
+    fn a_page_alone_is_a_session_s_one_block() {
+        let mut view = beside();
+        let layer = &mut view["windows"][0]["layers"][0];
+        layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": PAGE});
+        layer["blocks"].as_array_mut().unwrap().remove(0);
+        assert_eq!(seen(&view), [(PAGE.to_owned(), Kind::Web, None)]);
+        assert!(terminals(&view).is_empty());
+    }
+
+    #[test]
+    fn a_page_whose_creator_is_down_is_still_shown() {
+        for state in ["unavailable", "starting"] {
+            let mut view = beside();
+            view["windows"][0]["layers"][0]["blocks"][1]["availability"] =
+                json!({"state": state, "reason": "plugin_exited", "message": "the plugin exited"});
+            assert_eq!(
+                seen(&view)[1],
+                (PAGE.to_owned(), Kind::Web, None),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_is_known_by_its_creator_with_or_without_a_ui() {
+        let mut view = beside();
+        view["windows"][0]["layers"][0]["blocks"][1]["ui"] = json!(["com.fjordxy.web"]);
+        assert_eq!(seen(&view)[1].1, Kind::Web);
+        // What another creator makes is no page, whatever its flavor says.
+        let other = &mut view["windows"][0]["layers"][0]["blocks"][1];
+        other["creator_name"] = "com.example.web".into();
+        assert_eq!(seen(&view).len(), 1);
+    }
+
+    #[test]
+    fn a_detached_page_is_in_no_view_and_one_no_layout_places_is_shown() {
+        // Detached, it is in `session.list_blocks` alone: the view the
+        // server sends is the one without it.
+        let mut view = beside();
+        let layer = &mut view["windows"][0]["layers"][0];
+        layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": SHELL});
+        layer["blocks"].as_array_mut().unwrap().remove(1);
+        assert_eq!(seen(&view), [(SHELL.to_owned(), Kind::Terminal, None)]);
+        // Listed by its layer and placed by no layout, it comes last, as a
+        // terminal does.
+        let mut view = beside();
+        let layer = &mut view["windows"][0]["layers"][0];
+        layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": SHELL});
+        assert_eq!(
+            seen(&view),
+            [
+                (SHELL.to_owned(), Kind::Terminal, None),
+                (PAGE.to_owned(), Kind::Web, None)
+            ]
+        );
+    }
 
     #[test]
     fn windows_are_reordered_only_when_out_of_order() {

@@ -21,6 +21,54 @@ pub fn match_ancestry(launch_pids: &[u32], chain: &[u32]) -> Option<usize> {
         .find_map(|pid| launch_pids.iter().position(|lp| lp == pid))
 }
 
+/// How long a new window of a client that draws for several launches waits
+/// for its token; it comes with the window, so only one that has none waits
+/// this out.
+pub const TOKEN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What a new window is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// This launch's, by its index.
+    Launch(usize),
+    /// Not known until its token comes: it is registered then.
+    Wait,
+    /// No launch's.
+    Unclaimed,
+}
+
+/// Which launch a new window belongs to. `token` is the launch whose
+/// activation token the window presented, and `ancestor` the nearest launch
+/// among its client's ancestors ([`match_ancestry`]).
+///
+/// The token always says. Without one the ancestor does, unless the client
+/// is `shared`: one process that draws the windows of several launches
+/// (every web block's page), whose ancestry names only the launch that
+/// started it. Its window waits for its token; `waited` out, it is the
+/// `lone` shared launch still without a window, or nobody's when several
+/// are, and never the ancestor's.
+pub fn claim(
+    token: Option<usize>,
+    ancestor: Option<usize>,
+    shared: bool,
+    waited: bool,
+    lone: Option<usize>,
+) -> Claim {
+    match (token, shared, waited) {
+        (Some(launch), _, _) => Claim::Launch(launch),
+        (None, false, _) => ancestor.map_or(Claim::Unclaimed, Claim::Launch),
+        (None, true, false) => Claim::Wait,
+        (None, true, true) => lone.map_or(Claim::Unclaimed, Claim::Launch),
+    }
+}
+
+/// Whether `token`, presented for a window that waits for its token, is the
+/// one it waits for: a launch's. GTK presents one of its own making first
+/// when its client has the focus, which names no launch and ends no wait.
+pub fn awaited<'a>(mut launches: impl Iterator<Item = &'a str>, token: &str) -> bool {
+    launches.any(|launch| launch == token)
+}
+
 /// The window a client's new window came from, among `windows` (each with
 /// its client's pid, the one to prefer first): one of the client's own,
 /// else the Rex block's its environment names, else the nearest ancestor's.
@@ -100,6 +148,43 @@ mod tests {
         assert!(over(second, Child::Failed));
         assert!(!over(second, Child::HandedOff));
         assert!(over(PULSE, Child::HandedOff));
+    }
+
+    #[test]
+    fn a_token_names_the_launch_whatever_process_drew_the_window() {
+        // Launch 1's token, from the process launch 0 started.
+        assert_eq!(claim(Some(1), Some(0), true, false, None), Claim::Launch(1));
+        assert_eq!(
+            claim(Some(1), Some(0), false, false, None),
+            Claim::Launch(1)
+        );
+        assert_eq!(claim(Some(1), None, true, true, Some(0)), Claim::Launch(1));
+    }
+
+    #[test]
+    fn a_window_of_one_launch_s_own_process_is_its_ancestor_s() {
+        // What a terminal, or any app, gets: no waiting.
+        assert_eq!(claim(None, Some(0), false, false, None), Claim::Launch(0));
+        assert_eq!(claim(None, None, false, false, None), Claim::Unclaimed);
+        assert_eq!(claim(None, Some(0), false, true, Some(2)), Claim::Launch(0));
+    }
+
+    #[test]
+    fn a_window_of_a_process_shared_by_launches_waits_for_its_token() {
+        assert_eq!(claim(None, Some(0), true, false, Some(0)), Claim::Wait);
+        // It never came: the one launch it can be, and never the ancestor
+        // when it can be several.
+        assert_eq!(claim(None, Some(0), true, true, Some(1)), Claim::Launch(1));
+        assert_eq!(claim(None, Some(0), true, true, None), Claim::Unclaimed);
+    }
+
+    #[test]
+    fn a_waiting_window_s_token_is_a_launch_s_and_never_the_client_s_own() {
+        let launches = ["launch-a", "launch-b"];
+        assert!(awaited(launches.into_iter(), "launch-b"));
+        // What GTK made for itself, presented before the launch's.
+        assert!(!awaited(launches.into_iter(), "gtk-own"));
+        assert!(!awaited([].into_iter(), "launch-a"));
     }
 
     #[test]
