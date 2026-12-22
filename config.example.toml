@@ -195,8 +195,11 @@ dictionaries = [] # e.g. ["nb", "en_US"]
 #          named after the workspace it opens on, instead of a plain
 #          terminal. Without a server answering here it opens a plain one.
 #          On start, every session on this machine comes back as a workspace
-#          of its own. Closing the last block of one ends it. False: plain
-#          terminals and nothing comes back.
+#          of its own. Closing the last block of one ends it. Terminal apps
+#          (Terminal=true) open the same way, in a block of their own in the
+#          session in view, or a new one, labelled with the app's id; opening
+#          the app again goes to that block. False: plain terminals and
+#          nothing comes back.
 # The sessions' terminals are termxy's windows (crates/termxy), one program
 # for all of them, started by its socket unit, termxy.socket. While termxy
 # isn't there the terminal key opens a plain terminal, as it does with

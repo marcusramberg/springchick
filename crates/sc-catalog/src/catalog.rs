@@ -303,6 +303,16 @@ pub fn launch_command(entry: &AppEntry) -> Option<LaunchCommand> {
     command_for(entry, &entry.exec, None)
 }
 
+/// What a `Terminal=true` app runs, without a terminal around it: for a
+/// terminal that is already there, such as a Rex block.
+pub fn terminal_app_command(entry: &AppEntry) -> Option<LaunchCommand> {
+    let bare = AppEntry {
+        terminal: false,
+        ..entry.clone()
+    };
+    command_for(&bare, &entry.exec, None)
+}
+
 /// Opens `url` in a new window of `entry`: its `new-window` action when it
 /// has one. An Exec with no field code for it gets `url` last.
 pub fn open_url_command(entry: &AppEntry, url: &str) -> Option<LaunchCommand> {
@@ -775,6 +785,19 @@ mod tests {
             assert_ne!(command.argv.first().map(String::as_str), Some("htop"));
             assert_eq!(command.argv.last().map(String::as_str), Some("htop"));
         }
+    }
+
+    #[test]
+    fn a_terminal_app_runs_bare_where_a_terminal_is_already_there() {
+        let entry = AppEntry {
+            exec: "mju --flag %U".into(),
+            terminal: true,
+            path: Some("/var/log".into()),
+            ..Default::default()
+        };
+        let command = terminal_app_command(&entry).unwrap();
+        assert_eq!(command.argv, ["mju", "--flag"]);
+        assert_eq!(command.cwd, Some("/var/log".into()));
     }
 
     #[test]

@@ -147,6 +147,10 @@ impl State {
             );
             return;
         }
+        if let Some(window) = self.rex_app_window(app_id) {
+            self.go_to_window(window);
+            return;
+        }
 
         self.spawn_instance(app_id, origin, Side::Right);
     }
@@ -195,9 +199,39 @@ impl State {
     }
 
     /// Spawns `entry` as a launch of `app_id`, which its window will be
-    /// attributed to.
+    /// attributed to. A terminal app opens in a Rex block when it can
+    /// ([`Self::rex_app`]).
     pub(crate) fn launch(&mut self, entry: &sc_catalog::AppEntry, app_id: &str, side: Side) {
+        if entry.terminal {
+            if let Some(mut command) = sc_catalog::terminal_app_command(entry) {
+                // The block starts it with no shell to search a PATH.
+                if let Some(program) = sc_env::which(&command.argv[0], std::env::var_os) {
+                    command.argv[0] = program.to_string_lossy().into_owned();
+                }
+                let app = crate::rex::App {
+                    id: app_id.to_string(),
+                    argv: command.argv,
+                    cwd: command.cwd,
+                };
+                if self.rex_app(app) {
+                    return;
+                }
+            }
+        }
         self.launch_with(entry, sc_catalog::launch_command(entry), app_id, side);
+    }
+
+    /// A terminal app whose Rex session didn't come, in a plain terminal.
+    pub(crate) fn launch_outside_rex(&mut self, app_id: &str) {
+        let Some(entry) = self.app_catalog.get(app_id).cloned() else {
+            return;
+        };
+        self.launch_with(
+            &entry,
+            sc_catalog::launch_command(&entry),
+            app_id,
+            Side::Right,
+        );
     }
 
     fn launch_with(

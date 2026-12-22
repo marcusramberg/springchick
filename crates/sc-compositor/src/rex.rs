@@ -90,10 +90,21 @@ pub(crate) struct Found {
     blocks: Vec<sc_rex::view::Block>,
 }
 
-/// A session being made for the terminal key, or from the omnibar.
+/// A terminal app from the catalog, to run in a block of its own labelled
+/// with its id, so a launch finds the block again ([`State::rex_app_window`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct App {
+    pub id: String,
+    pub argv: Vec<String>,
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+/// A session being made for the terminal key, the omnibar or an app.
 struct Creating {
     /// Runs instead when no session comes: the terminal key's own command.
     cmd: Option<String>,
+    /// The app it is made for, launched outside Rex when no session comes.
+    app: Option<String>,
     /// The workspace it was asked on, when that was empty.
     home: Option<RowId>,
     /// The server's label.
@@ -147,8 +158,8 @@ enum Ask {
     Session(sessions::Ask),
     /// A new shell block in the session: made on the watch's connection,
     /// which is already attached and spared the dial-and-handshake a fresh
-    /// one costs.
-    NewBlock(String),
+    /// one costs. With an app, the block runs it.
+    NewBlock(String, Option<App>),
 }
 
 /// What a watch tells. A failure comes as the words to say.
@@ -443,12 +454,12 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
 
 /// A new session on the server at `endpoint`, the one called `host`, with
 /// one shell block, and labelled `label` or by the server.
-fn create_session(host: &str, endpoint: &str, label: Option<&str>) -> Created {
+fn create_session(host: &str, endpoint: &str, label: Option<&str>, app: Option<&App>) -> Created {
     let mut control = match reader(endpoint) {
         Ok((control, _)) => control,
         Err(e) => return Created::NoServer(e.to_string()),
     };
-    let id = match verbs::create(&mut control, label, Some(shell_block(endpoint))) {
+    let id = match verbs::create(&mut control, label, Some(shell_block(endpoint, app))) {
         Ok(id) => id,
         Err(e) => return Created::Failed(e.to_string()),
     };
@@ -472,11 +483,27 @@ fn create_session(host: &str, endpoint: &str, label: Option<&str>) -> Created {
 /// A new shell block on the server at `endpoint`. The server started before
 /// the desktop, so a shell on this machine is told of it here; one on another
 /// machine can't reach it.
-fn shell_block(endpoint: &str) -> Value {
+///
+/// With an app, the block runs it directly, with no shell between: Rex
+/// resumes a program only when the block's own process is the one that
+/// asked. Its PATH is the desktop's, which found it in the catalog.
+fn shell_block(endpoint: &str, app: Option<&App>) -> Value {
     let mut block = json!({"flavor": SHELL});
     if sc_rex::remote(endpoint).is_none() {
         let display = std::env::var("WAYLAND_DISPLAY").ok();
         block["options"] = json!({"env": desktop_env(display.as_deref())});
+    }
+    if let Some(app) = app {
+        block["label"] = json!(app.id);
+        let options = &mut block["options"];
+        options["command"] = json!(app.argv);
+        options["shell"] = json!("none");
+        if let Some(cwd) = &app.cwd {
+            options["cwd"] = json!(cwd);
+        }
+        if let Ok(path) = std::env::var("PATH") {
+            options["env"]["PATH"] = json!(path);
+        }
     }
     block
 }
@@ -962,11 +989,11 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                     }
                     None
                 }
-                Ask::NewBlock(session) => {
+                Ask::NewBlock(session, app) => {
                     let made = match &mut server {
                         None => Err("the server is not answering".to_string()),
                         Some(joined) => {
-                            let block = shell_block(endpoint);
+                            let block = shell_block(endpoint, app.as_ref());
                             verbs::new_window(&mut joined.control, &session, block).map_err(|e| {
                                 dead = !matches!(e, sc_rex::Error::Rpc(_));
                                 e.to_string()
@@ -1279,7 +1306,13 @@ impl State {
     /// Opens the session the terminal key or the omnibar asked for as
     /// `ask`, or the terminal key's plain terminal when none came.
     fn rex_created(&mut self, ask: u64, created: Created) {
-        let Some(Creating { cmd, home, host }) = self.rex.creating.remove(&ask) else {
+        let Some(Creating {
+            cmd,
+            app,
+            home,
+            host,
+        }) = self.rex.creating.remove(&ask)
+        else {
             return;
         };
         let on = match host.as_str() {
@@ -1306,6 +1339,15 @@ impl State {
                     self.rex.homes.insert(found.session.id.clone(), home);
                 }
                 self.open_session(&found.session.id, about, true);
+            }
+            Created::NoServer(e) | Created::Failed(e) if app.is_some() => {
+                warn!(
+                    e,
+                    "no Rex session for a terminal app; it opens in a plain terminal"
+                );
+                if let Some(app) = app {
+                    self.launch_outside_rex(&app);
+                }
             }
             Created::NoServer(e) => match cmd {
                 Some(cmd) => {
@@ -2305,7 +2347,7 @@ impl State {
             warn!(session, "no watch for the session's server");
             return true;
         };
-        if let Err(e) = watch.ask.send(Ask::NewBlock(session)) {
+        if let Err(e) = watch.ask.send(Ask::NewBlock(session, None)) {
             warn!(%e, "the Rex watch is gone");
         }
         true
@@ -2325,7 +2367,60 @@ impl State {
             return false;
         }
         let endpoint = socket.to_string_lossy().into_owned();
-        self.start_session(endpoint, HERE.to_owned(), Some(cmd.to_owned()))
+        self.start_session(endpoint, HERE.to_owned(), Some(cmd.to_owned()), None)
+    }
+
+    /// Opens a terminal app from the catalog in a Rex block on this machine,
+    /// so it lives in the server's session: it stays when its window goes,
+    /// comes back when the desktop does, and is resumed after a restart if it
+    /// asks to be. The block goes in the session in view when that is on this
+    /// machine, else in a new one. False leaves it to a plain terminal.
+    pub(crate) fn rex_app(&mut self, app: App) -> bool {
+        if !self.rex.local_terminals {
+            return false;
+        }
+        let Some(socket) = sc_rex::local_socket() else {
+            return false;
+        };
+        if !socket.exists() || !self.term_there() {
+            return false;
+        }
+        let now = Instant::now();
+        if let Some(session) = self.session_in_view() {
+            if let Some(about) = self.rex.attached.get(&session) {
+                let here = sc_rex::remote(&about.endpoint).is_none();
+                if here && !self.rex_state(&session, about, now).cut() {
+                    if let Some(watch) = self.rex.watches.get(&about.endpoint) {
+                        if watch
+                            .ask
+                            .send(Ask::NewBlock(session, Some(app.clone())))
+                            .is_ok()
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        let endpoint = socket.to_string_lossy().into_owned();
+        self.start_session(endpoint, HERE.to_owned(), None, Some(app))
+    }
+
+    /// The window of a block that runs app `id`, on any attached session.
+    pub(crate) fn rex_app_window(&self, id: &str) -> Option<ToplevelId> {
+        let blocks: HashSet<&str> = self
+            .rex
+            .attached
+            .iter()
+            .filter(|(_, about)| !about.ended)
+            .flat_map(|(_, about)| about.blocks.iter())
+            .filter(|b| b.label == id)
+            .map(|b| b.id.as_str())
+            .collect();
+        self.rex_windows
+            .iter()
+            .find(|(_, (_, block))| blocks.contains(block.as_str()))
+            .map(|(window, _)| *window)
     }
 
     /// A new session on the server the omnibar knows as `key`
@@ -2341,15 +2436,22 @@ impl State {
             return;
         };
         let host = reached.host.label.clone();
-        self.start_session(endpoint, host, None);
+        self.start_session(endpoint, host, None, None);
     }
 
     /// Makes a session on the server at `endpoint`, the one called `host`,
     /// on a thread; [`Self::rex_created`] opens it. It takes the
     /// workspace in view and its name when no window there keeps it out
     /// ([`shuts_out`]), else one of its own. `cmd` runs instead when none
-    /// comes.
-    fn start_session(&mut self, endpoint: String, host: String, cmd: Option<String>) -> bool {
+    /// comes. With an app, its block runs the app, which opens outside Rex
+    /// when no session comes.
+    fn start_session(
+        &mut self,
+        endpoint: String,
+        host: String,
+        cmd: Option<String>,
+        app: Option<App>,
+    ) -> bool {
         let (_, current) = self.workspaces.layout();
         let home = self
             .workspaces
@@ -2358,16 +2460,25 @@ impl State {
         let label = name.filter(|n| !n.is_empty());
         let (ask, tx) = (self.rex.number(), self.rex.news.tell.clone());
         let on = host.clone();
+        let app_for = app.clone();
         let spawned = std::thread::Builder::new()
             .name("rex-create".into())
             .spawn(move || {
-                let made = catch_unwind(|| create_session(&on, &endpoint, label.as_deref()));
+                let made = catch_unwind(|| {
+                    create_session(&on, &endpoint, label.as_deref(), app_for.as_ref())
+                });
                 let created = made.unwrap_or_else(|_| Created::Failed("it went wrong".into()));
                 let _ = tx.send(RexNews::Created { ask, created });
             });
         match spawned {
             Ok(_) => {
-                let creating = Creating { cmd, home, host };
+                let app = app.map(|app| app.id);
+                let creating = Creating {
+                    cmd,
+                    app,
+                    home,
+                    host,
+                };
                 self.rex.creating.insert(ask, creating);
                 true
             }
@@ -2482,11 +2593,26 @@ mod tests {
 
     #[test]
     fn only_a_shell_on_this_machine_is_told_of_the_desktop() {
-        let here = shell_block("/run/user/1000/rex/server.sock");
+        let here = shell_block("/run/user/1000/rex/server.sock", None);
         assert_eq!(here["flavor"], SHELL);
         assert_eq!(here["options"]["env"]["BROWSER"], "rex-open");
-        let away = shell_block("https://fox.example.ts.net:7297");
+        let away = shell_block("https://fox.example.ts.net:7297", None);
         assert_eq!(away, json!({"flavor": SHELL}));
+    }
+
+    #[test]
+    fn an_app_runs_bare_in_a_block_labelled_with_its_id() {
+        let app = App {
+            id: "mju".into(),
+            argv: vec!["mju".into(), "resume".into()],
+            cwd: Some("/music".into()),
+        };
+        let block = shell_block("/run/user/1000/rex/server.sock", Some(&app));
+        assert_eq!(block["label"], "mju");
+        assert_eq!(block["options"]["command"], json!(["mju", "resume"]));
+        assert_eq!(block["options"]["shell"], "none");
+        assert_eq!(block["options"]["cwd"], "/music");
+        assert_eq!(block["options"]["env"]["BROWSER"], "rex-open");
     }
 
     #[test]
