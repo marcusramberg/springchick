@@ -97,9 +97,9 @@ impl Row {
         }
     }
 
-    /// Whether none of its windows is a `block`.
-    fn free(&self, block: impl Fn(ToplevelId) -> bool) -> bool {
-        !self.windows.iter().any(|&w| block(w))
+    /// Whether `taken` says so of none of its windows.
+    fn free(&self, taken: impl Fn(ToplevelId) -> bool) -> bool {
+        !self.windows.iter().any(|&w| taken(w))
     }
 }
 
@@ -200,33 +200,32 @@ impl Workspaces {
     }
 
     /// The workspace in view, for a session started on it to take, while it
-    /// holds no window that is a block: windows that are none stay with it,
-    /// and no workspace holds two sessions.
-    pub fn free_in_view(&self, block: impl Fn(ToplevelId) -> bool) -> Option<RowId> {
+    /// holds no window that makes it `taken`; any others stay with it.
+    pub fn free_in_view(&self, taken: impl Fn(ToplevelId) -> bool) -> Option<RowId> {
         let row = self.row();
-        row.free(&block).then_some(row.id)
+        row.free(&taken).then_some(row.id)
     }
 
-    /// Where workspace `id` is, while it is there and holds no block.
-    pub fn free_at(&self, id: RowId, block: impl Fn(ToplevelId) -> bool) -> Option<usize> {
+    /// Where workspace `id` is, while it is there and not `taken`.
+    pub fn free_at(&self, id: RowId, taken: impl Fn(ToplevelId) -> bool) -> Option<usize> {
         let row = self.index_of(id)?;
-        self.rows[row].free(&block).then_some(row)
+        self.rows[row].free(&taken).then_some(row)
     }
 
-    /// To the workspace for session `name`'s first window, always one with
-    /// no `block` on it: `home`, where it was started
+    /// To the workspace for session `name`'s first window, always one
+    /// that is not `taken`: `home`, where it was started
     /// ([`Self::free_in_view`]), else the locked one called `name`, as one
     /// comes back on start, else the last. An unnamed one takes the name.
     pub fn go_to_session(
         &mut self,
         name: &str,
         home: Option<RowId>,
-        block: impl Fn(ToplevelId) -> bool,
+        taken: impl Fn(ToplevelId) -> bool,
     ) {
         let name = name.trim();
-        let home = home.and_then(|id| self.free_at(id, &block));
+        let home = home.and_then(|id| self.free_at(id, &taken));
         let locked = || {
-            let named = |r: &Row| r.locked && r.free(&block) && r.name == name;
+            let named = |r: &Row| r.locked && r.free(&taken) && r.name == name;
             self.rows
                 .iter()
                 .position(named)

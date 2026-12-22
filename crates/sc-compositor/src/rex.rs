@@ -28,6 +28,7 @@ use sc_rex::hosts::{self, Listed};
 use sc_rex::link;
 use sc_rex::place::{
     block_slot, block_target, is_remote_workspace, local_opening, may_move_to, remote_blocks,
+    shuts_out,
 };
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
@@ -2000,11 +2001,13 @@ impl State {
         })
     }
 
-    /// The workspace session `id` was made on, while it holds no block.
+    /// The workspace session `id` was made on, while it may take it
+    /// ([`shuts_out`]).
     fn rex_home(&self, id: &str) -> Option<usize> {
         let home = self.rex.homes.get(id)?;
+        let host = &self.rex.attached.get(id)?.host;
         self.workspaces
-            .free_at(*home, |w| self.rex_windows.contains_key(&w))
+            .free_at(*home, |w| shuts_out(w, host, &self.rex_windows))
     }
 
     /// Moves to the workspace a Rex block's new window belongs on, right before
@@ -2028,8 +2031,8 @@ impl State {
         let home = self.rex.homes.remove(&session);
         match self.rex.attached.get(&session) {
             Some(about) => {
-                let block = |w| w != id && self.rex_windows.contains_key(&w);
-                self.workspaces.go_to_session(&about.name, home, block)
+                let taken = |w| w != id && shuts_out(w, &about.host, &self.rex_windows);
+                self.workspaces.go_to_session(&about.name, home, taken)
             }
             None => {
                 self.workspaces.go_to(usize::MAX);
@@ -2343,14 +2346,14 @@ impl State {
 
     /// Makes a session on the server at `endpoint`, the one called `host`,
     /// on a thread; [`Self::rex_created`] opens it. It takes the
-    /// workspace in view and its name when no block is on it, else one of
-    /// its own: no workspace holds two sessions. `cmd` runs instead when none
+    /// workspace in view and its name when no window there keeps it out
+    /// ([`shuts_out`]), else one of its own. `cmd` runs instead when none
     /// comes.
     fn start_session(&mut self, endpoint: String, host: String, cmd: Option<String>) -> bool {
         let (_, current) = self.workspaces.layout();
         let home = self
             .workspaces
-            .free_in_view(|w| self.rex_windows.contains_key(&w));
+            .free_in_view(|w| shuts_out(w, &host, &self.rex_windows));
         let name = home.map(|_| self.workspaces.names().swap_remove(current));
         let label = name.filter(|n| !n.is_empty());
         let (ask, tx) = (self.rex.number(), self.rex.news.tell.clone());

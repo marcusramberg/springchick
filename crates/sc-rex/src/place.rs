@@ -55,6 +55,13 @@ pub fn may_move_to(
     !blocks.contains_key(&id) && !is_remote_workspace(windows, remote)
 }
 
+/// Whether window `id` keeps a session on `host` off its workspace: a block
+/// does, as no workspace holds two sessions, and any window keeps out a
+/// remote one, whose workspace holds only its blocks.
+pub fn shuts_out(id: Window, host: &str, blocks: &HashMap<Window, (String, String)>) -> bool {
+    host != HERE || blocks.contains_key(&id)
+}
+
 /// The nearest workspace `dy` away from `current` that holds another session
 /// on `mine`'s server and none of `mine`'s blocks, and that session.
 pub fn block_target<'a>(
@@ -134,6 +141,15 @@ mod tests {
         assert!(!may_move_to(1, &[5, 4], &blocks, &remote));
         assert!(!may_move_to(4, &[2], &blocks, &remote));
         assert!(!may_move_to(6, &[], &blocks, &remote));
+    }
+
+    #[test]
+    fn a_session_here_joins_windows_that_are_no_blocks_and_a_remote_one_joins_none() {
+        let blocks = HashMap::from([(4, ("session:local".to_owned(), "b".to_owned()))]);
+        assert!(!shuts_out(1, HERE, &blocks));
+        assert!(shuts_out(4, HERE, &blocks));
+        assert!(shuts_out(1, "fox", &blocks));
+        assert!(shuts_out(4, "fox", &blocks));
     }
 
     #[test]
