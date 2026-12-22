@@ -32,6 +32,7 @@
   libghostty-vt,
   gtk4,
   webkitgtk_6_0,
+  gst_all_1,
   glib-networking,
   gsettings-desktop-schemas,
   adwaita-icon-theme,
@@ -243,9 +244,20 @@ rustPlatform.buildRustPackage {
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
       --prefix XDG_DATA_DIRS : "$out/share"
 
-    # TLS for WebKit's network process, GTK's settings and its icons.
+    # TLS for WebKit's network process, GTK's settings and its icons. The
+    # GStreamer plugins are for sound and video: without a sink for sound
+    # WebKit's page process aborts on the first media element.
     wrapProgram $out/bin/webxy \
       --prefix GIO_EXTRA_MODULES : "${glib-networking}/lib/gio/modules" \
+      --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${
+        lib.makeSearchPathOutput "out" "lib/gstreamer-1.0" [
+          gst_all_1.gstreamer
+          gst_all_1.gst-plugins-base
+          gst_all_1.gst-plugins-good
+          gst_all_1.gst-plugins-bad
+          gst_all_1.gst-libav
+        ]
+      }" \
       --prefix XDG_DATA_DIRS : "${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name}:${gtk4}/share/gsettings-schemas/${gtk4.name}:${adwaita-icon-theme}/share"
 
     wrapProgram $out/bin/sc-lock \
@@ -254,6 +266,8 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/sc-enrol \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
     install -Dm444 -t $out/share/applications crates/sc-enrol/share/sc-enrol.desktop
+    # So webxy can be chosen as the browser that opens links.
+    install -Dm444 -t $out/share/applications crates/webxy/share/webxy.desktop
     install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
 
     # The Sound tool follows PipeWire with pw-dump and changes it with

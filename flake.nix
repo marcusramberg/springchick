@@ -157,6 +157,20 @@
             }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             # webxy: TLS for WebKit's network process, and GTK's settings.
             export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
+            # webxy: sound and video. Without a sink for sound WebKit's page
+            # process aborts on the first media element.
+            export GST_PLUGIN_SYSTEM_PATH_1_0="${
+              pkgs.lib.makeSearchPathOutput "out" "lib/gstreamer-1.0" (
+                with pkgs.gst_all_1;
+                [
+                  gstreamer
+                  gst-plugins-base
+                  gst-plugins-good
+                  gst-plugins-bad
+                  gst-libav
+                ]
+              )
+            }''${GST_PLUGIN_SYSTEM_PATH_1_0:+:$GST_PLUGIN_SYSTEM_PATH_1_0}"
             export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
             # There's no rustup; these must match the rustc that built the binaries.
             export LLVM_COV="${rust}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin/llvm-cov"
