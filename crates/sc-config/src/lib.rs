@@ -534,7 +534,8 @@ pub fn drawer_name(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rex {
     /// The terminal key makes a session on this machine's server rather
-    /// than a plain terminal, and that server's sessions come back on start.
+    /// than a plain terminal, terminal apps open in blocks there, and that
+    /// server's sessions come back on start.
     pub local_terminals: bool,
 }
 
