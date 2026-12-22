@@ -135,15 +135,41 @@ pub fn lost_notice(answer: &str) -> String {
     }
 }
 
+/// How an engine that writes the storage is named to the proxy.
+pub fn engine_name(version: [u32; 3]) -> String {
+    let [major, minor, micro] = version;
+    format!("webkitgtk-{major}.{minor}.{micro}")
+}
+
+fn engine_version(name: &str) -> Option<[u32; 3]> {
+    let mut parts = name.strip_prefix("webkitgtk-")?.split('.');
+    let mut part = || parts.next()?.parse().ok();
+    let version = [part()?, part()?, part()?];
+    parts.next().is_none().then_some(version)
+}
+
+/// What the windows say when the storage was last written by a newer engine
+/// than this machine's, which may not read all of it; nothing otherwise,
+/// or when a name says no version.
+pub fn engine_notice(wrote: &str, ours: &str) -> String {
+    match (engine_version(wrote), engine_version(ours)) {
+        (Some(theirs), Some(own)) if theirs > own => format!(
+            "The site storage was written by a newer engine ({wrote}) than this machine's \
+             ({ours}), which may not read all of it."
+        ),
+        _ => String::new(),
+    }
+}
+
 /// What the windows say while the proxy cannot be reached.
 pub fn way_notice(why: &str) -> String {
     format!("The proxy is not answering ({why}). Pages do not load until it is back.")
 }
 
 /// The one line under every address field: what is to be said of the
-/// storage, then of the way to the proxy.
-pub fn notice(storage: &str, way: &str) -> String {
-    [storage, way]
+/// storage, then of the engine that wrote it, then of the way to the proxy.
+pub fn notice(storage: &str, engine: &str, way: &str) -> String {
+    [storage, engine, way]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -222,11 +248,36 @@ mod tests {
     }
 
     #[test]
+    fn storage_a_newer_engine_wrote_is_said_to_be_and_any_other_is_not() {
+        let ours = engine_name([2, 50, 1]);
+        assert_eq!(ours, "webkitgtk-2.50.1");
+        for newer in ["webkitgtk-2.50.2", "webkitgtk-2.52.0", "webkitgtk-3.0.0"] {
+            let said = engine_notice(newer, &ours);
+            assert!(said.contains(newer) && said.contains(&ours), "{said}");
+        }
+        // By number and not by letter.
+        assert_eq!(engine_notice("webkitgtk-2.9.9", &ours), "");
+        for unknown in [
+            "webkitgtk-2.50.1",
+            "webkitgtk-2.48.7",
+            "",
+            "webkitgtk-3",
+            "webkitgtk-3.0.0.1",
+            "webkitgtk-3.0.x",
+            "wpe-3.0.0",
+        ] {
+            assert_eq!(engine_notice(unknown, &ours), "", "{unknown}");
+        }
+    }
+
+    #[test]
     fn the_line_under_the_address_says_both_or_either_or_nothing() {
-        assert_eq!(notice("", ""), "");
-        assert_eq!(notice("Not kept.", ""), "Not kept.");
-        assert_eq!(notice("", "No proxy."), "No proxy.");
-        assert_eq!(notice("Not kept.", "No proxy."), "Not kept. No proxy.");
+        assert_eq!(notice("", "", ""), "");
+        assert_eq!(notice("Not kept.", "", ""), "Not kept.");
+        assert_eq!(notice("", "", "No proxy."), "No proxy.");
+        assert_eq!(notice("Not kept.", "", "No proxy."), "Not kept. No proxy.");
+        // Storage another machine took says still what wrote it.
+        assert_eq!(notice("Not kept.", "Newer.", ""), "Not kept. Newer.");
         assert!(way_notice("connection refused").contains("(connection refused)"));
     }
 }

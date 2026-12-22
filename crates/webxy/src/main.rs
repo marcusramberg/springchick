@@ -81,6 +81,8 @@ const TOKEN: &str = "WEBXY_TOKEN";
 /// Who the window is to the proxy, handed to it by the keeper.
 const WINDOW: &str = "WEBXY_WINDOW";
 const VERSION: &str = "x-storage-version";
+/// Which engine wrote the storage the proxy sent, if that was said.
+const ENGINE: &str = "x-storage-engine";
 const HOLD_EVERY: u32 = 30;
 /// A hold is asked from the main loop, which must not stand still for long.
 const HOLD_PATIENCE: Duration = Duration::from_secs(5);
@@ -539,11 +541,16 @@ fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, u64)> {
 /// The proxy takes a folder only if no newer copy was put back since it
 /// was taken. A folder the proxy took or refused is removed; one that did
 /// not get there stays for the next host.
+///
+/// The proxy is told this host's engine wrote it. The host that left it ran
+/// the same one, unless the package changed in between; the storage then
+/// goes under the newer name, which is what opens it next here anyway.
 fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
     for (folder, version) in left {
         let taken = Taken {
             version,
             data: folder.join("data"),
+            wrote: String::new(),
         };
         let name = folder.display();
         match put_once(proxy, &taken) {
@@ -571,6 +578,14 @@ fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
 struct Taken {
     version: u64,
     data: PathBuf,
+    /// The engine that wrote it, or nothing if the proxy did not say.
+    wrote: String,
+}
+
+/// This machine's engine, as the proxy is told of it.
+fn engine() -> String {
+    use webkit::functions::{major_version, micro_version, minor_version};
+    kept::engine_name([major_version(), minor_version(), micro_version()])
 }
 
 /// What the proxy's answer to taking the storage means when it is not the
@@ -623,6 +638,7 @@ fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
                 .map(|()| Taken {
                     version,
                     data: data.clone(),
+                    wrote: answer.header(ENGINE).unwrap_or_default().to_owned(),
                 })
                 .map_err(|e| format!("The site storage could not be unpacked ({e})."))
         });
@@ -634,7 +650,7 @@ fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
 }
 
 fn put_packed(proxy: &Proxy, version: u64, packed: &[u8]) -> kept::Put {
-    let path = format!("/storage?base={version}");
+    let path = format!("/storage?base={version}&engine={}", engine());
     let answer = proxy.ask("PUT", &path, packed, remote::PATIENT);
     kept::put(answer.map(|answer| (answer.status, answer.text())))
 }
@@ -803,6 +819,8 @@ struct Desk {
     lost: bool,
     /// What the windows say of the storage, and of the way to the proxy.
     storage: String,
+    /// The same of the engine that wrote it, for as long as the host runs.
+    engine: String,
     way: String,
 }
 
@@ -819,7 +837,7 @@ impl Desk {
     /// Says under every address field what is to be said of the storage.
     fn say_storage(&mut self, text: String) {
         self.storage = text;
-        let text = kept::notice(&self.storage, &self.way);
+        let text = kept::notice(&self.storage, &self.engine, &self.way);
         self.tell(&wire::Told::Storage { text });
     }
 
@@ -828,7 +846,7 @@ impl Desk {
     fn say_way(&mut self, text: String) {
         if self.way != text {
             self.way = text;
-            let text = kept::notice(&self.storage, &self.way);
+            let text = kept::notice(&self.storage, &self.engine, &self.way);
             self.tell(&wire::Told::Storage { text });
         }
     }
@@ -1354,8 +1372,16 @@ fn serve(
         .as_ref()
         .err()
         .map(|why| format!("{why} What sites store in these windows is not kept."));
-    if let Some(notice) = &notice {
-        note!("webxy: {notice}");
+    // The host goes on with what a newer engine wrote: it may well be read,
+    // and the windows say why if it is not.
+    let engine_notice = taken
+        .as_ref()
+        .map(|taken| kept::engine_notice(&taken.wrote, &engine()))
+        .unwrap_or_default();
+    for notice in notice.iter().chain([&engine_notice]) {
+        if !notice.is_empty() {
+            note!("webxy: {notice}");
+        }
     }
 
     let exe =
@@ -1423,10 +1449,11 @@ fn serve(
         closing: false,
         lost: false,
         storage: String::new(),
+        engine: engine_notice,
         way: String::new(),
     };
-    if let Some(text) = notice {
-        desk.say_storage(text);
+    if notice.is_some() || !desk.engine.is_empty() {
+        desk.say_storage(notice.unwrap_or_default());
     }
     let desk = Rc::new(RefCell::new(desk));
     let held = taken.as_ref().ok().map(|taken| taken.version);
@@ -2593,6 +2620,7 @@ mod tests {
             closing: false,
             lost: false,
             storage: String::new(),
+            engine: String::new(),
             way: String::new(),
         };
         (desk, told)
@@ -2958,6 +2986,41 @@ mod tests {
         all
     }
 
+    /// How a folder taken as version 4 is put back.
+    fn put_4() -> String {
+        format!("PUT /storage?base=4&engine={}", engine())
+    }
+
+    #[test]
+    fn what_wrote_the_storage_is_said_with_all_else_and_in_a_name_the_proxy_takes() {
+        let name = engine();
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        assert!(name.len() <= 64 && name.chars().all(plain), "{name}");
+        assert_eq!(kept::engine_notice(&name, &name), "");
+        assert_ne!(kept::engine_notice("webkitgtk-999.0.0", &name), "");
+
+        let (mut desk, mut told) = desk();
+        desk.engine = "Newer.".to_owned();
+        desk.say_storage(String::new());
+        desk.say_way("No proxy.".to_owned());
+        desk.say_storage("Not kept.".to_owned());
+        desk.say_way(String::new());
+        for said in [
+            "Newer.",
+            "Newer. No proxy.",
+            "Not kept. Newer. No proxy.",
+            "Not kept. Newer.",
+        ] {
+            let text = said.to_owned();
+            assert_eq!(
+                wire::told(&next_line(&mut told)),
+                Some(wire::Told::Storage { text })
+            );
+        }
+        desk.close();
+        desk.child.wait().unwrap();
+    }
+
     /// A folder of a test's own with a site's storage in it.
     fn stored(name: &str) -> (PathBuf, Taken) {
         let work = std::env::temp_dir().join(format!("webxy-{name}-{}", std::process::id()));
@@ -2965,14 +3028,21 @@ mod tests {
         let data = work.join("data");
         std::fs::create_dir_all(data.join("localstorage")).unwrap();
         std::fs::write(data.join("localstorage/site"), b"what a site stored").unwrap();
-        (work, Taken { version: 4, data })
+        let wrote = String::new();
+        let taken = Taken {
+            version: 4,
+            data,
+            wrote,
+        };
+        (work, taken)
     }
 
     #[test]
     fn the_storage_is_taken_out_with_its_version_or_said_why_not() {
         let (from, taken) = stored("take-from");
         let packed = folder::pack(&taken.data).unwrap();
-        let version = vec![(VERSION, "4".to_owned())];
+        let wrote = "webkitgtk-2.50.1".to_owned();
+        let version = vec![(VERSION, "4".to_owned()), (ENGINE, wrote.clone())];
         let (proxy, asks) = stand_in(vec![
             Canned::Answers(200, version, packed),
             says(409, "held fox-9\n"),
@@ -2988,7 +3058,7 @@ mod tests {
         std::fs::remove_dir_all(work.join("data")).unwrap();
 
         let got = take(&proxy, false, &work).ok().unwrap();
-        assert_eq!(got.version, 4);
+        assert_eq!((got.version, got.wrote), (4, wrote));
         let site = std::fs::read(got.data.join("localstorage/site")).unwrap();
         assert_eq!(site, b"what a site stored");
 
@@ -3023,9 +3093,9 @@ mod tests {
         let (proxy, asks) = stand_in(vec![Canned::Drops, says(500, "disk"), says(200, "5\n")]);
         assert_eq!(put_back(&proxy, &taken, 3, again), kept::Put::Done);
         let (line, sent) = asks.recv().unwrap();
-        assert_eq!(line, "PUT /storage?base=4");
+        assert_eq!(line, put_4());
         assert_eq!(sent, packed);
-        assert_eq!(asked(&asks), ["PUT /storage?base=4", "PUT /storage?base=4"]);
+        assert_eq!(asked(&asks), [put_4(), put_4()]);
 
         let (proxy, asks) = stand_in(vec![Canned::Drops, Canned::Drops]);
         let put = put_back(&proxy, &taken, 2, again);
@@ -3035,7 +3105,7 @@ mod tests {
         let (proxy, asks) = stand_in(vec![says(409, "stale\n")]);
         let put = put_back(&proxy, &taken, 3, again);
         assert!(matches!(put, kept::Put::Refused(_)), "{put:?}");
-        assert_eq!(asked(&asks), ["PUT /storage?base=4"]);
+        assert_eq!(asked(&asks), [put_4()]);
         std::fs::remove_dir_all(work).unwrap();
     }
 
@@ -3063,10 +3133,7 @@ mod tests {
             put_away(&proxy, &taken, false, true, &work),
             Folder::Removed
         );
-        assert_eq!(
-            asked(&asks),
-            ["PUT /storage?base=4", "POST /storage/release"]
-        );
+        assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
 
         // Overtaken: the proxy would refuse it, and is not asked.
         let (proxy, asks) = stand_in(Vec::new());
@@ -3092,10 +3159,7 @@ mod tests {
         let (taken, version) = folder("offer-taken");
         let (proxy, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
         offer_back(&proxy, vec![(taken.clone(), version)]);
-        assert_eq!(
-            asked(&asks),
-            ["PUT /storage?base=4", "POST /storage/release"]
-        );
+        assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
         assert!(!taken.exists());
 
         // A newer copy was put back since: dropped.
