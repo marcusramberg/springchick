@@ -177,7 +177,8 @@ pub(crate) enum Told {
     /// Where the block asked to move went, or why it stayed.
     Moved(String, Result<Went, String>),
     /// The blocks asked for in a session, or why none came.
-    Made(Made),
+    /// With the id of the app the block was for.
+    Made(Made, Option<String>),
 }
 
 /// Everything a Rex thread tells the compositor.
@@ -991,6 +992,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                     None
                 }
                 Ask::NewBlock(session, app) => {
+                    let id = app.as_ref().map(|app| app.id.clone());
                     let made = match &mut server {
                         None => Err("the server is not answering".to_string()),
                         Some(joined) => {
@@ -1001,7 +1003,7 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                             })
                         }
                     };
-                    Some(Told::Made(made.map(|blocks| (session, blocks))))
+                    Some(Told::Made(made.map(|blocks| (session, blocks)), id))
                 }
                 Ask::Session(Asked::Label { session, label }) => {
                     if let Some(joined) = &mut server {
@@ -1323,10 +1325,16 @@ impl State {
         match created {
             Created::Session(found) if self.rex.attached.contains_key(&found.session.id) => {
                 self.rex.said_no_server = false;
+                if let Some(app) = &app {
+                    self.record_launch(app);
+                }
                 self.show_session(&found.session.id);
             }
             Created::Session(found) => {
                 self.rex.said_no_server = false;
+                if let Some(app) = &app {
+                    self.record_launch(app);
+                }
                 let about = Attached {
                     name: found.session.name,
                     host: found.session.host,
@@ -1664,8 +1672,21 @@ impl State {
                     went,
                 }
             }
-            Told::Made(Ok((session, blocks))) => Event::Made { session, blocks },
-            Told::Made(Err(e)) => {
+            Told::Made(Ok((session, blocks)), app) => {
+                if let Some(app) = app {
+                    self.record_launch(&app);
+                }
+                Event::Made { session, blocks }
+            }
+            Told::Made(Err(e), Some(app)) => {
+                warn!(
+                    e,
+                    "no Rex block for a terminal app; it opens in a plain terminal"
+                );
+                self.launch_outside_rex(&app);
+                return;
+            }
+            Told::Made(Err(e), None) => {
                 warn!(e, "the Rex server would not make a block");
                 self.say("rex", Said::News("no block from the server".into()));
                 return;
@@ -2407,13 +2428,14 @@ impl State {
         self.start_session(endpoint, HERE.to_owned(), None, Some(app))
     }
 
-    /// The window of a block that runs app `id`, on any attached session.
+    /// The window of a block that runs app `id`, in a session on this machine:
+    /// apps run here only.
     pub(crate) fn rex_app_window(&self, id: &str) -> Option<ToplevelId> {
         let blocks: HashSet<&str> = self
             .rex
             .attached
             .iter()
-            .filter(|(_, about)| !about.ended)
+            .filter(|(_, about)| !about.ended && sc_rex::remote(&about.endpoint).is_none())
             .flat_map(|(_, about)| about.blocks.iter())
             .filter(|b| b.label == id)
             .map(|b| b.id.as_str())
