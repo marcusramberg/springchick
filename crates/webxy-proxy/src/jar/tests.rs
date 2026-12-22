@@ -826,6 +826,94 @@ fn cookies_stay_with_their_site_and_secure_ones_out_of_the_clear() {
     assert_eq!(first("http://example.com/"), None);
 }
 
+/// A page of the site in the clear, asked from that site.
+fn clear(jar: &mut Jar, engine: &mut Engine, at: &str, response: &[&str]) -> Round {
+    round(jar, engine, "w", at, &script("same-origin"), "sl", response)
+}
+
+#[test]
+fn a_response_in_the_clear_leaves_a_secure_cookie_alone() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(
+        &mut jar,
+        &mut engine,
+        "w",
+        SITE,
+        &["sid=abc; Path=/; Secure; HttpOnly"],
+    );
+    let mut plain = Engine::default();
+    let at = "http://example.com/";
+    // The same cookie, one for the whole domain, one on a deeper path,
+    // one that ends it, and one from a subdomain.
+    for line in [
+        "sid=evil",
+        "sid=evil; Path=/",
+        "sid=evil; Domain=example.com",
+        "sid=evil; Path=/deep",
+        "sid=; Max-Age=0",
+    ] {
+        let got = clear(&mut jar, &mut plain, at, &[line]);
+        assert!(!got.changed, "{line}");
+        assert_eq!(theirs(&got.to_client), [] as [&str; 0], "{line}");
+    }
+    let sub = "http://www.example.com/";
+    let got = clear(&mut jar, &mut plain, sub, &["sid=evil; Domain=example.com"]);
+    assert!(!got.changed);
+    assert_eq!(jar.len(), 1);
+    let safe = page(&mut jar, &mut engine, "w", SITE, &[]);
+    assert_eq!(safe.upstream.as_deref(), Some("sid=abc"));
+
+    // Nor does it set a `Secure` cookie of its own.
+    let got = clear(&mut jar, &mut plain, at, &["new=1; Secure"]);
+    assert!(!got.changed);
+    assert_eq!(jar.len(), 1);
+}
+
+#[test]
+fn a_client_in_the_clear_does_not_stand_in_for_a_secure_cookie() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &["sid=abc; Path=/; Secure"]);
+    // What a script on the plain page made, or anyone on the way put in.
+    let mut plain = Engine::default();
+    let at = "http://example.com/";
+    clear(&mut jar, &mut plain, at, &[]);
+    plain.script_sets("sid", Some("forged"));
+    let got = clear(&mut jar, &mut plain, at, &[]);
+    assert!(!got.changed);
+    assert_eq!(got.upstream, None);
+    assert_eq!(jar.len(), 1);
+    let safe = page(&mut jar, &mut engine, "w", SITE, &[]);
+    assert_eq!(safe.upstream.as_deref(), Some("sid=abc"));
+}
+
+#[test]
+fn what_comes_in_the_clear_is_kept_where_no_secure_cookie_is_in_the_way() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(
+        &mut jar,
+        &mut engine,
+        "w",
+        SITE,
+        &["sid=abc; Path=/account; Secure"],
+    );
+    let mut plain = Engine::default();
+    let at = "http://example.com/";
+    // Another name, and the same name where the kept one's path does not
+    // reach.
+    assert!(clear(&mut jar, &mut plain, at, &["theme=dark"]).changed);
+    assert!(clear(&mut jar, &mut plain, at, &["sid=other; Path=/"]).changed);
+    assert!(!clear(&mut jar, &mut plain, at, &["sid=x; Path=/account/in"]).changed);
+    assert_eq!(jar.len(), 3);
+    // Another site's cookie of that name is not in the way either.
+    let mut other = Engine::default();
+    assert!(clear(&mut jar, &mut other, "http://other.test/", &["sid=theirs"]).changed);
+    // This machine itself is not the clear.
+    let mut here = Engine::default();
+    let local = "http://localhost:8000/";
+    assert!(clear(&mut jar, &mut here, local, &["dev=1; Secure"]).changed);
+    assert!(clear(&mut jar, &mut here, local, &["dev=2; Secure"]).changed);
+}
+
 #[test]
 fn the_jar_survives_being_saved() {
     let (mut jar, mut engine) = (Jar::new(), Engine::default());

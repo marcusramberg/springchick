@@ -321,6 +321,33 @@ fn domain_matches(domain: &str, host_only: bool, host: &str) -> bool {
             && host[..host.len() - domain.len()].ends_with('.'))
 }
 
+/// Whether a `Secure` cookie may be set and read at `url`: `https`, or this
+/// machine itself. The same rule `cookie_store` sends them by.
+fn trusted(url: &Url) -> bool {
+    url.scheme() == "https"
+        || match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
+}
+
+/// Whether the jar keeps a `Secure` cookie that one called `name`, for
+/// `domain` and `path`, would stand in for or replace: the same name, a
+/// domain that matches either way round, and a path it reaches. What comes
+/// in the clear leaves such a cookie alone (RFC 6265bis, 5.7, steps 8 and
+/// 9); `cookie_store` has no such rule.
+fn guarded(store: &CookieStore, name: &str, domain: &str, path: &str) -> bool {
+    store.iter_unexpired().any(|kept| {
+        let theirs = String::from(&kept.domain);
+        kept.secure() == Some(true)
+            && kept.name() == name
+            && (domain_matches(&theirs, false, domain) || domain_matches(domain, false, &theirs))
+            && path_matches(&String::from(&kept.path), path)
+    })
+}
+
 /// The folder of a request path: the path a cookie gets when none is given.
 fn folder(path: &str) -> String {
     match path.rfind('/') {
@@ -608,6 +635,12 @@ impl Jar {
                 }
                 view.cookies.remove(&key);
             }
+            // In the clear, nothing a client says stands in for a `Secure`
+            // cookie, which this request did not carry: it is neither kept
+            // nor sent on.
+            if !trusted(url) && guarded(store, name, &host, "/") {
+                continue;
+            }
             // New, from a script. Where the script put it is not known.
             let raw = RawCookie::build((name.to_owned(), value.to_owned()))
                 .path("/")
@@ -722,6 +755,12 @@ impl Jar {
             };
             let cookie = cookie.into_owned();
             let key = key(&cookie);
+            // A response in the clear sets no `Secure` cookie, and neither
+            // replaces nor ends one that is kept.
+            let secure = raw.secure().unwrap_or(false);
+            if !trusted(url) && (secure || guarded(store, &key.2, &key.0, &key.1)) {
+                continue;
+            }
             let ends = cookie.is_expired();
             let host_only = matches!(cookie.domain, CookieDomain::HostOnly(_));
             let before = live(store, &key).map(state);
