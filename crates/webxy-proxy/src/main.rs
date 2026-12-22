@@ -329,10 +329,19 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                 Err(err) => failed(err),
             }
         }
-        ("POST", "/storage/hold") => match lock(&shared.shelf).hold(&holder, now) {
-            Ok(()) => plain(StatusCode::OK, "ok\n"),
-            Err(why) => refused(why),
-        },
+        ("POST", "/storage/hold") => {
+            // The version the holder took: one that was overtaken while it
+            // said nothing is answered `stale`.
+            let base = match ask("base").map(|b| b.parse::<u64>()) {
+                None => None,
+                Some(Ok(base)) => Some(base),
+                Some(Err(_)) => return plain(StatusCode::BAD_REQUEST, "base is not a version\n"),
+            };
+            match lock(&shared.shelf).hold(&holder, base, now) {
+                Ok(()) => plain(StatusCode::OK, "ok\n"),
+                Err(why) => refused(why),
+            }
+        }
         ("POST", "/storage/release") => {
             lock(&shared.shelf).release(&holder);
             plain(StatusCode::OK, "ok\n")

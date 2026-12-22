@@ -98,9 +98,17 @@ impl Shelf {
         Ok(Ok((version, bytes)))
     }
 
-    pub fn hold(&mut self, holder: &str, now: Instant) -> Result<(), Refused> {
+    /// `holder` says it still has the copy it took as version `base`. A
+    /// holder that fell silent long enough for another to take the storage
+    /// and put it back is told its copy is stale, not that it still has
+    /// it: what it stores from then on would be refused when it put it
+    /// back. With no `base` (an older window) only another's hold refuses.
+    pub fn hold(&mut self, holder: &str, base: Option<u64>, now: Instant) -> Result<(), Refused> {
         if let Some(other) = self.other(holder, now) {
             return Err(Refused::Held(other.to_owned()));
+        }
+        if base.is_some_and(|base| base != self.version()) {
+            return Err(Refused::Stale);
         }
         self.grant(holder, now);
         Ok(())
@@ -175,12 +183,15 @@ mod tests {
             shelf.take("b", false, now).unwrap(),
             Err(Refused::Held("a".to_owned()))
         );
-        assert_eq!(shelf.hold("b", now), Err(Refused::Held("a".to_owned())));
+        assert_eq!(
+            shelf.hold("b", None, now),
+            Err(Refused::Held("a".to_owned()))
+        );
         assert_eq!(
             shelf.put("b", 0, b"x", now).unwrap(),
             Err(Refused::Held("a".to_owned()))
         );
-        assert_eq!(shelf.hold("a", now + LAPSE / 2), Ok(()));
+        assert_eq!(shelf.hold("a", Some(0), now + LAPSE / 2), Ok(()));
         assert!(shelf.take("b", false, now + LAPSE).unwrap().is_err());
         assert!(shelf.take("b", false, now + LAPSE * 2).unwrap().is_ok());
         shelf.release("b");
@@ -205,6 +216,37 @@ mod tests {
     }
 
     #[test]
+    fn a_holder_that_was_overtaken_while_silent_is_told_its_copy_is_stale() {
+        let (mut shelf, dir) = shelf("resumed");
+        let now = Instant::now();
+        shelf.take("a", false, now).unwrap().unwrap();
+        // A lid closed; meanwhile another machine took it and put it back.
+        let later = now + LAPSE * 2;
+        shelf.take("b", false, later).unwrap().unwrap();
+        assert_eq!(shelf.put("b", 0, b"b's", later).unwrap(), Ok(1));
+        shelf.release("b");
+        assert_eq!(shelf.hold("a", Some(0), later), Err(Refused::Stale));
+        // It was not given the storage by asking, so the next taker is not
+        // told "held a".
+        assert!(shelf.take("c", false, later).unwrap().is_ok());
+        shelf.release("c");
+        // An older window, which says no version, is answered as before.
+        assert_eq!(shelf.hold("a", None, later), Ok(()));
+        shelf.release("a");
+
+        // Taken by another and let go with nothing put back: the copy is
+        // still the newest, and the hold is the first holder's again.
+        shelf.take("d", false, later).unwrap().unwrap();
+        shelf.release("d");
+        assert_eq!(shelf.hold("e", Some(1), later), Ok(()));
+        assert_eq!(
+            shelf.hold("a", Some(0), later + LAPSE * 2),
+            Err(Refused::Stale)
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_stored_copy_that_cannot_be_read_is_an_error_and_is_not_given_out() {
         let (mut shelf, dir) = shelf("unreadable");
         let now = Instant::now();
@@ -213,7 +255,7 @@ mod tests {
         assert!(shelf.take("a", false, now).is_err());
         assert!(shelf.take("a", true, now).is_err());
         // Nobody was given it, so the next window is not told "held a".
-        assert!(shelf.hold("b", now).is_ok());
+        assert!(shelf.hold("b", None, now).is_ok());
         assert_eq!(shelf.version(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -224,7 +266,10 @@ mod tests {
         let now = Instant::now();
         shelf.take("a", false, now).unwrap().unwrap();
         shelf.release("b");
-        assert_eq!(shelf.hold("b", now), Err(Refused::Held("a".to_owned())));
+        assert_eq!(
+            shelf.hold("b", None, now),
+            Err(Refused::Held("a".to_owned()))
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

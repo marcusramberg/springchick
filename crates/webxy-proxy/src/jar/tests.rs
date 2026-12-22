@@ -872,7 +872,13 @@ fn a_response_in_the_clear_leaves_a_secure_cookie_alone() {
 #[test]
 fn a_client_in_the_clear_does_not_stand_in_for_a_secure_cookie() {
     let (mut jar, mut engine) = (Jar::new(), Engine::default());
-    page(&mut jar, &mut engine, "w", SITE, &["sid=abc; Path=/; Secure"]);
+    page(
+        &mut jar,
+        &mut engine,
+        "w",
+        SITE,
+        &["sid=abc; Path=/; Secure"],
+    );
     // What a script on the plain page made, or anyone on the way put in.
     let mut plain = Engine::default();
     let at = "http://example.com/";
