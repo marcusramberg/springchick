@@ -1,19 +1,23 @@
 //! The server half of a web block: a proxy that does a browser's fetching
-//! and keeps its cookies, so the profile stays on this machine whichever
-//! machine draws the page.
+//! and keeps its cookies and, between windows, what sites store in it, so
+//! the profile stays on this machine whichever machine draws the page.
 
 #![forbid(unsafe_code)]
 
 mod ca;
 mod jar;
+mod shelf;
 mod store;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use http_body_util::{BodyExt, Full};
 use hudsucker::certificate_authority::RcgenAuthority;
+use hudsucker::hyper::body::Bytes;
 use hudsucker::hyper::header::{HeaderValue, CONTENT_TYPE, COOKIE, HOST, SET_COOKIE};
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
 use hudsucker::rustls::crypto::aws_lc_rs;
@@ -21,6 +25,7 @@ use hudsucker::{Body, HttpContext, HttpHandler, Proxy, RequestOrResponse};
 use url::Url;
 
 use jar::Jar;
+use shelf::{Refused, Shelf};
 use store::Store;
 
 /// A name no site has: the proxy itself answers here, in the clear.
@@ -29,6 +34,7 @@ const OWN_HOST: &str = "web-block.proxy";
 struct Shared {
     jar: Mutex<Jar>,
     store: Mutex<Store>,
+    shelf: Mutex<Shelf>,
     cert_pem: String,
 }
 
@@ -59,7 +65,7 @@ impl HttpHandler for Handler {
             return req.into();
         };
         if url.host_str() == Some(OWN_HOST) {
-            return own_page(&url, &self.shared).into();
+            return own_page(&url, req, &self.shared).await.into();
         }
         let from_client = cookie_header(&req);
         req.headers_mut().remove(COOKIE);
@@ -130,32 +136,88 @@ fn cookie_header(req: &Request<Body>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn own_page(url: &Url, shared: &Shared) -> Response<Body> {
-    let (status, kind, body) = match url.path() {
-        "/ca.pem" => (
-            StatusCode::OK,
-            "application/x-pem-file",
-            shared.cert_pem.clone(),
-        ),
-        "/" => (
-            StatusCode::OK,
-            "text/plain; charset=utf-8",
-            format!(
-                "springchick web proxy\ncookies kept: {}\n",
-                shared.jar.lock().unwrap().len()
-            ),
-        ),
-        _ => (
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            "not found\n".to_owned(),
-        ),
-    };
-    let mut res = Response::new(Body::from(body));
+const VERSION: &str = "x-storage-version";
+
+fn answer(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Body> {
+    let mut res = Response::new(Body::from(Full::new(body.into())));
     *res.status_mut() = status;
     res.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
     res
+}
+
+fn plain(status: StatusCode, body: impl Into<String>) -> Response<Body> {
+    answer(status, "text/plain; charset=utf-8", body.into())
+}
+
+fn refused(why: Refused) -> Response<Body> {
+    match why {
+        Refused::Held(holder) => plain(StatusCode::CONFLICT, format!("held {holder}\n")),
+        Refused::Stale => plain(StatusCode::CONFLICT, "stale\n"),
+    }
+}
+
+async fn own_page(url: &Url, req: Request<Body>, shared: &Shared) -> Response<Body> {
+    let ask = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    let holder = ask("holder").unwrap_or_default();
+    let now = Instant::now();
+    match (req.method().as_str(), url.path()) {
+        ("GET", "/ca.pem") => answer(
+            StatusCode::OK,
+            "application/x-pem-file",
+            shared.cert_pem.clone(),
+        ),
+        ("GET", "/") => plain(
+            StatusCode::OK,
+            format!(
+                "springchick web proxy\ncookies kept: {}\nstorage version: {}\n",
+                shared.jar.lock().unwrap().len(),
+                shared.shelf.lock().unwrap().version()
+            ),
+        ),
+        (_, path) if path.starts_with("/storage") && holder.is_empty() => {
+            plain(StatusCode::BAD_REQUEST, "no holder\n")
+        }
+        ("POST", "/storage/take") => {
+            let force = ask("force").is_some();
+            match shared.shelf.lock().unwrap().take(&holder, force, now) {
+                Ok((version, bytes)) => {
+                    let mut res = answer(StatusCode::OK, "application/x-tar", bytes);
+                    res.headers_mut()
+                        .insert(VERSION, HeaderValue::from(version));
+                    res
+                }
+                Err(why) => refused(why),
+            }
+        }
+        ("POST", "/storage/hold") => match shared.shelf.lock().unwrap().hold(&holder, now) {
+            Ok(()) => plain(StatusCode::OK, "ok\n"),
+            Err(why) => refused(why),
+        },
+        ("POST", "/storage/release") => {
+            shared.shelf.lock().unwrap().release(&holder);
+            plain(StatusCode::OK, "ok\n")
+        }
+        ("PUT", "/storage") => {
+            let Some(base) = ask("base").and_then(|b| b.parse().ok()) else {
+                return plain(StatusCode::BAD_REQUEST, "no base\n");
+            };
+            let bytes = match req.into_body().collect().await {
+                Ok(body) => body.to_bytes(),
+                Err(err) => return plain(StatusCode::BAD_REQUEST, format!("{err}\n")),
+            };
+            match shared.shelf.lock().unwrap().put(&holder, base, &bytes, now) {
+                Ok(Ok(version)) => plain(StatusCode::OK, format!("{version}\n")),
+                Ok(Err(why)) => refused(why),
+                Err(err) => plain(StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n")),
+            }
+        }
+        _ => plain(StatusCode::NOT_FOUND, "not found\n"),
+    }
 }
 
 struct Args {
@@ -168,7 +230,8 @@ const USAGE: &str = "\
 usage: sc-web-proxy [--listen ADDR:PORT] [--profile NAME] [--state DIR]
 
 The server half of a web block. A browser that sends its traffic here keeps
-no cookies of its own: they stay in this machine's profile.
+no cookies of its own: they stay in this machine's profile, and so does
+what sites store in the browser while no window has it out.
 
   --listen   where to listen (default 127.0.0.1:7298). Anyone who reaches it
              is logged in as you on every site, so keep it off open networks.
@@ -229,9 +292,11 @@ async fn run(args: Args) -> Result<(), String> {
     let store = Store::open(&args.state, &args.profile).map_err(|e| format!("the profile: {e}"))?;
     let jar = store.jar().map_err(|e| format!("the cookies: {e}"))?;
     let kept = jar.len();
+    let shelf = Shelf::open(&args.state, &args.profile).map_err(|e| format!("the storage: {e}"))?;
     let shared = Arc::new(Shared {
         jar: Mutex::new(jar),
         store: Mutex::new(store),
+        shelf: Mutex::new(shelf),
         cert_pem: authority.cert_pem,
     });
 

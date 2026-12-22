@@ -3961,6 +3961,7 @@ version = "0.1.0"
 dependencies = [
  "cookie",
  "cookie_store",
+ "http-body-util",
  "hudsucker",
  "rusqlite",
  "tokio",
@@ -3973,6 +3974,7 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "sc-omnibar",
+ "tar",
  "webkit6",
 ]
 
