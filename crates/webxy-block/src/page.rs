@@ -59,6 +59,10 @@ pub struct Page {
     pub session: String,
     #[serde(default)]
     pub revision: u64,
+    /// The revision of the last `navigate`, 0 when there was none. A report
+    /// made from before it does not know where the page was asked to go.
+    #[serde(default)]
+    pub asked: u64,
 }
 
 /// What a block tells the session's clients.
@@ -190,6 +194,7 @@ impl Page {
             title: String::new(),
             session: String::new(),
             revision: 0,
+            asked: 0,
         })
     }
 
@@ -199,6 +204,7 @@ impl Page {
             "title": self.title,
             "session": self.session,
             "revision": self.revision,
+            "asked": self.asked,
         })
     }
 
@@ -212,10 +218,19 @@ impl Page {
 
     /// The window says what the page now is. A title left out stays while
     /// the address does, and is forgotten with it; a session left out stays.
+    /// `base` is the revision the window last knew: a report from before the
+    /// last `navigate` is stale, takes nothing and is told the address.
     pub fn report(&mut self, args: &Value) -> Result<Outcome, Refusal> {
         // What is stored here is what another window opens, so it is held to
         // the same rule as what is asked for.
         let url = address(args.get("url"))?;
+        let base = match args.get("base") {
+            None => None,
+            Some(base) => Some(
+                base.as_u64()
+                    .ok_or_else(|| Refusal::bad("base must be a revision"))?,
+            ),
+        };
         let title = match text(args, "title")? {
             Some(title) => cut(title),
             None if url == self.url => self.title.as_str(),
@@ -230,6 +245,13 @@ impl Page {
         }
         if !session_ok(session) {
             return Err(Refusal::bad("session must be base64"));
+        }
+        if base.is_some_and(|base| base < self.asked) {
+            return Ok(Outcome {
+                result: json!({"revision": self.revision, "stale": true, "url": self.url}),
+                events: Vec::new(),
+                changed: false,
+            });
         }
         if url == self.url && title == self.title && session == self.session {
             return Ok(Outcome {
@@ -256,6 +278,7 @@ impl Page {
         self.url = address(args.get("url"))?;
         self.title.clear();
         self.revision += 1;
+        self.asked = self.revision;
         let asked = Event::NavigateAsked {
             url: self.url.clone(),
             revision: self.revision,
@@ -325,7 +348,7 @@ mod tests {
             let page = Page::create(&options).unwrap();
             assert_eq!(
                 page.state(),
-                json!({"url": "about:blank", "title": "", "session": "", "revision": 0})
+                json!({"url": "about:blank", "title": "", "session": "", "revision": 0, "asked": 0})
             );
         }
         assert_eq!(page("https://example.org/").url, "https://example.org/");
@@ -403,7 +426,7 @@ mod tests {
         );
         assert_eq!(
             page.state(),
-            json!({"url": "https://example.org/", "title": "Example", "session": "AAEC", "revision": 1})
+            json!({"url": "https://example.org/", "title": "Example", "session": "AAEC", "revision": 1, "asked": 0})
         );
     }
 
@@ -576,8 +599,73 @@ mod tests {
         );
         assert_eq!(
             page.state(),
-            json!({"url": "https://rex.example/a", "title": "", "session": "AAEC", "revision": 2})
+            json!({"url": "https://rex.example/a", "title": "", "session": "AAEC", "revision": 2, "asked": 2})
         );
+    }
+
+    #[test]
+    fn a_report_from_before_the_last_navigate_takes_nothing_and_is_told_the_address() {
+        let mut page = page("about:blank");
+        page.report(&json!({"url": "https://old.example/", "title": "Old", "session": "AAEC"}))
+            .unwrap();
+        page.navigate(&json!({"url": "https://asked.example/"}))
+            .unwrap();
+        let before = page.clone();
+        let late =
+            json!({"url": "https://old.example/", "title": "Old", "session": "AAED", "base": 1});
+        let outcome = page.report(&late).unwrap();
+        assert_eq!(
+            outcome.result,
+            json!({"revision": 2, "stale": true, "url": "https://asked.example/"})
+        );
+        assert!(outcome.events.is_empty());
+        assert!(!outcome.changed);
+        assert_eq!(page, before);
+    }
+
+    #[test]
+    fn a_report_that_knows_of_the_last_navigate_or_says_no_base_is_taken() {
+        // None is an older window or a call by hand; a base past the
+        // revision is no error.
+        for base in [Some(1), Some(2), Some(9), None] {
+            let mut page = page("about:blank");
+            page.navigate(&json!({"url": "https://asked.example/"}))
+                .unwrap();
+            let mut said = json!({"url": "https://there.example/"});
+            if let Some(base) = base {
+                said["base"] = json!(base);
+            }
+            let outcome = page.report(&said).unwrap();
+            assert_eq!(outcome.result, json!({"revision": 2}), "{base:?}");
+            assert!(outcome.changed);
+            assert_eq!(page.url, "https://there.example/");
+            assert_eq!(page.asked, 1);
+        }
+    }
+
+    #[test]
+    fn a_base_that_is_not_a_revision_is_refused() {
+        let mut page = page("about:blank");
+        for base in [json!("1"), json!(-1), json!(1.5), json!(1.0), json!(null)] {
+            let refusal = page
+                .report(&json!({"url": "https://a/", "base": base}))
+                .unwrap_err();
+            assert_eq!(refusal.code, BAD);
+            assert_eq!(refusal.message, "base must be a revision", "{base}");
+        }
+        assert_eq!(page.revision, 0);
+    }
+
+    #[test]
+    fn the_last_navigate_is_in_state_and_kept_and_an_old_page_has_none() {
+        let mut page = page("about:blank");
+        page.navigate(&json!({"url": "https://a/"})).unwrap();
+        page.report(&json!({"url": "https://b/"})).unwrap();
+        assert_eq!(page.state()["asked"], 1);
+        assert_eq!(page.state()["revision"], 2);
+        assert_eq!(Page::from_kept(&page.kept()), Some(page));
+        let old = Page::from_kept(r#"{"url":"https://a/","revision":4}"#).unwrap();
+        assert_eq!((old.asked, old.revision), (0, 4));
     }
 
     #[test]
@@ -633,7 +721,7 @@ mod tests {
         assert_eq!(Page::from_kept(&page.kept()), Some(page));
         assert_eq!(
             Page::from_kept(r#"{"url":"https://a/"}"#).unwrap().state(),
-            json!({"url": "https://a/", "title": "", "session": "", "revision": 0})
+            json!({"url": "https://a/", "title": "", "session": "", "revision": 0, "asked": 0})
         );
         assert_eq!(Page::from_kept(""), None);
         assert_eq!(Page::from_kept("{}"), None);
@@ -652,6 +740,7 @@ mod tests {
             title: String::new(),
             session: String::new(),
             revision,
+            asked: 0,
         };
         let options = json!({"url": "https://made.example/"});
         assert_eq!(restored(Some(at(2)), Some(at(5)), &options), at(5));

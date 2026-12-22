@@ -185,8 +185,19 @@ pub fn welcome(server_revision: u64) -> Value {
             "session": {"type": "string", "description":
                 "The window's back/forward list as it serialised it, in base64; empty before a window has given one."},
             "revision": revision,
+            "asked": {"type": "integer", "description":
+                "The revision of the last navigate; 0 when there was none."},
         }),
-        &["url", "title", "session", "revision"],
+        &["url", "title", "session", "revision", "asked"],
+    );
+    let reported = object(
+        json!({
+            "revision": revision,
+            "stale": {"type": "boolean", "description":
+                "The report was from before the last navigate and nothing was taken."},
+            "url": url("With stale: the address the page was asked to go to, or has gone to since."),
+        }),
+        &["revision"],
     );
     let methods = json!({
         "state": {
@@ -201,8 +212,10 @@ pub fn welcome(server_revision: u64) -> Value {
                 "title": title,
                 "session": {"type": "string", "description":
                     "The window's back/forward list, in base64, at most 1 MiB. Left out, the stored one stays."},
+                "base": {"type": "integer", "description":
+                    "The revision the window last knew. From before the last navigate, the report is stale."},
             }), &["url"]),
-            "output_schema": counted,
+            "output_schema": reported,
         },
         "navigate": {
             "description": "Ask the page to go to an address. Emits navigate_asked, which its window follows, and state_changed.",
@@ -498,7 +511,7 @@ mod tests {
         );
         assert_eq!(
             methods["state"]["output_schema"]["required"],
-            json!(["url", "title", "session", "revision"])
+            json!(["url", "title", "session", "revision", "asked"])
         );
         assert_eq!(
             methods["proxy"]["output_schema"]["required"],
