@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::block::{self, Event, Ids, Pace, Report};
+use crate::notes::note;
 
 /// The variables that say which authorities a program believes. The host
 /// changes them for the engine; `rex` must go on believing the real ones.
@@ -276,7 +277,7 @@ impl Reporter {
                 Err(why) if !failing => {
                     failing = true;
                     let block = &rex.ids.block;
-                    eprintln!("webxy: {block} was not told where its page is: {why}");
+                    note!("webxy: {block} was not told where its page is: {why}");
                 }
                 Err(_) => {}
             };
@@ -431,7 +432,7 @@ fn follow(
                 let _ = child.wait();
                 *running = None;
             }
-            Err(e) if !gone.load(Ordering::Relaxed) => eprintln!("webxy: {}: {e}", line[0]),
+            Err(e) if !gone.load(Ordering::Relaxed) => note!("webxy: {}: {e}", line[0]),
             Err(_) => {}
         }
         if stop.load(Ordering::Relaxed) {
@@ -442,7 +443,7 @@ fn follow(
         }
         if !gone.swap(true, Ordering::Relaxed) {
             let session = &rex.ids.session;
-            eprintln!("webxy: the events of {session} ended; looking for its server again");
+            note!("webxy: the events of {session} ended; looking for its server again");
             news(News::Server(GONE.to_owned()));
         }
         if !rest(block::backoff(tries), stop) {

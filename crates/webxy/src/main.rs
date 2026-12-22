@@ -11,6 +11,8 @@
 //! engine under it, is the host's child.
 
 #![forbid(unsafe_code)]
+// They panic when no one reads any more: see `notes.rs`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod block;
 mod chrome;
@@ -18,6 +20,7 @@ mod folder;
 mod host;
 mod kept;
 mod link;
+mod notes;
 mod private;
 mod remote;
 mod wire;
@@ -41,6 +44,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use webkit::prelude::*;
 
+use notes::note;
 use remote::Proxy;
 
 const USAGE: &str = "\
@@ -457,12 +461,12 @@ fn engine_ended(child: &mut Child, group: u32, patience: &Patience) -> bool {
     if gone_within(child, group, patience.ends) {
         return true;
     }
-    eprintln!("webxy: the engine is still running; asking it to end");
+    note!("webxy: the engine is still running; asking it to end");
     signal(group, "TERM");
     if gone_within(child, group, patience.told) {
         return true;
     }
-    eprintln!("webxy: the engine did not end when asked; killing it");
+    note!("webxy: the engine did not end when asked; killing it");
     signal(group, "KILL");
     gone_within(child, group, patience.killed)
 }
@@ -541,18 +545,18 @@ fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
         let name = folder.display();
         match put_once(proxy, &taken) {
             kept::Put::Done => {
-                eprintln!("webxy: what sites stored in windows that ended badly ({name}) was kept after all");
+                note!("webxy: what sites stored in windows that ended badly ({name}) was kept after all");
                 release(proxy);
             }
             kept::Put::Refused(why) => {
-                eprintln!("webxy: what sites stored in windows that ended badly ({name}) is dropped: {why}");
+                note!("webxy: what sites stored in windows that ended badly ({name}) is dropped: {why}");
             }
             kept::Put::Held(who) => {
-                eprintln!("webxy: {name} is not put back while {who} has the storage");
+                note!("webxy: {name} is not put back while {who} has the storage");
                 continue;
             }
             kept::Put::Failed(why) => {
-                eprintln!("webxy: {name} could not be put back yet: {why}");
+                note!("webxy: {name} could not be put back yet: {why}");
                 continue;
             }
         }
@@ -653,7 +657,7 @@ fn put_back(proxy: &Proxy, taken: &Taken, tries: u32, again: Duration) -> kept::
         let kept::Put::Failed(why) = &put else {
             break;
         };
-        eprintln!("webxy: the site storage was not put back ({why}); trying again");
+        note!("webxy: the site storage was not put back ({why}); trying again");
         std::thread::sleep(again);
         put = put_packed(proxy, taken.version, &packed);
     }
@@ -680,7 +684,7 @@ fn put_away(proxy: &Proxy, taken: &Taken, lost: bool, ended: bool, work: &Path) 
     if !ended {
         // Something still writes there: a folder packed now could be put
         // back broken.
-        eprintln!(
+        note!(
             "webxy: the engine did not end, so what sites stored in these windows was not \
              put back; it is left in {} for the next webxy to put back",
             work.display()
@@ -693,17 +697,15 @@ fn put_away(proxy: &Proxy, taken: &Taken, lost: bool, ended: bool, work: &Path) 
     match put {
         kept::Put::Done => Folder::Removed,
         kept::Put::Refused(why) => {
-            eprintln!("webxy: what sites stored in these windows was not kept: {why}");
+            note!("webxy: what sites stored in these windows was not kept: {why}");
             Folder::Removed
         }
         kept::Put::Held(who) => {
-            eprintln!(
-                "webxy: what sites stored in these windows was not kept: {who} took the storage"
-            );
+            note!("webxy: what sites stored in these windows was not kept: {who} took the storage");
             Folder::Removed
         }
         kept::Put::Failed(why) => {
-            eprintln!(
+            note!(
                 "webxy: what sites stored in these windows could not be put back ({why}); it \
                  is left in {} for the next webxy to put back",
                 work.display()
@@ -975,7 +977,7 @@ impl Desk {
         }
         match made {
             Err(why) => {
-                eprintln!("webxy: {why}");
+                note!("webxy: {why}");
                 let text = format!("No new window: {why}");
                 self.tell(&wire::Told::Notice { id: from, text });
             }
@@ -1006,7 +1008,7 @@ impl Desk {
                         host::say(&stream, &wire::Reply::Refused { why });
                     }
                     (Some(Asker::Window(from)), Err(why)) => {
-                        eprintln!("webxy: {why}");
+                        note!("webxy: {why}");
                         let text = format!("No new window: {why}");
                         self.tell(&wire::Told::Notice { id: from, text });
                     }
@@ -1113,7 +1115,7 @@ fn host(args: &Args, sock: &Path) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(why) => {
-            eprintln!("webxy: {why}");
+            note!("webxy: {why}");
             ExitCode::FAILURE
         }
     }
@@ -1140,13 +1142,13 @@ impl Way {
             if !forward.gone() {
                 return Ok(false);
             }
-            eprintln!("webxy: the forward to the proxy ended; opening it again");
+            note!("webxy: the forward to the proxy ended; opening it again");
             forward.reopen()?;
         } else if let Some(dir) = &self.local {
             if TcpStream::connect(LOCAL).is_ok() {
                 return Ok(false);
             }
-            eprintln!("webxy: this machine's proxy is gone; starting it again");
+            note!("webxy: this machine's proxy is gone; starting it again");
             start_local(dir)?;
         } else {
             return Ok(false);
@@ -1290,7 +1292,7 @@ fn serve(
             key: host.key.to_owned(),
         };
         if let Err(why) = private::write(&work.join(kept::MARK), mark.text().as_bytes()) {
-            eprintln!("webxy: {}: {why}", work.display());
+            note!("webxy: {}: {why}", work.display());
         }
     }
     let notice = taken
@@ -1298,7 +1300,7 @@ fn serve(
         .err()
         .map(|why| format!("{why} What sites store in these windows is not kept."));
     if let Some(notice) = &notice {
-        eprintln!("webxy: {notice}");
+        note!("webxy: {notice}");
     }
 
     let exe =
@@ -1339,11 +1341,11 @@ fn serve(
         let hears = hears.clone();
         std::thread::spawn(move || {
             // The windows' own lines are for the host; the engine's go on
-            // to this process's output.
+            // to the host's log.
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 match wire::said(&line) {
                     Some(said) => drop(hears.send(Msg::Said(said))),
-                    None => println!("{line}"),
+                    None => note!("{line}"),
                 }
             }
         });
@@ -1415,7 +1417,7 @@ fn serve(
     };
     // The put-back may be the first thing to find the way closed.
     if let Err(why) = host.way.borrow_mut().mend(proxy) {
-        eprintln!("webxy: the way to the proxy is closed: {why}");
+        note!("webxy: the way to the proxy is closed: {why}");
     }
     Ok((ok, put_away(proxy, taken, desk.lost, ended, work)))
 }
@@ -1498,11 +1500,11 @@ fn wait(
                     match way.borrow_mut().mend(&proxy) {
                         Ok(false) => {}
                         Ok(true) => {
-                            eprintln!("webxy: the way to the proxy is open again");
+                            note!("webxy: the way to the proxy is open again");
                             desk.say_way(String::new());
                         }
                         Err(why) => {
-                            eprintln!("webxy: the way to the proxy is closed: {why}");
+                            note!("webxy: the way to the proxy is closed: {why}");
                             desk.say_way(kept::way_notice(&why));
                         }
                     }
@@ -1516,12 +1518,12 @@ fn wait(
                     kept::Beat::Held => desk.say_way(String::new()),
                     kept::Beat::Lost(answer) => {
                         let text = kept::lost_notice(&answer);
-                        eprintln!("webxy: {text}");
+                        note!("webxy: {text}");
                         desk.say_storage(text);
                         desk.lost = true;
                     }
                     kept::Beat::Silent(why) => {
-                        eprintln!("webxy: the proxy did not answer: {why}");
+                        note!("webxy: the proxy did not answer: {why}");
                         desk.say_way(kept::way_notice(&why));
                     }
                 }
@@ -1609,18 +1611,23 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
 /// stays until the window has closed.
 fn run(args: &Args) -> ExitCode {
     let window = private::runtime_dir()
-        .and_then(|base| host::window(&base, &asked(args)?))
-        .map(|stream| host::stay(stream, &[SIGHUP, SIGINT, SIGTERM]));
+        .and_then(|base| {
+            let asked = asked(args)?;
+            let stream = host::window(&base, &asked)?;
+            Ok((stream, host::log_path(&base, &asked.key)))
+        })
+        .map(|(stream, log)| (host::stay(stream, &[SIGHUP, SIGINT, SIGTERM]), log));
     match window {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!("webxy: the profile's host ended before this window was closed");
+        Ok((true, _)) => ExitCode::SUCCESS,
+        Ok((false, log)) => {
+            note!(
+                "webxy: the profile's host ended before this window was closed; see {}",
+                log.display()
+            );
             ExitCode::FAILURE
         }
         Err(why) => {
-            if !why.is_empty() {
-                eprintln!("webxy: {why}");
-            }
+            note!("webxy: {why}");
             ExitCode::FAILURE
         }
     }
@@ -1783,7 +1790,7 @@ fn restore(view: &webkit::WebView, session: &str) -> bool {
             true
         }
         _ => {
-            eprintln!("webxy: the block's back and forward could not be read; starting without");
+            note!("webxy: the block's back and forward could not be read; starting without");
             false
         }
     }
@@ -1937,6 +1944,8 @@ fn draw(proxy: Proxy, data: Option<String>) -> ExitCode {
     }
 }
 
+// Said before anything is started, to the one who typed it.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> ExitCode {
     let args = match args() {
         Ok(args) => args,
