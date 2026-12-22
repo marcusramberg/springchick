@@ -452,9 +452,28 @@ async fn main() -> ExitCode {
 
 async fn run(args: Args) -> Result<(), String> {
     store::private_dir(&args.state).map_err(|e| format!("{}: {e}", args.state.display()))?;
+    // Before anything of the profile is read: kept until the process ends.
+    let _claim = match store::claim(&args.state, &args.profile) {
+        Ok(Ok(claim)) => claim,
+        Ok(Err(who)) => {
+            return Err(format!(
+                "profile {} is in use by another webxy-proxy (pid {who}) on {}; \
+                 one proxy serves a profile, so use that one or another --profile",
+                args.profile,
+                args.state.display()
+            ))
+        }
+        Err(e) => return Err(format!("the profile's lock: {e}")),
+    };
     let authority = ca::load_or_make(&args.state).map_err(|e| format!("the authority: {e}"))?;
     let store = Store::open(&args.state, &args.profile).map_err(|e| format!("the profile: {e}"))?;
-    let token = secret::load_or_make(&args.state).map_err(|e| format!("the token: {e}"))?;
+    let token = {
+        // Made once, as the authority is: a proxy of another profile may be
+        // starting on the same new folder.
+        let lock = store::exclusive(&args.state.join("token.lock"));
+        let _one_at_a_time = lock.map_err(|e| format!("the token: {e}"))?;
+        secret::load_or_make(&args.state).map_err(|e| format!("the token: {e}"))?
+    };
     let jar = store.jar()?;
     let kept = jar.len();
     let shelf = Shelf::open(&args.state, &args.profile).map_err(|e| format!("the storage: {e}"))?;

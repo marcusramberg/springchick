@@ -68,6 +68,60 @@ impl Store {
     }
 }
 
+/// One proxy's claim on a profile, for as long as it is kept. Two proxies
+/// on one profile would each keep its cookies in memory and write them
+/// whole, the last writer winning, and each hand out the storage as if no
+/// other had.
+#[derive(Debug)]
+pub struct Claim {
+    _file: fs::File,
+}
+
+/// Claims `profile` in the state folder `dir` for this process. `Err` with
+/// who has it (its pid, as far as the file says) when another proxy does.
+/// The kernel lets go of the claim when the process ends, however it ends.
+pub fn claim(dir: &Path, profile: &str) -> io::Result<Result<Claim, String>> {
+    use std::io::{Read, Seek, Write};
+    if !profile_ok(profile) {
+        return Err(io::Error::other("not a profile name"));
+    }
+    let locks = dir.join("locks");
+    private_dir(&locks)?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(locks.join(profile))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            let mut who = String::new();
+            let _ = file.read_to_string(&mut who);
+            return Ok(Err(who.trim().to_owned()));
+        }
+        Err(fs::TryLockError::Error(err)) => return Err(err),
+    }
+    file.set_len(0)?;
+    file.rewind()?;
+    writeln!(file, "{}", std::process::id())?;
+    Ok(Ok(Claim { _file: file }))
+}
+
+/// Opens `path` in the state folder and waits until no other process has
+/// it locked: what is made once there (the authority) is made by one.
+pub fn exclusive(path: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// A profile's name is part of a path and a key: letters, digits, `-`, `_`.
 pub fn profile_ok(name: &str) -> bool {
     !name.is_empty()
@@ -157,6 +211,23 @@ mod tests {
             .query_row("SELECT cookies FROM jar", [], |row| row.get(0))
             .unwrap();
         assert_eq!(kept, b"{ not a jar");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_is_one_proxy_s_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("webxy-proxy-claim-{}", std::process::id()));
+        private_dir(&dir).unwrap();
+        let first = claim(&dir, "work").unwrap().unwrap();
+        // Another proxy on it is told who has it; another profile is free.
+        let pid = std::process::id().to_string();
+        assert_eq!(claim(&dir, "work").unwrap().unwrap_err(), pid);
+        let home = claim(&dir, "home").unwrap();
+        assert!(home.is_ok());
+        // It is let go with the process, here with the claim.
+        drop(first);
+        assert!(claim(&dir, "work").unwrap().is_ok());
+        assert!(claim(&dir, "a/b").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
