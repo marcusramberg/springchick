@@ -80,6 +80,13 @@ const ENGINE_KILLED: Duration = Duration::from_secs(5);
 const PUT_TRIES: u32 = 3;
 const PUT_AGAIN: Duration = Duration::from_secs(3);
 const WATCH_EVERY: u32 = 5;
+/// GTK's Vulkan renderer cannot take the buffers the engine draws a page
+/// into, so it reads every frame back and uploads it again.
+const GTK_RENDERER: &str = "GSK_RENDERER";
+
+/// Past this the engine ends a page's process, and the page with it.
+const PAGE_MEMORY_MIB: u32 = 4096;
+
 const HOST_IDLE: Duration = Duration::from_secs(10);
 const LAST_WORDS: Duration = Duration::from_secs(1);
 const LAST_REPORTS: Duration = Duration::from_secs(10);
@@ -1585,6 +1592,7 @@ fn proxy_asks(for_proxy: bool, host: &str, port: u32, address: &str) -> bool {
 struct Set {
     app: gtk::Application,
     session: webkit::NetworkSession,
+    context: webkit::WebContext,
     near: Near,
     _held: gio::ApplicationHoldGuard,
 }
@@ -1755,6 +1763,29 @@ fn settle_font_dpi() {
     }
 }
 
+fn bounded_context() -> webkit::WebContext {
+    let mut limits = webkit::MemoryPressureSettings::new();
+    limits.set_memory_limit(PAGE_MEMORY_MIB);
+    webkit::WebContext::builder()
+        .memory_pressure_settings(&limits)
+        .build()
+}
+
+/// What a view shows in place of a page whose process ended. It is loaded at
+/// the page's address, so a reload opens the page again.
+fn ended_page(over_memory: bool) -> String {
+    let why = if over_memory {
+        format!("This page was stopped: it used more than {PAGE_MEMORY_MIB} MiB of memory.")
+    } else {
+        "This page's process ended.".to_owned()
+    };
+    format!(
+        "<!doctype html><meta charset=utf-8><title>Page stopped</title>\
+         <body style=\"font: 16px system-ui; margin: 3em\">\
+         <p>{why}</p><p>Reload to open it again.</p>"
+    )
+}
+
 fn draw(near: Near, data: Option<String>) -> ExitCode {
     std::thread::spawn(|| {
         for line in std::io::stdin().lock().lines() {
@@ -1796,6 +1827,7 @@ fn draw(near: Near, data: Option<String>) -> ExitCode {
         let set = Set {
             app: app.clone(),
             session,
+            context: bounded_context(),
             near: near.clone(),
             _held: app.hold(),
         };
@@ -1834,6 +1866,9 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     std::env::remove_var(TOKEN);
+    if std::env::var_os(GTK_RENDERER).is_none() {
+        std::env::set_var(GTK_RENDERER, "gl");
+    }
     let near = Near {
         address: args.proxy,
         name,
@@ -1845,16 +1880,27 @@ fn main() -> ExitCode {
 fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
     let set = STAGE.with_borrow(|stage| {
         let set = stage.set.as_ref()?;
-        Some((set.app.clone(), set.session.clone(), set.near.clone()))
+        Some((
+            set.app.clone(),
+            set.session.clone(),
+            set.context.clone(),
+            set.near.clone(),
+        ))
     });
-    let Some((app, network, near)) = set else {
+    let Some((app, network, context, near)) = set else {
         return say(&wire::Said::End { id });
     };
     let view = webkit::WebView::builder()
         .network_session(&network)
+        .web_context(&context)
         .vexpand(true)
         .hexpand(true)
         .build();
+    view.connect_web_process_terminated(|view, why| {
+        let over = why == webkit::WebProcessTerminationReason::ExceededMemoryLimit;
+        let at = view.uri().unwrap_or_default();
+        view.load_alternate_html(&ended_page(over), &at, None);
+    });
     view.connect_authenticate(move |_, request| {
         let host = request.host().unwrap_or_default();
         if !proxy_asks(request.is_for_proxy(), &host, request.port(), &near.address) {
@@ -3048,6 +3094,12 @@ mod tests {
         };
         assert!(mistaken.meet().unwrap_err().contains("was told nothing"));
         assert!(asked(&asks).is_empty());
+    }
+
+    #[test]
+    fn a_page_stopped_for_its_memory_says_so() {
+        assert!(ended_page(true).contains("4096 MiB"));
+        assert!(!ended_page(false).contains("MiB"));
     }
 
     #[test]
