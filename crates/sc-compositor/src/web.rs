@@ -1,13 +1,3 @@
-//! Web blocks: a terminal block's server in a browser window of its own.
-//! `rex forward open` carries a free local port to the block and keeps the
-//! tunnel's block in its session; the browser is one process per block, on
-//! a profile of its own, launched as an app is, so its window is
-//! attributed to the block ([`sc_web::browser::app_id`]). What is open, and
-//! what each step does next, is [`sc_web::life`].
-//!
-//! The browser shows no chrome of its own, so the window has a band of the
-//! shell's over it with back and forward ([`sc_web::band`]).
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -28,10 +18,8 @@ use crate::rex::RexNews;
 use crate::state::State;
 use crate::ui_state::{self, ToplevelId};
 
-/// How long a press on a band waits for its window to take the keyboard.
 const PRESS_LIFE: Duration = Duration::from_secs(1);
 
-/// What a forward's thread tells; `forward` is the number it was started as.
 pub(crate) enum Told {
     Listening {
         block: String,
@@ -48,13 +36,9 @@ pub(crate) enum Told {
 #[derive(Default)]
 pub(crate) struct Web {
     webs: Webs,
-    /// Each block's running forward, and the number it was started as.
     forwards: HashMap<String, (u64, Child)>,
     numbered: u64,
-    /// What each attached session's blocks listen on, by endpoint and then
-    /// by block.
     ports: HashMap<String, HashMap<String, Vec<u16>>>,
-    /// A band's button pressed while its window had not the keyboard yet.
     press: Option<(ToplevelId, Button, Instant)>,
 }
 
@@ -65,8 +49,7 @@ impl Web {
     }
 }
 
-/// Asks a forward to end as an interrupt does, so that it closes its
-/// tunnel; killed outright it would leave the tunnel orphaned.
+/// Killed outright, `rex forward` leaves its tunnel orphaned; on SIGTERM it closes it.
 fn interrupt(child: &Child) {
     let pid = rustix::process::Pid::from_child(child);
     if let Err(e) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
@@ -74,7 +57,6 @@ fn interrupt(child: &Child) {
     }
 }
 
-/// A band over a web block's window, as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BandView {
     pub rect: Rect,
@@ -90,8 +72,6 @@ fn block_id(block: &str) -> String {
 }
 
 impl State {
-    /// Opens `block`'s server in a browser window, or goes to the window
-    /// it has, with a new forward if that one's ended. `port` names one of several the block listens on.
     pub(crate) fn open_web(&mut self, block: &str, port: Option<u16>) -> Result<(), String> {
         let block = block_id(block);
         if browser::app_id(&block).is_none() {
@@ -143,8 +123,6 @@ impl State {
         }
     }
 
-    /// Starts the forward, and a thread that tells where it listens and
-    /// when it ended.
     fn web_forward(&mut self, block: String, command: &[String]) {
         let Some((program, args)) = command.split_first() else {
             return;
@@ -155,8 +133,6 @@ impl State {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // Interrupted when the compositor goes, however it goes: a forward
-        // left running would keep its tunnel open with nothing to show it.
         // SAFETY: between fork and exec this only makes one prctl call.
         unsafe {
             forward.pre_exec(|| {
@@ -222,8 +198,7 @@ impl State {
         self.web.forwards.insert(block, (number, child));
     }
 
-    /// Takes what a forward's thread told, unless the forward is one
-    /// stopped since.
+    /// News of a forward stopped since is dropped.
     pub(crate) fn web_told(&mut self, told: Told) {
         let current = |web: &Web, block: &str, forward: u64| {
             web.forwards.get(block).map(|(number, _)| *number) == Some(forward)
@@ -252,8 +227,6 @@ impl State {
         }
     }
 
-    /// Starts the block's browser on `url` as an app is launched. False if
-    /// nothing was started.
     fn web_launch(&mut self, block: &str, url: &str) -> bool {
         let Some(app_id) = browser::app_id(block) else {
             return false;
@@ -284,7 +257,6 @@ impl State {
         self.launch_with(&entry, Some(command), &app_id, sc_layout::Side::Right)
     }
 
-    /// The web block window `id` was launched for, by its launch's name.
     pub(crate) fn web_window_came(&mut self, id: ToplevelId, app_id: &str) {
         if let Some(block) = browser::block_of(app_id) {
             info!(toplevel = id, block, "a web block's window came");
@@ -292,14 +264,12 @@ impl State {
         }
     }
 
-    /// The launch named `app_id` was given up on with no window.
     pub(crate) fn web_unopened(&mut self, app_id: &str) {
         if let Some(block) = browser::block_of(app_id) {
             self.web_take(Event::Unopened { block });
         }
     }
 
-    /// Window `id` closed: a web block's forward stops with its window.
     pub(crate) fn web_closed(&mut self, id: ToplevelId) {
         if self.web.press.is_some_and(|(window, _, _)| window == id) {
             self.web.press = None;
@@ -307,7 +277,6 @@ impl State {
         self.web_take(Event::Closed { window: id });
     }
 
-    /// What `endpoint`'s watch told of its blocks' ports.
     pub(crate) fn web_ports(&mut self, endpoint: &str, ports: &HashMap<String, Vec<u16>>) {
         if self.web.ports.get(endpoint) == Some(ports) {
             return;
@@ -319,8 +288,6 @@ impl State {
         }
     }
 
-    /// The attached sessions' blocks whose programs listen and that are
-    /// not open as web, or have lost their forward, in the sessions' order.
     pub(crate) fn web_blocks(&self) -> Vec<sc_omnibar::Web> {
         let listening = self.rex_blocks().filter_map(|(about, block)| {
             let ports = self.web.ports_of(&about.endpoint, block);
@@ -339,7 +306,6 @@ impl State {
         listening.collect()
     }
 
-    /// Whether `surface` is a web block's window.
     pub(crate) fn is_web_window(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -348,8 +314,6 @@ impl State {
         id.is_some_and(|id| self.web.webs.block_of(id).is_some())
     }
 
-    /// The height of the band over window `id`, physical px: a web block's
-    /// window has one where columns are tiled, and is that much shorter.
     pub(crate) fn web_band(&self, id: ToplevelId) -> f32 {
         if self.web.webs.block_of(id).is_some() && self.columns_mode() {
             (band::HEIGHT * self.dpi as f32).round()
@@ -358,7 +322,6 @@ impl State {
         }
     }
 
-    /// The bands of the columns in view, each over its window.
     fn web_bands(&self) -> impl Iterator<Item = (ToplevelId, Rect)> + '_ {
         self.columns.iter().filter_map(|&(id, rect)| {
             let height = self.web_band(id);
@@ -382,9 +345,6 @@ impl State {
             .collect()
     }
 
-    /// A press on a web block's band: its window takes the focus, and a
-    /// button goes to it as the key the browser knows it by. False when
-    /// the press is on no band.
     pub(crate) fn press_web_band(&mut self, x: f32, y: f32) -> bool {
         let Some((id, rect)) = self.web_bands().find(|(_, band)| band.contains(x, y)) else {
             return false;
@@ -401,8 +361,8 @@ impl State {
         true
     }
 
-    /// Once per loop turn: sends a pressed button's keys once its window
-    /// has the keyboard, so that they reach that window and no other.
+    /// A pressed button's keys go out only once its window has the keyboard, so
+    /// that they reach that window and no other.
     pub(crate) fn web_tick(&mut self) {
         let Some((id, button, at)) = self.web.press else {
             return;
@@ -439,8 +399,6 @@ impl State {
         debug!(toplevel = id, ?button, "a web block's band sent its keys");
     }
 
-    /// The web blocks open or on their way, one a line: BLOCK STAGE, and
-    /// for one shown its window and where its forward listens, or did.
     pub(crate) fn web_dump(&self) -> String {
         use sc_web::life::Stage;
         let lines = self.web.webs.blocks().filter_map(|block| {

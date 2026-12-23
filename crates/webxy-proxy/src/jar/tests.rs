@@ -4,7 +4,6 @@ fn url(s: &str) -> Url {
     Url::parse(s).unwrap()
 }
 
-/// The address typed into a window: a navigation from nowhere.
 fn typed() -> Fetch {
     navigation("none", true)
 }
@@ -20,7 +19,6 @@ fn navigation(site: &str, get: bool) -> Fetch {
     }
 }
 
-/// A page's script fetching.
 fn script(site: &str) -> Fetch {
     Fetch {
         safe: true,
@@ -32,9 +30,6 @@ fn script(site: &str) -> Fetch {
     }
 }
 
-/// A window's engine, as much of one as these tests need: it keeps what it
-/// is given by name and sends it all back, except that of the proxy's own
-/// cookies it sends the kinds it is told to.
 #[derive(Default)]
 struct Engine {
     cookies: Vec<(String, String)>,
@@ -79,10 +74,6 @@ struct Round {
     changed: bool,
 }
 
-/// One request and its response: what went on to the site, and what the
-/// window was given. `kinds` is which of the proxy's cookies the engine
-/// sends: "sln" on its own site, "ln" arriving by a link, "n" from inside
-/// another site's page, "" without credentials.
 fn round(
     jar: &mut Jar,
     engine: &mut Engine,
@@ -106,7 +97,6 @@ fn round(
     }
 }
 
-/// A page of the site itself, asked from that site.
 fn page(jar: &mut Jar, engine: &mut Engine, window: &str, at: &str, response: &[&str]) -> Round {
     round(
         jar,
@@ -165,7 +155,6 @@ fn another_windows_first_page_is_logged_in_and_given_what_scripts_may_read() {
         "{sent}"
     );
     assert_eq!(theirs(&got.to_client), ["csrf=tok; Path=/"]);
-    // Once its engine sends it, it is not given again.
     let again = page(&mut jar, &mut two, "w2", SITE, &[]);
     assert!(theirs(&again.to_client).is_empty());
     assert!(!again.changed);
@@ -185,8 +174,6 @@ fn a_request_the_engine_sent_without_credentials_carries_no_cookies() {
         ],
     );
     page(&mut jar, &mut engine, "w", "https://bank.example/", &[]);
-    // fetch(url, {credentials: "omit"}) from another site's page, to an API
-    // that answers Access-Control-Allow-Origin: *.
     let api = "https://bank.example/api/me";
     let got = round(
         &mut jar,
@@ -200,7 +187,6 @@ fn a_request_the_engine_sent_without_credentials_carries_no_cookies() {
     assert_eq!(got.upstream, None);
     assert!(got.to_client.is_empty());
     assert!(!got.changed);
-    // The same from a window that has never been to the bank.
     let mut fresh = Engine::default();
     let got = round(
         &mut jar,
@@ -213,7 +199,6 @@ fn a_request_the_engine_sent_without_credentials_carries_no_cookies() {
     );
     assert_eq!(got.upstream, None);
     assert!(theirs(&got.to_client).is_empty());
-    // Nor does a frame in another site's page get any.
     let mut frame = navigation("cross-site", true);
     frame.dest = Some("iframe".to_owned());
     let got = round(&mut jar, &mut fresh, "w3", api, &frame, "", &[]);
@@ -254,13 +239,8 @@ fn a_request_carries_the_kinds_of_cookie_the_engine_sent_its_own_of() {
     let mut ask = |fetch: &Fetch, kinds: &str| {
         names(round(&mut jar, &mut engine, "w", SITE, fetch, kinds, &[]).upstream)
     };
-    // On its own site: all of them.
     assert_eq!(ask(&script("same-origin"), "sln"), "abcd");
-    // Arriving by a link from another site: not the strict one.
     assert_eq!(ask(&navigation("cross-site", true), "ln"), "bcd");
-    // From inside another site's page (an image, a form posted, a fetch
-    // with credentials): only SameSite=None. A cookie with no SameSite is
-    // Lax, as it is to the engine.
     assert_eq!(ask(&script("cross-site"), "n"), "c");
     assert_eq!(ask(&navigation("cross-site", false), "n"), "c");
     assert_eq!(ask(&script("cross-site"), ""), "");
@@ -311,14 +291,12 @@ fn the_proxys_own_cookies_are_planted_until_sent_back_and_go_no_further() {
     assert!(first.to_client[2].ends_with("SameSite=None; Secure"));
     assert!(!first.changed);
 
-    // Sent back, they are not planted again and not sent on.
     engine.script_sets("theme", Some("dark"));
     let second = page(&mut jar, &mut engine, "w", SITE, &[]);
     assert_eq!(second.upstream.as_deref(), Some("theme=dark"));
     assert!(second.to_client.is_empty());
     assert_eq!(jar.len(), 1);
 
-    // A site cannot plant them, in the jar or in the window.
     let evil = page(
         &mut jar,
         &mut engine,
@@ -329,7 +307,6 @@ fn the_proxys_own_cookies_are_planted_until_sent_back_and_go_no_further() {
     assert!(evil.to_client.is_empty());
     assert_eq!(jar.len(), 1);
 
-    // In the clear there is no SameSite=None; Secure to plant.
     let plain = round(
         &mut jar,
         &mut Engine::default(),
@@ -343,7 +320,7 @@ fn the_proxys_own_cookies_are_planted_until_sent_back_and_go_no_further() {
 }
 
 #[test]
-fn a_navigation_that_says_nothing_of_itself_is_sent_round_once() {
+fn a_navigation_that_says_nothing_of_itself_is_sent_round_once_even_if_no_cookie_is_kept() {
     let mut jar = Jar::new();
     let now = Instant::now();
     let at = url("http://plain.example/page");
@@ -357,13 +334,10 @@ fn a_navigation_that_says_nothing_of_itself_is_sent_round_once() {
     let lines = first.bounce.unwrap();
     assert_eq!(lines.len(), 2);
     assert_eq!(first.header, None);
-    // An engine that does not keep them is not sent round for ever.
     assert!(jar.outgoing("w", &at, None, &blind, now).bounce.is_none());
-    // A script's request is never sent round.
     let mut quiet = blind.clone();
     quiet.navigating = false;
     assert!(jar.outgoing("w2", &at, None, &quiet, now).bounce.is_none());
-    // Nor one that does say what it is.
     assert!(jar
         .outgoing("w3", &at, None, &typed(), now)
         .bounce
@@ -403,7 +377,6 @@ fn no_site_sets_a_cookie_for_a_whole_public_suffix() {
         &[],
     );
     assert_eq!(bank.upstream, None);
-    // A site's own domain is not a public suffix.
     page(
         &mut jar,
         &mut engine,
@@ -425,7 +398,6 @@ fn no_site_sets_a_cookie_for_a_whole_public_suffix() {
 
 #[test]
 fn a_saved_cookie_for_a_whole_public_suffix_is_dropped_on_load() {
-    // As an earlier version, with no list, kept it.
     let mut old = CookieStore::new();
     let evil = url("https://evil.com/");
     old.parse("session=x; Domain=com; Path=/; HttpOnly", &evil)
@@ -446,7 +418,6 @@ fn a_saved_cookie_for_a_whole_public_suffix_is_dropped_on_load() {
     assert_eq!(bank.header, None);
     let own = jar.outgoing("w", &evil, None, &typed(), Instant::now());
     assert_eq!(own.header.as_deref(), Some("mine=1"));
-    // And the loaded jar refuses new ones too.
     let line = ["again=x; Domain=com".to_owned()];
     let got = jar.incoming("w", &evil, &line, &Carry::default(), Instant::now());
     assert!(!got.changed);
@@ -483,7 +454,6 @@ fn a_cookie_is_not_taken_for_deleted_where_the_engine_would_not_send_it() {
         &["pref=1; Path=/; SameSite=Strict"],
     );
     page(&mut jar, &mut engine, "w", SITE, &[]);
-    // Arriving from another site the engine keeps a strict cookie back.
     let pref = engine
         .cookies
         .iter()
@@ -501,7 +471,6 @@ fn a_cookie_is_not_taken_for_deleted_where_the_engine_would_not_send_it() {
     );
     assert_eq!(got.upstream, None);
     assert!(!got.changed);
-    // Nor on a request without credentials.
     let got = round(
         &mut jar,
         &mut engine,
@@ -542,7 +511,6 @@ fn a_script_change_on_a_deeper_path_changes_the_one_cookie_and_keeps_the_rest_of
     assert_eq!(root.upstream.as_deref(), Some("theme=dark"));
     assert!(!root.changed);
 
-    // Still the whole domain's, still secure, still ending when it did.
     let app = "https://app.example.com/";
     let other = round(&mut jar, &mut two, "w2", app, &typed(), "sln", &[]);
     assert_eq!(other.upstream.as_deref(), Some("theme=dark"));
@@ -573,7 +541,6 @@ fn a_window_with_an_old_value_does_not_roll_back_a_new_one() {
     page(&mut jar, &mut one, "w1", SITE, &["tok=1; Path=/"]);
     page(&mut jar, &mut two, "w2", SITE, &[]);
     page(&mut jar, &mut two, "w2", SITE, &[]);
-    // The site gives the first window a new token.
     page(&mut jar, &mut one, "w1", SITE, &["tok=2; Path=/"]);
 
     let got = page(&mut jar, &mut two, "w2", SITE, &[]);
@@ -613,7 +580,6 @@ fn a_window_does_not_bring_back_a_cookie_the_site_ended() {
     assert_eq!(next.upstream, None);
     assert!(next.to_client.is_empty());
 
-    // A script that sets it anew afterwards is making a new cookie.
     two.script_sets("tok", Some("1"));
     let anew = page(&mut jar, &mut two, "w2", SITE, &[]);
     assert_eq!(anew.upstream.as_deref(), Some("tok=1"));
@@ -629,21 +595,32 @@ fn a_cookie_a_script_makes_is_kept_sent_and_given_to_other_windows() {
     assert_eq!(got.upstream.as_deref(), Some("theme=dark"));
     assert!(got.changed);
     assert!(got.to_client.is_empty());
-    // Where the script put it is not known, so its absence elsewhere says
-    // nothing.
-    one.script_sets("theme", None);
-    let up = page(&mut jar, &mut one, "w1", SITE, &[]);
-    assert!(!up.changed);
-    assert_eq!(jar.len(), 1);
-    // Under where it was seen, it does.
     let other = round(&mut jar, &mut two, "w2", SITE, &typed(), "sln", &[]);
     assert_eq!(other.upstream.as_deref(), Some("theme=dark"));
-    // The end the script gave it is not known either: it is kept as long
-    // as any cookie may be, and does not end with the browser session.
     let given = theirs(&other.to_client);
     assert!(given[0].starts_with("theme=dark; Path=/; Expires="));
     assert_eq!(given.len(), 1);
+}
+
+#[test]
+fn a_cookie_a_script_makes_does_not_end_with_the_session() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &[]);
+    engine.script_sets("theme", Some("dark"));
+    assert!(page(&mut jar, &mut engine, "w", SITE, &[]).changed);
     assert!(!jar.end_session());
+    assert_eq!(jar.len(), 1);
+}
+
+#[test]
+fn a_scripts_cookie_is_not_taken_for_deleted_outside_the_folder_it_was_seen_under() {
+    let (mut jar, mut one) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut one, "w1", SITE, &[]);
+    one.script_sets("theme", Some("dark"));
+    page(&mut jar, &mut one, "w1", "https://example.com/a/b", &[]);
+    one.script_sets("theme", None);
+    let up = page(&mut jar, &mut one, "w1", SITE, &[]);
+    assert!(!up.changed);
     assert_eq!(jar.len(), 1);
     let gone = page(&mut jar, &mut one, "w1", "https://example.com/a/c", &[]);
     assert!(gone.changed);
@@ -678,8 +655,13 @@ fn nothing_a_client_sends_changes_or_stands_in_for_a_hidden_cookie() {
     assert!(!sent.contains("forged"));
     assert_eq!(sent.matches("sid=").count(), 1);
     assert_eq!(jar.len(), 2);
+}
 
-    // A cookie the site hides from now on is taken from the window.
+#[test]
+fn a_cookie_that_becomes_http_only_is_taken_from_the_window() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &["theme=dark; Path=/"]);
+    page(&mut jar, &mut engine, "w", SITE, &[]);
     let hid = page(
         &mut jar,
         &mut engine,
@@ -699,8 +681,6 @@ fn a_cookie_the_engine_did_not_keep_is_not_taken_for_a_scripts_change() {
     let (mut jar, mut engine) = (Jar::new(), Engine::default());
     page(&mut jar, &mut engine, "w", SITE, &["csrf=old; Path=/"]);
     page(&mut jar, &mut engine, "w", SITE, &[]);
-    // Another site's page fetches without credentials; the site answers
-    // with a new token, which the engine drops with the rest.
     let now = Instant::now();
     let out = jar.outgoing("w", &url(SITE), None, &script("cross-site"), now);
     let line = ["csrf=new; Path=/".to_owned()];
@@ -710,7 +690,6 @@ fn a_cookie_the_engine_did_not_keep_is_not_taken_for_a_scripts_change() {
     assert_eq!(got.upstream.as_deref(), Some("csrf=new"));
     assert!(!got.changed);
     assert_eq!(got.to_client, ["csrf=new; Path=/"]);
-    // Had it been deleted in the same way, the same.
     let out = jar.outgoing("w", &url(SITE), None, &script("cross-site"), now);
     let line = ["csrf=; Path=/; Max-Age=0".to_owned()];
     jar.incoming("w", &url(SITE), &line, &out.carry, now);
@@ -721,7 +700,7 @@ fn a_cookie_the_engine_did_not_keep_is_not_taken_for_a_scripts_change() {
 }
 
 #[test]
-fn an_engine_that_lost_its_cookies_starts_over_and_deletes_nothing() {
+fn a_whole_window_navigation_without_the_proxys_cookies_starts_over_and_deletes_nothing() {
     let (mut jar, mut engine) = (Jar::new(), Engine::default());
     page(
         &mut jar,
@@ -731,7 +710,6 @@ fn an_engine_that_lost_its_cookies_starts_over_and_deletes_nothing() {
         &["theme=dark; Path=/", "sid=abc; Path=/; HttpOnly"],
     );
     page(&mut jar, &mut engine, "w", SITE, &[]);
-    // The same window name, a new engine with nothing in it.
     let mut engine = Engine::default();
     let got = round(&mut jar, &mut engine, "w", SITE, &typed(), "sln", &[]);
     assert!(!got.changed);
@@ -740,6 +718,20 @@ fn an_engine_that_lost_its_cookies_starts_over_and_deletes_nothing() {
     let next = page(&mut jar, &mut engine, "w", SITE, &[]);
     assert!(!next.changed);
     assert_eq!(jar.len(), 2);
+
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    let plain = "http://plain.example/";
+    clear(&mut jar, &mut engine, plain, &["sid=abc; HttpOnly"]);
+    clear(&mut jar, &mut engine, plain, &[]);
+    let blind = Fetch {
+        safe: true,
+        get: true,
+        navigating: true,
+        ..Fetch::default()
+    };
+    let out = jar.outgoing("w", &url(plain), None, &blind, Instant::now());
+    assert!(out.bounce.is_some() && !out.changed);
+    assert_eq!(jar.len(), 1);
 }
 
 #[test]
@@ -754,8 +746,6 @@ fn after_a_restart_a_windows_old_values_do_not_win_and_nothing_is_deleted() {
     );
     page(&mut jar, &mut engine, "w", SITE, &[]);
     let mut jar = Jar::load(&jar.save()).unwrap();
-    // While the proxy was away another window got a new token, and this
-    // one's script dropped a cookie; neither is known to the new view.
     let mut other = Engine::default();
     round(
         &mut jar,
@@ -799,7 +789,6 @@ fn only_a_real_change_is_a_change_and_ended_cookies_are_dropped() {
         )
         .changed
     );
-    // Ending one the jar never had is no change.
     assert!(!page(&mut jar, &mut engine, "w", SITE, &["no=; Max-Age=0"]).changed);
 
     page(
@@ -813,6 +802,15 @@ fn only_a_real_change_is_a_change_and_ended_cookies_are_dropped() {
     jar.prune();
     assert_eq!(jar.store.iter_any().count(), 1);
     assert_eq!(jar.len(), 1);
+}
+
+#[test]
+fn a_window_is_told_of_the_end_of_a_cookie_the_jar_does_not_have() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    let line = "no=; Path=/; Max-Age=0";
+    let got = page(&mut jar, &mut engine, "w", SITE, &[line]);
+    assert_eq!(theirs(&got.to_client), [line]);
+    assert!(!got.changed);
 }
 
 #[test]
@@ -832,7 +830,6 @@ fn cookies_stay_with_their_site_and_secure_ones_out_of_the_clear() {
     assert_eq!(first("http://example.com/"), None);
 }
 
-/// A page of the site in the clear, asked from that site.
 fn clear(jar: &mut Jar, engine: &mut Engine, at: &str, response: &[&str]) -> Round {
     round(jar, engine, "w", at, &script("same-origin"), "sl", response)
 }
@@ -849,8 +846,6 @@ fn a_response_in_the_clear_leaves_a_secure_cookie_alone() {
     );
     let mut plain = Engine::default();
     let at = "http://example.com/";
-    // The same cookie, one for the whole domain, one on a deeper path,
-    // one that ends it, and one from a subdomain.
     for line in [
         "sid=evil",
         "sid=evil; Path=/",
@@ -869,7 +864,6 @@ fn a_response_in_the_clear_leaves_a_secure_cookie_alone() {
     let safe = page(&mut jar, &mut engine, "w", SITE, &[]);
     assert_eq!(safe.upstream.as_deref(), Some("sid=abc"));
 
-    // Nor does it set a `Secure` cookie of its own.
     let got = clear(&mut jar, &mut plain, at, &["new=1; Secure"]);
     assert!(!got.changed);
     assert_eq!(jar.len(), 1);
@@ -885,7 +879,6 @@ fn a_client_in_the_clear_does_not_stand_in_for_a_secure_cookie() {
         SITE,
         &["sid=abc; Path=/; Secure"],
     );
-    // What a script on the plain page made, or anyone on the way put in.
     let mut plain = Engine::default();
     let at = "http://example.com/";
     clear(&mut jar, &mut plain, at, &[]);
@@ -910,16 +903,12 @@ fn what_comes_in_the_clear_is_kept_where_no_secure_cookie_is_in_the_way() {
     );
     let mut plain = Engine::default();
     let at = "http://example.com/";
-    // Another name, and the same name where the kept one's path does not
-    // reach.
     assert!(clear(&mut jar, &mut plain, at, &["theme=dark"]).changed);
     assert!(clear(&mut jar, &mut plain, at, &["sid=other; Path=/"]).changed);
     assert!(!clear(&mut jar, &mut plain, at, &["sid=x; Path=/account/in"]).changed);
     assert_eq!(jar.len(), 3);
-    // Another site's cookie of that name is not in the way either.
     let mut other = Engine::default();
     assert!(clear(&mut jar, &mut other, "http://other.test/", &["sid=theirs"]).changed);
-    // This machine itself is not the clear.
     let mut here = Engine::default();
     let local = "http://localhost:8000/";
     assert!(clear(&mut jar, &mut here, local, &["dev=1; Secure"]).changed);
@@ -952,7 +941,6 @@ fn the_jar_survives_being_saved() {
 
 const TWO_KINDS: [&str; 2] = ["sid=abc; Path=/", "keep=1; Path=/; Max-Age=864000"];
 
-/// One request some time after the others, without a response.
 fn later(jar: &mut Jar, engine: &Engine, window: &str, now: Instant) -> Outgoing {
     let header = engine.header("sln");
     let fetch = script("same-origin");
@@ -986,7 +974,6 @@ fn a_silent_day_ends_the_session_cookies_and_no_others() {
     let again = jar.outgoing("new", &url(SITE), None, &typed(), over);
     assert!(!again.changed);
 
-    // Where the first request is sent round, the change is told all the same.
     page(&mut jar, &mut engine, "w", SITE, &["sid=2"]);
     let blind = Fetch {
         safe: true,
@@ -998,7 +985,6 @@ fn a_silent_day_ends_the_session_cookies_and_no_others() {
     let out = jar.outgoing("x", &plain, None, &blind, over + SESSION_END);
     assert!(out.bounce.is_some() && out.changed);
 
-    // A jar nothing has asked since it was loaded ends nothing by this.
     page(&mut jar, &mut engine, "w", SITE, &["sid=3"]);
     let mut loaded = Jar::load(&jar.save()).unwrap();
     assert!(!loaded.asked());
@@ -1006,8 +992,6 @@ fn a_silent_day_ends_the_session_cookies_and_no_others() {
     assert_eq!(loaded.len(), 2);
 }
 
-/// The window still holds `sid` and asks: it is not sent on nor kept, and
-/// the window is told to drop it.
 fn stays_ended(jar: &mut Jar, engine: &mut Engine, now: Instant) {
     assert!(engine.header("sln").unwrap().contains("sid=abc"));
     let out = later(jar, engine, "w", now);
@@ -1022,7 +1006,6 @@ fn stays_ended(jar: &mut Jar, engine: &mut Engine, now: Instant) {
     assert!(!next.changed);
     assert_eq!(jar.len(), 1);
 
-    // A script that sets it anew afterwards is making a new cookie.
     engine.script_sets("sid", Some("abc"));
     let anew = later(jar, engine, "w", now);
     assert!(anew.changed);
@@ -1038,17 +1021,14 @@ fn a_window_does_not_bring_back_a_cookie_that_ended_with_the_session() {
         page(&mut jar, &mut engine, "w", SITE, &[]);
         (jar, engine)
     };
-    // The first to ask after the silence.
     let (mut jar, mut engine) = fresh();
     stays_ended(&mut jar, &mut engine, over);
 
-    // Another window asked first, and what this one held was forgotten.
     let (mut jar, mut engine) = fresh();
     jar.outgoing("new", &url(SITE), None, &typed(), over);
     assert!(!jar.windows.contains_key("w"));
     stays_ended(&mut jar, &mut engine, over);
 
-    // The session ended while no proxy ran.
     let (jar, mut engine) = fresh();
     let mut jar = Jar::load(&jar.save()).unwrap();
     assert!(jar.end_session());
@@ -1059,7 +1039,6 @@ fn a_window_does_not_bring_back_a_cookie_that_ended_with_the_session() {
 fn a_cookie_that_is_not_ascii_is_kept_and_sent_back_byte_for_byte() {
     use crate::wire;
     use hudsucker::hyper::header::HeaderValue;
-    // UTF-8 whose last byte is 0xA0, and Latin-1.
     for value in ["voil\u{e0}".as_bytes(), b"bl\xe5b\xe6r\x85"] {
         let bytes = [b"city=", value].concat();
         let line = wire::read(&HeaderValue::from_bytes(&bytes).unwrap());
@@ -1071,7 +1050,6 @@ fn a_cookie_that_is_not_ascii_is_kept_and_sent_back_byte_for_byte() {
         let next = page(&mut jar, &mut engine, "w", SITE, &[]);
         assert!(!next.changed);
         assert_eq!(sent(next).as_bytes(), bytes);
-        // And after a restart, to another window.
         let mut jar = Jar::load(&jar.save()).unwrap();
         let mut other = Engine::default();
         let got = round(&mut jar, &mut other, "w2", SITE, &typed(), "", &[]);

@@ -1,42 +1,26 @@
-//! A window that is the window of a Rex block: what is said to `rex`, what
-//! is believed of its answers, and what of the page is told to the block.
-//! Nothing here runs anything; `link.rs` does.
-//!
-//! The block is of the kind `com.fjordxy.web`. It keeps the page (address,
-//! title, back and forward) and says where its profile's proxy listens on
-//! the Rex server's machine.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use webxy_state::{HEX64, NO_CERTIFICATE};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use webxy_way::Pin;
 
-/// The program that speaks to Rex: `$WEBXY_REX` if set, else `rex` from
-/// `PATH`. Naming another is for a `rex` that is not on `PATH`, and for
-/// trying webxy against a stand-in.
 pub const REX_ENV: &str = "WEBXY_REX";
 pub const REX: &str = "rex";
-/// The server of the session, when `--server` does not say.
 pub const SERVER_ENV: &str = "REX_SERVER";
 
 pub const CREATOR: &str = "com.fjordxy.web";
-/// The kind of block a page is, as a session is asked for one.
 pub const FLAVOR: &str = "com.fjordxy.web.page";
 const ASKED: &str = "navigate_asked";
 pub const BLANK: &str = "about:blank";
-/// The most a block keeps of a page's back and forward, in base64.
 pub const SESSION_MOST: usize = 1024 * 1024;
-/// The most of it a report carries: Rex refuses a request over 1024 KiB.
+/// Rex refuses a request over 1024 KiB.
 pub const SESSION_SENT: usize = 900 * 1024;
-/// The longest address a block takes.
 pub const URL_MOST: usize = 8192;
-/// At most one report to the block in this long.
 pub const REPORT_EVERY: Duration = Duration::from_millis(500);
 
-/// Which block the window is, in which session, on which server.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Ids {
     pub block: String,
@@ -45,8 +29,6 @@ pub struct Ids {
 }
 
 impl Ids {
-    /// Whether these are ids as Rex writes them, and a server that could
-    /// not be read as an option of `rex`.
     pub fn sound(&self) -> bool {
         let server = self.server.as_deref();
         id("block", &self.block).is_some()
@@ -54,7 +36,6 @@ impl Ids {
             && server.is_none_or(|s| !s.is_empty() && !s.starts_with('-'))
     }
 
-    /// The stream of events these are followed in.
     pub fn stream(&self) -> (Option<String>, String) {
         (self.server.clone(), self.session.clone())
     }
@@ -69,13 +50,11 @@ fn uuid(text: &str) -> bool {
         })
 }
 
-/// `kind:UUID` as Rex writes an id, or nothing.
 pub fn id(kind: &str, text: &str) -> Option<String> {
     let rest = text.strip_prefix(kind)?.strip_prefix(':')?;
     uuid(rest).then(|| text.to_owned())
 }
 
-/// An address a page can be at for a block: the empty page, or the web.
 pub fn page_url(text: &str) -> Option<String> {
     if text == BLANK {
         return Some(text.to_owned());
@@ -99,18 +78,12 @@ pub fn base64(text: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
 }
 
-/// How the proxy is reached from here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// The server is this machine's, and so is the proxy's loopback.
     Direct,
-    /// The server is elsewhere: a Rex forward carries a port here to the
-    /// proxy's on the server's loopback.
     Forward,
 }
 
-/// A server reached over a Unix socket, or rex's own default, is on this
-/// machine. Anything else (an https address, a host's label) is not.
 pub fn route(server: Option<&str>) -> Route {
     match server {
         None => Route::Direct,
@@ -119,8 +92,6 @@ pub fn route(server: Option<&str>) -> Route {
     }
 }
 
-/// The start of every command: the program and which server. A server that
-/// is not there is never started for a block that then could not be in it.
 fn rex(program: &str, ids: &Ids) -> Vec<String> {
     let mut out = vec![program.to_owned()];
     if let Some(server) = &ids.server {
@@ -135,28 +106,22 @@ fn with(mut command: Vec<String>, rest: &[&str]) -> Vec<String> {
     command
 }
 
-/// Calls a method of the block that takes nothing (`state`, `proxy`).
 pub fn asks(program: &str, ids: &Ids, method: &str) -> Vec<String> {
     let call = ["block", "call", "-s", &ids.session, "-b", &ids.block];
     with(with(rex(program, ids), &call), &[method, "{}"])
 }
 
-/// Calls a method of the block with what is written to the command's
-/// input: a report can be longer than an argument may be, and where the
-/// user is browsing is not for other users' `ps`.
+/// A report can be longer than an argument may be, and other users can
+/// read arguments with `ps`.
 pub fn tells(program: &str, ids: &Ids, method: &str) -> Vec<String> {
     let call = ["block", "call", "-s", &ids.session, "-b", &ids.block];
     with(with(rex(program, ids), &call), &[method, "-"])
 }
 
-/// Follows what happens in the session, a line an event.
 pub fn follows(program: &str, ids: &Ids) -> Vec<String> {
     with(rex(program, ids), &["events", "-s", &ids.session, "--json"])
 }
 
-/// Carries a port on this machine's loopback to `port` on the server's,
-/// and prints where it listens: a free port, or `on` for a forward that is
-/// opened again where the engine already looks for it.
 pub fn forwards(program: &str, ids: &Ids, port: u16, on: Option<u16>) -> Vec<String> {
     let on = on.map(|port| format!("--port={port}"));
     let mut open = vec!["forward", "open", "--url-only"];
@@ -168,9 +133,7 @@ pub fn forwards(program: &str, ids: &Ids, port: u16, on: Option<u16>) -> Vec<Str
     )
 }
 
-/// Asks the session for a window of its own with an empty page in it,
-/// where a new shell would go. The session is told in the arguments, which
-/// is what `rex api call` attaches by.
+/// `rex api call` attaches to the session named in the arguments.
 pub fn adds(program: &str, ids: &Ids) -> Vec<String> {
     let args = json!({
         "session_id": ids.session,
@@ -180,7 +143,6 @@ pub fn adds(program: &str, ids: &Ids) -> Vec<String> {
     with(rex(program, ids), &call)
 }
 
-/// The session's answer to [`adds`]: the id of the page it made.
 pub fn added(answer: &str) -> Result<String, String> {
     let value: Value = serde_json::from_str(answer.trim()).unwrap_or_default();
     let made = match value["block_ids"].as_array().map(Vec::as_slice) {
@@ -190,19 +152,12 @@ pub fn added(answer: &str) -> Result<String, String> {
     made.ok_or_else(|| "the session did not say which page it made".to_owned())
 }
 
-/// Who opens the window of a page that a window asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opener {
-    /// The host, among its own windows.
     Host,
-    /// The shell: springchick starts a `webxy --block` for each page of a
-    /// session it shows, so a window opened here too would be a second.
     Shell,
 }
 
-/// A window that is no block's has no one but the host to open another. A
-/// block's new page is opened by springchick where there is one, and by
-/// the host where there is not.
 pub fn opener(block: bool, springchick: bool) -> Opener {
     if block && springchick {
         Opener::Shell
@@ -211,8 +166,7 @@ pub fn opener(block: bool, springchick: bool) -> Opener {
     }
 }
 
-/// Where a springchick would answer, as its own clients find it (`sc-ipc`):
-/// the socket it was told, else the one in the runtime folder.
+/// The same rule as `socket_path` in `sc-ipc`.
 pub fn springchick_socket(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     let named = |name: &str| var(name).filter(|value| !value.is_empty());
     if let Some(path) = named("SPRINGCHICK_IPC_SOCK").or_else(|| named("SPRINGCHICK_DEBUG_SOCK")) {
@@ -222,7 +176,6 @@ pub fn springchick_socket(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     PathBuf::from(runtime).join("springchick-ipc.sock")
 }
 
-/// `127.0.0.1:PORT` or `[::1]:PORT`, and the port.
 pub fn loopback(address: &str) -> Option<u16> {
     let port = address
         .strip_prefix("127.0.0.1:")
@@ -231,8 +184,6 @@ pub fn loopback(address: &str) -> Option<u16> {
     port.parse().ok().filter(|port| digits && *port != 0)
 }
 
-/// Where a forward listens, from the line it printed: an address of this
-/// machine's loopback and nothing else.
 pub fn forwarded(line: &str) -> Option<String> {
     let address = line.trim().strip_prefix("http://")?;
     let address = address.strip_suffix('/').unwrap_or(address);
@@ -251,22 +202,15 @@ fn object(answer: &str, method: &str) -> Result<Value, String> {
     }
 }
 
-/// The page as the block has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub url: String,
     pub title: String,
-    /// The engine's back and forward, in base64, or nothing.
     pub session: String,
     pub revision: u64,
-    /// The revision of the last time someone asked the page to go
-    /// somewhere, 0 when no one has.
     pub asked: u64,
 }
 
-/// The block's answer to `state`. An address that is not a page's is
-/// refused; back and forward that cannot be what the engine wrote are
-/// left out, and the page opens without them.
 pub fn state(answer: &str) -> Result<Page, String> {
     let value = object(answer, "state")?;
     let url = value["url"]
@@ -284,23 +228,16 @@ pub fn state(answer: &str) -> Result<Page, String> {
     })
 }
 
-/// Where the profile's proxy listens on the server's machine, and what it
-/// takes to be let in and to believe it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Reach {
     pub address: String,
     pub port: u16,
     pub token: String,
-    /// Which certificate is the proxy's own.
     pub pin: Pin,
     pub ca_pem: String,
     pub profile: String,
 }
 
-/// The block's answer to `proxy`, believed only when every part is what a
-/// proxy's would be: the token is said at the address to what answers with
-/// the pin's certificate, and the authority becomes the only one the
-/// engine trusts.
 pub fn proxy(answer: &str) -> Result<Reach, String> {
     let value = object(answer, "proxy")?;
     let text = |name: &str| value[name].as_str().unwrap_or_default();
@@ -308,19 +245,18 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
     let port = loopback(address)
         .ok_or("the block's proxy is not at 127.0.0.1:PORT on its server's machine")?;
     let token = text("token");
-    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
-    if token.len() != 64 || !token.chars().all(hex) {
-        return Err("the block's proxy token is not 64 lowercase hex digits".to_owned());
+    if !webxy_state::hex64(token) {
+        return Err(format!("the block's proxy token is not {HEX64}"));
     }
     let pin = Pin::parse(text("pin"))
-        .filter(|_| webxy_way::hex64(text("pin")))
-        .ok_or(
-            "the block's proxy gave no pin of 64 lowercase hex digits: its webxy-block \
-         and webxy-proxy are older than this webxy",
-        )?;
+        .filter(|_| webxy_state::hex64(text("pin")))
+        .ok_or(format!(
+            "the block's proxy gave no pin of {HEX64}: its webxy-block and webxy-proxy are older \
+             than this webxy"
+        ))?;
     let ca_pem = text("ca_pem");
-    if !ca_pem.contains("-----BEGIN CERTIFICATE-----") {
-        return Err("the block's proxy gave no certificate".to_owned());
+    if !webxy_state::certificate(ca_pem) {
+        return Err(format!("the block's proxy answer {NO_CERTIFICATE}"));
     }
     Ok(Reach {
         address: address.to_owned(),
@@ -332,20 +268,12 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
     })
 }
 
-/// What a line of the session's events means to this block's window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Someone asked the page to go somewhere, which made the block's page
-    /// this revision.
     Go { url: String, revision: Option<u64> },
-    /// The block is closed, and so is its window.
     Closed,
 }
 
-/// Reads a line of `rex events --json` for the session of `ids`: which
-/// block it is about, and what it means to that block's window. Lines
-/// about other sessions or other kinds of block, and lines that are not
-/// events, mean nothing.
 pub fn event(line: &str, ids: &Ids) -> Option<(String, Event)> {
     let outer: Value = serde_json::from_str(line.trim()).ok()?;
     let inner = if outer["type"] == "session_event" {
@@ -373,7 +301,6 @@ pub fn event(line: &str, ids: &Ids) -> Option<(String, Event)> {
     Some((block, event))
 }
 
-/// What the window tells the block the page now is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub url: String,
@@ -382,9 +309,6 @@ pub struct Report {
 }
 
 impl Report {
-    /// The arguments of the block's `report`, made when the window knew of
-    /// revision `base`. Back and forward too long for the block are left
-    /// out, and the block keeps what it had.
     pub fn json(&self, base: u64) -> String {
         let mut args = json!({ "url": self.url, "title": self.title, "base": base });
         if !self.session.is_empty() && self.session.len() <= SESSION_SENT {
@@ -394,12 +318,6 @@ impl Report {
     }
 }
 
-/// The newest revision of the block's page a window knows of. Every
-/// `navigate` up to it is one the window was sent on, or opened after, so a
-/// report based on it writes over none that the window missed.
-///
-/// The block's `state_changed` does not count: the first one after a gap in
-/// the events would hide a `navigate` that was lost in the gap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Known(pub u64);
 
@@ -410,16 +328,10 @@ impl Known {
         news
     }
 
-    /// Someone asked the page to go somewhere: whether the window is to go.
-    /// Not if it was sent there already, by an answer or a state that was
-    /// ahead of the event.
     pub fn asked(&mut self, revision: Option<u64>) -> bool {
         revision.is_none_or(|revision| self.learns(revision))
     }
 
-    /// The block's answer to a report. A report the block found stale was
-    /// made before someone asked the page to go somewhere; if the window
-    /// has not heard of that since, this is where it is to go.
     pub fn answered(&mut self, answer: &str) -> Option<String> {
         let value = object(answer, "report").ok()?;
         let news = self.learns(value["revision"].as_u64()?);
@@ -429,8 +341,6 @@ impl Known {
             .flatten()
     }
 
-    /// The block's page, read after events may have been missed: where the
-    /// window is to go, if it was asked to meanwhile.
     pub fn caught_up(&mut self, page: &Page) -> Option<String> {
         let missed = page.asked > self.0;
         self.learns(page.revision.max(page.asked));
@@ -438,9 +348,6 @@ impl Known {
     }
 }
 
-/// What the address of a page that settled is to the block. A page shown
-/// in place of one that failed is at the address that failed; any other
-/// page that is not the web's (the engine's own) is no one's business.
 pub fn reported_url(uri: &str, failed: Option<&str>) -> Option<String> {
     if uri != BLANK {
         if let Some(url) = page_url(uri) {
@@ -452,31 +359,26 @@ pub fn reported_url(uri: &str, failed: Option<&str>) -> Option<String> {
         .or_else(|| (uri == BLANK).then(|| BLANK.to_owned()))
 }
 
-/// What of the page the window has told, and what it must not tell.
 #[derive(Default)]
 pub struct Reporting {
-    /// A page of the web has shown. Until one has, the empty page the
-    /// engine starts on is not reported over what the block has.
     shown: bool,
     failed: Option<String>,
     last: Option<Report>,
 }
 
 impl Reporting {
-    /// A load of `uri` failed, and a page saying so is shown in its place.
     pub fn failed(&mut self, uri: &str) {
         self.failed = Some(uri.to_owned());
     }
 
-    /// A load of `uri` began. Showing the page that says a load failed is
-    /// itself a load of the address that failed.
+    /// Showing the page that says a load failed is itself a load of the
+    /// address that failed.
     pub fn began(&mut self, uri: &str) {
         if self.failed.as_deref() != Some(uri) {
             self.failed = None;
         }
     }
 
-    /// The page settled. What to tell the block, if it is news.
     pub fn settled(&mut self, uri: &str, title: &str, session: &str) -> Option<Report> {
         let url = reported_url(uri, self.failed.as_deref())?;
         if (url == BLANK && !self.shown) || url.len() > URL_MOST {
@@ -496,14 +398,10 @@ impl Reporting {
     }
 }
 
-/// When the next report goes to the block: at most one in `every`, and of
-/// those that wait only the last. One that failed waits longer each time,
-/// until it is taken or a newer one is there.
 pub struct Pace<T> {
     every: Duration,
     sent: Option<Instant>,
     waiting: Option<T>,
-    /// When what waits may go, if it has failed.
     again: Option<Instant>,
     failed: u32,
 }
@@ -524,14 +422,12 @@ impl<T> Pace<T> {
         self.again = None;
     }
 
-    /// How long until the report that waits may go; nothing if none waits.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.waiting.as_ref()?;
         let next = self.sent.map(|sent| sent + self.every).max(self.again);
         Some(next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
     }
 
-    /// The report to send now, if one waits and its time has come.
     pub fn due(&mut self, now: Instant) -> Option<T> {
         if self.wait(now)? > Duration::ZERO {
             return None;
@@ -541,13 +437,10 @@ impl<T> Pace<T> {
         self.waiting.take()
     }
 
-    /// The report that was due was taken.
     pub fn taken(&mut self) {
         self.failed = 0;
     }
 
-    /// The report that was due did not get there. It waits again, unless a
-    /// newer one does. True the first time since one was taken.
     pub fn failed(&mut self, report: T, now: Instant) -> bool {
         if self.waiting.is_none() {
             self.waiting = Some(report);
@@ -557,13 +450,11 @@ impl<T> Pace<T> {
         self.failed == 1
     }
 
-    /// The report that waits, whatever the time: the window is closing.
     pub fn last(&mut self) -> Option<T> {
         self.waiting.take()
     }
 }
 
-/// How long to wait before trying the session's server again.
 pub fn backoff(tries: u32) -> Duration {
     Duration::from_secs(1 << tries.min(5)).min(Duration::from_secs(30))
 }
@@ -665,9 +556,16 @@ mod tests {
         let local = adds("/opt/rex", &ids(None));
         assert_eq!(local[..2], ["/opt/rex", "--autostart=false"]);
         assert_eq!(local.len(), 6);
-        // Nothing of the window that asked goes along: not its block, not
-        // where it is browsing.
-        assert!(!local.iter().any(|part| part.contains(BLOCK)));
+    }
+
+    #[test]
+    fn nothing_of_the_window_that_asks_for_a_new_page_goes_along() {
+        for server in [None, Some("https://box:7443")] {
+            let line = adds("rex", &ids(server));
+            assert!(!line.iter().any(|part| part.contains(BLOCK)));
+            let args: Value = serde_json::from_str(line.last().unwrap()).unwrap();
+            assert_eq!(args["layout"]["block"]["options"], json!({}));
+        }
     }
 
     #[test]
@@ -696,7 +594,6 @@ mod tests {
     #[test]
     fn the_host_opens_a_new_window_unless_a_springchick_shows_the_blocks_session() {
         assert_eq!(opener(false, false), Opener::Host);
-        // A window that is no block's is not springchick's to open.
         assert_eq!(opener(false, true), Opener::Host);
         assert_eq!(opener(true, false), Opener::Host);
         assert_eq!(opener(true, true), Opener::Shell);
@@ -816,7 +713,6 @@ mod tests {
                 "127.0.0.1:7298"
             ]
         );
-        // Opened again, it listens where the engine already looks for it.
         let again = forwards("rex", &ids(None), 7298, Some(41000));
         assert_eq!(
             again[2..],
@@ -936,8 +832,6 @@ mod tests {
         assert!(proxy(&proxy_answer("127.0.0.1:7298", &format!("{token}\n"), pem)).is_err());
         assert!(proxy(&proxy_answer("127.0.0.1:7298", &token[1..], pem)).is_err());
         assert!(proxy(&proxy_answer("127.0.0.1:7298", &token, "no certificate")).is_err());
-        // Without the pin there is nothing to say the token to: an older
-        // plugin's answer, or one with a pin that is none.
         let whole = proxy_answer("127.0.0.1:7298", &token, pem);
         for pin in [format!("{PIN}\n"), PIN.to_uppercase(), PIN[1..].to_owned()] {
             let why = proxy(&whole.replace(PIN, &pin.replace('\n', "\\n")))
@@ -983,8 +877,6 @@ mod tests {
         let elsewhere = "session:11111111-2222-3333-4444-555555555555";
         let url = "https://example.com/";
         let me = ids(None);
-        // Another block's is told apart by whose it is: the session's
-        // windows share one stream.
         let theirs = event(&asked(SESSION, other, CREATOR, "navigate_asked", url), &me);
         assert_eq!(theirs.map(|(block, _)| block).as_deref(), Some(other));
         assert_eq!(
@@ -1028,6 +920,18 @@ mod tests {
             "javascript:alert(1)",
         );
         assert_eq!(event(&script, &me), None);
+    }
+
+    #[test]
+    fn a_blocks_state_changed_teaches_its_window_no_revision() {
+        let changed = asked(
+            SESSION,
+            BLOCK,
+            CREATOR,
+            "state_changed",
+            "https://example.com/",
+        );
+        assert_eq!(event(&changed, &ids(None)), None);
     }
 
     #[test]
@@ -1091,7 +995,6 @@ mod tests {
         assert_eq!(reporting.settled(BLANK, "", "QUJD"), None);
         let first = reporting.settled("https://example.com/a", "A", "QUJD");
         assert_eq!(first, Some(report("https://example.com/a", "A", "QUJD")));
-        // Once the page has shown, going to the empty page is the user's doing.
         assert_eq!(
             reporting.settled(BLANK, "", "QUJE"),
             Some(report(BLANK, "", "QUJE"))
@@ -1135,7 +1038,6 @@ mod tests {
         let mut reporting = Reporting::default();
         reporting.began(failing);
         reporting.failed(failing);
-        // The page that says so loads at the same address.
         reporting.began(failing);
         assert_eq!(
             reporting.settled(BLANK, "Problem loading page", ""),
@@ -1187,31 +1089,39 @@ mod tests {
         let mut pace = Pace::new(Duration::from_millis(500));
         pace.offer("a");
         assert_eq!(pace.due(at(0)), Some("a"));
-        // Said once, however often it fails.
-        assert!(pace.failed("a", at(100)));
+        pace.failed("a", at(100));
         assert_eq!(pace.wait(at(100)), Some(Duration::from_secs(1)));
         assert_eq!(pace.due(at(1000)), None);
         assert_eq!(pace.due(at(1100)), Some("a"));
-        assert!(!pace.failed("a", at(1200)));
+        pace.failed("a", at(1200));
         assert_eq!(pace.due(at(3100)), None);
 
-        // A newer one does not wait for the old one's time.
         pace.offer("b");
         assert_eq!(pace.due(at(3100)), Some("b"));
-        // One that came while another was failing is the one that goes.
         pace.offer("c");
-        assert!(!pace.failed("b", at(3200)));
+        pace.failed("b", at(3200));
         assert_eq!(pace.due(at(3600)), Some("c"));
         pace.taken();
         assert_eq!(pace.wait(at(9000)), None);
 
-        // The next that fails starts from the beginning, and what waits to
-        // go again is what is left when the window closes.
         pace.offer("d");
         assert_eq!(pace.due(at(9000)), Some("d"));
-        assert!(pace.failed("d", at(9000)));
+        pace.failed("d", at(9000));
         assert_eq!(pace.wait(at(9000)), Some(Duration::from_secs(1)));
         assert_eq!(pace.last(), Some("d"));
+    }
+
+    #[test]
+    fn a_failed_report_is_said_once_until_a_report_is_taken() {
+        let now = Instant::now();
+        let mut pace = Pace::new(Duration::from_millis(500));
+        assert!(pace.failed("a", now));
+        assert!(!pace.failed("a", now));
+        pace.offer("b");
+        assert!(!pace.failed("a", now));
+        pace.taken();
+        assert!(pace.failed("b", now));
+        assert!(!pace.failed("b", now));
     }
 
     #[test]
@@ -1222,11 +1132,8 @@ mod tests {
         assert_eq!(known, Known(4));
         assert_eq!(known.answered(stale).as_deref(), Some("https://b.example/"));
         assert_eq!(known, Known(6));
-        // Another old report's answer, and the event itself, when they come
-        // after it: the window is on its way.
         assert_eq!(known.answered(stale), None);
         assert!(!known.asked(Some(6)));
-        // The event first: the old report's answer is no news.
         assert!(known.asked(Some(8)));
         assert_eq!(
             known.answered(r#"{"revision":8,"stale":true,"url":"https://c.example/"}"#),
@@ -1256,16 +1163,13 @@ mod tests {
             asked,
         };
         let mut known = Known(4);
-        // Changed by reports alone, or by a navigate it was told of.
         assert_eq!(known.caught_up(&page(4, 4)), None);
         assert_eq!(known.caught_up(&page(5, 4)), None);
         assert_eq!(known, Known(5));
-        // Asked, and reported on by another window since.
         let there = known.caught_up(&page(7, 6));
         assert_eq!(there.as_deref(), Some("https://b.example/"));
         assert_eq!(known, Known(7));
         assert_eq!(known.caught_up(&page(7, 6)), None);
-        // Read before an event that has been heard since.
         assert!(known.asked(Some(9)));
         assert_eq!(known.caught_up(&page(8, 8)), None);
         assert_eq!(known, Known(9));

@@ -1,6 +1,3 @@
-//! The private certificate authority the proxy answers HTTPS with. Made
-//! once and kept; only machines that trust its certificate can use the proxy.
-
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +10,7 @@ use hudsucker::rcgen::{
 
 use crate::store::{exclusive, write_private};
 
-pub const CERT: &str = "ca.pem";
+pub use webxy_state::AUTHORITY as CERT;
 const KEY: &str = "ca.key";
 
 pub struct Authority {
@@ -21,11 +18,6 @@ pub struct Authority {
     pub issuer: Issuer<'static, KeyPair>,
 }
 
-/// The authority in `dir`, made there if it is not whole. Two proxies
-/// started at once on a new folder would each make one and could leave
-/// the key of one beside the certificate of the other, so it is made
-/// under a lock, and the certificate is put in place last: a key with no
-/// certificate is one whose making was cut short, and is made again.
 pub fn load_or_make(dir: &Path) -> io::Result<Authority> {
     let (cert_path, key_path) = (dir.join(CERT), dir.join(KEY));
     let _one_at_a_time = exclusive(&dir.join("ca.lock"))?;
@@ -89,7 +81,6 @@ mod tests {
             .collect();
         let certs: Vec<String> = made.into_iter().map(|t| t.join().unwrap()).collect();
         assert!(certs.iter().all(|c| *c == certs[0]));
-        // And the key kept is that certificate's.
         let key = KeyPair::from_pem(&fs::read_to_string(dir.join(KEY)).unwrap()).unwrap();
         let cert = fs::read_to_string(dir.join(CERT)).unwrap();
         assert_eq!(cert, certs[0]);
@@ -114,7 +105,16 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Whether the certificate is for `key`: its public key is in it.
+    #[test]
+    fn the_certificate_is_not_put_in_place_without_its_key() {
+        let dir = std::env::temp_dir().join(format!("webxy-proxy-ca-last-{}", std::process::id()));
+        crate::store::private_dir(&dir).unwrap();
+        fs::create_dir(dir.join(KEY)).unwrap();
+        assert!(load_or_make(&dir).is_err());
+        assert!(!dir.join(CERT).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn is_for(cert_pem: &str, key: &KeyPair) -> bool {
         use base64::Engine;
         let body: String = cert_pem

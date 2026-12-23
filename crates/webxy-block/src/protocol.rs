@@ -1,7 +1,3 @@
-//! The lines a Rex server and a block plugin send each other: one compact
-//! JSON object a line, each with a `type`. As seen from rex 1.0.2 (API
-//! revision 47) and 1.1.0 (57); the server speaks first.
-
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -10,16 +6,13 @@ use crate::page::Refusal;
 
 pub const CREATOR: &str = "com.fjordxy.web";
 pub const FLAVOR: &str = "page";
-/// The newest API revision this was run against.
 pub const API_REVISION: u64 = 47;
 
-/// A line from the server.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
     Hello {
         api_revision: u64,
         state_dir: Option<PathBuf>,
-        /// The plugin's `settings` in the server's init.lua, if it has any.
         settings: Option<Value>,
     },
     Create {
@@ -54,25 +47,21 @@ pub enum Incoming {
     Ping {
         id: Value,
     },
-    /// Something of the session's that every block hears. Unanswered for
-    /// five seconds, the server starts the whole plugin again.
+    /// Unanswered for five seconds, the server starts the whole plugin again.
     Event {
         block: String,
         seq: Value,
     },
-    /// The server has one of this plugin's `block.action`s.
     Ack,
     /// Snapshots follow, then `shutdown`.
     Stopping,
     Shutdown,
-    /// A type this does not know. With an `id` it waits for an answer.
     Unknown {
         kind: String,
         id: Option<Value>,
     },
 }
 
-/// A line read. `None` for what is not a JSON object with a `type`.
 pub fn parse(line: &str) -> Option<Incoming> {
     let message: Value = serde_json::from_str(line).ok()?;
     let kind = message.get("type")?.as_str()?;
@@ -149,14 +138,11 @@ pub fn ack(block: &str, seq: &Value) -> Value {
     json!({"type": "ack", "block_id": block, "seq": seq})
 }
 
-/// An event of a block's, for the session's clients. `seq` counts a block's
-/// own actions, from one, since this plugin started.
 pub fn event(block: &str, seq: u64, name: &str, payload: Value) -> Value {
     json!({"type": "block.action", "block_id": block, "seq": seq,
         "action": {"type": "event", "payload": {"name": name, "payload": payload}}})
 }
 
-/// The answer to `shutdown`, and with a reason the refusal to start at all.
 pub fn bye(reason: Option<&str>) -> Value {
     match reason {
         Some(reason) => json!({"type": "bye", "reason": reason}),
@@ -169,7 +155,6 @@ fn object(properties: Value, required: &[&str]) -> Value {
         "additionalProperties": false})
 }
 
-/// What this plugin makes and what its blocks answer to.
 pub fn welcome(server_revision: u64) -> Value {
     let url = |description: &str| json!({"type": "string", "description": description});
     let revision =
@@ -287,7 +272,6 @@ mod tests {
                 settings: Some(json!({"greeting": "hi"})),
             })
         );
-        // 1.1.0 without settings in init.lua leaves the member out.
         let bare = r#"{"type":"hello","api_revision":57,"rex_version":"1.1.0-preview.1","name":"web","state_dir":"/s","scratch_dir":"/r","host_id":"c770","sessions_saved":true,"data_endpoint":"/e.sock"}"#;
         assert_eq!(
             parse(bare),
@@ -430,8 +414,6 @@ mod tests {
 
     #[test]
     fn each_line_this_sends_is_one_compact_object_in_the_shape_the_server_took() {
-        // Compared with the lines the spike sent, whatever order the names
-        // come out in.
         let same = |sent: Value, taken: &str| {
             let line = sent.to_string();
             assert!(!line.contains('\n'), "{line}");

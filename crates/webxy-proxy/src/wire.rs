@@ -1,13 +1,7 @@
-//! A cookie header's bytes as text and back. Sites put bytes that are not
-//! ASCII in cookies, and mostly do not say which encoding they are in.
-//!
-//! A byte from 0x80 up is read as one character of U+F780 to U+F7FF, as the
-//! web's `x-user-defined` encoding has it. The first 256 characters would
-//! not do: two of them, U+0085 and U+00A0, are spaces, which the `cookie`
-//! crate trims from the end of a value (`à` ends in the byte 0xA0).
-
 use hudsucker::hyper::header::HeaderValue;
 
+// The `cookie` crate trims U+0085 and U+00A0 from the end of a value, so a
+// byte from 0x80 up is not read as the character of that number.
 const HIGH: u32 = 0xF700;
 
 pub fn read(value: &HeaderValue) -> String {
@@ -18,8 +12,6 @@ pub fn read(value: &HeaderValue) -> String {
     value.as_bytes().iter().map(char_of).collect()
 }
 
-/// The header that [`read`] gave `text` for. Text with a character it never
-/// gives is written as UTF-8; `None` if no header can hold it.
 pub fn write(text: &str) -> Option<HeaderValue> {
     let byte_of = |c: char| match u32::from(c) {
         n @ 0..=0x7F => u8::try_from(n).ok(),
@@ -30,8 +22,7 @@ pub fn write(text: &str) -> Option<HeaderValue> {
     HeaderValue::from_bytes(&bytes.unwrap_or_else(|| text.as_bytes().to_vec())).ok()
 }
 
-/// A `Cookie` header without the cookies that are not ASCII, and whether
-/// there were any. A WebSocket's handshake is refused whole with one in it.
+/// A WebSocket's handshake is refused whole with a cookie in it that is not ASCII.
 pub fn ascii_only(cookies: &str) -> (Option<String>, bool) {
     let all = cookies.split("; ");
     let kept: Vec<&str> = all.filter(|pair| pair.is_ascii()).collect();

@@ -1,12 +1,3 @@
-//! `webxy-block`: a Rex block plugin that makes a web page a block of a
-//! session. Creator `com.fjordxy.web`, flavor `page`.
-//!
-//! It runs on the Rex server's machine, keeps each block's page (address,
-//! title, the window's back/forward list) and tells a window how to reach
-//! the proxy that holds the profile. The page itself is drawn by a client.
-//!
-//! The server starts it with `REX_PLUGIN_PIPES=<read>,<write>`, two pipe
-//! descriptors that carry one JSON object a line each way (`protocol.rs`).
 #![forbid(unsafe_code)]
 
 mod page;
@@ -27,14 +18,9 @@ use protocol::Incoming;
 use proxy::Settings;
 use store::Store;
 
-/// A file that gets every line read and sent, for finding out what a server
-/// says. Answers that carry the proxy's token are left out of it.
 const LOG_ENV: &str = "WEBXY_BLOCK_LOG";
-/// How much of a line the log takes: a report may be a megabyte.
 const LOG_MOST: usize = 2000;
 
-/// The pipe to the server. Lines come from the reading thread and from the
-/// threads that reach the proxy; one lock keeps each line whole.
 struct Out {
     inner: Mutex<(File, Option<File>)>,
 }
@@ -75,7 +61,6 @@ impl Out {
             Self::log(&mut inner.1, "SEND", &line);
         }
         line.push('\n');
-        // If the server is gone the read ends too, and with it the plugin.
         let _ = inner.0.write_all(line.as_bytes());
     }
 
@@ -91,7 +76,6 @@ impl Out {
     }
 }
 
-/// A block's page and the number of its last `block.action`.
 struct Held {
     page: Page,
     seq: u64,
@@ -119,8 +103,8 @@ impl Plugin {
         self.blocks.insert(block, Held { page, seq: 0 });
     }
 
-    /// `proxy` may start the proxy and wait for it, so it gets a thread of
-    /// its own and answers when it is done: acks and pings are not held up.
+    /// Reaching the proxy may take seconds, so it has a thread of its own:
+    /// acks and pings are not held up.
     fn proxy(&self, id: Value) {
         let Some(log_dir) = self.store.dir().map(|dir| dir.to_owned()) else {
             let nowhere = Refusal::internal("the server gave no state folder for the proxy's log");
@@ -183,7 +167,6 @@ impl Plugin {
         }
     }
 
-    /// Does what a line asks. False when the plugin is to end.
     fn handle(&mut self, incoming: Incoming) -> bool {
         match incoming {
             Incoming::Hello {
@@ -284,7 +267,6 @@ impl Plugin {
     }
 }
 
-/// The two pipes the server left open, read end first.
 fn pipes() -> Result<(File, File), String> {
     let named = std::env::var("REX_PLUGIN_PIPES").map_err(|_| {
         "webxy-block is a Rex block plugin: a Rex server starts it, from\n  \
@@ -335,8 +317,6 @@ fn main() -> ExitCode {
         settings: Arc::new(Settings::default()),
         reaching: Arc::new(Mutex::new(())),
     };
-    // This thread reads and answers at once; nothing it does waits on
-    // anything but this machine's disk.
     for line in BufReader::new(input).split(b'\n') {
         let Ok(line) = line else { break };
         let line = String::from_utf8_lossy(&line);
@@ -349,4 +329,80 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const BLOCK: &str = "block:1";
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("webxy-block-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn out(dir: &Path) -> Out {
+        let sent = File::create(dir.join("sent")).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        Out {
+            inner: Mutex::new((sent, Some(log))),
+        }
+    }
+
+    #[test]
+    fn an_answer_that_holds_the_token_is_sent_and_not_logged() {
+        let dir = folder("secret");
+        let out = out(&dir);
+        let answer = protocol::reply(&json!(4), json!({"token": "abcdef"}));
+        out.write(&answer, true);
+        let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
+        assert_eq!(sent, format!("{answer}\n"));
+        let log = std::fs::read_to_string(dir.join("log")).unwrap();
+        assert!(log.contains("the answer to 4"), "{log}");
+        assert!(!log.contains("abcdef"), "{log}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_block_s_events_follow_the_answer_and_are_numbered_from_one() {
+        let dir = folder("events");
+        let mut plugin = Plugin {
+            out: Arc::new(out(&dir)),
+            blocks: HashMap::new(),
+            store: Store::default(),
+            settings: Arc::new(Settings::default()),
+            reaching: Arc::new(Mutex::new(())),
+        };
+        plugin.hold(BLOCK.to_owned(), Page::create(&json!({})).unwrap());
+        for id in [1, 2] {
+            plugin.call(json!(id), BLOCK, "navigate", &json!({"url": "https://a/"}));
+        }
+        let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
+        let sent: Vec<(String, u64)> = sent
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .map(|line| {
+                let kind = line["type"].as_str().unwrap().to_owned();
+                let number = line.get("seq").unwrap_or(&line["id"]);
+                (kind, number.as_u64().unwrap())
+            })
+            .collect();
+        let said = |kind: &str, number| (kind.to_owned(), number);
+        assert_eq!(
+            sent,
+            [
+                said("reply", 1),
+                said("block.action", 1),
+                said("block.action", 2),
+                said("reply", 2),
+                said("block.action", 3),
+                said("block.action", 4),
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

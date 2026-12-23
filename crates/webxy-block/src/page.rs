@@ -1,24 +1,16 @@
-//! One block's page: what it shows and what may change it. Nothing here
-//! touches a file or a pipe.
-
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// The page a block shows when it was given none.
 pub const BLANK: &str = "about:blank";
-/// The longest address, in bytes.
 pub const URL_MAX: usize = 8192;
-/// The longest back/forward list a window may leave here, in bytes.
 pub const SESSION_MAX: usize = 1 << 20;
-/// A longer title is cut to this many bytes.
 pub const TITLE_MAX: usize = 1024;
 
-/// What a plugin says for a client to be told `bad_request`. A plugin's own
-/// `bad_request` reaches the client as `internal` (rex 1.0.2); `not_found`,
-/// `conflict` and `internal` pass as they are.
+/// A plugin's own `bad_request` reaches the client as `internal`, and this as
+/// `bad_request` (rex 1.0.2); `not_found`, `conflict` and `internal` pass as
+/// they are.
 pub const BAD: &str = "invalid_input";
 
-/// A request this plugin turns down, in the codes a Rex server passes on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub code: &'static str,
@@ -53,29 +45,25 @@ pub struct Page {
     pub url: String,
     #[serde(default)]
     pub title: String,
-    /// WebKit's back/forward list as the window serialised it, in base64.
-    /// Opaque here.
     #[serde(default)]
     pub session: String,
     #[serde(default)]
     pub revision: u64,
-    /// The revision of the last `navigate`, 0 when there was none. A report
-    /// made from before it does not know where the page was asked to go.
     #[serde(default)]
     pub asked: u64,
 }
 
-/// What a block tells the session's clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// The page is now this. Never carries the session.
     StateChanged {
         url: String,
         title: String,
         revision: u64,
     },
-    /// Someone asked the page to go somewhere; its window should.
-    NavigateAsked { url: String, revision: u64 },
+    NavigateAsked {
+        url: String,
+        revision: u64,
+    },
 }
 
 impl Event {
@@ -98,8 +86,6 @@ impl Event {
     }
 }
 
-/// What a call did: its answer, what to tell the session, and whether the
-/// page is to be written down again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub result: Value,
@@ -107,8 +93,6 @@ pub struct Outcome {
     pub changed: bool,
 }
 
-/// An address a page may be sent to: `about:blank`, or one of `http://` or
-/// `https://`.
 pub fn address(value: Option<&Value>) -> Result<String, Refusal> {
     let Some(value) = value else {
         return Err(Refusal::bad("url is required"));
@@ -125,8 +109,8 @@ pub fn address(value: Option<&Value>) -> Result<String, Refusal> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"));
-    let whole = rest.is_some_and(|rest| !rest.is_empty())
-        && !url.bytes().any(|b| b.is_ascii_control() || b == b' ');
+    let whole = rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control());
     if url == BLANK || whole {
         Ok(url.to_owned())
     } else {
@@ -136,7 +120,6 @@ pub fn address(value: Option<&Value>) -> Result<String, Refusal> {
     }
 }
 
-/// A member that may be left out, and is text when it is not.
 fn text<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, Refusal> {
     match args.get(name) {
         None => Ok(None),
@@ -145,9 +128,6 @@ fn text<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, Refusal> {
     }
 }
 
-/// Base64 as the window writes it: the standard alphabet, in fours, with
-/// `=` only as the last one or two. Empty is none. The blob is not decoded:
-/// it may be a megabyte, and only the window reads it.
 fn session_ok(session: &str) -> bool {
     let bytes = session.as_bytes();
     let padding = bytes
@@ -171,8 +151,7 @@ fn cut(title: &str) -> &str {
 }
 
 impl Page {
-    /// The page of a new block. The server does not hold the options to
-    /// their schema, so this does.
+    /// The server does not hold the options to their schema.
     pub fn create(options: &Value) -> Result<Page, Refusal> {
         let url = match options {
             Value::Null => BLANK.to_owned(),
@@ -216,13 +195,7 @@ impl Page {
         }
     }
 
-    /// The window says what the page now is. A title left out stays while
-    /// the address does, and is forgotten with it; a session left out stays.
-    /// `base` is the revision the window last knew: a report from before the
-    /// last `navigate` is stale, takes nothing and is told the address.
     pub fn report(&mut self, args: &Value) -> Result<Outcome, Refusal> {
-        // What is stored here is what another window opens, so it is held to
-        // the same rule as what is asked for.
         let url = address(args.get("url"))?;
         let base = match args.get("base") {
             None => None,
@@ -272,8 +245,6 @@ impl Page {
         })
     }
 
-    /// Someone asks the page to go somewhere. Asking for the address it has
-    /// counts too: the window is told again.
     pub fn navigate(&mut self, args: &Value) -> Result<Outcome, Refusal> {
         self.url = address(args.get("url"))?;
         self.title.clear();
@@ -290,7 +261,6 @@ impl Page {
         })
     }
 
-    /// A method of the block, but for `proxy`, which is not the page's.
     pub fn call(&mut self, method: &str, args: &Value) -> Result<Outcome, Refusal> {
         match method {
             "state" => Ok(Outcome {
@@ -306,24 +276,19 @@ impl Page {
         }
     }
 
-    /// The page as it is written down, in a snapshot and in the state folder.
     pub fn kept(&self) -> String {
         self.state().to_string()
     }
 
-    /// A page read back. One that could not have been written is not one.
     pub fn from_kept(text: &str) -> Option<Page> {
         let page: Page = serde_json::from_str(text).ok()?;
-        let sane = page.url.len() <= URL_MAX
+        let sane = address(Some(&Value::String(page.url.clone()))).is_ok()
             && page.session.len() <= SESSION_MAX
             && session_ok(&page.session);
         sane.then_some(page)
     }
 }
 
-/// The page a block returns as: the newer of what the server's snapshot
-/// holds and what this plugin last wrote itself, which is ahead after a
-/// crash. Without either, the page it was made with.
 pub fn restored(snapshot: Option<Page>, written: Option<Page>, options: &Value) -> Page {
     let kept = match (snapshot, written) {
         (Some(snapshot), Some(written)) if written.revision >= snapshot.revision => Some(written),
@@ -372,6 +337,8 @@ mod tests {
             "javascript:alert(1)",
             "about:config",
             "https://",
+            "http:///x",
+            "https://example.org/\u{a0}",
             "HTTPS://example.org/",
             "https://example.org/a b",
             "https://example.org/\n",
@@ -487,7 +454,6 @@ mod tests {
                 refusal.message,
                 "url must be about:blank or start with http:// or https://"
             );
-            // A refusal carries no events, and nothing moved.
             assert_eq!(page, before);
         }
         for url in ["about:blank", "https://example.org/two"] {
@@ -497,7 +463,6 @@ mod tests {
 
     #[test]
     fn a_session_is_well_formed_base64_of_the_standard_alphabet() {
-        // "", "f", "fo", "foo", "foobar" and three bytes of high bits.
         for good in ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYmFy", "+/+/"] {
             assert!(session_ok(good), "{good:?}");
         }
@@ -549,10 +514,20 @@ mod tests {
             "session is 1048577 bytes, more than 1048576"
         );
         assert_eq!(page, Page::create(&Value::Null).unwrap());
-        let most = "A".repeat(SESSION_MAX);
-        assert!(page
-            .report(&json!({"url": "https://a/", "session": most}))
-            .is_ok());
+    }
+
+    #[test]
+    fn a_session_of_one_mebibyte_is_taken_and_one_byte_more_is_refused() {
+        let mut page = page("about:blank");
+        let mut report = |bytes: usize| {
+            let session = "A".repeat(bytes);
+            page.report(&json!({"url": "https://a/", "session": session}))
+        };
+        assert_eq!(
+            report(1024 * 1024 + 1).unwrap_err().message,
+            "session is 1048577 bytes, more than 1048576"
+        );
+        assert!(report(1024 * 1024).is_ok());
     }
 
     #[test]
@@ -623,23 +598,33 @@ mod tests {
         assert_eq!(page, before);
     }
 
+    fn assert_taken_at_revision_one(base: Option<u64>) {
+        let mut page = page("about:blank");
+        page.navigate(&json!({"url": "https://asked.example/"}))
+            .unwrap();
+        assert_eq!(page.revision, 1);
+        let mut said = json!({"url": "https://there.example/"});
+        if let Some(base) = base {
+            said["base"] = json!(base);
+        }
+        let outcome = page.report(&said).unwrap();
+        assert_eq!(outcome.result, json!({"revision": 2}), "{base:?}");
+        assert!(outcome.changed);
+        assert_eq!(page.url, "https://there.example/");
+        assert_eq!(page.asked, 1);
+    }
+
     #[test]
     fn a_report_that_knows_of_the_last_navigate_or_says_no_base_is_taken() {
-        // None is an older window or a call by hand; a base past the
-        // revision is no error.
-        for base in [Some(1), Some(2), Some(9), None] {
-            let mut page = page("about:blank");
-            page.navigate(&json!({"url": "https://asked.example/"}))
-                .unwrap();
-            let mut said = json!({"url": "https://there.example/"});
-            if let Some(base) = base {
-                said["base"] = json!(base);
-            }
-            let outcome = page.report(&said).unwrap();
-            assert_eq!(outcome.result, json!({"revision": 2}), "{base:?}");
-            assert!(outcome.changed);
-            assert_eq!(page.url, "https://there.example/");
-            assert_eq!(page.asked, 1);
+        for base in [Some(1), None] {
+            assert_taken_at_revision_one(base);
+        }
+    }
+
+    #[test]
+    fn a_report_whose_base_is_past_the_current_revision_is_taken() {
+        for base in [2, 9] {
+            assert_taken_at_revision_one(Some(base));
         }
     }
 
@@ -725,11 +710,18 @@ mod tests {
         );
         assert_eq!(Page::from_kept(""), None);
         assert_eq!(Page::from_kept("{}"), None);
+    }
+
+    #[test]
+    fn a_stored_page_with_a_malformed_session_is_rejected() {
         assert_eq!(
             Page::from_kept(r#"{"url":"https://a/","session":"?"}"#),
             None
         );
-        // The spike's snapshots had other members; they are passed over.
+    }
+
+    #[test]
+    fn unknown_members_in_a_stored_page_are_passed_over() {
         assert!(Page::from_kept(r#"{"url":"https://a/","back":[],"forward":[]}"#).is_some());
     }
 
@@ -749,5 +741,35 @@ mod tests {
         assert_eq!(restored(None, Some(at(4)), &options), at(4));
         assert_eq!(restored(None, None, &options).url, "https://made.example/");
         assert_eq!(restored(None, None, &json!({"url": 9})).url, "about:blank");
+    }
+
+    #[test]
+    fn a_kept_page_past_the_limits_is_not_read_back() {
+        let kept = |url: String, session: String| {
+            Page::from_kept(&json!({"url": url, "session": session}).to_string())
+        };
+        let url = |len: usize| format!("https://{}", "a".repeat(len - 8));
+        assert!(kept(url(URL_MAX), "A".repeat(SESSION_MAX)).is_some());
+        assert_eq!(kept(url(URL_MAX + 1), String::new()), None);
+        assert_eq!(kept(url(URL_MAX), "A".repeat(SESSION_MAX + 4)), None);
+    }
+    #[test]
+    fn a_kept_page_at_an_address_that_cannot_be_asked_for_is_not_read_back() {
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "about:config",
+            "",
+        ] {
+            let kept = json!({"url": url, "revision": 3}).to_string();
+            assert_eq!(Page::from_kept(&kept), None, "{url:?}");
+        }
+        assert!(Page::from_kept(r#"{"url":"about:blank"}"#).is_some());
+        let written = Page::from_kept(r#"{"url":"file:///etc/passwd","revision":9}"#);
+        let options = json!({"url": "https://made.example/"});
+        assert_eq!(
+            restored(None, written, &options).url,
+            "https://made.example/"
+        );
     }
 }

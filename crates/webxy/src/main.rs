@@ -1,17 +1,6 @@
-//! The client half of webxy: an engine that draws the page here and
-//! keeps nothing once its window is closed. Every request goes to the
-//! profile's proxy (`webxy-proxy`), which holds the cookies, and what sites
-//! store in the engine is taken from the proxy when the window opens and
-//! sent back when it closes.
-//!
-//! Three kinds of process run this program. The one that is run asks for a
-//! window and stays until that window is closed. The profile's host, of
-//! which a machine has one for each profile in use, has the site storage
-//! and opens the windows (`host.rs`). The process that draws them, and the
-//! engine under it, is the host's child.
-
 #![forbid(unsafe_code)]
-// They panic when no one reads any more: see `notes.rs`.
+// They panic when no one is left to read, and a host that ends that way
+// loses the site storage it has out.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod block;
@@ -27,7 +16,6 @@ mod wire;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -48,79 +36,60 @@ use notes::note;
 use remote::Proxy;
 use webxy_way::{Pin, Relay};
 
+use webxy_state::{HEX64, NO_CERTIFICATE};
+
 const USAGE: &str = "\
 usage: webxy [--proxy HOST:PORT] [--token TOKEN] [--pin PIN] [--take] [ADDRESS]
        webxy --block block:ID --session session:ID [--server ENDPOINT]
 
-A browser window whose profile lives on the proxy's machine. It draws the
-page here and keeps no cookies of its own. What sites store in it comes from
-the proxy when the first window of the profile opens on this machine and
-goes back when the last one closes, so one machine has it at a time.
+A browser window whose cookies and site storage are kept by a webxy-proxy.
+One machine at a time has what sites store.
 
-  --proxy  the profile's webxy-proxy (default: $WEBXY_PROXY, or 127.0.0.1:7298).
-           With neither given, the profile is this machine's: if no proxy is
-           running here, one is started and left running.
-  --token  the proxy's secret (default: $WEBXY_TOKEN, or this machine's own
-           proxy's). A proxy keeps it in webxy/token under its machine's
-           state folder (~/.local/state). Other users can read a command
-           line, so $WEBXY_TOKEN is the better place for it.
-  --pin    which certificate is that proxy's (default: $WEBXY_PIN, or this
-           machine's own proxy's): webxy/pin beside the token, and given
-           with it. The token is said to nothing that answers with another.
-  --take   take the site storage from a window that has it elsewhere; what
-           that window stored since it opened is then not kept
-  --block  be the window of this web block of a Rex session (--session):
-           the page and its back and forward are the block's, and the proxy
-           is the one the block names. --server is the session's Rex server
-           (default: $REX_SERVER, or rex's own). The rex that is run is
-           $WEBXY_REX, or the one on PATH.
+  --proxy    the profile's webxy-proxy (default: $WEBXY_PROXY, or
+             127.0.0.1:7298). With neither given, a proxy is started on this
+             machine if none runs here, and left running.
+  --token    the proxy's secret (default: $WEBXY_TOKEN, or this machine's own
+             proxy's): the file webxy/token under the state folder
+             (~/.local/state) of the proxy's machine. Prefer $WEBXY_TOKEN:
+             other users can read a command line.
+  --pin      the proxy's pin (default: $WEBXY_PIN, or this machine's own
+             proxy's): the file webxy/pin beside the token. Give it whenever
+             you give the token.
+  --take     take the site storage from a window that has it on another
+             machine. What that window stored since it opened is lost.
+  --block    be the window of this web block of a Rex session. Needs
+             --session; --proxy, --token, --pin, --take and an address do
+             not go with it.
+  --session  the Rex session of --block
+  --server   that session's Rex server (default: $REX_SERVER, or rex's
+             own). The rex that is run is $WEBXY_REX, or the one on PATH.
 ";
 
-/// Set for the process that draws the window: the engine's data folder, or
-/// nothing when the storage is not this window's to keep.
 const DATA: &str = "WEBXY_DATA";
-/// The proxy's secret: the user's to give, and the keeper's to hand to the
-/// window. It goes in the environment because other users can read argv.
 const TOKEN: &str = "WEBXY_TOKEN";
-/// Which certificate is the proxy's: the user's to give, with the token.
 const PIN: &str = "WEBXY_PIN";
-/// Who the window is to the proxy, handed to it by the keeper.
 const WINDOW: &str = "WEBXY_WINDOW";
 const VERSION: &str = "x-storage-version";
-/// Which engine wrote the storage the proxy sent, if that was said.
 const ENGINE: &str = "x-storage-engine";
 const HOLD_EVERY: u32 = 30;
 /// A hold is asked from the main loop, which must not stand still for long.
 const HOLD_PATIENCE: Duration = Duration::from_secs(5);
-/// How long the engine gets to end by itself, and then after being asked.
 const ENGINE_ENDS: Duration = Duration::from_secs(30);
 const ENGINE_TOLD: Duration = Duration::from_secs(5);
-/// How long a killed engine has to be gone.
 const ENGINE_KILLED: Duration = Duration::from_secs(5);
-/// How often the storage is offered to a proxy that does not answer
-/// before its folder is left for the next host, and how long between.
 const PUT_TRIES: u32 = 3;
 const PUT_AGAIN: Duration = Duration::from_secs(3);
-/// How often the host looks whether its way to the proxy still stands,
-/// in seconds. [`HOLD_EVERY`] is a multiple of it.
 const WATCH_EVERY: u32 = 5;
-/// How long a host with no window waits to be asked for one.
 const HOST_IDLE: Duration = Duration::from_secs(10);
-/// How long what the windows said as they closed is waited for.
 const LAST_WORDS: Duration = Duration::from_secs(1);
-/// How long the blocks get to take the last reports of their windows,
-/// before the storage goes back without waiting for them.
 const LAST_REPORTS: Duration = Duration::from_secs(10);
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 const HOME: &str = "about:blank";
-const LOCAL: &str = "127.0.0.1:7298";
+const LOCAL: &str = webxy_state::LISTEN;
 
-/// Hosts the engine may reach without the proxy: none. A request that went
-/// around the proxy would go without the profile's cookies and past its
-/// authority, so this stays empty.
 const AROUND_PROXY: &[&str] = &[];
 
 struct Args {
@@ -130,13 +99,9 @@ struct Args {
     token: Option<String>,
     pin: Option<String>,
     address: Option<String>,
-    /// The block this is the window of. The proxy is then the block's.
     block: Option<block::Ids>,
 }
 
-/// The proxy's `HOST:PORT` from what was given for it. An address says no
-/// scheme of its own (`http://` is taken for none: it was how a proxy was
-/// named before it answered with TLS), and its secret is not part of it.
 fn proxy_address(given: &str) -> Result<String, String> {
     let bad = |why: &str| Err(format!("the proxy {given}: {why}"));
     let rest = match given.split_once("://") {
@@ -158,9 +123,6 @@ fn proxy_address(given: &str) -> Result<String, String> {
     Ok(rest.to_owned())
 }
 
-/// Reads the command line. `named` is the proxy the environment names and
-/// `server` the Rex server it names; a block's window has no use for the
-/// first, and no other window for the second.
 fn parse(
     mut it: impl Iterator<Item = String>,
     named: Option<String>,
@@ -177,7 +139,6 @@ fn parse(
         block: None,
     };
     let (mut block, mut session, mut on) = (None, None, None);
-    // What was given that only a window of no block takes.
     let mut plain = None;
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -219,9 +180,7 @@ fn parse(
         (None, _) => return Err("--session and --server go with --block".to_owned()),
     };
     if let Some(plain) = plain {
-        return Err(format!(
-            "{plain} does not go with --block: the block says which page and which proxy"
-        ));
+        return Err(format!("{plain} does not go with --block"));
     }
     let ids = block::Ids {
         block: block::id("block", &block).ok_or("--block takes block:UUID")?,
@@ -243,15 +202,10 @@ fn args() -> Result<Args, String> {
     )
 }
 
-/// What the process that draws the windows is started with: where the
-/// host's relay listens. The relay's secret is not among them: it goes in
-/// the environment.
 fn window_args(proxy: &str) -> Vec<String> {
     vec!["--proxy".to_owned(), proxy.to_owned()]
 }
 
-/// What a profile's host is started with: which proxy, or which block's.
-/// The token is not among them either.
 fn host_args(args: &Args) -> Vec<String> {
     let mut out = Vec::new();
     let mut flag = |name: &str, value: &str| out.extend([name.to_owned(), value.to_owned()]);
@@ -282,8 +236,6 @@ fn name(text: &str) -> String {
         .collect()
 }
 
-/// Who a window is to the proxy: the machine and the process, in at most
-/// 64 letters, digits and dashes.
 fn window_name(host: &str, pid: u32) -> String {
     let pid = pid.to_string();
     let host: String = name(host).chars().take(64 - 1 - pid.len()).collect();
@@ -295,40 +247,17 @@ fn holder() -> String {
     window_name(&host, std::process::id())
 }
 
-/// Where a proxy on this machine keeps its state. The same rule as
-/// `state_dir` in `webxy-proxy`'s `store.rs`.
-fn state_dir_from(state: Option<OsString>, home: Option<OsString>) -> PathBuf {
-    let base = state
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("webxy")
-}
-
-fn state_dir() -> PathBuf {
-    state_dir_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
-}
-
-/// The proxy's secret, which certificate is its own, and whether it is
-/// this machine's own proxy's.
 struct Secret {
     token: String,
     pin: Pin,
     here: bool,
 }
 
-/// What the user gave for `name`: on the command line, else in the
-/// environment.
 fn given(arg: &Option<String>, name: &str) -> Option<String> {
     let named = || std::env::var(name).ok().filter(|value| !value.is_empty());
     arg.clone().or_else(named)
 }
 
-/// The token and the pin the user gave for the proxy at `address`, if
-/// any. They are given together: a token is said only to what answers with
-/// the pin's certificate, so a token from elsewhere with no pin, or with
-/// this machine's, would be said to nothing.
 fn pair(
     token: Option<String>,
     pin: Option<String>,
@@ -336,8 +265,8 @@ fn pair(
 ) -> Result<Option<(String, Pin)>, String> {
     match (token, pin) {
         (Some(token), Some(pin)) => {
-            let token = remote::token(&token).ok_or("the token is 64 lowercase hex digits")?;
-            let pin = Pin::parse(&pin).ok_or("the pin is 64 lowercase hex digits")?;
+            let token = remote::token(&token).ok_or(format!("the token is not {HEX64}"))?;
+            let pin = Pin::parse(&pin).ok_or(format!("the pin is not {HEX64}"))?;
             Ok(Some((token, pin)))
         }
         (Some(_), None) => Err(format!(
@@ -353,11 +282,8 @@ fn pair(
     }
 }
 
-/// The token and the pin given, or else the ones this machine's proxy
-/// keeps. A proxy just started may not have written its own yet, so those
-/// are waited for.
 fn secret(args: &Args, started: bool) -> Result<Secret, String> {
-    let dir = state_dir();
+    let dir = webxy_state::dir();
     let given = pair(
         given(&args.token, TOKEN),
         given(&args.pin, PIN),
@@ -370,8 +296,8 @@ fn secret(args: &Args, started: bool) -> Result<Secret, String> {
     let until = Instant::now() + Duration::from_secs(if started { 5 } else { 0 });
     loop {
         let kept = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-        let token = kept("token").and_then(|t| remote::token(&t));
-        let pin = kept("pin").and_then(|p| Pin::parse(&p));
+        let token = kept(webxy_state::TOKEN).and_then(|t| remote::token(&t));
+        let pin = kept(webxy_state::PIN).and_then(|p| Pin::parse(&p));
         if let (Some(token), Some(pin)) = (token, pin) {
             let here = true;
             return Ok(Secret { token, pin, here });
@@ -390,8 +316,6 @@ fn secret(args: &Args, started: bool) -> Result<Secret, String> {
     ))
 }
 
-/// Starts this machine's proxy and leaves it running for the windows that
-/// come after.
 fn start_local(dir: &Path) -> Result<(), String> {
     let beside = std::env::current_exe()
         .ok()
@@ -421,19 +345,16 @@ fn start_local(dir: &Path) -> Result<(), String> {
 }
 
 fn certificate(pem: String, from: &str) -> Result<String, String> {
-    if pem.contains("-----BEGIN CERTIFICATE-----") {
+    if webxy_state::certificate(&pem) {
         Ok(pem)
     } else {
-        Err(format!("{from} holds no certificate"))
+        Err(format!("{from} {NO_CERTIFICATE}"))
     }
 }
 
-/// The authority the proxy answers for sites with. This machine's proxy
-/// keeps it in a file; another's is asked for, inside a connection the
-/// proxy's own certificate answered.
 fn authority(proxy: &Proxy, here: bool) -> Result<String, String> {
     if here {
-        let path = state_dir().join("ca.pem");
+        let path = webxy_state::dir().join(webxy_state::AUTHORITY);
         let pem = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         return certificate(pem, &path.display().to_string());
     }
@@ -443,15 +364,12 @@ fn authority(proxy: &Proxy, here: bool) -> Result<String, String> {
             String::from_utf8_lossy(&answer.body).into_owned(),
             &proxy.address,
         ),
-        407 => Err(format!("{} refused the token", proxy.address)),
-        _ => Err(format!("{} is not a webxy proxy", proxy.address)),
+        407 => Err(format!("{}: {}", proxy.address, remote::REFUSED)),
+        _ => Err(format!("{} {}", proxy.address, remote::NOT_A_PROXY)),
     }
 }
 
 /// The engine's network process reads its trusted authorities from these.
-/// They are set for this process and so for everything it starts after:
-/// this machine's proxy, which must go on trusting the real authorities,
-/// is started before.
 fn trust(pem: &str, work: &Path) -> Result<(), String> {
     let path = work.join("ca.pem");
     private::write(&path, pem.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -460,7 +378,6 @@ fn trust(pem: &str, work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The process group in a line of `/proc/PID/stat`.
 fn group_of(stat: &str) -> Option<u32> {
     let after = &stat[stat.rfind(')')? + 1..];
     after.split_whitespace().nth(2)?.parse().ok()
@@ -478,9 +395,7 @@ fn group_lives(group: u32) -> bool {
     })
 }
 
-/// Whether the group `child` leads is gone within `patience`. The child is
-/// reaped as it ends: one that ended and was not would stay in its group
-/// for as long as this process lives.
+/// A child that ended and is not reaped stays in its group.
 fn gone_within(child: &mut Child, group: u32, patience: Duration) -> bool {
     let until = Instant::now() + patience;
     loop {
@@ -495,8 +410,6 @@ fn gone_within(child: &mut Child, group: u32, patience: Duration) -> bool {
     }
 }
 
-/// Sends a signal to the group this process made for the windows, by its
-/// id.
 fn signal(group: u32, name: &str) {
     let _ = Command::new("kill")
         .args([&format!("-{name}"), "--", &format!("-{group}")])
@@ -504,19 +417,12 @@ fn signal(group: u32, name: &str) {
         .status();
 }
 
-/// How long each step of ending the engine may take.
 struct Patience {
     ends: Duration,
     told: Duration,
     killed: Duration,
 }
 
-/// Waits for the process that draws the windows and the engine under it
-/// to end and let go of the data folder: by themselves, then asked to,
-/// then killed. A folder is packed only once nothing writes to it, and
-/// what a killed engine leaves is what a crashed one would: its databases
-/// are made to be read after that. False if something of the group is
-/// there even so.
 fn engine_ended(child: &mut Child, group: u32, patience: &Patience) -> bool {
     if gone_within(child, group, patience.ends) {
         return true;
@@ -531,14 +437,10 @@ fn engine_ended(child: &mut Child, group: u32, patience: &Patience) -> bool {
     gone_within(child, group, patience.killed)
 }
 
-/// The process a window's folder is named for.
 fn pid_of(folder: &str) -> Option<u32> {
     folder.rsplit_once('-')?.1.parse().ok()
 }
 
-/// Whether a process is a webxy that keeps a window's storage, going by
-/// its program and its environment: not the proxy, and not the process
-/// that draws a window.
 fn is_keeper(exe: &str, environ: &[u8]) -> bool {
     let exe = exe.trim_end_matches(" (deleted)");
     let program = exe.rsplit('/').next().unwrap_or(exe);
@@ -559,11 +461,6 @@ fn keeper_lives(pid: u32) -> bool {
     is_keeper(&exe.to_string_lossy(), &environ)
 }
 
-/// Looks through the folders of hosts that are gone without having
-/// cleaned up. One that holds storage taken for the profile `key` is
-/// kept, and returned with the version it was taken as, for this host to
-/// offer the proxy ([`offer_back`]); another profile's is left for that
-/// profile's next host; one that says nothing of what it holds is removed.
 fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, u64)> {
     let mut offered = Vec::new();
     let Ok(entries) = std::fs::read_dir(base) else {
@@ -591,15 +488,6 @@ fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, u64)> {
     offered
 }
 
-/// Offers the proxy what hosts of this profile left behind: a host that
-/// crashed, or one the proxy did not answer when it put the storage back.
-/// The proxy takes a folder only if no newer copy was put back since it
-/// was taken. A folder the proxy took or refused is removed; one that did
-/// not get there stays for the next host.
-///
-/// The proxy is told this host's engine wrote it. The host that left it ran
-/// the same one, unless the package changed in between; the storage then
-/// goes under the newer name, which is what opens it next here anyway.
 fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
     for (folder, version) in left {
         let taken = Taken {
@@ -629,29 +517,24 @@ fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
     }
 }
 
-/// What the storage this window took is, and where it is unpacked.
 struct Taken {
     version: u64,
     data: PathBuf,
-    /// The engine that wrote it, or nothing if the proxy did not say.
     wrote: String,
 }
 
-/// This machine's engine, as the proxy is told of it.
 fn engine() -> String {
     use webkit::functions::{major_version, micro_version, minor_version};
     kept::engine_name([major_version(), minor_version(), micro_version()])
 }
 
-/// What the proxy's answer to taking the storage means when it is not the
-/// storage.
 fn not_taken(status: u16, text: &str) -> String {
     match status {
         409 => format!(
             "Site storage is in use by {}.",
             text.trim_start_matches("held ")
         ),
-        407 => "The proxy refused this window's token.".to_owned(),
+        407 => kept::sentence(remote::REFUSED),
         500 => "The proxy could not read the site storage it keeps.".to_owned(),
         _ => "This proxy keeps no site storage.".to_owned(),
     }
@@ -672,8 +555,6 @@ fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
     let answer = match answer {
         Ok(answer) => answer,
         Err(why) => {
-            // An answer cut short may have been the storage: the proxy
-            // then counts it as this window's.
             release(proxy);
             return Err(format!("The site storage did not arrive ({why})."));
         }
@@ -681,8 +562,6 @@ fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
     if answer.status != 200 {
         return Err(not_taken(answer.status, &answer.text()));
     }
-    // From here the proxy counts the storage as this window's, so a
-    // failure gives it back.
     let data = work.join("data");
     let unpacked = answer
         .header(VERSION)
@@ -710,17 +589,13 @@ fn put_packed(proxy: &Proxy, version: u64, packed: &[u8]) -> kept::Put {
     kept::put(answer.map(|answer| (answer.status, answer.text())))
 }
 
-/// Offers the proxy a folder once.
 fn put_once(proxy: &Proxy, taken: &Taken) -> kept::Put {
     match folder::pack(&taken.data) {
         Ok(packed) => put_packed(proxy, taken.version, &packed),
-        // Nothing that can be read is nothing to keep.
         Err(why) => kept::Put::Refused(format!("it cannot be packed ({why})")),
     }
 }
 
-/// Puts the storage back, trying again `tries` times in all, `again`
-/// apart, while the proxy does not answer.
 fn put_back(proxy: &Proxy, taken: &Taken, tries: u32, again: Duration) -> kept::Put {
     let packed = match folder::pack(&taken.data) {
         Ok(packed) => packed,
@@ -738,26 +613,17 @@ fn put_back(proxy: &Proxy, taken: &Taken, tries: u32, again: Duration) -> kept::
     put
 }
 
-/// What the host does with its folder as it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Folder {
     Removed,
-    /// It holds what sites stored and the proxy does not have: the next
-    /// host of the profile offers it ([`offer_back`]).
     Left,
 }
 
-/// The end of a host that had the storage out: puts it back, or says why
-/// not. `lost` when the proxy said another has it; `ended` when nothing
-/// of the engine is left to write to the folder.
 fn put_away(proxy: &Proxy, taken: &Taken, lost: bool, ended: bool, work: &Path) -> Folder {
     if lost {
-        // The proxy would refuse it: another's copy is the newer.
         return Folder::Removed;
     }
     if !ended {
-        // Something still writes there: a folder packed now could be put
-        // back broken.
         note!(
             "webxy: the engine did not end, so what sites stored in these windows was not \
              put back; it is left in {} for the next webxy to put back",
@@ -789,55 +655,33 @@ fn put_away(proxy: &Proxy, taken: &Taken, lost: bool, ended: bool, work: &Path) 
     }
 }
 
-/// What the host hears, from the threads that listen for it.
 enum Msg {
-    /// A `webxy` that was run asks for a window, on this connection.
     Asked(wire::Request, UnixStream),
-    /// A window's `webxy` is gone, or was told to stop.
     Hung(wire::Window),
-    /// What a block answered when asked for its page, and the token of
-    /// the launch that waits for the window.
     Ready(wire::Window, Result<(block::Page, String), String>),
     Said(wire::Said),
     News(Stream, link::News),
-    /// A block was asked to go to this address and its window did not hear
-    /// of it, as the block's answer to a report shows.
     Missed(wire::Window, String),
-    /// A block's page, read again once its session's server is back.
     State(wire::Window, block::Page),
-    /// What a session answered when a block's window asked for a new
-    /// window, and who opens the window of a page it made.
     Added(wire::Window, block::Opener, Result<block::Ids, String>),
 }
 
-/// A session whose events are followed: its server and its id.
 type Stream = (Option<String>, String);
 
-/// A window's block, to the host.
 struct Blocked {
     rex: Arc<link::Rex>,
-    /// There once the window is open.
     reporter: Option<link::Reporter>,
-    /// The block is closed: it takes no last report.
     closed: bool,
-    /// The `webxy` that asked for the window found a springchick.
     springchick: bool,
-    /// Its session is being asked for a new page.
     adding: bool,
 }
 
-/// Who asked for a window.
 enum Asker {
-    /// A `webxy` that was run, which is told when the window has closed.
     Stub(UnixStream),
-    /// A window of the host's, from which a new one was asked for. No
-    /// `webxy` stays for the new window: it is the host's like any other,
-    /// and the host does not end while it is open.
     Window(wire::Window),
 }
 
 impl Asker {
-    /// Says something to the `webxy` that asked; false if it is gone.
     fn say(&self, reply: &wire::Reply) -> bool {
         match self {
             Asker::Stub(stream) => host::say(stream, reply),
@@ -846,41 +690,30 @@ impl Asker {
     }
 }
 
-/// A window, to the host.
 struct Shown {
     asker: Asker,
     block: Option<Blocked>,
-    /// The process that draws has been told of it.
     open: bool,
     hung: bool,
 }
 
-/// The host's windows and what it runs for them.
 struct Desk {
     child: Child,
-    /// The `rex` of the host's start, which every block's is like.
     rex: link::Rex,
     hears: Sender<Msg>,
     windows: BTreeMap<wire::Window, Shown>,
     next: wire::Window,
     followers: HashMap<Stream, (link::Follower, usize)>,
-    /// Reporters of closed windows, which may still be sending.
     done: Vec<link::Reporter>,
-    /// A window was asked for; until one is, the host waits.
     served: bool,
-    /// No more windows are opened: the host is ending.
     closing: bool,
-    /// Another machine took the storage.
     lost: bool,
-    /// What the windows say of the storage, and of the way to the proxy.
     storage: String,
-    /// The same of the engine that wrote it, for as long as the host runs.
     engine: String,
     way: String,
 }
 
 impl Desk {
-    /// Says something to the process that draws the windows.
     fn tell(&mut self, told: &wire::Told) {
         if let Some(stdin) = self.child.stdin.as_mut() {
             let _ = stdin
@@ -889,15 +722,12 @@ impl Desk {
         }
     }
 
-    /// Says under every address field what is to be said of the storage.
     fn say_storage(&mut self, text: String) {
         self.storage = text;
         let text = kept::notice(&self.storage, &self.engine, &self.way);
         self.tell(&wire::Told::Storage { text });
     }
 
-    /// The same of the way to the proxy; nothing when it stands. Said
-    /// once for each time it changes.
     fn say_way(&mut self, text: String) {
         if self.way != text {
             self.way = text;
@@ -906,8 +736,6 @@ impl Desk {
         }
     }
 
-    /// Closes every window: the end of its input is what tells the
-    /// process that draws them.
     fn close(&mut self) {
         self.closing = true;
         self.child.stdin.take();
@@ -950,22 +778,16 @@ impl Desk {
         }
     }
 
-    /// What tells a window's block, if the window is open and has one.
     fn reporter(&self, id: wire::Window) -> Option<&link::Reporter> {
         self.windows.get(&id)?.block.as_ref()?.reporter.as_ref()
     }
 
-    /// Sends an open window somewhere.
     fn go(&mut self, id: wire::Window, url: String) {
         if self.windows.get(&id).is_some_and(|shown| shown.open) {
             self.tell(&wire::Told::Go { id, url });
         }
     }
 
-    /// Asks the blocks of these windows for their pages again, off the main
-    /// loop and one after another. One that does not answer is left: its
-    /// server is down again and will be back again, or its window's next
-    /// report finds out.
     fn read_again(&self, windows: &[wire::Window]) {
         let rex = |id: &wire::Window| {
             let block = self.windows.get(id)?.block.as_ref()?;
@@ -1002,7 +824,6 @@ impl Desk {
         }
     }
 
-    /// Opens a window that is no block's.
     fn plain(&mut self, id: wire::Window, asker: Asker, token: String, address: Option<String>) {
         self.tell(&wire::Told::Open {
             id,
@@ -1020,14 +841,10 @@ impl Desk {
         };
         self.windows.insert(id, shown);
         if !answered {
-            // Its `webxy` was gone before it was answered.
             self.tell(&wire::Told::Close { id });
         }
     }
 
-    /// Starts on a block's window. The block is asked off the main loop;
-    /// the window opens when it has answered. The launch's token waits
-    /// with it.
     fn blocks(
         &mut self,
         id: wire::Window,
@@ -1057,9 +874,6 @@ impl Desk {
         self.windows.insert(id, shown);
     }
 
-    /// A window asks for another. From one that is no block's the host
-    /// opens it. From a block's, the block's session is asked for a page,
-    /// off the main loop, and [`Desk::added`] goes on from its answer.
     fn another(&mut self, from: wire::Window) {
         if self.closing {
             return;
@@ -1083,7 +897,6 @@ impl Desk {
         });
     }
 
-    /// The session answered a window that asked for another.
     fn added(
         &mut self,
         from: wire::Window,
@@ -1100,8 +913,6 @@ impl Desk {
                 let text = format!("No new window: {why}");
                 self.tell(&wire::Told::Notice { id: from, text });
             }
-            // The page is in the session, and its window is not the host's
-            // to open, or the host is ending and opens none.
             Ok(_) if opener == block::Opener::Shell || self.closing => {}
             Ok(ids) => {
                 let id = self.next;
@@ -1169,7 +980,6 @@ impl Desk {
         }
     }
 
-    /// The process that draws says a window is closed.
     fn ended(&mut self, id: wire::Window) {
         let Some(shown) = self.windows.remove(&id) else {
             return;
@@ -1225,8 +1035,6 @@ impl Desk {
             link::News::Server(text) => {
                 let windows = windows(self, None);
                 if text.is_empty() {
-                    // Someone may have asked a page to go somewhere while
-                    // no one listened.
                     self.read_again(&windows);
                 }
                 for id in windows {
@@ -1249,23 +1057,14 @@ fn host(args: &Args, sock: &Path) -> ExitCode {
     }
 }
 
-/// The profile's proxy as the host found it, its authority, the `rex` it
-/// was found with and the forward it is reached through, if any.
 type Reached = (Proxy, String, link::Rex, Option<link::Forward>);
 
-/// The host's way to the proxy, which it watches while it runs: the
-/// forward to another machine's, or this machine's own, which it may start
-/// again in the folder given.
 struct Way {
     forward: Option<link::Forward>,
     local: Option<PathBuf>,
 }
 
 impl Way {
-    /// Looks whether the way still stands and opens it again if not:
-    /// `Ok(true)` when it had to, and the proxy is there again. Whatever
-    /// else has the port meanwhile is told nothing, by the host or by the
-    /// engine: every connection is the proxy's certificate's to answer.
     fn mend(&mut self, proxy: &Proxy) -> Result<bool, String> {
         if let Some(forward) = self.forward.as_mut() {
             if !forward.gone() {
@@ -1286,14 +1085,8 @@ impl Way {
     }
 }
 
-/// Finds the profile's proxy. A block says where its proxy is, what its
-/// token is, which certificate is its own and what authority it signs
-/// sites with; the token goes to that address only inside a connection
-/// that certificate answered.
 fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     let Some(ids) = &args.block else {
-        // This machine's proxy is started before `trust` changes which
-        // authorities this process's children believe.
         let started = args.local && TcpStream::connect(LOCAL).is_err();
         if started {
             start_local(base)?;
@@ -1338,20 +1131,14 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     }
 }
 
-/// The host: it takes the storage out, runs the one process that draws
-/// every window of the profile, opens a window for each `webxy` that asks,
-/// and puts the storage back once the last window is closed and the engine
-/// has let go of it.
 fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
     let base = private::runtime_dir()?;
     if sock.parent() != Some(base.as_path()) {
         return Err(format!("{} is set by webxy itself", host::HOST));
     }
     let Some((lock, listener)) = host::claim(sock)? else {
-        // Another is the host, and answers.
         return Ok(true);
     };
-    // The profile, as its hosts' folders note it.
     let key = sock.file_name().and_then(|name| name.to_str());
     let key = key.unwrap_or_default().to_owned();
     let left = sweep(&base, &key);
@@ -1384,26 +1171,19 @@ fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
     served.map(|(ok, _)| ok)
 }
 
-/// What a host runs its windows with.
 struct Host<'a> {
     proxy: &'a Proxy,
-    /// Its folder, and the profile it notes there.
     work: &'a Path,
     key: &'a str,
     way: Rc<RefCell<Way>>,
 }
 
-/// Whether a variable is kept from the process that draws the windows and
-/// the engine under it: what is `rex`'s, what finds a host or a proxy, and
-/// what a shell gave one launch.
 fn kept_from_engine(name: &str) -> bool {
     name.starts_with("REX_")
         || [block::REX_ENV, host::HOST, "WEBXY_PROXY", PIN].contains(&name)
         || host::LAUNCH.contains(&name)
 }
 
-/// Runs the windows with what is in the host's folder. Says whether it
-/// ended well, and what became of the folder.
 fn serve(
     args: &Args,
     host: &Host,
@@ -1416,8 +1196,6 @@ fn serve(
     trust(pem, work)?;
     let taken = take(proxy, args.take, work);
     if let Ok(taken) = &taken {
-        // From here the folder says what it holds, whatever becomes of
-        // this host.
         let mark = kept::Mark {
             version: taken.version,
             key: host.key.to_owned(),
@@ -1430,8 +1208,6 @@ fn serve(
         .as_ref()
         .err()
         .map(|why| format!("{why} What sites store in these windows is not kept."));
-    // The host goes on with what a newer engine wrote: it may well be read,
-    // and the windows say why if it is not.
     let engine_notice = taken
         .as_ref()
         .map(|taken| kept::engine_notice(&taken.wrote, &engine()))
@@ -1448,9 +1224,6 @@ fn serve(
         .as_ref()
         .map(|t| t.data.as_os_str())
         .unwrap_or_default();
-    // The engine is given this relay for its proxy and the relay's own
-    // secret, never the token: what it holds it would send to whatever
-    // listens where its proxy was.
     let relay = Relay::start(proxy.way(), |why| {
         if why.is_empty() {
             note!("webxy: the engine reaches the proxy again");
@@ -1490,8 +1263,6 @@ fn serve(
     if let Some(out) = child.stdout.take() {
         let hears = hears.clone();
         std::thread::spawn(move || {
-            // The windows' own lines are for the host; the engine's go on
-            // to the host's log.
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 match wire::said(&line) {
                     Some(said) => drop(hears.send(Msg::Said(said))),
@@ -1529,13 +1300,9 @@ fn serve(
     wait(&desk, &heard, proxy, held, &host.way);
     let mut desk = desk.borrow_mut();
 
-    // From here no `webxy` finds this host: one that asks starts another,
-    // which waits for this one to let go of the storage.
     stop.store(true, Ordering::Relaxed);
     let _ = std::fs::remove_file(sock);
     desk.close();
-    // The windows' process and the engine under it end, or are ended: a
-    // process that will not must not keep the storage from going back.
     let patience = Patience {
         ends: ENGINE_ENDS,
         told: ENGINE_TOLD,
@@ -1543,13 +1310,11 @@ fn serve(
     };
     let ended = engine_ended(&mut desk.child, group, &patience);
     let ok = matches!(desk.child.try_wait(), Ok(Some(status)) if status.success());
-    // What the windows said as they closed, and who asked too late.
     while let Ok(msg) = heard.recv_timeout(LAST_WORDS) {
         desk.take(msg);
     }
     let desk = &mut *desk;
     for (_, shown) in std::mem::take(&mut desk.windows) {
-        // A window that never said it closed: its `webxy` sees the host go.
         if let Some(reporter) = shown.block.and_then(|block| block.reporter) {
             reporter.close(false);
             desk.done.push(reporter);
@@ -1558,8 +1323,6 @@ fn serve(
     for (_, (follower, _)) in desk.followers.drain() {
         follower.stop();
     }
-    // Every block that answers has its last report before the storage goes
-    // back.
     let until = Instant::now() + LAST_REPORTS;
     for reporter in desk.done.drain(..) {
         reporter.join(until);
@@ -1568,23 +1331,16 @@ fn serve(
     let Ok(taken) = &taken else {
         return Ok((ok, Folder::Removed));
     };
-    // The put-back may be the first thing to find the way closed.
     if let Err(why) = host.way.borrow_mut().mend(proxy) {
         note!("webxy: the way to the proxy is closed: {why}");
     }
     Ok((ok, put_away(proxy, taken, desk.lost, ended, work)))
 }
 
-/// Whether the host is done: its last window is closed (or none was ever
-/// asked for), or the process that drew them is gone.
 fn host_done(windows: usize, served: bool, idle: Duration, gone: Option<Duration>) -> bool {
     (windows == 0 && (served || idle >= HOST_IDLE)) || gone.is_some_and(|gone| gone >= LAST_WORDS)
 }
 
-/// Runs until the host is done, opening and closing windows as asked,
-/// watching the way to the proxy and telling the proxy these windows still
-/// have the storage they took as version `held`. A signal to stop closes
-/// every window first.
 fn wait(
     desk: &Rc<RefCell<Desk>>,
     heard: &Rc<Receiver<Msg>>,
@@ -1647,8 +1403,8 @@ fn wait(
                 turns.set(turns.get() + 1);
                 let beat = turns.get().is_multiple_of(HOLD_EVERY / WATCH_EVERY);
                 let mut desk = desk.borrow_mut();
-                // A way that would not open is tried again on the beat, not
-                // on every turn: each try holds up the windows' asks.
+                // A way that would not open is tried again on the beat, not on every
+                // turn: each try holds up the windows' asks.
                 if beat || desk.way.is_empty() {
                     match way.borrow_mut().mend(&proxy) {
                         Ok(false) => {}
@@ -1687,10 +1443,8 @@ fn wait(
     main_loop.run();
 }
 
-/// What the shell gave this launch to know its window by, from what the
-/// process was started with (`/proc/self/environ`). The variables
-/// themselves are gone by now: GDK takes them out of the environment as
-/// its library is loaded, so that no child is started with them.
+/// GDK takes the variables out of the environment as its library is loaded,
+/// so they are read from `/proc/self/environ`.
 fn launch_token(started_with: &[u8]) -> String {
     let given = |name: &str| {
         started_with
@@ -1706,17 +1460,10 @@ fn launch_token(started_with: &[u8]) -> String {
         .to_owned()
 }
 
-/// Whether a springchick answers where its clients look for one. Said by
-/// the `webxy` that was run, which is started where its window is to show;
-/// the host may have been started somewhere else. A socket left by one
-/// that is gone refuses, and is none.
 fn springchick_answers() -> bool {
     UnixStream::connect(block::springchick_socket(|name| std::env::var_os(name))).is_ok()
 }
 
-/// What a `webxy` that was run asks of the profile's host, and which host
-/// that is. For a block the block is asked where its proxy is, which is
-/// what tells the profile.
 fn asked(args: &Args) -> Result<host::Asked, String> {
     let started_with = std::fs::read("/proc/self/environ").unwrap_or_default();
     let request = wire::Request {
@@ -1730,8 +1477,6 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
             key: host::key(Some(&args.proxy), "", ""),
             request,
             host: host_args(args),
-            // Other users can read a command line, so a token given on
-            // this one goes on in the environment, and its pin with it.
             environment: [(TOKEN, &args.token), (PIN, &args.pin)]
                 .into_iter()
                 .filter_map(|(name, value)| Some((name, Some(value.clone()?))))
@@ -1758,8 +1503,6 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
     })
 }
 
-/// The `webxy` that was run: it asks the profile's host for its window and
-/// stays until the window has closed.
 fn run(args: &Args) -> ExitCode {
     let window = private::runtime_dir()
         .and_then(|base| {
@@ -1784,11 +1527,6 @@ fn run(args: &Args) -> ExitCode {
     }
 }
 
-/// Whether text that is no web address is something to search for. Not
-/// what names a place of its own: an address of another scheme
-/// (`file:///home/me/notes.html`, `mailto:me@example.org`) or a path. A
-/// file opened with webxy, or a link of a kind it does not open, would
-/// otherwise have its name sent to the search engine.
 fn searched(typed: &str) -> bool {
     let schemed = typed.split_once(':').is_some_and(|(scheme, rest)| {
         let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1803,8 +1541,6 @@ fn searched(typed: &str) -> bool {
     !schemed && !path
 }
 
-/// What typing into the address field means: an address, or a search, or
-/// nothing for what is neither ([`searched`]).
 fn destination(typed: &str) -> Option<String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -1819,8 +1555,6 @@ fn destination(typed: &str) -> Option<String> {
     })
 }
 
-/// The engine's proxy: the relay its host runs on this machine, and what
-/// the engine shows it. Not the profile's proxy, and not the token.
 #[derive(Clone)]
 struct Near {
     address: String,
@@ -1828,11 +1562,9 @@ struct Near {
     secret: String,
 }
 
-/// The relay as the engine is given it: its address and nothing more.
 /// libsoup, on a 407 from a proxy whose address carries a name and a
-/// password, answers it by sending the request to the proxy's own address
-/// in place of the page's, so the secret is given when the engine asks
-/// (`proxy_asks`) and never here.
+/// password, sends the request to the proxy's own address in place of the
+/// page's: the secret is given in `connect_authenticate` and never here.
 fn proxy_uri(near: &Near) -> String {
     format!("http://{}", near.address)
 }
@@ -1843,9 +1575,6 @@ fn host_port(address: &str) -> Option<(&str, u32)> {
     Some((host, port.parse().ok()?))
 }
 
-/// Whether a request for a name and password is the host's relay
-/// asking, which alone is answered with its secret. A site's own request
-/// is left to the engine.
 fn proxy_asks(for_proxy: bool, host: &str, port: u32, address: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     for_proxy
@@ -1853,25 +1582,18 @@ fn proxy_asks(for_proxy: bool, host: &str, port: u32, address: &str) -> bool {
             .is_some_and(|(ours, our_port)| ours.eq_ignore_ascii_case(host) && our_port == port)
 }
 
-/// What every window of the process that draws them shares: one engine,
-/// reaching the web through its host's relay to the profile's proxy.
 struct Set {
     app: gtk::Application,
     session: webkit::NetworkSession,
     near: Near,
-    /// Keeps the process when its last window closes: the host says when
-    /// it is to end.
     _held: gio::ApplicationHoldGuard,
 }
 
-/// A window, to the process that draws it.
 struct Drawn {
     window: gtk::ApplicationWindow,
     view: webkit::WebView,
     label: gtk::Label,
-    /// What is said of this window's session's server.
     server: String,
-    /// What is said of something this window asked for.
     asked: String,
     reporting: Option<Rc<RefCell<block::Reporting>>>,
 }
@@ -1879,7 +1601,6 @@ struct Drawn {
 #[derive(Default)]
 struct Stage {
     set: Option<Set>,
-    /// What is said of the site storage, in every window.
     storage: String,
     windows: HashMap<wire::Window, Drawn>,
 }
@@ -1888,8 +1609,6 @@ thread_local! {
     static STAGE: RefCell<Stage> = RefCell::new(Stage::default());
 }
 
-/// What a window says under its address field: of the storage, which is
-/// every window's, of its own session, and of what it asked for itself.
 fn notice_text(storage: &str, server: &str, asked: &str) -> String {
     let said: Vec<&str> = [storage, server, asked]
         .into_iter()
@@ -1903,8 +1622,6 @@ fn show_notice(label: &gtk::Label, text: &str) {
     label.set_visible(!text.is_empty());
 }
 
-/// Says in one window what became of something it asked for; nothing
-/// takes it away again.
 fn show_asked(id: wire::Window, text: &str) {
     STAGE.with_borrow_mut(|stage| {
         if let Some(drawn) = stage.windows.get_mut(&id) {
@@ -1917,7 +1634,6 @@ fn show_asked(id: wire::Window, text: &str) {
     });
 }
 
-/// Says something to the host: a marked line on this process's output.
 fn say(said: &wire::Said) {
     let mut out = std::io::stdout().lock();
     let _ = out
@@ -1925,7 +1641,6 @@ fn say(said: &wire::Said) {
         .and_then(|()| out.flush());
 }
 
-/// The engine's back and forward, as a block keeps it.
 fn history(view: &webkit::WebView) -> String {
     view.session_state()
         .and_then(|state| state.serialize())
@@ -1933,8 +1648,6 @@ fn history(view: &webkit::WebView) -> String {
         .unwrap_or_default()
 }
 
-/// Gives the view the back and forward a block kept. False if the engine
-/// cannot read it (another version's, or not an engine's at all).
 fn restore(view: &webkit::WebView, session: &str) -> bool {
     let bytes = glib::Bytes::from_owned(glib::base64_decode(session));
     // The engine gives nothing for what it cannot read, and the binding
@@ -1956,7 +1669,6 @@ fn restore(view: &webkit::WebView, session: &str) -> bool {
     }
 }
 
-/// Tells the block where the page is, if it settled somewhere new.
 /// `finished` is a load that just ended, whatever the view says of itself.
 fn settle(
     id: wire::Window,
@@ -1980,7 +1692,6 @@ fn settle(
     }
 }
 
-/// A window is closing: its last report, and then that it is closed.
 fn farewell(id: wire::Window) {
     let Some(drawn) = STAGE.with_borrow_mut(|stage| stage.windows.remove(&id)) else {
         return;
@@ -1991,8 +1702,8 @@ fn farewell(id: wire::Window) {
     say(&wire::Said::End { id });
 }
 
-/// Does what the host says. Nothing of the stage is borrowed while a
-/// window is told something: closing one comes back here.
+/// Nothing of the stage is borrowed while a window is told something:
+/// closing one comes back here.
 fn obey(told: wire::Told) {
     match told {
         wire::Told::Open {
@@ -2033,12 +1744,9 @@ fn obey(told: wire::Told) {
     }
 }
 
-/// Gives GTK a font resolution where the desktop names none. The engine
-/// scales a page by it, and with none named it works one out from the
-/// screen's size in millimetres. An output that says it has no size (a
-/// nested or headless compositor, some panels) then makes that not a
-/// number for every view made once a window is up, and such a view is
-/// 0 by 0 to its page and draws nothing. 96 is what GTK itself assumes.
+/// With no font resolution named, WebKitGTK works one out from the screen's
+/// size in millimetres. An output with no size makes it not a number, and a
+/// view made then is 0 by 0 and draws nothing. 96 is what GTK assumes.
 fn settle_font_dpi() {
     if let Some(settings) = gtk::Settings::default() {
         if settings.gtk_xft_dpi() <= 0 {
@@ -2047,11 +1755,7 @@ fn settle_font_dpi() {
     }
 }
 
-/// The process that draws the windows: every window of the profile on
-/// this machine, in one engine.
 fn draw(near: Near, data: Option<String>) -> ExitCode {
-    // The host speaks on this process's input: a line is something to do,
-    // and the end of it means close every window and end.
     std::thread::spawn(|| {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else {
@@ -2104,7 +1808,6 @@ fn draw(near: Near, data: Option<String>) -> ExitCode {
     }
 }
 
-// Said before anything is started, to the one who typed it.
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> ExitCode {
     let args = match args() {
@@ -2130,7 +1833,6 @@ fn main() -> ExitCode {
         eprintln!("webxy: {DATA} is set by webxy itself, with {TOKEN} and {WINDOW}");
         return ExitCode::from(2);
     };
-    // The engine's processes have no use for the relay's secret.
     std::env::remove_var(TOKEN);
     let near = Near {
         address: args.proxy,
@@ -2140,8 +1842,6 @@ fn main() -> ExitCode {
     draw(near, data)
 }
 
-/// Opens a window: for a block, on its page with its back and forward;
-/// for none, on what was typed.
 fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
     let set = STAGE.with_borrow(|stage| {
         let set = stage.set.as_ref()?;
@@ -2155,15 +1855,13 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         .vexpand(true)
         .hexpand(true)
         .build();
-    // The relay asks a connection who it is from, and the engine asks
-    // here: once, after which it sends the answer with each request.
     view.connect_authenticate(move |_, request| {
         let host = request.host().unwrap_or_default();
         if !proxy_asks(request.is_for_proxy(), &host, request.port(), &near.address) {
             return false;
         }
         if request.is_retry() {
-            // The relay did not take its secret; asking again would not end.
+            // Asking again would not end.
             request.cancel();
             return true;
         }
@@ -2203,14 +1901,12 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     column.append(&label);
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
-    // The page's own top corners: the bar's ground shows in the notches.
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     page.add_css_class("webxy-page");
     page.set_overflow(gtk::Overflow::Hidden);
     page.append(&view);
     column.append(&page);
 
-    // The shell draws no title bar, and the window none of its own.
     let window = gtk::ApplicationWindow::builder()
         .application(&app)
         .title("Web")
@@ -2279,7 +1975,6 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             back.set_sensitive(view.can_go_back());
             forward.set_sensitive(view.can_go_forward());
             if event == webkit::LoadEvent::Started {
-                // Going somewhere else: what was asked before is old news.
                 show_asked(id, "");
             }
         }
@@ -2302,9 +1997,6 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         true
     });
 
-    // A block's window tells the block where its page is, whenever that
-    // settles: a load ended, or the address or the title changed with no
-    // load going on (a page that rewrites its own address).
     let reporting = block.then(|| Rc::new(RefCell::new(block::Reporting::default())));
     if let Some(reporting) = &reporting {
         view.connect_load_changed(glib::clone!(
@@ -2385,8 +2077,6 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             move || view.reload()
         )),
     );
-    // Another window: the host opens it, or has the block's session make
-    // the page it is the window of.
     key(
         "<Control>n",
         Box::new(move || {
@@ -2400,8 +2090,6 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         glib::Propagation::Proceed
     });
 
-    // A block's page is where the block says, with the back and forward it
-    // kept if they end there; another window's is what was typed.
     let to = if block {
         block::page_url(url)
     } else {
@@ -2432,8 +2120,6 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         };
         stage.windows.insert(id, drawn);
     });
-    // The shell that launched this window's `webxy` knows the window by
-    // the token it gave that launch.
     if !token.is_empty() {
         window.set_startup_id(token);
     }
@@ -2492,7 +2178,6 @@ mod tests {
         ] {
             assert_eq!(destination(local), None, "{local}");
         }
-        // Words with a colon in them are words still.
         assert_eq!(
             destination("rust: the book").as_deref(),
             Some("https://duckduckgo.com/?q=rust%3A%20the%20book")
@@ -2504,7 +2189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_is_a_host_and_a_port_spoken_to_in_plain_http() {
+    fn a_proxy_is_a_host_and_port_with_http_dropped_and_another_scheme_or_a_user_refused() {
         assert_eq!(proxy_address("10.0.0.2:7298").unwrap(), "10.0.0.2:7298");
         assert_eq!(proxy_address("http://box:7298/").unwrap(), "box:7298");
         assert_eq!(proxy_address("HTTP://[::1]:7298").unwrap(), "[::1]:7298");
@@ -2546,8 +2231,6 @@ mod tests {
         let args = parsed(line, None).unwrap();
         assert_eq!(args.token.as_deref(), Some("abc123"));
         assert_eq!(args.pin.as_deref(), Some("def456"));
-        // The host is told which proxy, and takes as the user asked; the
-        // address is the window's, asked for over the host's socket.
         let host = host_args(&args);
         assert_eq!(host, ["--proxy", "box:7298", "--take"]);
         let again = parse(host.into_iter(), None, None).unwrap();
@@ -2574,7 +2257,6 @@ mod tests {
         assert_eq!(ids.server, None);
         assert_eq!(host_args(&args), ["--block", BLOCK, "--session", SESSION]);
 
-        // The server is the one named, or else the one the environment names.
         let from = |line: &str, server: Option<&str>| {
             let it = line.split_whitespace().map(str::to_owned);
             parse(it, None, server.map(str::to_owned)).map(|args| args.block.unwrap().server)
@@ -2597,8 +2279,15 @@ mod tests {
         assert_eq!(host[4..], ["--server", "https://box:7443"]);
         let again = parse(host.into_iter(), None, None).unwrap();
         assert_eq!(again.block, args.block);
-        // A proxy the environment names is not the block's, and is not read.
-        assert!(parsed(&line, Some("ftp://box:21")).is_ok());
+    }
+
+    #[test]
+    fn a_proxy_named_by_the_environment_is_not_read_for_a_block() {
+        let line = format!("--block {BLOCK} --session {SESSION}");
+        for named in ["ftp://box:21", "box:7298"] {
+            let args = parsed(&line, Some(named)).unwrap();
+            assert_eq!(host_args(&args), ["--block", BLOCK, "--session", SESSION]);
+        }
     }
 
     #[test]
@@ -2669,19 +2358,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_falls_due_on_a_turn_of_the_watch() {
+        assert_eq!(HOLD_EVERY % WATCH_EVERY, 0);
+    }
+
+    #[test]
     fn a_host_ends_with_its_last_window_or_when_none_is_asked_for() {
         let none = Duration::ZERO;
         assert!(!host_done(0, false, none, None));
         assert!(host_done(0, false, HOST_IDLE, None));
         assert!(!host_done(1, true, HOST_IDLE * 100, None));
         assert!(host_done(0, true, none, None));
-        // The process that draws is gone: what it last said is waited for.
         assert!(!host_done(2, true, none, Some(none)));
         assert!(host_done(2, true, none, Some(LAST_WORDS)));
     }
 
-    /// A desk whose windows are drawn by `cat`: what it is told comes
-    /// back a line at a time.
     fn desk() -> (Desk, BufReader<std::process::ChildStdout>) {
         let mut child = Command::new("cat")
             .stdin(Stdio::piped())
@@ -2744,17 +2435,12 @@ mod tests {
             Some(wire::Reply::Opened)
         );
 
-        // No `webxy` was run for the second; it opens on the empty page
-        // with no launch's token, and is a window like the first.
         desk.take(new(1));
         assert_eq!(wire::told(&next_line(&mut told)), Some(open(2)));
         assert_eq!(desk.windows.len(), 2);
-        // A window that is not there asks for nothing.
         desk.take(new(7));
         assert_eq!(desk.windows.len(), 2);
 
-        // The first closes: its `webxy` is told, and the host stays for
-        // the one no `webxy` waits on.
         desk.take(end(1));
         assert_eq!(
             wire::reply(&next_line(&mut stub)),
@@ -2769,7 +2455,6 @@ mod tests {
         desk.take(end(3));
         assert!(!stays(&desk));
 
-        // A host that is ending opens no more.
         desk.take(new(3));
         desk.close();
         desk.take(new(3));
@@ -2782,7 +2467,6 @@ mod tests {
     fn a_blocks_window_is_sent_where_it_was_asked_to_go_once_however_it_hears_of_it() {
         let (rex, dir) = link::tests::stand_in("desk");
         let answers = |text: String| {
-            // Whole or not at all: a `rex` may be reading it.
             std::fs::write(dir.join("next"), text).unwrap();
             std::fs::rename(dir.join("next"), dir.join("answer")).unwrap();
         };
@@ -2816,7 +2500,6 @@ mod tests {
             Some(wire::Told::Open { id: 1, url, .. }) if url == "https://a.example/"
         ));
 
-        // By the event, and not again by the same one.
         let event = |name: &str, revision| {
             let url = format!("https://{name}.example/");
             let revision = Some(revision);
@@ -2827,7 +2510,6 @@ mod tests {
         assert_eq!(wire::told(&next_line(&mut told)), go("b"));
         desk.take(event("b", 4));
 
-        // By the state, once the server is back.
         answers(page("c", 6, 6));
         let back = || Msg::News(ids.stream(), link::News::Server(String::new()));
         desk.take(back());
@@ -2838,7 +2520,6 @@ mod tests {
         desk.take(next());
         assert_eq!(wire::told(&next_line(&mut told)), go("c"));
 
-        // By the answer to a report made without knowing of it.
         answers(r#"{"revision":8,"stale":true,"url":"https://d.example/"}"#.to_owned());
         desk.take(Msg::Said(wire::Said::Report {
             id: 1,
@@ -2850,7 +2531,6 @@ mod tests {
         assert_eq!(wire::told(&next_line(&mut told)), go("d"));
         let reported = link::tests::reported(&dir);
         assert_eq!(reported, [("https://c.example/".to_owned(), 6)]);
-        // The event that comes after all is old news.
         desk.take(event("d", 8));
 
         desk.take(Msg::Said(wire::Said::End { id: 1 }));
@@ -2871,11 +2551,9 @@ mod tests {
             session: "session:7c9e6679-7425-40de-944b-e07fc1f90ae7".to_owned(),
             server: None,
         };
-        // Springchick starts the window of the page: nothing is told.
         desk.take(Msg::Added(4, block::Opener::Shell, Ok(ids)));
         assert_eq!(desk.windows.len(), 0);
         assert_eq!(desk.next, 1);
-        // The session refused: the window that asked says so.
         let why = "session:… made no new page: server is not answering".to_owned();
         desk.take(Msg::Added(4, block::Opener::Host, Err(why.clone())));
         assert_eq!(
@@ -2912,24 +2590,6 @@ mod tests {
     }
 
     #[test]
-    fn the_proxys_state_is_looked_for_where_the_proxy_keeps_it() {
-        let os = |text: &str| Some(OsString::from(text));
-        assert_eq!(
-            state_dir_from(os("/x/state"), os("/home/fox")),
-            PathBuf::from("/x/state/webxy")
-        );
-        assert_eq!(
-            state_dir_from(os("relative"), os("/home/fox")),
-            PathBuf::from("/home/fox/.local/state/webxy")
-        );
-        assert_eq!(
-            state_dir_from(None, os("/home/fox")),
-            PathBuf::from("/home/fox/.local/state/webxy")
-        );
-        assert_eq!(state_dir_from(None, None), PathBuf::from("./webxy"));
-    }
-
-    #[test]
     fn a_leftover_folder_is_one_whose_keeper_is_gone() {
         assert_eq!(pid_of("fox-local-4242"), Some(4242));
         assert_eq!(pid_of("-7"), Some(7));
@@ -2953,8 +2613,6 @@ mod tests {
         let base = std::env::temp_dir().join(format!("webxy-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let left = base.join(format!("fox-{}", u32::MAX));
-        // A folder whose engine still runs stays: this test's own process
-        // group stands in for it.
         let mine = std::fs::read_to_string("/proc/self/stat").unwrap();
         let running = base.join(format!("fox-{}", u32::MAX - 1));
         let other = base.join("notes");
@@ -2964,8 +2622,6 @@ mod tests {
         std::fs::write(running.join("group"), group_of(&mine).unwrap().to_string()).unwrap();
         std::fs::write(base.join("proxy.log"), b"").unwrap();
 
-        // One that notes what it holds is kept: this profile's to offer
-        // the proxy, another's for that profile's host.
         let note = |folder: &Path, version, key: &str| {
             let mark = kept::Mark {
                 version,
@@ -2987,10 +2643,8 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-    /// What a stand-in for the proxy does with one connection.
     enum Canned {
         Answers(u16, Vec<(&'static str, String)>, Vec<u8>),
-        /// Reads what is asked and closes without a word.
         Drops,
     }
 
@@ -2998,9 +2652,6 @@ mod tests {
         Canned::Answers(status, Vec::new(), text.as_bytes().to_vec())
     }
 
-    /// A stand-in for the proxy: it takes one connection for each of
-    /// `canned`, in order, and says what each asked, as "METHOD PATH" and
-    /// the bytes that came with it.
     fn stand_in(canned: Vec<Canned>) -> (Proxy, Receiver<(String, Vec<u8>)>) {
         use std::io::Read;
         use webxy_way::server;
@@ -3012,11 +2663,9 @@ mod tests {
         std::thread::spawn(move || {
             for canned in canned {
                 let (tcp, _) = listener.accept().unwrap();
-                // One that would not believe this certificate asked nothing.
                 let Ok(mut stream) = server::accept_blocking(&answers_with, tcp) else {
                     continue;
                 };
-                // The window and the token come first, and once.
                 let greeting = server::greeting_of_blocking(&mut stream).unwrap();
                 assert_eq!(greeting, format!("webxy fox-7 {}", "ab".repeat(32)));
                 let mut read = Vec::new();
@@ -3070,7 +2719,6 @@ mod tests {
         (proxy, asks)
     }
 
-    /// What the stand-in was asked, in order, once it has been asked it all.
     fn asked(asks: &Receiver<(String, Vec<u8>)>) -> Vec<String> {
         let patience = Duration::from_secs(10);
         let mut all = Vec::new();
@@ -3080,7 +2728,6 @@ mod tests {
         all
     }
 
-    /// How a folder taken as version 4 is put back.
     fn put_4() -> String {
         format!("PUT /storage?base=4&engine={}", engine())
     }
@@ -3115,7 +2762,6 @@ mod tests {
         desk.child.wait().unwrap();
     }
 
-    /// A folder of a test's own with a site's storage in it.
     fn stored(name: &str) -> (PathBuf, Taken) {
         let work = std::env::temp_dir().join(format!("webxy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work);
@@ -3140,13 +2786,6 @@ mod tests {
         let (proxy, asks) = stand_in(vec![
             Canned::Answers(200, version, packed),
             says(409, "held fox-9\n"),
-            // An answer cut short may have been the storage: it is given
-            // back.
-            Canned::Drops,
-            says(200, "ok\n"),
-            // One that does not say which storage it is, too.
-            says(200, "not a tar"),
-            says(200, "ok\n"),
         ]);
         let (work, _) = stored("take-to");
         std::fs::remove_dir_all(work.join("data")).unwrap();
@@ -3158,6 +2797,27 @@ mod tests {
 
         let held = take(&proxy, true, &work).err().unwrap();
         assert_eq!(held, "Site storage is in use by fox-9.");
+        assert_eq!(
+            asked(&asks),
+            ["POST /storage/take", "POST /storage/take?force=1"]
+        );
+        for dir in [from, work] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_take_that_was_cut_short_or_not_understood_is_released_and_a_refused_one_is_not() {
+        let (proxy, asks) = stand_in(vec![
+            says(409, "held fox-9\n"),
+            Canned::Drops,
+            says(200, "ok\n"),
+            says(200, "not a tar"),
+            says(200, "ok\n"),
+        ]);
+        let (work, _) = stored("take-released");
+
+        assert!(take(&proxy, false, &work).is_err());
         let cut = take(&proxy, false, &work).err().unwrap();
         assert!(cut.contains("did not arrive"), "{cut}");
         let unsaid = take(&proxy, false, &work).err().unwrap();
@@ -3166,16 +2826,13 @@ mod tests {
             asked(&asks),
             [
                 "POST /storage/take",
-                "POST /storage/take?force=1",
                 "POST /storage/take",
                 "POST /storage/release",
                 "POST /storage/take",
                 "POST /storage/release",
             ]
         );
-        for dir in [from, work] {
-            std::fs::remove_dir_all(dir).unwrap();
-        }
+        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
@@ -3206,7 +2863,6 @@ mod tests {
     #[test]
     fn a_host_that_cannot_put_its_storage_back_leaves_the_folder() {
         let (work, taken) = stored("away");
-        // The proxy is gone: every try fails, and so does letting go.
         let gone = Proxy {
             address: "127.0.0.1:1".to_owned(),
             pin: Pin::of(b"a proxy that is gone"),
@@ -3215,14 +2871,8 @@ mod tests {
         };
         let put = put_back(&gone, &taken, 2, Duration::from_millis(10));
         assert!(matches!(put, kept::Put::Failed(_)), "{put:?}");
+        assert_eq!(put_away(&gone, &taken, false, true, &work), Folder::Left);
 
-        // An engine that would not end: nothing is packed, the hold is let
-        // go, and the folder stays for the next host.
-        let (proxy, asks) = stand_in(vec![says(200, "ok\n")]);
-        assert_eq!(put_away(&proxy, &taken, false, false, &work), Folder::Left);
-        assert_eq!(asked(&asks), ["POST /storage/release"]);
-
-        // Put back: the folder has done its work.
         let (proxy, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
         assert_eq!(
             put_away(&proxy, &taken, false, true, &work),
@@ -3230,12 +2880,6 @@ mod tests {
         );
         assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
 
-        // Overtaken: the proxy would refuse it, and is not asked.
-        let (proxy, asks) = stand_in(Vec::new());
-        assert_eq!(put_away(&proxy, &taken, true, true, &work), Folder::Removed);
-        assert!(asked(&asks).is_empty());
-
-        // Refused as stale: nothing to keep it for.
         let (proxy, _asks) = stand_in(vec![says(409, "stale\n"), says(200, "ok\n")]);
         assert_eq!(
             put_away(&proxy, &taken, false, true, &work),
@@ -3245,22 +2889,41 @@ mod tests {
     }
 
     #[test]
+    fn storage_is_not_put_back_while_the_engine_still_runs_and_its_folder_is_left() {
+        let (work, taken) = stored("away-running");
+        let (proxy, asks) = stand_in(vec![says(200, "ok\n")]);
+        assert_eq!(put_away(&proxy, &taken, false, false, &work), Folder::Left);
+        assert_eq!(asked(&asks), ["POST /storage/release"]);
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn a_host_that_lost_its_hold_asks_nothing_of_the_proxy_and_removes_the_folder() {
+        let (work, taken) = stored("away-lost");
+        for ended in [true, false] {
+            let (proxy, asks) = stand_in(vec![says(200, "ok\n")]);
+            assert_eq!(
+                put_away(&proxy, &taken, true, ended, &work),
+                Folder::Removed
+            );
+            assert!(asks.try_recv().is_err());
+        }
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
     fn the_next_host_offers_the_proxy_what_was_left_behind() {
         let folder = |name: &str| {
             let (work, taken) = stored(name);
             (work, taken.version)
         };
-        // Taken by the proxy: kept after all, and the folder is done with.
         let (taken, version) = folder("offer-taken");
         let (proxy, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
         offer_back(&proxy, vec![(taken.clone(), version)]);
         assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
         assert!(!taken.exists());
 
-        // A newer copy was put back since: dropped.
         let (stale, version) = folder("offer-stale");
-        // Another machine has the storage out, or the proxy did not
-        // answer: each stays for a later host.
         let (held, _) = folder("offer-held");
         let (unheard, _) = folder("offer-unheard");
         let (proxy, asks) = stand_in(vec![
@@ -3278,8 +2941,6 @@ mod tests {
         }
     }
 
-    /// A process group of this test's own, as the host makes one for the
-    /// windows.
     fn group_running(script: &str) -> (Child, u32) {
         let child = Command::new("sh")
             .args(["-c", script])
@@ -3298,14 +2959,11 @@ mod tests {
             told: Duration::from_secs(10),
             killed: Duration::from_secs(10),
         };
-        // One that ends when asked.
         let (mut child, group) = group_running("sleep 60");
         let began = Instant::now();
         assert!(engine_ended(&mut child, group, &patience));
         assert!(began.elapsed() < Duration::from_secs(10));
 
-        // One that does not hear the asking is killed, and so is what it
-        // started.
         let patience = Patience {
             told: short,
             ..patience
@@ -3316,14 +2974,10 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(10));
         assert!(!group_lives(group));
 
-        // The windows' process ended and left the engine running in its
-        // group: the group is what is waited for.
         let (mut child, group) = group_running("(trap '' TERM; sleep 60) & exit 0");
         assert!(engine_ended(&mut child, group, &patience));
         assert!(!group_lives(group));
 
-        // And one that is still there when the patience runs out is said
-        // to be.
         let (mut child, group) = group_running("sleep 60");
         assert!(!gone_within(&mut child, group, short));
         signal(group, "KILL");
@@ -3369,9 +3023,6 @@ mod tests {
         assert!(refused.contains("refused the token"), "{refused}");
         assert_eq!(asked(&asks), ["GET /", "GET /"]);
 
-        // Something else has the port: what answered `/hello` in the clear
-        // once, or passes on what it is sent. It gets the start of a TLS
-        // handshake, and neither the token nor the window's name.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let other = Proxy {
             address: listener.local_addr().unwrap().to_string(),
@@ -3390,7 +3041,6 @@ mod tests {
         let has = |word: &str| got.windows(word.len()).any(|w| w == word.as_bytes());
         assert!(!got.is_empty() && !has(&proxy.token) && !has("fox-7"));
 
-        // The same proxy known by another pin is not this window's proxy.
         let (real, asks) = stand_in(vec![says(200, "webxy proxy\n")]);
         let mistaken = Proxy {
             pin: Pin::of(b"another proxy's certificate"),
@@ -3422,5 +3072,102 @@ mod tests {
     #[test]
     fn nothing_the_engine_asks_for_goes_around_the_proxy() {
         assert!(AROUND_PROXY.is_empty());
+    }
+    fn flags(usage: &str) -> Vec<&str> {
+        let mut flags: Vec<&str> = usage
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|word| word.starts_with("--") && word.len() > 2)
+            .collect();
+        flags.sort_unstable();
+        flags.dedup();
+        flags
+    }
+
+    #[test]
+    fn the_usage_names_every_argument_webxy_takes_and_no_other() {
+        assert_eq!(
+            flags(USAGE),
+            [
+                "--block",
+                "--pin",
+                "--proxy",
+                "--server",
+                "--session",
+                "--take",
+                "--token"
+            ]
+        );
+        for flag in flags(USAGE) {
+            let alone = parsed(flag, None);
+            let unknown = format!("unknown argument {flag}");
+            assert_ne!(alone.as_ref().err(), Some(&unknown), "{flag}");
+        }
+        assert_eq!(
+            parsed("--port", None).err().unwrap(),
+            "unknown argument --port"
+        );
+        assert_eq!(parsed("--help", None).err().unwrap(), "");
+        assert!(USAGE.contains(webxy_state::LISTEN));
+    }
+
+    #[test]
+    fn a_token_or_a_pin_of_another_form_is_said_with_the_form_it_has() {
+        let hex = "0123456789abcdef".repeat(4);
+        let said = |token: &str, pin: &str| {
+            pair(Some(token.to_owned()), Some(pin.to_owned()), "a:1")
+                .err()
+                .unwrap()
+        };
+        assert_eq!(
+            said("short", &hex),
+            "the token is not 64 lowercase hex digits"
+        );
+        assert_eq!(
+            said(&hex, "short"),
+            "the pin is not 64 lowercase hex digits"
+        );
+        assert_eq!(not_taken(407, ""), "The proxy refused the token.");
+        assert_eq!(
+            certificate("no".to_owned(), "a:1").unwrap_err(),
+            "a:1 holds no certificate"
+        );
+    }
+
+    #[test]
+    fn an_argument_that_is_missing_its_other_half_is_said_with_what_it_needs() {
+        let said = |line: &str| parsed(line, None).err().unwrap();
+        for flag in [
+            "--proxy",
+            "--token",
+            "--pin",
+            "--block",
+            "--session",
+            "--server",
+        ] {
+            assert_eq!(said(flag), format!("{flag} needs a value"));
+        }
+        let block = "block:01a2a1f5-b189-7efb-a13a-a231606f64eb";
+        let session = "session:01a2a1f5-b189-7efb-a13a-a231606f64eb";
+        assert_eq!(said(&format!("--block {block}")), "--block needs --session");
+        assert_eq!(
+            said(&format!("--session {session}")),
+            "--session and --server go with --block"
+        );
+        assert_eq!(
+            said("--server tcp://a:1"),
+            "--session and --server go with --block"
+        );
+        assert_eq!(
+            said(&format!("--block {block} --session {session} --take")),
+            "--take does not go with --block"
+        );
+        assert_eq!(
+            said(&format!("--block 7 --session {session}")),
+            "--block takes block:UUID"
+        );
+        assert_eq!(
+            said(&format!("--block {block} --session 7")),
+            "--session takes session:UUID"
+        );
     }
 }

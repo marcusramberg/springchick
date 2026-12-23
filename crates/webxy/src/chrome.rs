@@ -1,8 +1,3 @@
-//! The window's look: a bar on the desktop's ground and, under it, the page
-//! with rounded top corners of its own, so the page reads as a window below
-//! the bar. Colours are the shell's theme; nothing here depends on the GTK
-//! theme or on an icon theme being installed.
-
 use std::f64::consts::PI;
 
 use gtk::prelude::*;
@@ -10,29 +5,21 @@ use gtk::{cairo, gdk};
 use sc_config::style::radius;
 use sc_config::Theme;
 
-/// The bar's height, a button's side and the address field's height, px.
 const BAR: i32 = 40;
 const CONTROL: i32 = 28;
-/// Between the bar's controls, and from its ends to them.
 pub const GAP: i32 = 4;
 const END: i32 = 8;
-/// An icon's box and its line.
 const ICON: i32 = 16;
 const STROKE: f64 = 2.0;
-/// How far `surface` goes towards `foreground` for what the theme has no
-/// name for: a button under the pointer, and the field's border.
 const HOVER: f32 = 0.027;
 const BORDER: f32 = 0.08;
-/// The accent behind selected text.
 const SELECTION: f32 = 0.35;
-/// What a page that sets no background is drawn on.
 const PAPER: u32 = 0xff_ffff;
 
 fn channels(colour: u32) -> [u8; 3] {
     [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8]
 }
 
-/// `from` moved `t` of the way to `to`, each channel by itself.
 fn mix(from: u32, to: u32, t: f32) -> u32 {
     let (a, b) = (channels(from), channels(to));
     let t = t.clamp(0.0, 1.0);
@@ -51,8 +38,6 @@ fn washed(colour: u32, alpha: f32) -> String {
     format!("rgba({r},{g},{b},{alpha})")
 }
 
-/// What the page area is filled with behind `uri`: the theme's surface while
-/// nothing is loaded, and white for a page, which expects it.
 pub fn page_ground(uri: &str, theme: &Theme) -> u32 {
     if uri.is_empty() || uri == "about:blank" {
         theme.surface
@@ -71,7 +56,6 @@ pub fn rgba(colour: u32) -> gdk::RGBA {
     )
 }
 
-/// The style sheet, with every colour from `theme`.
 pub fn css(theme: &Theme) -> String {
     let background = hex(theme.background);
     let surface = hex(theme.surface);
@@ -83,7 +67,7 @@ pub fn css(theme: &Theme) -> String {
     let border = hex(mix(theme.surface, theme.foreground, BORDER));
     let selection = washed(theme.accent, SELECTION);
     let corner = radius::WINDOW;
-    // The field's border is inside its height.
+    // GTK's `min-height` leaves out the border.
     let field = CONTROL - 2;
     let extra = GAP;
     format!(
@@ -176,7 +160,6 @@ label.webxy-notice {{
     )
 }
 
-/// Makes the window's look the shell's: dark, and styled by [`css`] alone.
 pub fn install(theme: &Theme) {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -200,13 +183,9 @@ pub enum Icon {
     Reload,
 }
 
-/// One stroke of an icon, in its 16 px box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stroke {
-    /// Through these points.
     Line(&'static [(f64, f64)]),
-    /// Round `(x, y)` at a radius, clockwise from one angle to another, in
-    /// degrees from the x axis.
     Arc((f64, f64), f64, f64, f64),
 }
 
@@ -251,11 +230,9 @@ fn draw(icon: Icon, cr: &cairo::Context, width: i32, height: i32, colour: &gdk::
             }
         }
     }
-    // A failed stroke leaves the button empty, which is all there is to do.
     let _ = cr.stroke();
 }
 
-/// A flat button with `icon` drawn in the button's own colour.
 pub fn button(icon: Icon, tip: &str) -> gtk::Button {
     let picture = gtk::DrawingArea::builder()
         .content_width(ICON)

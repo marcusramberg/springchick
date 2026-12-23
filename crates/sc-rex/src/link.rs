@@ -68,10 +68,6 @@ pub enum State {
 }
 
 impl State {
-    /// A link that is not answering comes first: a block on its way (a
-    /// page's window may take 90 seconds) must not hide that the session's
-    /// machine is gone, and leave its other windows taking keys. Then a
-    /// session still attaching says so, before who else is there.
     pub fn of(attaching: bool, link: Link, others: &[String]) -> State {
         match link {
             Link::Stalled { since } => State::Reconnecting {

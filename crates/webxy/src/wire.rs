@@ -1,61 +1,35 @@
-//! What webxy's processes say to each other, a line of JSON each.
-//!
-//! A `webxy` that is run asks the profile's host for a window over the
-//! host's socket ([`Request`], [`Reply`]) and stays until that window has
-//! closed. The host tells the process that draws the windows what to show
-//! on its input ([`Told`]) and hears from its output what became of them
-//! ([`Said`]).
-
 use serde::{Deserialize, Serialize};
 
 use crate::block::{self, Ids};
 
-/// What a `webxy` that was run asks of the host: one window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
-    /// What the shell gave the launch to know its window by, or nothing.
     pub token: String,
-    /// What was typed for the window to open on, when it is no block's.
     pub address: Option<String>,
-    /// The block the window is the window of.
     pub block: Option<Ids>,
-    /// A springchick answers where this `webxy` was run: it opens the
-    /// window of a page the block's session gets, and the host does not.
     #[serde(default)]
     pub springchick: bool,
 }
 
-/// What the host answers, and later says of the window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
-    /// The window is there. `Closed` follows when it no longer is.
     Opened,
-    /// The host is ending and opens nothing more: wait for it, then start
-    /// another.
     Closing,
-    Refused {
-        why: String,
-    },
+    Refused { why: String },
     Closed,
 }
 
-/// A window, to the host and the process that draws it.
 pub type Window = u64;
 
-/// What the process that draws the windows is told.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Told {
     Open {
         id: Window,
         token: String,
-        /// A block's page, or what was typed for a window that is no
-        /// block's (an address, a search, or nothing).
         url: String,
-        /// The engine's back and forward, in base64, or nothing.
         session: String,
-        /// Whether the window reports where its page is.
         block: bool,
     },
     Go {
@@ -65,25 +39,19 @@ pub enum Told {
     Close {
         id: Window,
     },
-    /// About the site storage, which is every window's: said under each
-    /// address field, in windows opened later too.
     Storage {
         text: String,
     },
-    /// About one window's session; empty when there is nothing to say.
     Server {
         id: Window,
         text: String,
     },
-    /// Why something the window asked for did not happen.
     Notice {
         id: Window,
         text: String,
     },
 }
 
-/// What the process that draws the windows says. The engine's processes
-/// write to the same output, so a line of the windows' is marked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Said {
@@ -93,16 +61,16 @@ pub enum Said {
         title: String,
         session: String,
     },
-    /// Another window is asked for from this one: the empty page, and a
-    /// block of the same session if this one is a block's.
-    New { id: Window },
-    /// The window is closed; nothing more comes of it.
-    End { id: Window },
+    New {
+        id: Window,
+    },
+    End {
+        id: Window,
+    },
 }
 
 const MARK: &str = "webxy\t";
 
-/// A message as it is written: one line, whatever is in it.
 pub fn line<T: Serialize>(message: &T) -> String {
     let mut line = serde_json::to_string(message).unwrap_or_default();
     line.push('\n');
@@ -113,8 +81,6 @@ fn read<'a, T: Deserialize<'a>>(line: &'a str) -> Option<T> {
     serde_json::from_str(line.trim_end_matches(['\r', '\n'])).ok()
 }
 
-/// A request as the host believes it: for a block with sound ids, or for
-/// an address, not both.
 pub fn request(line: &str) -> Option<Request> {
     let request: Request = read(line)?;
     let sound = match (&request.block, &request.address) {
@@ -137,8 +103,6 @@ pub fn said_line(said: &Said) -> String {
     format!("{MARK}{}", line(said))
 }
 
-/// Reads a line of the windows' output; what is not theirs, or not a
-/// report a block could take, is nothing.
 pub fn said(line: &str) -> Option<Said> {
     match read(line.strip_prefix(MARK)?)? {
         Said::Report {
@@ -196,7 +160,6 @@ mod tests {
         };
         assert!(line(&block).contains("\"springchick\":true"));
         assert_eq!(request(&line(&block)), Some(block));
-        // Left out, there is none: the host then opens what is asked for.
         let unsaid = r#"{"token":"","address":"example.com","block":null}"#;
         assert_eq!(request(unsaid).map(|r| r.springchick), Some(false));
         let bare = Request {
@@ -214,7 +177,10 @@ mod tests {
         assert_eq!(request("open example.com\n"), None);
         assert_eq!(request("{}\n"), None);
         assert_eq!(request(r#"{"token":7,"address":null,"block":null}"#), None);
+    }
 
+    #[test]
+    fn a_request_is_for_a_block_with_sound_ids_or_for_an_address_and_never_both() {
         let mut odd = ids();
         odd.block = "block:7 --server evil".to_owned();
         let asked = Request {
@@ -309,17 +275,26 @@ mod tests {
         assert_eq!(said("** (WebKitWebProcess:7): WARNING **: x"), None);
         assert_eq!(said(r#"{"end":{"id":9}}"#), None);
         assert_eq!(said("webxy\tnot json"), None);
-        let report = |url: &str, title: &str, session: &str| {
-            said_line(&Said::Report {
-                id: 1,
-                url: url.to_owned(),
-                title: title.to_owned(),
-                session: session.to_owned(),
-            })
-        };
-        assert_eq!(said(&report("file:///etc/passwd", "", "")), None);
+    }
+
+    fn report_line(url: &str, title: &str, session: &str) -> String {
+        said_line(&Said::Report {
+            id: 1,
+            url: url.to_owned(),
+            title: title.to_owned(),
+            session: session.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_report_at_an_address_a_block_could_not_take_is_dropped() {
+        assert_eq!(said(&report_line("file:///etc/passwd", "", "")), None);
+    }
+
+    #[test]
+    fn a_reported_session_that_is_not_base64_is_blanked_and_a_title_is_made_one_line() {
         assert_eq!(
-            said(&report("about:blank", "two\nlines", "no base64!")),
+            said(&report_line("about:blank", "two\nlines", "no base64!")),
             Some(Said::Report {
                 id: 1,
                 url: "about:blank".to_owned(),

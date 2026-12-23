@@ -1,13 +1,3 @@
-//! The engine's proxy on this machine: a port on loopback that the
-//! profile's host answers, and carries to the profile's proxy.
-//!
-//! The engine cannot be given a proxy that it must know by a certificate,
-//! and anything it holds it sends to whatever listens where its proxy was.
-//! So it holds a secret that is this relay's alone, made when the relay
-//! starts and worth nothing once it is gone, and the host keeps the token.
-//! A connection that shows the secret in its first request is carried
-//! whole, as it came, to the proxy over a [`Way`].
-
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,13 +11,9 @@ use tokio::time::timeout;
 use crate::client::Way;
 use crate::greet::basic;
 
-/// The longest head of a request that is read for its secret.
 const HEAD_MOST: usize = 64 * 1024;
-/// How long a connection may take to say what it wants.
 const ASKS: Duration = Duration::from_secs(60);
-/// How long the proxy may take to answer its certificate.
 const OPENS: Duration = Duration::from_secs(15);
-/// How often one connection is asked for the secret before it is closed.
 const TRIES: u32 = 3;
 
 type Said = Box<dyn Fn(&str) + Send + Sync>;
@@ -40,8 +26,6 @@ struct Shared {
 }
 
 impl Shared {
-    /// Says why the way is closed, once for each reason, and with nothing
-    /// that it is open again.
     fn say(&self, why: &str) {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if *last != why {
@@ -51,20 +35,14 @@ impl Shared {
     }
 }
 
-/// A running relay. It ends when this is dropped.
 pub struct Relay {
-    /// Where the engine finds it: a port on `127.0.0.1`.
     pub address: SocketAddr,
-    /// What the engine shows it, as the password of its proxy.
     pub secret: String,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Relay {
-    /// Starts a relay to the proxy at the end of `way`. `said` hears why
-    /// the proxy could not be reached, once for each reason, and an empty
-    /// text when it is reached again.
     pub fn start(way: Way, said: impl Fn(&str) + Send + Sync + 'static) -> io::Result<Relay> {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -126,14 +104,12 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-/// Where a request's head ends in what was read: after its empty line.
 fn head_end(read: &[u8]) -> Option<usize> {
     read.windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|at| at + 4)
 }
 
-/// The values of a head's lines called `name`.
 fn named<'a>(head: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
     head.split("\r\n")
         .skip(1)
@@ -142,7 +118,6 @@ fn named<'a>(head: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
         .map(|(_, value)| value.trim())
 }
 
-/// Whether a request's head shows the relay's secret, once.
 pub(crate) fn admitted(head: &[u8], secret: &str) -> bool {
     let Ok(head) = std::str::from_utf8(head) else {
         return false;
@@ -152,7 +127,6 @@ pub(crate) fn admitted(head: &[u8], secret: &str) -> bool {
     more.is_none() && first.is_some_and(|value| basic(value, secret).is_some())
 }
 
-/// Whether a request's head says that more than the head follows.
 pub(crate) fn has_body(head: &[u8]) -> bool {
     let Ok(head) = std::str::from_utf8(head) else {
         return true;
@@ -161,8 +135,6 @@ pub(crate) fn has_body(head: &[u8]) -> bool {
     long || named(head, "transfer-encoding").next().is_some()
 }
 
-/// Reads until `read` holds a whole head. `None` if the other end closed
-/// first, or sent more than a head may be.
 async fn head(engine: &mut TcpStream, read: &mut Vec<u8>) -> Option<usize> {
     let mut part = [0u8; 4096];
     loop {
@@ -188,8 +160,8 @@ fn answer(status: &str, more: &str, body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Says the last thing on a connection and lets the other end read it
-/// before it is closed under what it may still be sending.
+// A socket closed with input unread is reset, and the other end may lose
+// these words.
 async fn last_words(mut engine: TcpStream, words: &[u8]) {
     if engine.write_all(words).await.is_err() || engine.shutdown().await.is_err() {
         return;
@@ -212,7 +184,6 @@ async fn carry(mut engine: TcpStream, shared: Arc<Shared>) {
     let _ = engine.set_nodelay(true);
     let mut read = Vec::new();
     let mut tries = 0;
-    // Until a request shows the secret, nothing is opened for it.
     loop {
         let Ok(Some(end)) = timeout(ASKS, head(&mut engine, &mut read)).await else {
             return;

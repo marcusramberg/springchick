@@ -19,7 +19,10 @@ pub enum Input<'a> {
     /// The sessions to follow from now on, and no other.
     Watch(&'a [String]),
     /// The answer of `session.list` or `session.attach_all`.
-    Listed { list: &'a Value, seq: u64 },
+    Listed {
+        list: &'a Value,
+        seq: u64,
+    },
     /// The answer of `session.view`.
     Viewed {
         id: &'a str,
@@ -32,10 +35,10 @@ pub enum Input<'a> {
         others: Vec<String>,
         seq: u64,
     },
-    /// The answer of a terminal block's `ports`, or none when the server
-    /// would not say. One that did not come in time is not told: what was
-    /// known stands, and `ports_changed` says the rest.
-    Ports { block: &'a str, ports: Vec<u16> },
+    Ports {
+        block: &'a str,
+        ports: Vec<u16>,
+    },
     /// The server would not show the session's view.
     Unread(&'a str),
     /// The server has no such session.
@@ -43,7 +46,10 @@ pub enum Input<'a> {
     /// The session was ended from here.
     Ended(&'a str),
     /// An event as the server sent it, with its `type` and `payload`.
-    Event { seq: u64, event: &'a Value },
+    Event {
+        seq: u64,
+        event: &'a Value,
+    },
     /// Time passed.
     Tick,
 }
@@ -55,7 +61,6 @@ pub enum Effect {
     List,
     View(String),
     Clients(String),
-    /// A terminal block's `ports`.
     Ports {
         session: String,
         block: String,
@@ -65,8 +70,6 @@ pub enum Effect {
 }
 
 impl Effect {
-    /// Takes the call to make next: a block's ports only once nothing else
-    /// is left, so that a server slow to look for them holds up no more.
     pub fn next(calls: &mut VecDeque<Effect>) -> Option<Effect> {
         let ports = |call: &Effect| matches!(call, Effect::Ports { .. });
         let at = calls.iter().position(|call| !ports(call));
@@ -81,13 +84,9 @@ pub struct Seen {
     pub sessions: Vec<(String, Option<Vec<String>>)>,
     /// Every session's label on the server, by id.
     pub labels: HashMap<String, String>,
-    /// Each one's blocks that are shown, terminals and web pages, as its
-    /// view has them.
     pub blocks: HashMap<String, Vec<Block>>,
     /// Every block's session, by block id, followed or not.
     pub homes: HashMap<String, String>,
-    /// The TCP ports each followed session's block listens on, by block
-    /// id; a block with none has no entry.
     pub ports: HashMap<String, Vec<u16>>,
 }
 
@@ -116,9 +115,7 @@ pub struct Server {
     empties: Empties,
     /// Each block's session, for every session.
     homes: HashMap<String, String>,
-    /// What the blocks of the followed sessions listen on.
     ports: HashMap<String, Vec<u16>>,
-    /// The blocks whose ports were asked for.
     asked: HashSet<String>,
 }
 
@@ -177,7 +174,6 @@ impl Server {
             .map(|(id, s)| (id.clone(), s.label.clone()))
             .collect();
         seen.homes.clone_from(&self.homes);
-        // A block that went in a gap of the events is in no session.
         let ports = self
             .ports
             .iter()
@@ -207,8 +203,6 @@ impl Server {
         }
     }
 
-    /// The session's blocks are asked for their ports once more when its view
-    /// is read; what was known stands until then.
     fn ask_ports_again(&mut self, id: &str) {
         let homes = &self.homes;
         self.asked.retain(|block| !lives_in(homes, block, id));
@@ -289,7 +283,6 @@ impl Server {
             home.or_insert_with(|| id.to_owned());
         }
         let mut effects = Vec::new();
-        // Only a terminal has ports to ask for.
         let terminals = blocks.iter().filter(|b| b.kind == Kind::Terminal);
         for block in terminals.filter(|_| watched) {
             if self.asked.insert(block.id.clone()) {
@@ -352,7 +345,6 @@ impl Server {
                 Vec::new()
             }
             "event_dropped" => match fields["session_id"].as_str() {
-                // It may have said what a block listens on now.
                 Some(id) => {
                     self.ask_ports_again(id);
                     self.reread(id)
@@ -442,7 +434,6 @@ impl Server {
     }
 }
 
-/// Whether the block is in session `id`, or in none that is known.
 fn lives_in(homes: &HashMap<String, String>, block: &str, id: &str) -> bool {
     homes.get(block).is_none_or(|home| home == id)
 }
@@ -908,7 +899,6 @@ mod tests {
             .collect();
         assert_eq!(kinds, [("block:1", Kind::Terminal), ("block:p", Kind::Web)]);
         assert_eq!(seen.homes["block:p"], A);
-        // Closed, it is in no session.
         let fields = json!({"block_id": "block:p", "creator_name": "com.fjordxy.web",
             "flavor": "com.fjordxy.web.page", "label": "page", "reason": "request"});
         let effects = watch.event(in_session(A, "block_closed", fields));
@@ -963,8 +953,7 @@ mod tests {
         assert!(watch.server.seen().ports.is_empty());
     }
 
-    #[test]
-    fn after_a_gap_the_ports_are_asked_for_again() {
+    fn two_blocks_with_ports_and_then_a_gap() -> Watch {
         let mut watch = watching();
         watch.viewed(A, 2, &["block:1", "block:3"]);
         watch.event(ports_changed(A, "block:1", &[8000]));
@@ -974,11 +963,28 @@ mod tests {
             watch.event(ports_changed(A, "block:1", &[9000])),
             [Effect::List]
         );
-        // `block:3` closed meanwhile.
+        watch
+    }
+
+    #[test]
+    fn after_a_gap_the_ports_are_asked_for_again() {
+        let mut watch = two_blocks_with_ports_and_then_a_gap();
         assert_eq!(watch.viewed(A, 3, &["block:1"]), [ports_of(A, "block:1")]);
-        // Until the answer, or when none comes, what was known stands.
+    }
+
+    #[test]
+    fn a_block_closed_during_a_gap_has_no_ports() {
+        let mut watch = two_blocks_with_ports_and_then_a_gap();
+        watch.viewed(A, 3, &["block:1"]);
         let known = HashMap::from([("block:1".to_owned(), vec![8000])]);
         assert_eq!(watch.server.seen().ports, known);
+    }
+
+    #[test]
+    fn the_ports_known_before_a_gap_stand_until_the_new_answer() {
+        let mut watch = two_blocks_with_ports_and_then_a_gap();
+        watch.viewed(A, 3, &["block:1"]);
+        assert_eq!(watch.server.seen().ports["block:1"], [8000]);
         watch.take(Input::Ports {
             block: "block:1",
             ports: vec![9000],

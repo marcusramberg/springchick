@@ -1,9 +1,5 @@
-//! Reading what a terminal block's `ports` returns, and its `ports_changed`
-//! event, which says the same. Pure.
-
 use serde_json::Value;
 
-/// The TCP ports the block's programs listen on, each once, lowest first.
 pub fn listening(reply: &Value) -> Vec<u16> {
     let entries = reply["ports"].as_array().into_iter().flatten();
     let mut ports: Vec<u16> = entries

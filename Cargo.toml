@@ -23,6 +23,7 @@ members = [
   "crates/sc-heads",
   "crates/sc-rex",
   "crates/sc-web",
+  "crates/webxy-state",
   "crates/webxy-way",
   "crates/webxy-proxy",
   "crates/webxy",

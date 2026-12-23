@@ -1,19 +1,5 @@
-//! What becomes of the site storage a host has out when something goes
-//! wrong: the proxy does not take it back, the host dies with it, or the
-//! way to the proxy closes. Pure: the host does what this says.
-//!
-//! A host notes beside the folder which version it took and for which
-//! profile ([`Mark`]). A folder that is left with that note (its host
-//! crashed, or could not put it back) is what the next host of the profile
-//! offers the proxy before it takes the storage out itself. The proxy
-//! takes it only if nobody put a newer one back since, so an old folder
-//! never replaces what another machine stored after it.
-
-/// The file in a host's folder that says what its `data` is.
 pub const MARK: &str = "taken";
 
-/// Which storage a folder holds: the version it was taken as, and the
-/// profile, as the host's socket names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub version: u64,
@@ -36,19 +22,13 @@ impl Mark {
     }
 }
 
-/// What a host that starts does with a folder it finds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Left {
-    /// Its host or its engine lives, or it is another profile's to offer.
     Stays,
-    /// Nothing says what it holds: it is removed.
     Removed,
-    /// This profile's: offered to the proxy as what came of this version.
     Offered(u64),
 }
 
-/// `mark` is the folder's note, `key` the profile of the host that looks,
-/// and `in_use` whether the folder's host or engine is still running.
 pub fn left(mark: Option<&Mark>, key: &str, in_use: bool) -> Left {
     match mark {
         _ if in_use => Left::Stays,
@@ -58,22 +38,14 @@ pub fn left(mark: Option<&Mark>, key: &str, in_use: bool) -> Left {
     }
 }
 
-/// How putting the storage back went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Put {
     Done,
-    /// The proxy will never take this copy: a newer one is there, or it is
-    /// too large. The reason.
     Refused(String),
-    /// Another machine has the storage out, and is named. Its copy will
-    /// be the newer once it puts it back; until then this one is.
     Held(String),
-    /// It did not get there, or the proxy failed: worth another try, and
-    /// worth keeping the folder for.
     Failed(String),
 }
 
-/// What the proxy's answer to a `PUT /storage`, or the lack of one, means.
 pub fn put(answer: Result<(u16, String), String>) -> Put {
     match answer {
         Ok((200, _)) => Put::Done,
@@ -90,19 +62,15 @@ fn refusal(status: u16, text: &str) -> String {
     match (status, text.trim()) {
         (409, _) => "another machine put its storage back since".to_owned(),
         (413, _) => "it is larger than the proxy takes".to_owned(),
-        (407, _) => "the proxy refused this window's token".to_owned(),
+        (407, _) => crate::remote::REFUSED.to_owned(),
         (status, text) => format!("the proxy answered {status} {text}"),
     }
 }
 
-/// What the proxy said when told this host still has the storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Beat {
     Held,
-    /// Another has it, or put a newer copy back: the proxy's words.
     Lost(String),
-    /// No answer, or none that says: the way to the proxy, or the proxy,
-    /// is down. Why.
     Silent(String),
 }
 
@@ -115,27 +83,32 @@ pub fn beat(answer: Result<(u16, String), String>) -> Beat {
     }
 }
 
-/// What the windows say when the proxy refuses to go on holding the
-/// storage for them.
+pub const UNKEPT: &str = "What sites store in this window is no longer kept.";
+
+pub fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), letters.as_str()),
+        None => String::new(),
+    }
+}
+
 pub fn lost_notice(answer: &str) -> String {
     match answer.trim() {
-        "stale" => "Another machine took the site storage and put it back while this one said \
-                    nothing. What sites store in this window is no longer kept."
-            .to_owned(),
+        "stale" => format!(
+            "Another machine took the site storage and put it back while this one said nothing. \
+             {UNKEPT}"
+        ),
         answer => {
             let who = match answer.strip_prefix("held ") {
                 Some(who) if !who.is_empty() => format!(" ({who})"),
                 _ => String::new(),
             };
-            format!(
-                "Another window{who} took the site storage. \
-                 What sites store in this window is no longer kept."
-            )
+            format!("Another window{who} took the site storage. {UNKEPT}")
         }
     }
 }
 
-/// How an engine that writes the storage is named to the proxy.
 pub fn engine_name(version: [u32; 3]) -> String {
     let [major, minor, micro] = version;
     format!("webkitgtk-{major}.{minor}.{micro}")
@@ -148,9 +121,6 @@ fn engine_version(name: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(version)
 }
 
-/// What the windows say when the storage was last written by a newer engine
-/// than this machine's, which may not read all of it; nothing otherwise,
-/// or when a name says no version.
 pub fn engine_notice(wrote: &str, ours: &str) -> String {
     match (engine_version(wrote), engine_version(ours)) {
         (Some(theirs), Some(own)) if theirs > own => format!(
@@ -161,13 +131,10 @@ pub fn engine_notice(wrote: &str, ours: &str) -> String {
     }
 }
 
-/// What the windows say while the proxy cannot be reached.
 pub fn way_notice(why: &str) -> String {
     format!("The proxy is not answering ({why}). Pages do not load until it is back.")
 }
 
-/// The one line under every address field: what is to be said of the
-/// storage, then of the engine that wrote it, then of the way to the proxy.
 pub fn notice(storage: &str, engine: &str, way: &str) -> String {
     [storage, engine, way]
         .into_iter()
@@ -200,12 +167,9 @@ mod tests {
             key: "host-a".to_owned(),
         };
         assert_eq!(left(Some(&mark), "host-a", false), Left::Offered(3));
-        // Another profile's host leaves it for that profile's.
         assert_eq!(left(Some(&mark), "host-b", false), Left::Stays);
-        // A host or an engine that lives has it still.
         assert_eq!(left(Some(&mark), "host-a", true), Left::Stays);
         assert_eq!(left(None, "host-a", true), Left::Stays);
-        // One that never took the storage holds nothing to keep.
         assert_eq!(left(None, "host-a", false), Left::Removed);
     }
 
@@ -255,7 +219,6 @@ mod tests {
             let said = engine_notice(newer, &ours);
             assert!(said.contains(newer) && said.contains(&ours), "{said}");
         }
-        // By number and not by letter.
         assert_eq!(engine_notice("webkitgtk-2.9.9", &ours), "");
         for unknown in [
             "webkitgtk-2.50.1",
@@ -276,7 +239,6 @@ mod tests {
         assert_eq!(notice("Not kept.", "", ""), "Not kept.");
         assert_eq!(notice("", "", "No proxy."), "No proxy.");
         assert_eq!(notice("Not kept.", "", "No proxy."), "Not kept. No proxy.");
-        // Storage another machine took says still what wrote it.
         assert_eq!(notice("Not kept.", "Newer.", ""), "Not kept. Newer.");
         assert!(way_notice("connection refused").contains("(connection refused)"));
     }

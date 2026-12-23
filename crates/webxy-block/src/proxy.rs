@@ -1,17 +1,3 @@
-//! Reaching the profile's `webxy-proxy` on this machine: where it listens,
-//! its token, its pin and its authority, and starting it when it is not
-//! running.
-//!
-//! The plugin says nothing to what listens there. A window is given the
-//! pin of the proxy's own certificate with the token, both from the
-//! proxy's folder, and says the token only to what answers with that
-//! certificate: something else that has the port is told nothing.
-//!
-//! The proxy's own rules for its folder, its token and its pin are
-//! repeated here (`crates/webxy-proxy`: `store.rs`, `secret.rs`,
-//! `door.rs`), so that the plugin does not link the proxy.
-
-use std::ffi::OsString;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
@@ -22,14 +8,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-const TOKEN: &str = "token";
-const PIN: &str = "pin";
-const CERT: &str = "ca.pem";
+use webxy_state::{profile_ok, AUTHORITY as CERT, HEX64, NO_CERTIFICATE, PIN, PROFILE_NAME, TOKEN};
+
 const LOG: &str = "proxy.log";
-/// How long a proxy this starts may take to listen.
 const START: Duration = Duration::from_secs(5);
 
-/// The plugin's `settings` in the server's init.lua.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub listen: SocketAddr,
@@ -39,24 +22,13 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            listen: SocketAddr::from(([127, 0, 0, 1], 7298)),
+            listen: webxy_state::listen(),
             profile: "default".to_owned(),
         }
     }
 }
 
-/// A profile's name as the proxy takes it: letters, digits, `-`, `_`.
-fn profile_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 impl Settings {
-    /// The settings a server's hello gave. A mistake is said, not passed
-    /// over: the proxy would turn it down later, at a block's first window.
     pub fn from(given: Option<&Value>) -> Result<Settings, String> {
         let mut settings = Settings::default();
         let members = match given {
@@ -71,14 +43,15 @@ impl Settings {
             match name.as_str() {
                 "listen" => {
                     settings.listen = text.parse().map_err(|_| {
-                        format!("the setting listen: {text} is not ADDRESS:PORT, as 127.0.0.1:7298")
+                        format!(
+                            "the setting listen: {text} is not ADDRESS:PORT, as {}",
+                            webxy_state::LISTEN
+                        )
                     })?;
                 }
                 "profile" => {
                     if !profile_ok(text) {
-                        return Err(format!(
-                            "the setting profile: {text} is not letters, digits, - and _"
-                        ));
+                        return Err(format!("the setting profile: {text} is not {PROFILE_NAME}"));
                     }
                     settings.profile = text.to_owned();
                 }
@@ -92,8 +65,6 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Where a window on this machine reaches the proxy: loopback when it
-    /// listens on every address.
     pub fn address(&self) -> SocketAddr {
         let ip = match self.listen.ip() {
             IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -104,46 +75,19 @@ impl Settings {
     }
 }
 
-/// What a window needs to use the proxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reach {
     pub address: String,
     pub token: String,
-    /// The SHA-256 of the proxy's own certificate.
     pub pin: String,
     pub ca_pem: String,
     pub profile: String,
-}
-
-/// The proxy's state folder, by its own rule.
-fn state_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> PathBuf {
-    let base = xdg
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("webxy")
-}
-
-/// The plugin has the server's environment, and the proxy it starts has the
-/// plugin's, so both mean the same folder.
-pub fn state_dir() -> PathBuf {
-    state_dir_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
-}
-
-/// A token or a pin as the proxy keeps it: 64 lowercase hex digits, and a
-/// line end.
-fn hex64(text: &str) -> Option<String> {
-    let text = text.trim_end_matches(['\n', '\r']);
-    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    (text.len() == 64 && text.bytes().all(hex)).then(|| text.to_owned())
 }
 
 fn listening(address: SocketAddr) -> bool {
     TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
 }
 
-/// The proxy's program: the one beside this one, else the one on `PATH`.
 fn program() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -152,8 +96,6 @@ fn program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("webxy-proxy"))
 }
 
-/// Starts the proxy and leaves it running, in a process group of its own,
-/// for the windows that come after.
 fn start(settings: &Settings, log_dir: &Path) -> Result<(), String> {
     let program = program();
     let log = log_dir.join(LOG);
@@ -210,21 +152,22 @@ fn start(settings: &Settings, log_dir: &Path) -> Result<(), String> {
     ))
 }
 
-/// Makes sure something listens where the proxy does, and says how a
-/// window reaches the proxy and knows it. May take seconds: not for the
-/// thread that reads the pipe.
 pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
     let address = settings.address();
     if !listening(address) {
         start(settings, log_dir)?;
     }
-    let dir = state_dir();
+    let dir = webxy_state::dir();
     let kept = |name: &str, what: &str| {
         let path = dir.join(name);
         fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|text| {
-                hex64(&text).ok_or_else(|| "it is not 64 lowercase hex digits".to_owned())
+                let text = webxy_state::line(&text);
+                match webxy_state::hex64(text) {
+                    true => Ok(text.to_owned()),
+                    false => Err(format!("it is not {HEX64}")),
+                }
             })
             .map_err(|why| {
                 format!(
@@ -238,8 +181,8 @@ pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
     let pin = kept(PIN, "pin")?;
     let path = dir.join(CERT);
     let ca_pem = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !ca_pem.contains("-----BEGIN CERTIFICATE-----") {
-        return Err(format!("{} holds no certificate", path.display()));
+    if !webxy_state::certificate(&ca_pem) {
+        return Err(format!("{} {NO_CERTIFICATE}", path.display()));
     }
     Ok(Reach {
         address: address.to_string(),
@@ -308,36 +251,5 @@ mod tests {
         assert_eq!(at("0.0.0.0:7298"), "127.0.0.1:7298");
         assert_eq!(at("[::]:7298"), "[::1]:7298");
         assert_eq!(at("100.64.0.7:7298"), "100.64.0.7:7298");
-    }
-
-    #[test]
-    fn the_state_folder_is_the_proxys() {
-        let dir = |xdg: Option<&str>, home: Option<&str>| {
-            state_dir_from(xdg.map(OsString::from), home.map(OsString::from))
-        };
-        assert_eq!(
-            dir(Some("/x/state"), Some("/home/a")),
-            PathBuf::from("/x/state/webxy")
-        );
-        assert_eq!(
-            dir(None, Some("/home/a")),
-            PathBuf::from("/home/a/.local/state/webxy")
-        );
-        assert_eq!(
-            dir(Some("relative"), Some("/home/a")),
-            PathBuf::from("/home/a/.local/state/webxy")
-        );
-        assert_eq!(dir(None, None), PathBuf::from("./webxy"));
-    }
-
-    #[test]
-    fn a_token_and_a_pin_are_64_lowercase_hex_digits_and_a_line_end() {
-        let hex = "0123456789abcdef".repeat(4);
-        assert_eq!(hex64(&hex), Some(hex.clone()));
-        assert_eq!(hex64(&format!("{hex}\n")), Some(hex.clone()));
-        assert_eq!(hex64(&hex.to_uppercase()), None);
-        assert_eq!(hex64(&hex[1..]), None);
-        assert_eq!(hex64(&format!(" {hex}")), None);
-        assert_eq!(hex64(""), None);
     }
 }

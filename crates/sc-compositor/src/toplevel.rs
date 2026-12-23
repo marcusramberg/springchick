@@ -188,7 +188,6 @@ impl State {
         self.open_url_as(url, side, true);
     }
 
-    /// [`Self::open_url`], as a page of the session only with `page`.
     pub(crate) fn open_url_as(&mut self, url: &str, side: Side, page: bool) {
         let scheme = url.split_once("://").map_or("https", |(s, _)| s);
         let mime = |scheme: &str| format!("x-scheme-handler/{}", scheme.to_ascii_lowercase());
@@ -249,7 +248,6 @@ impl State {
         );
     }
 
-    /// False if nothing was started.
     pub(crate) fn launch_with(
         &mut self,
         entry: &sc_catalog::AppEntry,
@@ -466,7 +464,6 @@ impl State {
             .flatten()
             .filter(|&origin| !self.comes_forward_from(origin));
         let left_of = claimed.as_ref().and_then(|l| l.left_of);
-        // A web page's window is its block's, as a terminal's is.
         let page = claimed.as_ref().and_then(|l| self.claim_page(&l.app_id));
         let beside =
             coming.as_ref().is_some_and(|c| c.beside) || page.as_ref().is_some_and(|p| p.beside);

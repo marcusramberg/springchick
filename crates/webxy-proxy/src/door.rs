@@ -1,13 +1,3 @@
-//! The proxy's own door: where it listens. It answers there with TLS under
-//! a certificate of its own, which signs nothing and answers for no site,
-//! and a connection says who it is and the token before anything else. A
-//! window knows the certificate by its pin, from where it has the token,
-//! and says the token to nothing else (`webxy-way`).
-//!
-//! hudsucker listens on TCP alone, so it is given a port on loopback that
-//! only this door is believed on: each connection that greeted is carried
-//! there, and the request's gate asks here who a connection is.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -31,12 +21,8 @@ use crate::store::{exclusive, write_private};
 
 const CERT: &str = "tls.pem";
 const KEY: &str = "tls.key";
-/// The certificate's SHA-256, for a window on another machine to be given
-/// with the token.
-pub const PIN: &str = "pin";
+pub use webxy_state::PIN;
 
-/// How long a connection may take over the handshake, and over saying who
-/// it is.
 const GREETS: Duration = Duration::from_secs(10);
 
 pub struct Door {
@@ -51,9 +37,6 @@ fn public(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&new, path)
 }
 
-/// The door's certificate in `dir`, made there if it is not whole, as the
-/// authority is (`ca.rs`): under a lock, and the certificate last. Its pin
-/// is written beside it.
 pub fn load_or_make(dir: &Path) -> io::Result<Door> {
     let (cert_path, key_path) = (dir.join(CERT), dir.join(KEY));
     let _one_at_a_time = exclusive(&dir.join("tls.lock"))?;
@@ -82,19 +65,15 @@ pub fn load_or_make(dir: &Path) -> io::Result<Door> {
     Ok(Door { config, pin })
 }
 
-/// Who greeted on each connection the door carries inward, by the address
-/// that connection comes from.
 #[derive(Clone, Default)]
 pub struct Met(Arc<Mutex<HashMap<SocketAddr, String>>>);
 
 impl Met {
-    /// The window of the connection from `from`, if the door opened it.
     pub fn window(&self, from: SocketAddr) -> Option<String> {
         lock(&self.0).get(&from).cloned()
     }
 }
 
-/// A connection the door carries, for as long as it does.
 struct Carried {
     met: Met,
     from: SocketAddr,
@@ -106,7 +85,6 @@ impl Drop for Carried {
     }
 }
 
-/// What a connection is told that did not say the token.
 fn refusal() -> Vec<u8> {
     let body = "not the token\n";
     format!(
@@ -118,8 +96,6 @@ fn refusal() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Answers on `listener` until `stop`, carrying each connection that says
-/// the token to `inner`.
 pub async fn answer(
     listener: TcpListener,
     inner: SocketAddr,
@@ -144,7 +120,6 @@ pub async fn answer(
         let (acceptor, token, met) = (acceptor.clone(), Arc::clone(&token), met.clone());
         tokio::spawn(async move {
             let _ = tcp.set_nodelay(true);
-            // What only looks whether something listens ends here, unsaid.
             let Ok(Ok(mut tls)) = timeout(GREETS, acceptor.accept(tcp)).await else {
                 return;
             };
@@ -189,7 +164,6 @@ mod tests {
         assert_eq!(mode(KEY), 0o600);
         assert_eq!(mode(PIN), 0o644);
 
-        // A pin that is not the certificate's is put right.
         fs::write(dir.join(PIN), "0".repeat(64)).unwrap();
         assert_eq!(load_or_make(&dir).unwrap().pin, first.pin);
         assert_eq!(
@@ -197,7 +171,6 @@ mod tests {
             Some(first.pin)
         );
 
-        // A key left without its certificate is made again, with its pin.
         fs::remove_file(dir.join(CERT)).unwrap();
         let again = load_or_make(&dir).unwrap();
         assert_ne!(again.pin, first.pin);
@@ -206,12 +179,22 @@ mod tests {
             Some(again.pin)
         );
 
-        // The door is not the authority that answers for sites.
         let authority = crate::ca::load_or_make(&dir).unwrap();
         assert_ne!(
             authority.cert_pem,
             fs::read_to_string(dir.join(CERT)).unwrap()
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_doors_certificate_is_not_put_in_place_without_its_key() {
+        let dir =
+            std::env::temp_dir().join(format!("webxy-proxy-door-last-{}", std::process::id()));
+        crate::store::private_dir(&dir).unwrap();
+        fs::create_dir(dir.join(KEY)).unwrap();
+        assert!(load_or_make(&dir).is_err());
+        assert!(!dir.join(CERT).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

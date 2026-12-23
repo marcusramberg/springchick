@@ -111,12 +111,7 @@ pub enum DebugCmd {
     HostAdd(String),
     /// Stops asking a Rex server added here.
     HostForget(String),
-    /// Opens a Rex terminal block's server as a web block, on `port` of the
-    /// several it may listen on; with no block, lists the ones open
-    /// ([`State::web_dump`]).
     Web(Option<(String, Option<u16>)>),
-    /// A new web page block on this address, in the Rex session of the
-    /// workspace in view. Answers `ok BLOCK` once its server has made it.
     Page(String),
     /// A phone's foot as drawn ([`State::foot_dump`]).
     Foot,
@@ -980,7 +975,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             };
         }
         DebugCmd::Page(url) => {
-            // Answered when the session's server has: `State::page_answered`.
             let asker = crate::rex_page::Asker::Socket {
                 url,
                 reply: reply.clone(),

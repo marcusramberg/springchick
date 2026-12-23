@@ -1,5 +1,3 @@
-//! A connection only the proxy can answer, and the token said inside it.
-
 use std::fmt;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -15,13 +13,9 @@ use tokio::io::AsyncWriteExt;
 use crate::greet::greeting;
 use crate::pin::Pin;
 
-/// The name asked for in the handshake. The certificate is known by its
-/// pin, so no name is checked.
+// rustls wants a name to ask for. None is checked.
 const NAME: &str = "webxy.proxy";
 
-/// Believes one certificate: the one with the pin. The handshake's
-/// signature is checked against that certificate's key as for any other,
-/// so what answers holds the proxy's private key.
 #[derive(Debug)]
 struct Pinned {
     pin: Pin,
@@ -73,13 +67,9 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-/// Why there is no connection to the proxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Closed {
-    /// Nothing was reached at the address.
     Unreachable(String),
-    /// Something answered, and not with the proxy's certificate. It was
-    /// told nothing.
     Other(String),
 }
 
@@ -91,14 +81,10 @@ impl fmt::Display for Closed {
     }
 }
 
-/// A connection to the proxy that has been greeted: what is written is a
-/// request in proxy form, with no token of its own.
 pub type Stream = StreamOwned<ClientConnection, TcpStream>;
 
-/// Where the profile's proxy is, how it is known, and who asks.
 #[derive(Clone)]
 pub struct Way {
-    /// `HOST:PORT`.
     pub address: String,
     pub pin: Pin,
     pub window: String,
@@ -133,8 +119,6 @@ impl Way {
         Ok((Arc::new(config), name))
     }
 
-    /// Opens a connection, has the proxy's certificate answer it, and only
-    /// then says the token. Each step may take `patience`.
     pub fn connect(&self, patience: Duration) -> Result<Stream, Closed> {
         let (config, name) = self.config()?;
         let mut tcp = self.dial(patience)?;
@@ -168,7 +152,6 @@ impl Way {
         })
     }
 
-    /// The same, without holding up a thread: for the relay.
     pub async fn open(
         &self,
     ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Closed> {

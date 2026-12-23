@@ -1,24 +1,17 @@
-//! What a request is and whether it may pass, decided from its method,
-//! address and headers before anything is done for it.
-
 use std::net::{IpAddr, SocketAddr};
 
 use hudsucker::hyper::header::{HeaderMap, ORIGIN};
 use hudsucker::hyper::{Method, StatusCode, Uri};
 use url::Url;
 
-/// A name no site has: the proxy itself answers here, in the clear.
 pub const OWN_HOST: &str = "webxy.proxy";
 
-/// The header only a window sends; no page can add it without being asked.
+/// A page cannot send a header of its own to another origin without a CORS
+/// preflight.
 pub const OWN_HEADER: &str = "x-webxy";
 
-/// What a request is told on a connection that did not come in by the
-/// proxy's own door, where its certificate answers and the token is said.
 pub const UNMET: &str = "only inside the proxy's own TLS, after the token\n";
 
-/// A `CONNECT` that was let through. Every request inside it is its
-/// window's, and is for its host and no other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tunnel {
     pub window: String,
@@ -28,13 +21,9 @@ pub struct Tunnel {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gate {
-    /// Refused, and why.
     No(StatusCode, &'static str),
-    /// One of the proxy's own pages, asked by this window.
     Own { window: String },
-    /// A tunnel to open.
     Connect(Tunnel),
-    /// A request to fetch for this window.
     Fetch { window: String, url: Url },
 }
 
@@ -42,8 +31,7 @@ fn no(status: StatusCode, why: &'static str) -> Gate {
     Gate::No(status, why)
 }
 
-/// Whether a page in some browser could have sent these headers. A window
-/// asking for itself sends neither `Origin` nor `Sec-Fetch-*`.
+/// What a page cannot keep its browser from adding.
 fn from_a_page(headers: &HeaderMap) -> bool {
     headers.contains_key(ORIGIN)
         || headers
@@ -51,8 +39,6 @@ fn from_a_page(headers: &HeaderMap) -> bool {
             .any(|name| name.as_str().starts_with("sec-fetch-"))
 }
 
-/// Whether `host:port` is where this proxy listens, as far as the name
-/// alone says.
 pub fn own_address(host: &str, port: u16, listen: SocketAddr) -> bool {
     if port != listen.port() {
         return false;
@@ -72,8 +58,6 @@ pub fn own_address(host: &str, port: u16, listen: SocketAddr) -> bool {
     }
 }
 
-/// `window` is who greeted on the request's connection, with the token:
-/// nobody, on one that did not come in by the proxy's own door.
 pub fn gate(
     method: &Method,
     uri: &Uri,
@@ -106,8 +90,6 @@ pub fn gate(
             port,
         });
     }
-    // Outside a tunnel only the proxy form will do: the whole address in the
-    // request line. A `Host` header says nothing here.
     if uri.scheme_str() != Some("http") || uri.authority().is_none() {
         return no(StatusCode::BAD_REQUEST, "ask in proxy form\n");
     }
@@ -136,8 +118,7 @@ pub fn gate(
     Gate::Fetch { window, url }
 }
 
-/// A request inside a tunnel. It is the window's that opened the tunnel. HTTP/2 lets the client name any host, so the host is
-/// held to the tunnel's.
+/// HTTP/2 lets the client name any host inside a tunnel.
 fn inside(method: &Method, uri: &Uri, tunnel: &Tunnel) -> Gate {
     if method == Method::CONNECT {
         return no(StatusCode::BAD_REQUEST, "a tunnel in a tunnel\n");
@@ -188,7 +169,6 @@ mod tests {
         )
     }
 
-    /// A request on a connection that window `w1` greeted.
     fn ask(method: &str, uri: &str, pairs: &[(&str, &str)]) -> Gate {
         asked(method, uri, pairs, Some("w1"))
     }
@@ -202,8 +182,6 @@ mod tests {
     #[test]
     fn nothing_passes_on_a_connection_that_did_not_greet() {
         let refused = Gate::No(StatusCode::FORBIDDEN, UNMET);
-        // What the engine would show a proxy that asked in the clear says
-        // nothing here: only the connection's greeting names a window.
         let shown = [("proxy-authorization", "Basic dzE6c2VjcmV0")];
         for pairs in [&[][..], &shown[..], &[("x-webxy", "1")][..]] {
             for (method, uri) in [
@@ -253,10 +231,7 @@ mod tests {
     fn no_page_reaches_the_proxys_own_pages() {
         let refused = Gate::No(StatusCode::FORBIDDEN, "not for pages\n");
         let take = "http://webxy.proxy/storage/take?force=1";
-        // A page's request comes on its window's connection, but without
-        // the mark.
         assert_eq!(ask("POST", take, &[]), refused);
-        // And what a page cannot keep its browser from adding gives it away.
         for given in [
             ("origin", "https://evil.example"),
             ("origin", "null"),
@@ -359,7 +334,6 @@ mod tests {
             ask("CONNECT", "127.0.0.1:7298", &pairs),
             Gate::No(StatusCode::FORBIDDEN, "not through a tunnel\n")
         );
-        // A server of the user's own on another port is theirs to open.
         assert!(matches!(
             ask("GET", "http://127.0.0.1:8000/", &pairs),
             Gate::Fetch { .. }

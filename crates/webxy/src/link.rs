@@ -1,11 +1,3 @@
-//! Running `rex` for the windows that are blocks' windows. Only the host
-//! and a `webxy` that was run do: the process that draws the windows and
-//! the engine under it are started without the `REX_*` variables and have
-//! no use for a session.
-//!
-//! Nothing secret is ever given to `rex`: the proxy's token comes out of
-//! it (the block's answer to `proxy`) and never goes in.
-
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -18,13 +10,9 @@ use std::time::{Duration, Instant};
 use crate::block::{self, Event, Ids, Known, Pace, Page, Report};
 use crate::notes::note;
 
-/// The variables that say which authorities a program believes. The host
-/// changes them for the engine; `rex` must go on believing the real ones.
 const TRUST: [&str; 2] = ["NIX_SSL_CERT_FILE", "SSL_CERT_FILE"];
-/// How long a forward gets to say where it listens.
 const FORWARD_STARTS: Duration = Duration::from_secs(15);
 const ENDS: Duration = Duration::from_secs(3);
-/// A stream of events that lasted this long was a server that answered.
 const STEADY: Duration = Duration::from_secs(5);
 pub const GONE: &str = "The session's server is not answering: this page no longer follows its \
                         block, and where it goes is not kept. Trying again.";
@@ -33,8 +21,6 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Why a `rex` command failed, from what it wrote: its error without the
-/// prefix, or else its last line.
 fn why(stderr: &str) -> String {
     let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
     let error = lines().find_map(|l| l.strip_prefix("Error: "));
@@ -43,7 +29,6 @@ fn why(stderr: &str) -> String {
     said.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
-/// Asks a process this one started to end, by its id.
 fn end(pid: u32) {
     let _ = Command::new("kill")
         .args(["-TERM", "--", &pid.to_string()])
@@ -51,7 +36,6 @@ fn end(pid: u32) {
         .status();
 }
 
-/// How `rex` is run for one block.
 pub struct Rex {
     program: String,
     pub ids: Ids,
@@ -70,7 +54,6 @@ impl Rex {
         }
     }
 
-    /// The same `rex`, believing the same authorities, for another block.
     pub fn like(&self, ids: Ids) -> Self {
         Rex {
             program: self.program.clone(),
@@ -105,7 +88,6 @@ impl Rex {
             .spawn()
             .map_err(|e| format!("{program}: {e}"))?;
         if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
-            // A command that ended without reading says why below.
             let _ = stdin.write_all(input.as_bytes());
         }
         let output = child
@@ -118,24 +100,19 @@ impl Rex {
         }
     }
 
-    /// The block's answer to a method that takes nothing.
     pub fn ask(&self, method: &str) -> Result<String, String> {
         self.run(&block::asks(&self.program, &self.ids, method), None)
             .map_err(|why| format!("{} did not answer {method}: {why}", self.ids.block))
     }
 
-    /// The block's page.
     pub fn state(&self) -> Result<Page, String> {
         self.ask("state").and_then(|answer| block::state(&answer))
     }
 
-    /// The block's answer to a method that is given something.
     fn tell(&self, method: &str, args: &str) -> Result<String, String> {
         self.run(&block::tells(&self.program, &self.ids, method), Some(args))
     }
 
-    /// Has the block's session make an empty page in a window of its own,
-    /// on the same server. The new page's ids.
     pub fn add(&self) -> Result<Ids, String> {
         let made = self
             .run(&block::adds(&self.program, &self.ids), None)
@@ -150,18 +127,13 @@ impl Rex {
     }
 }
 
-/// A port of this machine carried to the proxy's on the server's.
 pub struct Forward {
     child: Child,
     rex: Rex,
-    /// The proxy's port on the server, and where this machine's end
-    /// listens: the engine was told that address once and looks nowhere
-    /// else.
     port: u16,
     address: String,
 }
 
-/// Starts `rex forward open` and waits for it to say where it listens.
 fn forward(rex: &Rex, port: u16, on: Option<u16>) -> Result<(Child, String), String> {
     let line = block::forwards(&rex.program, &rex.ids, port, on);
     let mut child = rex
@@ -192,7 +164,6 @@ fn forward(rex: &Rex, port: u16, on: Option<u16>) -> Result<(Child, String), Str
     }
 }
 
-/// Ends a `rex` this process started: asked to, then made to.
 fn stop(child: &mut Child) {
     end(child.id());
     let until = Instant::now() + ENDS;
@@ -207,8 +178,6 @@ fn stop(child: &mut Child) {
 }
 
 impl Forward {
-    /// Starts the forward on a free port of this machine and waits for it
-    /// to say where it listens.
     pub fn open(rex: Rex, port: u16) -> Result<(Forward, String), String> {
         let (child, address) = forward(&rex, port, None)?;
         let forward = Forward {
@@ -220,15 +189,10 @@ impl Forward {
         Ok((forward, address))
     }
 
-    /// Whether the forward has ended by itself: its server restarted, the
-    /// network went, or someone closed it.
     pub fn gone(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Opens an ended forward again, on the address it had. One that
-    /// comes up anywhere else is no use and is ended: the port may have
-    /// been taken meanwhile.
     pub fn reopen(&mut self) -> Result<(), String> {
         let _ = self.child.wait();
         let on = block::loopback(&self.address);
@@ -244,33 +208,23 @@ impl Forward {
         Ok(())
     }
 
-    /// Ends the forward with the host.
     pub fn close(mut self) {
         stop(&mut self.child);
     }
 }
 
 struct Mail {
-    /// The reports, each with the revision the window knew of when it was
-    /// made.
     pace: Pace<(Report, u64)>,
     known: Known,
-    /// The window is closed: send what waits, or drop it, and stop.
     closing: Option<bool>,
 }
 
-/// Tells one block what its window reports, off the host's main loop: a
-/// `rex` that is slow or fails holds up nothing but the next report. One
-/// that fails is sent again until the block takes it.
 pub struct Reporter {
     mail: Arc<(Mutex<Mail>, Condvar)>,
     sender: JoinHandle<()>,
 }
 
 impl Reporter {
-    /// `known` is the revision the window opened on. `missed` is given the
-    /// address the block was asked to go to when its answer to a report
-    /// shows that the window did not hear of it.
     pub fn start<F>(rex: Arc<Rex>, known: Known, missed: F) -> Reporter
     where
         F: Fn(String) + Send + 'static,
@@ -292,8 +246,6 @@ impl Reporter {
                 if let Some(last) = mail.closing {
                     let waiting = mail.pace.last();
                     drop(mail);
-                    // One try: a server that does not answer must not keep
-                    // the host.
                     if let Some(Err(why)) = waiting.filter(|_| last).map(|report| send(&report)) {
                         let block = &rex.ids.block;
                         note!("webxy: {block} was not told where its page was at the end: {why}");
@@ -311,8 +263,6 @@ impl Reporter {
                                 missed(url);
                             }
                         }
-                        // Said once for each time the block stops taking
-                        // reports.
                         Err(why) => {
                             if mail.pace.failed(report, Instant::now()) {
                                 let block = &rex.ids.block;
@@ -337,7 +287,6 @@ impl Reporter {
         Reporter { mail, sender }
     }
 
-    /// The window says where its page is, knowing what it knows now.
     pub fn offer(&self, report: Report) {
         let mut mail = held(&self.mail.0);
         let base = mail.known.0;
@@ -345,26 +294,19 @@ impl Reporter {
         self.mail.1.notify_all();
     }
 
-    /// See [`Known::asked`].
     pub fn asked(&self, revision: Option<u64>) -> bool {
         held(&self.mail.0).known.asked(revision)
     }
 
-    /// See [`Known::caught_up`].
     pub fn caught_up(&self, page: &Page) -> Option<String> {
         held(&self.mail.0).known.caught_up(page)
     }
 
-    /// The window has closed. Its last report is sent if `last` (a closed
-    /// block takes none); this does not wait for that.
     pub fn close(&self, last: bool) {
         held(&self.mail.0).closing = Some(last);
         self.mail.1.notify_all();
     }
 
-    /// Waits, no longer than `until`, for what was to be sent: the report
-    /// that is on its way and the last one, each tried once. After
-    /// [`Reporter::close`].
     pub fn join(self, until: Instant) {
         while !self.sender.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
@@ -372,18 +314,13 @@ impl Reporter {
     }
 }
 
-/// What a session has for its blocks' windows.
 pub enum News {
     Event(String, Event),
-    /// What to say of the session's server; empty when it answers again,
-    /// and events may have been missed until then.
     Server(String),
 }
 
-/// Follows one session's events, for all of its blocks that have windows.
 pub struct Follower {
     stop: Arc<AtomicBool>,
-    /// The running `rex events`, while there is one.
     pid: Arc<Mutex<Option<u32>>>,
 }
 
@@ -395,7 +332,6 @@ impl Follower {
         Self::steady(rex, news, STEADY)
     }
 
-    /// `steady` is how long a stream lasts before its server is back.
     fn steady<F>(rex: Rex, news: F, steady: Duration) -> Follower
     where
         F: Fn(News) + Send + Sync + 'static,
@@ -407,7 +343,6 @@ impl Follower {
         Follower { stop, pid }
     }
 
-    /// Ends the following; its `rex events` is asked to end, by its id.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         // Held while the signal goes, so the id is still that process's.
@@ -418,7 +353,6 @@ impl Follower {
     }
 }
 
-/// Sleeps unless told to stop; false when it was.
 fn rest(wait: Duration, stop: &AtomicBool) -> bool {
     let until = Instant::now() + wait;
     while Instant::now() < until {
@@ -438,8 +372,6 @@ fn follow(
     running: &Mutex<Option<u32>>,
 ) {
     let line = block::follows(&rex.program, &rex.ids);
-    // Which run of `rex events` this is, and whether the server is being
-    // said to be gone.
     let run = Arc::new(AtomicU64::new(0));
     let gone = Arc::new(AtomicBool::new(false));
     let mut tries = 0;
@@ -460,7 +392,6 @@ fn follow(
                 }
                 let this = run.fetch_add(1, Ordering::Relaxed) + 1;
                 if gone.load(Ordering::Relaxed) {
-                    // Events that go on coming are a server that is back.
                     let (run, gone, news, stop) =
                         (run.clone(), gone.clone(), news.clone(), stop.clone());
                     std::thread::spawn(move || {
@@ -480,7 +411,6 @@ fn follow(
                 run.fetch_add(1, Ordering::Relaxed);
                 let mut running = held(running);
                 if matches!(child.try_wait(), Ok(None)) {
-                    // Its output ended and it did not: nothing more comes of it.
                     end(child.id());
                 }
                 let _ = child.wait();
@@ -554,8 +484,6 @@ pub(crate) mod tests {
         assert!(!set.iter().any(|(name, _)| *name == "WEBXY_TOKEN"));
     }
 
-    /// A `rex` that is `tests/rex.sh`, for a session that is a folder of
-    /// this test's: the files there say what it answers.
     pub(crate) fn stand_in(name: &str) -> (Rex, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("webxy-rex-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -588,17 +516,13 @@ pub(crate) mod tests {
         assert_eq!(address, "127.0.0.1:41000");
         assert!(!forward.gone());
 
-        // The server restarted, or someone closed it.
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
-        // It asks for the port it had, not for the one a new forward gets.
         std::fs::write(dir.join("port"), "42000").unwrap();
         forward.reopen().unwrap();
         assert!(!forward.gone());
         assert_eq!(forward.address, "127.0.0.1:41000");
 
-        // One that comes back somewhere else is no way to the proxy: the
-        // engine would go on asking the old address.
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
         std::fs::write(dir.join("moves"), "").unwrap();
@@ -609,7 +533,6 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Waits for something another thread does.
     fn until(what: &str, mut there: impl FnMut() -> bool) {
         let until = Instant::now() + Duration::from_secs(20);
         while !there() {
@@ -626,10 +549,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The reports the stand-in was given: the address and the base.
     pub(crate) fn reported(dir: &std::path::Path) -> Vec<(String, u64)> {
         let told = std::fs::read_to_string(dir.join("told")).unwrap_or_default();
-        // The last line may be half written.
         told.split_inclusive('\n')
             .filter(|line| line.ends_with('\n'))
             .filter_map(|line| line.strip_prefix("report "))
@@ -645,7 +566,6 @@ pub(crate) mod tests {
         held(&reporter.mail.0).known.0
     }
 
-    /// Whether a report waits, and so has failed if none was offered since.
     fn waits(reporter: &Reporter) -> bool {
         let mail = held(&reporter.mail.0);
         mail.pace.wait(Instant::now()).is_some()
@@ -663,14 +583,26 @@ pub(crate) mod tests {
         reporter.offer(at("https://a.example/"));
         until("the answer", || known(&reporter) == 8);
         reporter.offer(at("https://b.example/"));
-        until("the second", || reported(&dir).len() == 2);
-        // One made before an event the window then follows keeps its base.
-        reporter.offer(at("https://c.example/"));
+        reporter.close(true);
+        reporter.join(soon());
+        let all = [("a", 3), ("b", 8)];
+        let all = all.map(|(name, base)| (format!("https://{name}.example/"), base));
+        assert_eq!(reported(&dir), all);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_report_made_before_an_event_keeps_the_revision_it_was_based_on() {
+        let (rex, dir) = stand_in("before");
+        std::fs::write(dir.join("answer"), r#"{"revision":8}"#).unwrap();
+        let reporter = Reporter::start(Arc::new(rex), Known(8), |url| panic!("sent to {url}"));
+        reporter.offer(at("https://a.example/"));
+        until("the first", || reported(&dir).len() == 1);
+        reporter.offer(at("https://b.example/"));
         assert!(reporter.asked(Some(9)));
         reporter.close(true);
         reporter.join(soon());
-        let all = [("a", 3), ("b", 8), ("c", 8)];
-        let all = all.map(|(name, base)| (format!("https://{name}.example/"), base));
+        let all = ["a", "b"].map(|name| (format!("https://{name}.example/"), 8));
         assert_eq!(reported(&dir), all);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -688,7 +620,6 @@ pub(crate) mod tests {
         std::fs::remove_file(dir.join("refuse")).unwrap();
         until("the second try", || known(&reporter) == 4);
         assert!(!waits(&reporter));
-        // As it was made, and taken once.
         let one = ("https://a.example/".to_owned(), 3);
         let all = reported(&dir);
         assert!(all.len() >= 2 && all.iter().all(|report| *report == one));
@@ -710,7 +641,6 @@ pub(crate) mod tests {
         reporter.offer(at("https://a.example/"));
         let to = went.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(to, "https://b.example/");
-        // The next one knows of it.
         reporter.offer(at("https://b.example/"));
         until("the next", || reported(&dir).len() == 2);
         assert_eq!(reported(&dir)[1].1, 6);
@@ -726,7 +656,6 @@ pub(crate) mod tests {
         std::fs::write(dir.join("refuse"), "no server").unwrap();
         let rex = Arc::new(rex);
         let started = || Reporter::start(rex.clone(), Known(3), |_| {});
-        // How many tries there were when the window closed, and after.
         let closed = |last: bool| {
             let before = reported(&dir).len();
             let reporter = started();
@@ -743,14 +672,11 @@ pub(crate) mod tests {
             }
             (tried, reported(&dir).len())
         };
-        // Refused again, it is not tried a third time.
         let (before, after) = closed(true);
         assert_eq!(after, before + 1);
-        // A closed block is told nothing.
         let (before, after) = closed(false);
         assert_eq!(after, before);
 
-        // A `rex` that does not come back is left.
         std::fs::write(dir.join("slow"), "3").unwrap();
         let before = reported(&dir).len();
         let reporter = started();
@@ -789,8 +715,6 @@ pub(crate) mod tests {
         };
         assert_eq!(next(), "https://a.example/");
         assert_eq!(next(), GONE);
-        // The second stream ends too, which is not said again; the third
-        // stays, and its server is back.
         assert_eq!(next(), "https://a.example/");
         until("the second end", || held(&follower.pid).is_none());
         std::fs::write(dir.join("stay"), "").unwrap();
@@ -799,7 +723,6 @@ pub(crate) mod tests {
 
         follower.stop();
         until("the end of rex", || held(&follower.pid).is_none());
-        // Nothing is started or said after that.
         let end = said.recv_timeout(Duration::from_secs(20)).err();
         assert_eq!(end, Some(mpsc::RecvTimeoutError::Disconnected));
         std::fs::remove_dir_all(&dir).unwrap();

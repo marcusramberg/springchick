@@ -9,6 +9,7 @@ license.workspace = true
 server = ["dep:rcgen"]
 
 [dependencies]
+webxy-state = { path = "../webxy-state" }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 rcgen = { version = "0.14", optional = true }

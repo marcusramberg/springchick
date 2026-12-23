@@ -35,7 +35,6 @@ pub struct Attached {
     pub name: String,
     pub host: String,
     pub endpoint: String,
-    /// The blocks shown, terminals and web pages, in the session's order.
     pub blocks: Vec<Block>,
     /// Other clients attached to it, as its watch told last.
     pub others: Vec<String>,
@@ -122,8 +121,6 @@ pub enum Event {
         block: String,
         went: Result<Went, String>,
     },
-    /// The server made the blocks of one kind, asked for here, in the
-    /// session.
     Made {
         session: String,
         blocks: Vec<String>,
@@ -201,8 +198,6 @@ pub enum Effect {
         session: String,
         blocks: Vec<String>,
     },
-    /// A web page's block is no longer in its session, closed or taken out
-    /// of every window there: its window, here or on its way, closes.
     Shut {
         session: String,
         block: String,
@@ -247,8 +242,6 @@ pub struct Sessions {
     /// without moving the view or the focus: which block made them, and so
     /// whether the user is in it, is not known.
     aside: HashSet<(String, String)>,
-    /// Web pages made from here, by session, that no view has shown yet: a
-    /// view read before one was made does not say it is gone.
     unseen: HashSet<(String, String)>,
 }
 
@@ -556,9 +549,6 @@ impl Sessions {
                     blocks: restacked,
                 });
             }
-            // A page the view showed and shows no more, and that went to no
-            // other session, has nothing left to show. A terminal's window
-            // is its client's to close.
             let shows = |block: &str| blocks.iter().any(|b| b.id == block);
             self.unseen.retain(|(s, b)| *s != id || !shows(b));
             let unseen = &self.unseen;
@@ -1646,7 +1636,6 @@ mod tests {
         assert!(desk.take(nowhere).is_empty());
     }
 
-    /// What a watch tells of session `A`: its blocks, each at home there.
     fn showing(blocks: Vec<Block>) -> Event {
         let mut seen = Seen::default();
         seen.sessions.push((A.to_owned(), Some(Vec::new())));
@@ -1713,7 +1702,6 @@ mod tests {
         let mut desk = desk();
         let all = vec![block("block:1"), block("block:2"), page("block:p")];
         desk.take(showing(all));
-        // The terminal and the page both closed on the server.
         let left = vec![block("block:1")];
         assert_eq!(desk.take(showing(left)), [shut("block:p")]);
         assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
