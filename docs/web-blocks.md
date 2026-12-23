@@ -4,8 +4,9 @@ Two prototypes live on `feat/web-block`.
 
 1. **Webxy, a browser whose profile lives on a server**: the spec at
    <https://claude.ai/artifact/9ronnwWTA4eTbncFu7fVeq>. `webxy-proxy` and
-   `webxy`, and `webxy-block`, which makes a page a block of a Rex session
-   that springchick shows as a column. Below, to "A block's server".
+   `webxy`, `webxy-way`, which is the way between the two, and
+   `webxy-block`, which makes a page a block of a Rex session that
+   springchick shows as a column. Below, to "A block's server".
 2. **A terminal block's server opened as web**, from the platform overview:
    LibreWolf on a Rex forward. The rest of this page, from "A block's server".
 
@@ -50,7 +51,8 @@ runs the engine and draws the page.
 ```bash
 webxy example.com                          # the profile is this machine's
 ssh -N -L 7298:127.0.0.1:7298 SERVER &     # from another machine
-WEBXY_TOKEN=$(ssh SERVER cat .local/state/webxy/token) webxy example.com
+WEBXY_TOKEN=$(ssh SERVER cat .local/state/webxy/token) \
+  WEBXY_PIN=$(ssh SERVER cat .local/state/webxy/pin) webxy example.com
 ```
 
 With no `--proxy` and no `$WEBXY_PROXY`, `webxy` uses `127.0.0.1:7298` and,
@@ -64,25 +66,64 @@ Log in on one machine, open the site on the other, and it is logged in.
 
 Anyone the proxy lets in is logged in as its owner on every site, so it
 asks for a token: 64 hex digits it makes on first run and keeps in
-`token` in its state folder, readable by its owner only. `webxy` reads that
-file when the proxy is this machine's; from another machine give it with
-`--token` or `$WEBXY_TOKEN`. Before the token is sent anywhere, what
-listens has to show that it knows it (`/hello`), so something else that
-took the port is refused. That proof is of the moment it is asked for: the
-host asks when it starts and each time it has had to open its way to the
-proxy again, and between those the engine sends the token with every
-request to whatever listens on the port then. So if the proxy or a forward
-dies under open windows, another user of the machine who takes the freed
-port before the host notices (it looks every five seconds) is sent the
-token, and `/hello` can be passed on to the real proxy by something in
-between. Then `webxy` takes the proxy's authority (from
+`token` in its state folder, readable by its owner only.
+
+The token is said to the proxy and to nothing else that may listen where
+the proxy did. The proxy answers on its port with TLS, under a certificate
+of its own that it makes on first run (`tls.pem` and `tls.key` in its state
+folder). That certificate signs nothing and answers for no site; it is not
+the authority below. Its SHA-256 is the proxy's pin, 64 hex digits in
+`pin` beside the token. A window knows the pin before it connects, from
+where it has the token and never from what listens: `webxy` reads both
+files when the proxy is this machine's, a block gives both, and from
+another machine both are given, with `--token` and `--pin` or `$WEBXY_TOKEN`
+and `$WEBXY_PIN`. A token with no pin is refused, and said. Each connection
+is opened so: the certificate with that pin answers the handshake, which
+only the holder of its key can, and then the first line says who is asking
+and the token (`webxy WINDOW TOKEN`). Every request on the connection is
+that window's, and none carries the token. Something else that has the port
+(the proxy or a forward died under open windows, and another user of the
+machine took the port) is sent the start of a TLS handshake and no more,
+whether it answers itself or passes what it gets on to the real proxy. The
+certificate is known by its pin alone, so it names no address and is held
+to no date. A greeting without the token is answered 407 and closed, and
+nothing at all is answered in the clear.
+
+The engine never has the token. What it holds it sends to whatever listens
+where its proxy was, and it has no way to know a proxy by a pin. So the
+profile's host ("One host", below) runs a relay on a
+port of this machine's loopback, and that is the engine's proxy: the engine
+speaks plain HTTP to it and shows it a secret made when the relay started,
+which is the relay's alone and worth nothing once the host is gone. A
+connection that shows the secret in its first request is carried whole to
+the proxy, behind the host's greeting; one that does not is asked for it
+(407) and nothing is opened for it. When the relay cannot reach the proxy
+the engine is answered 502 with the reason, and the host's log says it
+once.
+
+Then `webxy` takes the authority the proxy answers for sites with (from
 the state folder when the proxy is this machine's, else from
-`http://webxy.proxy/ca.pem`) and the engine trusts only that. Every request
-without the token gets a 407, and the proxy's own pages (the authority, the
-storage) answer only to `webxy` itself, never to a page. It still listens on
-`127.0.0.1` unless told otherwise (`--listen`): the token crosses in the
-clear, so off this machine use a forwarded port or the tailnet.
-`--profile NAME` keeps a separate set of cookies and storage.
+`http://webxy.proxy/ca.pem`, asked inside such a connection) and the engine
+trusts only that. The proxy's own pages (the authority, the storage) answer
+only to `webxy` itself, never to a page. It still listens on `127.0.0.1`
+unless told otherwise (`--listen`). `--profile NAME` keeps a separate set
+of cookies and storage.
+
+Requests are read by a part of the proxy that listens on TCP alone, on a
+port of loopback the proxy picks. Only what came in by the TLS port and
+said the token is believed there: a connection made to that port directly
+is refused everything (403).
+
+Seen with the engine (WebKitGTK 2.54.1, a build tree, a headless sway) on
+one machine, against a proxy named with `--proxy`, `$WEBXY_TOKEN` and
+`$WEBXY_PIN`: a page over `http` and a fetch over `https` through the
+relay; with the proxy stopped under the open window and something else
+listening on its port, the host's next ask got it the start of a TLS
+handshake and no token, and the host's log said what listened was not the
+proxy; with the proxy started again the storage went back at closing. Not
+tried: the engine asking while something else has the port (tests cover
+the relay there, not the engine), two machines, a `rex forward`, a block's
+window, the Nix package.
 
 ### One host for a profile on a machine
 
@@ -133,9 +174,11 @@ While it runs the host looks every five seconds whether its way to the
 proxy stands: the forward's `rex` for another machine's proxy, the
 listening port for this machine's. A forward that ended is opened again on
 the port it had, which is where the engine looks for the proxy; this
-machine's proxy is started again. What listens then shows again that it
-knows the token. While the proxy cannot be reached, or does not answer the
-host, the windows say so under their address fields.
+machine's proxy is started again. The proxy is then met again: it answers
+with its certificate and takes the token. While the proxy cannot be
+reached, or what listens there is not the proxy, the windows say so under
+their address fields; what listens there meanwhile is told nothing by the
+host or by the engine.
 
 Ctrl+N in a window opens another on the empty page, with the address field
 ready. The host opens it in the same drawing process, so no `webxy` is run
@@ -170,7 +213,14 @@ restarts.
   travels whole and unpacked into memory each time.
 - Open tabs and history are not kept on the server for a plain window; one
   window is one page. A block's window keeps its page in its block (below).
-- The trust rests on `NIX_SSL_CERT_FILE`, which nixpkgs' GnuTLS reads.
+- One token lets every client in, and is never changed: a token for each
+  client machine, which the proxy could take back, is not there.
+- The relay listens on `127.0.0.1`, where any user of the machine can
+  connect. Without its secret they are answered 407, but the port is not
+  the owner's alone as a socket in a folder would be; the engine takes no
+  such proxy.
+- The engine's trust rests on `NIX_SSL_CERT_FILE`, which nixpkgs' GnuTLS
+  reads.
 - Sound and video are GStreamer's: the Nix package puts its plugins (base,
   good, bad, libav) on `webxy`'s plugin path. Without a sink for sound
   WebKit's page process aborts on the first media element, so a `webxy` run
@@ -269,15 +319,16 @@ rex block close BLOCK
 - `navigate` is anyone's: it stores the address, forgets the title, keeps
   the session, and sends `navigate_asked {url, revision}`, which the window
   follows, and `state_changed`. Asked for the address it has, it asks again.
-- `proxy` answers `address`, `token`, `ca_pem` and `profile`. If nothing
-  listens on the address it starts `webxy-proxy` (the one beside
+- `proxy` answers `address`, `token`, `pin`, `ca_pem` and `profile`. If
+  nothing listens on the address it starts `webxy-proxy` (the one beside
   `webxy-block`, else from the server's `PATH`) with the settings' `--listen`
   and `--profile`, in a process group of its own, its output in `proxy.log`
-  in the plugin's state folder, and waits up to five seconds. Then it has the
-  listener prove the token (`/hello`) before it answers. The token and
-  `ca.pem` are read from the proxy's state folder, which is the same for both
-  since the proxy inherits the plugin's environment, and the plugin the
-  server's. The proxy outlives the plugin and the server.
+  in the plugin's state folder, and waits up to five seconds. The token, the
+  pin and `ca.pem` are read from the proxy's state folder, which is the same
+  for both since the proxy inherits the plugin's environment, and the plugin
+  the server's. The plugin says nothing to what listens: the window, given
+  the pin, says the token only to the proxy. The proxy outlives the plugin
+  and the server.
 
 Each page is written to `block_<uuid>.json` in the plugin's state folder
 (the `state_dir` of the server's hello:
@@ -294,16 +345,16 @@ webxy --block block:UUID --session session:UUID [--server ENDPOINT]
 ```
 
 `--server` is the session's Rex server as `rex -S` takes it; left out, it
-is `$REX_SERVER`, or rex's own. An address, `--proxy`, `--token` and
-`--take` do not go with `--block`: the block says them. `webxy` speaks to
+is `$REX_SERVER`, or rex's own. An address, `--proxy`, `--token`, `--pin`
+and `--take` do not go with `--block`: the block says them. `webxy` speaks to
 Rex by running `rex` (`$WEBXY_REX` if set, else the one on `PATH`), never
 starting a server that is not there, and nothing secret is ever given to
 it.
 
 - The `webxy` that is run asks the block for its `proxy`, which says which
-  profile's host to join or start. The host has what listens at the address
-  show that it knows the token, as for any proxy, and the engine trusts the
-  authority the block gave. A block's window on the machine of its Rex
+  profile's host to join or start. The host says the token at the address
+  only to what answers with the certificate of the pin the block gave, as
+  for any proxy, and the engine trusts the authority the block gave. A block's window on the machine of its Rex
   server joins the same host as a plain `webxy` there on the same address.
 - A server reached over a Unix socket is this machine's and its proxy is
   reached at its address. Any other server is another machine's: the host
@@ -480,7 +531,12 @@ Limits, plainly:
 - `proxy` says the profile of the settings. A proxy that already listened
   there, started by hand with another, is not asked which it has.
 - The address is the server's loopback: a window elsewhere reaches it
-  through `rex forward`.
+  through `rex forward`, and the TLS is the window's with the proxy, inside
+  the forward.
+- A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
+  work with ones from after: the plugin's answer has no pin for the window,
+  or the proxy answers in the clear and is told nothing. Update the three
+  together on each machine.
 - A block's file stays if its session is deleted while the plugin is not
   running.
 - `WEBXY_BLOCK_LOG=FILE` in the plugin's `env` logs every line read and
