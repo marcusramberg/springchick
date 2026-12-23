@@ -1,13 +1,8 @@
-//! Talking to the profile's proxy itself, at the name it answers to. Every
-//! connection is one the proxy's own certificate answered, and the token is
-//! said inside it and nowhere else (`webxy-way`).
-
 use std::io::{ErrorKind, Read, Write};
 use std::time::Duration;
 
 use webxy_way::{Pin, Way};
 
-/// How long an answer may take; a call made from the main loop gives less.
 pub const PATIENT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
@@ -30,15 +25,15 @@ impl Answer {
     }
 }
 
-/// A secret as the proxy keeps it: 64 lowercase hex digits.
+pub const REFUSED: &str = "the proxy refused the token";
+pub const NOT_A_PROXY: &str = "is not a webxy proxy";
+
 pub fn token(text: &str) -> Option<String> {
     let text = text.trim();
-    webxy_way::hex64(text).then(|| text.to_owned())
+    webxy_state::hex64(text).then(|| text.to_owned())
 }
 
-/// A request to the proxy's own pages. `X-Webxy` is what a page's script
-/// cannot send here. Who asks, and the token, were said when the
-/// connection opened.
+/// `X-Webxy` is what a page's script cannot send here.
 fn head(method: &str, path: &str, length: usize) -> String {
     format!(
         "{method} http://webxy.proxy{path} HTTP/1.1\r\nHost: webxy.proxy\r\n\
@@ -55,27 +50,22 @@ fn converse(mut stream: impl Read + Write, head: &str, body: &[u8]) -> Result<An
     let mut raw = Vec::new();
     match stream.read_to_end(&mut raw) {
         Ok(_) => {}
-        // An end without TLS's own goodbye: whether the answer is whole
-        // is told from its length.
+        // An end without TLS's own goodbye.
         Err(e) if e.kind() == ErrorKind::UnexpectedEof => {}
         Err(e) => return Err(e.to_string()),
     }
     parse(&raw).map_err(str::to_owned)
 }
 
-/// The profile's proxy, how it is known, and who this window is to it.
 #[derive(Clone)]
 pub struct Proxy {
     pub address: String,
-    /// Which certificate is the proxy's. It comes from where the token
-    /// does, never from what listens at the address.
     pub pin: Pin,
     pub window: String,
     pub token: String,
 }
 
 impl Proxy {
-    /// The way to the proxy, for whatever carries the engine's requests.
     pub fn way(&self) -> Way {
         Way {
             address: self.address.clone(),
@@ -85,18 +75,15 @@ impl Proxy {
         }
     }
 
-    /// Finds the proxy at the address: what listens there answers with the
-    /// proxy's certificate, and takes the token. Something else that has
-    /// the port is told nothing.
     pub fn meet(&self) -> Result<(), String> {
         match self.ask("GET", "/", &[], Duration::from_secs(10)) {
             Ok(answer) if answer.status == 200 => Ok(()),
             Ok(answer) if answer.status == 407 => Err(format!(
-                "the proxy at {} refused the token: it is another proxy's, or an old one",
+                "{}: {REFUSED}: it is another proxy's, or an old one",
                 self.address
             )),
             Ok(answer) => Err(format!(
-                "{} answered {} where a webxy proxy says what it keeps",
+                "{} {NOT_A_PROXY}: it answered {}",
                 self.address, answer.status
             )),
             Err(why) => Err(why),
@@ -120,7 +107,7 @@ impl Proxy {
 }
 
 fn parse(raw: &[u8]) -> Result<Answer, &'static str> {
-    const NOT: &str = "is not a webxy proxy";
+    const NOT: &str = NOT_A_PROXY;
     const CUT: &str = "the answer was cut short";
     let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or(NOT)?;
     let head = std::str::from_utf8(&raw[..end]).map_err(|_| NOT)?;
@@ -148,8 +135,6 @@ fn parse(raw: &[u8]) -> Result<Answer, &'static str> {
     let body = if named("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
         unchunk(rest).ok_or(CUT)?
     } else {
-        // Without a length there is no telling a whole answer from one the
-        // connection dropped in the middle of.
         let length: usize = named("content-length")
             .ok_or("the answer does not say how long it is")?
             .parse()
@@ -240,7 +225,6 @@ mod tests {
 
     #[test]
     fn an_answer_that_ends_without_a_goodbye_is_whole_if_its_length_says_so() {
-        /// Says `answer`, then ends as a connection cut under TLS does.
         struct Cut(std::io::Cursor<Vec<u8>>);
         impl Read for Cut {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {

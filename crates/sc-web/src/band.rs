@@ -1,17 +1,9 @@
-//! The band across a web block's window: back and forward at its left end,
-//! then the page's title. Sizes are logical px; `scale` makes them physical.
-
 use sc_layout::Rect;
 
-/// The band's height.
 pub const HEIGHT: f32 = 28.0;
-/// From the band's ends to what it holds.
 const PAD: f32 = 6.0;
-/// A button's width; it is as high as the band.
 const BUTTON: f32 = 32.0;
-/// Between the buttons and the title.
 const GAP: f32 = 8.0;
-/// Narrower than this, a band is a column still opening: nothing to press.
 const MIN: f32 = 120.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,10 +13,6 @@ pub enum Button {
 }
 
 impl Button {
-    /// The keys that say it to the browser, by xkb keysym name, held
-    /// together: the first chord the keymap has every key of is the one to
-    /// send. Alt and an arrow, with either Alt since a layout may give one
-    /// away, else the key a keyboard has for it.
     pub fn chords(self) -> [&'static [&'static str]; 3] {
         match self {
             Button::Back => [&["Alt_L", "Left"], &["Alt_R", "Left"], &["XF86Back"]],
@@ -32,15 +20,12 @@ impl Button {
         }
     }
 
-    /// The first of [`Self::chords`] that `code` knows every key of, as
-    /// what it gave for each.
     pub fn chord<K>(self, mut code: impl FnMut(&str) -> Option<K>) -> Option<Vec<K>> {
         let mut chords = self.chords().into_iter();
         chords.find_map(|chord| chord.iter().map(|key| code(key)).collect())
     }
 }
 
-/// Where a band's parts are, physical px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub back: Rect,
@@ -57,7 +42,6 @@ impl Layout {
     }
 }
 
-/// The parts of the band at `band`, or `None` while it has no room.
 pub fn layout(band: Rect, scale: f32) -> Option<Layout> {
     if band.w < MIN * scale {
         return None;
@@ -80,7 +64,6 @@ pub fn layout(band: Rect, scale: f32) -> Option<Layout> {
     })
 }
 
-/// The button of the band at `band` under (`x`, `y`).
 pub fn hit(band: Rect, scale: f32, x: f32, y: f32) -> Option<Button> {
     let layout = layout(band, scale)?;
     [Button::Back, Button::Forward]

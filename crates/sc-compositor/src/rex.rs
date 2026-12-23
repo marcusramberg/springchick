@@ -88,7 +88,6 @@ pub(crate) struct Found {
     session: Session,
     /// For [`sc_rex::connect`].
     endpoint: String,
-    /// Its blocks that are shown, in the session's order.
     blocks: Vec<sc_rex::view::Block>,
 }
 
@@ -162,9 +161,7 @@ enum Ask {
     /// which is already attached and spared the dial-and-handshake a fresh
     /// one costs. With an app, the block runs it.
     NewBlock(String, Option<App>),
-    /// A new web page on `url` in the session, in a window of its own as a
-    /// new shell is; asked as `ask`. Its asker is told there is none at
-    /// `until`, and none is made after.
+    /// None is made after `until`: its asker was told then that there is none.
     NewPage {
         ask: u64,
         session: String,
@@ -190,8 +187,10 @@ pub(crate) enum Told {
     /// The blocks asked for in a session, or why none came.
     /// With the id of the app the block was for.
     Made(Made, Option<String>),
-    /// The page asked for as `ask`, or why none came.
-    Paged { ask: u64, made: Made },
+    Paged {
+        ask: u64,
+        made: Made,
+    },
 }
 
 /// Everything a Rex thread tells the compositor.
@@ -199,20 +198,25 @@ pub(crate) enum RexNews {
     /// What this machine's server's host list is, or what asking it did.
     Hosts(HostsTold),
     /// What search `search` has heard so far.
-    Answers { search: u64, answers: Answers },
+    Answers {
+        search: u64,
+        answers: Answers,
+    },
     /// Search `search` is over.
     Searched(u64),
     /// This machine's sessions, asked for on start.
     Restored(Vec<Found>),
     /// How making the session asked for as `ask` went.
-    Created { ask: u64, created: Created },
+    Created {
+        ask: u64,
+        created: Created,
+    },
     /// What the server's watch `watch` tells, in the order it came about.
     Watch {
         endpoint: String,
         watch: u64,
         told: Told,
     },
-    /// What a web block's forward tells.
     Web(crate::web::Told),
 }
 
@@ -340,7 +344,6 @@ impl Rex {
         self.news.told.take()
     }
 
-    /// For a thread that is no Rex thread to tell on the same channel.
     pub(crate) fn teller(&self) -> calloop::channel::Sender<RexNews> {
         self.news.tell.clone()
     }
@@ -867,8 +870,6 @@ impl Joined {
         end
     }
 
-    /// Makes one call and tells the sessions its answer. False when none
-    /// came in time to a call the watch can do without.
     fn make(&mut self, call: Call, told: &Teller) -> Result<bool, sc_rex::Error> {
         let now = Instant::now();
         match call {
@@ -931,10 +932,8 @@ impl Joined {
         Ok(true)
     }
 
-    /// Takes the events and makes the calls they ask for, until none is left
-    /// or the server let one's time run out: the beat is due by then, and its
-    /// ping tells a slow server from one that is gone. The rest, all of them
-    /// for ports, come after it.
+    /// Stops once the server let a call's time run out: the beat is due by then,
+    /// and its ping tells a slow server from one that is gone.
     fn settle(&mut self, told: &Teller) -> Result<(), sc_rex::Error> {
         loop {
             self.drain()?;
@@ -1796,9 +1795,6 @@ impl State {
         self.rex_take(Event::Relabel { session, label });
     }
 
-    /// Where `block` is, among the sessions attached here and then the
-    /// ones the last search found: its session, its server, and what to
-    /// call it, which is its window's title while it has one.
     pub(crate) fn rex_block_place(&self, block: &str) -> Option<(String, String, String)> {
         let of = |blocks: &[sc_rex::view::Block]| {
             let found = blocks.iter().find(|b| b.id == block);
@@ -1821,7 +1817,6 @@ impl State {
         Some((session, endpoint, title.unwrap_or(label)))
     }
 
-    /// The attached sessions' blocks, each with its session.
     pub(crate) fn rex_blocks(&self) -> impl Iterator<Item = (&Attached, &str)> {
         self.rex.attached.iter().flat_map(|(_, about)| {
             let blocks = about.blocks.iter();
@@ -2110,7 +2105,6 @@ impl State {
         Some(self.rex.attached.get(session)?.endpoint.as_str())
     }
 
-    /// Whether the session is attached here and not on its way out.
     pub(crate) fn rex_holds(&self, session: &str) -> bool {
         self.rex.attached.get(session).is_some_and(|a| !a.ended)
     }
@@ -2502,11 +2496,6 @@ impl State {
         true
     }
 
-    /// A new web page on the address `asker` typed, in the session in view:
-    /// a block of its own window there, as a new shell is, which opens
-    /// beside the focused window. `asker` hears the new block or why there
-    /// is none, when the server has answered; what is wrong before it is
-    /// asked comes back here.
     pub(crate) fn rex_page(&mut self, asker: crate::rex_page::Asker) -> Result<(), String> {
         let typed = asker.url();
         let url = sc_omnibar::as_url(typed).ok_or(format!("{typed} is not a web address"))?;
@@ -2754,10 +2743,6 @@ impl State {
         self.rex.beside.remove(&id);
     }
 
-    /// Has termxy open a window on the session's `block`, or starts the
-    /// window of a web page ([`Self::open_page`]), unless one is already
-    /// here or on its way: beside the focused window with `beside`, else
-    /// where the session's order has it.
     fn open_block(&mut self, session: &str, block: &str, beside: bool) {
         if self.rex_open().any(|(s, b)| s == session && b == block) {
             return;

@@ -1,6 +1,3 @@
-//! The secret a window says to use the proxy. Made on first run and kept
-//! beside the authority; whoever reads it is the profile's owner.
-
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -8,18 +5,18 @@ use std::path::Path;
 
 use aws_lc_rs::rand;
 
-pub const TOKEN: &str = "token";
+pub use webxy_state::TOKEN;
 
-/// The token in `dir`, made there if it is missing.
 pub fn load_or_make(dir: &Path) -> io::Result<String> {
     let path = dir.join(TOKEN);
     match fs::read_to_string(&path) {
         Ok(text) => {
-            let token = text.trim_end_matches(['\n', '\r']);
-            if !token_ok(token) {
+            let token = webxy_state::line(&text);
+            if !webxy_state::hex64(token) {
                 return Err(io::Error::other(format!(
-                    "{} is not 64 lowercase hex characters",
-                    path.display()
+                    "{} is not {}",
+                    path.display(),
+                    webxy_state::HEX64
                 )));
             }
             Ok(token.to_owned())
@@ -37,13 +34,6 @@ pub fn load_or_make(dir: &Path) -> io::Result<String> {
         }
         Err(err) => Err(err),
     }
-}
-
-fn token_ok(token: &str) -> bool {
-    token.len() == 64
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn random<const N: usize>() -> io::Result<[u8; N]> {
@@ -66,7 +56,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("webxy-proxy-token-{}", std::process::id()));
         crate::store::private_dir(&dir).unwrap();
         let first = load_or_make(&dir).unwrap();
-        assert!(token_ok(&first));
+        assert!(webxy_state::hex64(&first));
         let mode = fs::metadata(dir.join(TOKEN)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         fs::write(dir.join(TOKEN), format!("{first}\n")).unwrap();

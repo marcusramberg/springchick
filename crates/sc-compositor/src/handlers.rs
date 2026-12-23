@@ -122,7 +122,6 @@ impl XdgShellHandler for State {
         if self.is_from_term(surface.wl_surface()) {
             return;
         }
-        // One of the process that draws every page: its token says whose.
         if self.park_page_window(&surface) {
             return;
         }

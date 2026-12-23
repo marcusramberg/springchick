@@ -1,12 +1,8 @@
-//! The engine's data folder, packed to travel to the proxy and back.
-
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-/// Packs the files and folders under `dir`. Anything else there (a socket,
-/// a link) stays behind.
 pub fn pack(dir: &Path) -> io::Result<Vec<u8>> {
     let mut tar = tar::Builder::new(Vec::new());
     tar.follow_symlinks(false);
@@ -31,8 +27,6 @@ fn add(tar: &mut tar::Builder<Vec<u8>>, from: &Path, name: &Path) -> io::Result<
     Ok(())
 }
 
-/// Where an archive's entry goes under the folder it is unpacked in, or
-/// nothing for a name that would lead out of it.
 fn inside(name: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in name.components() {
@@ -52,9 +46,6 @@ fn folders(path: &Path) -> io::Result<()> {
         .create(path)
 }
 
-/// Unpacks into `dir`, which must not hold anything yet. The archive is
-/// not trusted: only files and folders come out of it, as this user's and
-/// for this user alone, and a name that leads out of `dir` refuses it all.
 pub fn unpack(bytes: &[u8], dir: &Path) -> io::Result<()> {
     folders(dir)?;
     if bytes.is_empty() {

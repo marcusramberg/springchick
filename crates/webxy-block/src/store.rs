@@ -1,7 +1,3 @@
-//! A block's page, written through to the plugin's state folder on every
-//! change. The server asks for snapshots only around a block's creation and
-//! before a planned stop, so after a crash this is what is newest.
-
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -9,10 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::page::Page;
 
-/// The file of a snapshot's folder that holds the page.
 pub const SNAPSHOT: &str = "state.json";
 
-/// Writes a file whole or not at all, for its owner alone.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.tmp"));
@@ -33,8 +27,6 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Where pages are kept: the `state_dir` of the server's hello. Before a
-/// hello there is nowhere, and nothing is kept.
 #[derive(Debug, Default)]
 pub struct Store {
     dir: Option<PathBuf>,
@@ -49,8 +41,6 @@ impl Store {
         self.dir.as_deref()
     }
 
-    /// A block's file. Its id is `block:<uuid>`; anything that is not a
-    /// letter, a digit or `-` becomes `_`, so the name stays in the folder.
     fn path(&self, block: &str) -> Option<PathBuf> {
         let name: String = block
             .chars()
@@ -86,7 +76,6 @@ impl Store {
     }
 }
 
-/// The page a snapshot's folder holds, if it holds one.
 pub fn read_snapshot(dir: &Path) -> Option<Page> {
     Page::from_kept(&fs::read_to_string(dir.join(SNAPSHOT)).ok()?)
 }
@@ -127,7 +116,6 @@ mod tests {
             .unwrap();
         store.write(BLOCK, &page).unwrap();
         assert_eq!(store.read(BLOCK).unwrap().revision, 1);
-        // Nothing but the page is left beside it.
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         store.remove(BLOCK);
         assert!(!path.exists());
@@ -164,6 +152,21 @@ mod tests {
         assert_eq!(read_snapshot(&dir), Some(page));
         fs::write(dir.join("state.json"), "half a pa").unwrap();
         assert_eq!(read_snapshot(&dir), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole_and_never_written_over() {
+        use std::io::Read;
+        let dir = folder("replace");
+        let path = dir.join("page");
+        write_private(&path, b"the old page").unwrap();
+        let mut old = fs::File::open(&path).unwrap();
+        write_private(&path, b"new").unwrap();
+        let mut held = String::new();
+        old.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "the old page");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

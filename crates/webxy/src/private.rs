@@ -1,22 +1,15 @@
-//! Folders and files no other user of this machine can read or plant:
-//! where the site storage is unpacked and the proxy's certificate is kept.
-
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-/// What a folder found where ours should be is.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
     Ours,
-    /// Ours, and no one else could write in it, but others can look in.
     Tighten,
     Refuse(&'static str),
 }
 
-/// Judges a folder by what `symlink_metadata` says of it, so a link is not
-/// a folder here.
 pub fn judge(is_dir: bool, owner: u32, me: u32, mode: u32) -> Found {
     if !is_dir {
         return Found::Refuse("is not a folder");
@@ -31,8 +24,6 @@ pub fn judge(is_dir: bool, owner: u32, me: u32, mode: u32) -> Found {
     }
 }
 
-/// Where the folder goes: under the user's runtime folder, or, without one,
-/// a folder of this user's own among the temporary files.
 pub fn place(runtime: Option<PathBuf>, temp: PathBuf, me: u32) -> PathBuf {
     match runtime.filter(|dir| dir.is_absolute()) {
         Some(dir) => dir.join("webxy"),
@@ -40,13 +31,10 @@ pub fn place(runtime: Option<PathBuf>, temp: PathBuf, me: u32) -> PathBuf {
     }
 }
 
-/// This user, as the owner of this process's own entry in `/proc`.
 fn me() -> io::Result<u32> {
     fs::metadata("/proc/self").map(|meta| meta.uid())
 }
 
-/// Makes `dir` if it is not there and refuses one that is not this user's
-/// alone.
 pub fn claim(dir: &Path) -> Result<(), String> {
     let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", dir.display());
     match fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -68,8 +56,6 @@ pub fn claim(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// The folder everything of webxy's on this machine is under, made and
-/// checked.
 pub fn runtime_dir() -> Result<PathBuf, String> {
     let me = me().map_err(|e| format!("/proc/self: {e}"))?;
     let dir = place(
@@ -81,13 +67,10 @@ pub fn runtime_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// A new folder for this user alone, inside one that already is.
 pub fn dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
-/// A new file for this user alone. Whatever had the name is removed and
-/// not written through, so a link left there leads nowhere.
 pub fn create(path: &Path) -> io::Result<fs::File> {
     match fs::remove_file(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
@@ -100,8 +83,6 @@ pub fn create(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-/// A file for this user alone, to write at the end of. One that has more
-/// than `most` bytes in it is started over.
 pub fn append(path: &Path, most: u64) -> io::Result<fs::File> {
     let file = fs::OpenOptions::new()
         .append(true)
@@ -180,12 +161,20 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"theirs");
         assert_eq!(fs::read(&file).unwrap(), b"ours");
         assert_eq!(mode(&file), 0o600);
+        fs::remove_dir_all(&base).unwrap();
+    }
 
+    #[test]
+    fn a_log_is_private_and_one_over_its_limit_is_started_over() {
+        let base = std::env::temp_dir().join(format!("webxy-private-log-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        claim(&base).unwrap();
         let log = base.join("log");
         for line in [b"one\n", b"two\n"] {
             append(&log, 7).unwrap().write_all(line).unwrap();
         }
-        assert_eq!(mode(&log), 0o600);
+        let mode = fs::symlink_metadata(&log).unwrap().mode() & 0o7777;
+        assert_eq!(mode, 0o600);
         assert_eq!(fs::read(&log).unwrap(), b"one\ntwo\n");
         append(&log, 7).unwrap().write_all(b"three\n").unwrap();
         assert_eq!(fs::read(&log).unwrap(), b"three\n");

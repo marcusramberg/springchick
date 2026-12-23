@@ -1,10 +1,7 @@
-//! Where a profile is kept: its cookies in SQLite, beside the authority's
-//! certificate and key.
-
 use std::fs;
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -31,14 +28,6 @@ impl Store {
         })
     }
 
-    /// The profile's saved cookies; an empty jar if none were saved. Saved
-    /// cookies that cannot be read are an error, not an empty jar: the next
-    /// save would write over them.
-    ///
-    /// Cookies of a browser session that ended while no proxy ran are left
-    /// out. When the jar was last used is taken from when it was saved: at
-    /// every change to a cookie and at a graceful stop. Use that changed no
-    /// cookie before a crash is not seen, so a session may end early.
     pub fn jar(&self) -> Result<Jar, String> {
         let row: Option<(Vec<u8>, i64, i64)> = self
             .db
@@ -66,7 +55,6 @@ impl Store {
         Ok(jar)
     }
 
-    /// Saves a jar as [`Jar::save`] wrote it.
     pub fn save(&self, cookies: &[u8]) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO jar (profile, cookies, saved) VALUES (?1, ?2, unixepoch())
@@ -77,28 +65,23 @@ impl Store {
     }
 }
 
-/// Whether the browser session of a jar saved at `saved` is over at `now`,
-/// both in seconds since 1970. A clock set back ends nothing.
 fn session_over(saved: i64, now: i64) -> bool {
     u64::try_from(now.saturating_sub(saved)).is_ok_and(|gone| gone >= SESSION_END.as_secs())
 }
 
-/// One proxy's claim on a profile, for as long as it is kept. Two proxies
-/// on one profile would each keep its cookies in memory and write them
-/// whole, the last writer winning, and each hand out the storage as if no
-/// other had.
 #[derive(Debug)]
 pub struct Claim {
     _file: fs::File,
 }
 
-/// Claims `profile` in the state folder `dir` for this process. `Err` with
-/// who has it (its pid, as far as the file says) when another proxy does.
-/// The kernel lets go of the claim when the process ends, however it ends.
+pub use webxy_state::{dir as state_dir, profile_ok};
+
+pub const NOT_A_PROFILE: &str = "not a profile name";
+
 pub fn claim(dir: &Path, profile: &str) -> io::Result<Result<Claim, String>> {
     use std::io::{Read, Seek, Write};
     if !profile_ok(profile) {
-        return Err(io::Error::other("not a profile name"));
+        return Err(io::Error::other(NOT_A_PROFILE));
     }
     let locks = dir.join("locks");
     private_dir(&locks)?;
@@ -124,8 +107,6 @@ pub fn claim(dir: &Path, profile: &str) -> io::Result<Result<Claim, String>> {
     Ok(Ok(Claim { _file: file }))
 }
 
-/// Opens `path` in the state folder and waits until no other process has
-/// it locked: what is made once there (the authority) is made by one.
 pub fn exclusive(path: &Path) -> io::Result<fs::File> {
     let file = fs::OpenOptions::new()
         .write(true)
@@ -135,24 +116,6 @@ pub fn exclusive(path: &Path) -> io::Result<fs::File> {
         .open(path)?;
     file.lock()?;
     Ok(file)
-}
-
-/// A profile's name is part of a path and a key: letters, digits, `-`, `_`.
-pub fn profile_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-pub fn state_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("webxy")
 }
 
 pub fn private_dir(dir: &Path) -> io::Result<()> {
@@ -243,6 +206,11 @@ mod tests {
         assert!(!session_over(1_000, 1_000));
         assert!(!session_over(1_000, 1_000 + day - 1));
         assert!(session_over(1_000, 1_000 + day));
+    }
+
+    #[test]
+    fn a_clock_set_back_ends_no_session() {
+        let day = SESSION_END.as_secs() as i64;
         assert!(!session_over(1_000 + day * 2, 1_000));
     }
 
@@ -267,24 +235,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("webxy-proxy-claim-{}", std::process::id()));
         private_dir(&dir).unwrap();
         let first = claim(&dir, "work").unwrap().unwrap();
-        // Another proxy on it is told who has it; another profile is free.
         let pid = std::process::id().to_string();
         assert_eq!(claim(&dir, "work").unwrap().unwrap_err(), pid);
         let home = claim(&dir, "home").unwrap();
         assert!(home.is_ok());
-        // It is let go with the process, here with the claim.
         drop(first);
         assert!(claim(&dir, "work").unwrap().is_ok());
         assert!(claim(&dir, "a/b").is_err());
         fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_profile_name_is_letters_digits_dash_and_underscore() {
-        assert!(profile_ok("default"));
-        assert!(profile_ok("work_2-b"));
-        for bad in ["", "a/b", "..", "a b", "a.b", &"a".repeat(65)] {
-            assert!(!profile_ok(bad), "{bad}");
-        }
     }
 }

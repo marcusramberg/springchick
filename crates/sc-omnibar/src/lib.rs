@@ -125,16 +125,11 @@ impl Session {
     }
 }
 
-/// A terminal block of a session attached here whose programs listen on
-/// a port, and so can be opened as web.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Web {
     pub block: String,
-    /// What the block is called: its window's title.
     pub title: String,
-    /// Its session's name.
     pub session: String,
-    /// The ports it listens on, lowest first.
     pub ports: Vec<u16>,
 }
 
@@ -247,7 +242,6 @@ pub struct Facts {
     pub now: u64,
     pub sessions: Vec<Session>,
     pub hosts: Vec<Host>,
-    /// The blocks that can be opened as web.
     pub web: Vec<Web>,
     /// The keys bound to an action, as its row shows them.
     pub keys: Vec<(Action, String)>,
@@ -330,8 +324,6 @@ pub enum Target {
     AddHost(String),
     /// No longer asks the server added as this; the sheet stays.
     ForgetHost(String),
-    /// Opens the terminal block's server in a browser window of its own:
-    /// the one port it listens on, or this one of several.
     Web {
         block: String,
         port: Option<u16>,

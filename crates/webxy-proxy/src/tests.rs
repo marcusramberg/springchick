@@ -1,21 +1,13 @@
-//! Requests through a started proxy, to a site this test runs itself. Both
-//! listen on ports of their own before anything asks them, so nothing here
-//! waits for either to be ready. What goes over the wire is written by hand,
-//! inside a connection the proxy's certificate answered and a window
-//! greeted; one `char` stands for one byte.
-
 use super::*;
 use base64::Engine as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use webxy_way::{Closed, Pin, Relay, Way};
 
-/// A connection to the proxy that a window greeted.
 type Wire = tokio_rustls::client::TlsStream<TcpStream>;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-/// Longer than anything here takes; a test that hangs fails instead.
 const LONG: Duration = Duration::from_secs(30);
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -28,8 +20,6 @@ fn text(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
-/// Reads up to the empty line that ends a request's or a response's head.
-/// `None` if the other end closed first.
 async fn head(stream: &mut (impl AsyncRead + Unpin)) -> Option<String> {
     let mut got = Vec::new();
     while !got.ends_with(b"\r\n\r\n") {
@@ -38,7 +28,6 @@ async fn head(stream: &mut (impl AsyncRead + Unpin)) -> Option<String> {
     Some(text(&got))
 }
 
-/// The values of a head's lines called `name`.
 fn all<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
     head.split("\r\n")
         .filter_map(|line| line.split_once(": "))
@@ -47,7 +36,6 @@ fn all<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// A frame of a WebSocket with a short text in it, as a client writes one.
 fn masked(word: &str) -> Vec<u8> {
     let mask = [1, 2, 3, 4];
     let mut out = vec![0x81, 0x80 | word.len() as u8];
@@ -56,7 +44,6 @@ fn masked(word: &str) -> Vec<u8> {
     out
 }
 
-/// The text of the next frame, and whether it was masked.
 async fn frame(stream: &mut (impl AsyncRead + Unpin)) -> (String, bool) {
     assert_eq!(stream.read_u8().await.unwrap(), 0x81);
     let length = stream.read_u8().await.unwrap();
@@ -73,7 +60,6 @@ async fn frame(stream: &mut (impl AsyncRead + Unpin)) -> (String, bool) {
     (text(&word), is_masked)
 }
 
-/// What a WebSocket's server answers a handshake's key with (RFC 6455).
 fn accept(key: &str) -> String {
     use ::aws_lc_rs::digest;
     let both = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -85,8 +71,6 @@ const LOGIN: &str = "Set-Cookie: sid=abc; Path=/; HttpOnly\r\n\
                      Set-Cookie: theme=dark; Path=/\r\n\
                      Set-Cookie: city=voil\u{c3}\u{a0}; Path=/\r\n";
 
-/// The site: `/login` sets three cookies, `/ws` is a WebSocket that says
-/// each text back with `echo ` before it.
 async fn site(mut stream: TcpStream, seen: Arc<Mutex<Vec<String>>>) {
     let Some(asked) = head(&mut stream).await else {
         return;
@@ -106,7 +90,6 @@ async fn site(mut stream: TcpStream, seen: Arc<Mutex<Vec<String>>>) {
         let mut out = vec![0x81, back.len() as u8];
         out.extend(back.bytes());
         stream.write_all(&out).await.unwrap();
-        // Open until the other end is done with it.
         let _ = stream.read_to_end(&mut Vec::new()).await;
         return;
     }
@@ -118,12 +101,10 @@ async fn site(mut stream: TcpStream, seen: Arc<Mutex<Vec<String>>>) {
 
 struct Running {
     proxy: SocketAddr,
-    /// Where the door carries what it let in.
     inner: SocketAddr,
     site: SocketAddr,
     token: String,
     pin: Pin,
-    /// The heads of the requests that reached the site.
     seen: Arc<Mutex<Vec<String>>>,
     dir: PathBuf,
     stop: oneshot::Sender<()>,
@@ -168,7 +149,6 @@ impl Running {
         }
     }
 
-    /// Stops the proxy as a signal does, and gives back its folder.
     async fn stop(self) -> PathBuf {
         self.stop.send(()).unwrap();
         let ended = tokio::time::timeout(LONG, self.ended).await;
@@ -176,7 +156,6 @@ impl Running {
         self.dir
     }
 
-    /// How `window` reaches the proxy, as its host knows it.
     fn way(&self, window: &str) -> Way {
         Way {
             address: self.proxy.to_string(),
@@ -186,8 +165,6 @@ impl Running {
         }
     }
 
-    /// Greets as `window`, writes a request and reads the head of the
-    /// answer.
     async fn begin(&self, window: &str, request: &str) -> (String, Wire) {
         let answer = tokio::time::timeout(LONG, async {
             let mut stream = self.way(window).open().await.unwrap();
@@ -197,14 +174,11 @@ impl Running {
         answer.await.expect("no answer")
     }
 
-    /// One request on a connection of its own: `lines` are its headers,
-    /// each with its line end. The answer's head and body.
     async fn ask(&self, window: &str, line: &str, lines: &str, body: &str) -> (String, String) {
         let (answer, stream) = self.begin(window, &request(line, lines, body)).await;
         (answer, rest(stream).await)
     }
 
-    /// One of the proxy's own pages, asked as `webxy` does.
     async fn own(&self, window: &str, line: &str, body: &str) -> (String, String) {
         self.ask(window, line, "X-Webxy: 1\r\n", body).await
     }
@@ -213,11 +187,8 @@ impl Running {
         lock(&self.seen).last().unwrap().clone()
     }
 
-    /// Window `w1` opens `/login`. What its engine sends from then on: the
-    /// cookies it was given.
     async fn log_in(&self) -> (String, String) {
         let line = format!("GET http://{}/login", self.site);
-        // What the engine shows the relay on its machine comes along.
         let lines = format!("{SHOWN}{TYPED}");
         let (answer, body) = self.ask("w1", &line, &lines, "").await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
@@ -231,7 +202,6 @@ impl Running {
     }
 }
 
-/// A request with a body of `body`, to be the only one on its connection.
 fn request(line: &str, lines: &str, body: &str) -> String {
     format!(
         "{line} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
@@ -240,8 +210,7 @@ fn request(line: &str, lines: &str, body: &str) -> String {
     )
 }
 
-/// What is left of an answer, to the end of its connection. One that ends
-/// without TLS's own goodbye has still ended.
+/// rustls reads an end without `close_notify` as an error.
 async fn rest(mut stream: impl AsyncRead + AsyncWrite + Unpin) -> String {
     let mut out = Vec::new();
     let read = tokio::time::timeout(LONG, stream.read_to_end(&mut out));
@@ -249,16 +218,13 @@ async fn rest(mut stream: impl AsyncRead + AsyncWrite + Unpin) -> String {
     text(&out)
 }
 
-/// What an engine shows the relay on its machine: `engine:secret`.
 const SHOWN: &str = "Proxy-Authorization: Basic ZW5naW5lOnNlY3JldA==\r\n";
 
-/// Removes a stopped proxy's folder. The thread that saves cookies may be
-/// at its last save still, so what it leaves is not an error.
+/// The thread that saves cookies may be at its last save still.
 fn tidy(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// What an engine says of an address typed into its window.
 const TYPED: &str = "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Site: none\r\n\
                      Sec-Fetch-Dest: document\r\n";
 
@@ -266,7 +232,6 @@ fn status(answer: &str) -> &str {
     answer.split(' ').nth(1).unwrap()
 }
 
-/// The cookies a request carried, in order of name.
 fn carried(request: &str) -> Vec<&str> {
     let mut out: Vec<&str> = all(request, "cookie")
         .into_iter()
@@ -282,8 +247,6 @@ async fn nothing_is_answered_in_the_clear_or_without_the_token() {
     let page = format!("GET http://{}/", run.site);
     let asked = request(&page, SHOWN, "");
 
-    // In the clear the door answers nothing a request could use, whatever
-    // the request shows.
     let token = format!("Proxy-Authorization: Basic {}\r\n", {
         let both = format!("w1:{}", run.token);
         base64::engine::general_purpose::STANDARD.encode(both)
@@ -297,7 +260,6 @@ async fn nothing_is_answered_in_the_clear_or_without_the_token() {
         let answer = rest(stream).await;
         assert!(!answer.contains("HTTP/1."), "{answer}");
     }
-    // Nor does what is behind the door, reached around it.
     let mut stream = TcpStream::connect(run.inner).await.unwrap();
     stream
         .write_all(&bytes(&request(&page, &token, "")))
@@ -307,7 +269,6 @@ async fn nothing_is_answered_in_the_clear_or_without_the_token() {
     assert_eq!(status(&answer), "403", "{answer}");
     assert!(answer.ends_with(gate::UNMET), "{answer}");
 
-    // Inside TLS, a greeting without the token is told so and no more.
     for token in ["f".repeat(64), String::new()] {
         let way = Way {
             token,
@@ -319,18 +280,15 @@ async fn nothing_is_answered_in_the_clear_or_without_the_token() {
         assert_eq!(status(&answer), "407", "{answer}");
         assert!(answer.ends_with("not the token\n"), "{answer}");
     }
-    // And one that is no greeting at all.
     let mut stream = run.way("w1").open().await.unwrap();
     let hello = "GET http://webxy.proxy/hello?nonce=abcdefgh12345678";
     stream
         .write_all(&bytes(&request(hello, "", "")))
         .await
         .unwrap();
-    // (The greeting was said first, so this is a request like any other.)
     assert_eq!(status(&rest(stream).await), "403");
     assert!(lock(&run.seen).is_empty());
 
-    // A window that knows the proxy by another pin says nothing to it.
     let other = Way {
         pin: Pin::of(b"another certificate"),
         ..run.way("w1")
@@ -358,7 +316,6 @@ async fn the_engine_reaches_a_site_through_its_hosts_relay_and_never_has_the_tok
         (answer.await.expect("no answer").unwrap(), stream)
     };
 
-    // The relay asks for its own secret, and the proxy hears nothing.
     let page = format!("GET http://{}/login", run.site);
     let (answer, _) = ask(request(&page, TYPED, "")).await;
     assert_eq!(status(&answer), "407");
@@ -372,7 +329,6 @@ async fn the_engine_reaches_a_site_through_its_hosts_relay_and_never_has_the_tok
     assert!(seen.starts_with("GET /login HTTP/1.1\r\n"), "{seen}");
     assert!(!seen.to_lowercase().contains("proxy-"), "{seen}");
 
-    // A tunnel is the relay's host's window's, as a request is.
     let to = run.site;
     let connect = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n{shown}\r\n");
     let (answer, mut stream) = ask(connect).await;
@@ -394,8 +350,6 @@ async fn a_request_goes_on_without_the_token_and_with_the_kept_cookies() {
     assert!(first.starts_with("GET /login HTTP/1.1\r\n"), "{first}");
     assert!(all(&first, "proxy-authorization").is_empty());
 
-    // The hidden cookie stays with the proxy; the others go to the window
-    // as the site wrote them, beside the proxy's own two.
     let given = all(&answer, "set-cookie");
     assert!(given.contains(&"theme=dark; Path=/"), "{given:?}");
     assert!(
@@ -415,10 +369,34 @@ async fn a_request_goes_on_without_the_token_and_with_the_kept_cookies() {
     let sent = ["city=voil\u{c3}\u{a0}", "sid=abc", "theme=dark"];
     assert_eq!(carried(&second), sent);
 
-    // They are saved when the proxy stops, and the profile is let go.
     let dir = run.stop().await;
     assert_eq!(open(&dir, "default").unwrap().jar.len(), 3);
     tidy(&dir);
+}
+
+#[tokio::test]
+async fn proxy_authorization_and_proxy_connection_never_reach_a_site() {
+    let run = Running::start("proxy-headers").await;
+    let to = run.site;
+    let own = format!("{SHOWN}Proxy-Connection: keep-alive\r\n");
+    let page = format!("GET http://{to}/in");
+    let (answer, _) = run.ask("w1", &page, &format!("{own}{TYPED}"), "").await;
+    assert_eq!(status(&answer), "200");
+    let seen = run.last_seen();
+    assert!(!seen.to_lowercase().contains("proxy-"), "{seen}");
+
+    let connect = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n{own}\r\n");
+    let (answer, mut stream) = run.begin("w1", &connect).await;
+    assert_eq!(status(&answer), "200");
+    let inside =
+        format!("GET /tunnelled HTTP/1.1\r\nHost: {to}\r\nConnection: close\r\n{own}{TYPED}\r\n");
+    stream.write_all(&bytes(&inside)).await.unwrap();
+    let answer = rest(stream).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let seen = run.last_seen();
+    assert!(seen.starts_with("GET /tunnelled HTTP/1.1\r\n"), "{seen}");
+    assert!(!seen.to_lowercase().contains("proxy-"), "{seen}");
+    tidy(&run.stop().await);
 }
 
 #[tokio::test]
@@ -428,7 +406,6 @@ async fn a_tunnel_carries_its_window_and_reaches_nothing_of_the_proxys_own() {
     let to = run.site;
     let connect =
         |to: &str, lines: &str| format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n{lines}\r\n");
-    // Neither its own pages nor its own door are reached through one.
     for own in ["webxy.proxy:80".to_owned(), run.proxy.to_string()] {
         let (answer, _) = run.begin("w1", &connect(&own, "")).await;
         assert_eq!(status(&answer), "403", "{own}");
@@ -437,14 +414,12 @@ async fn a_tunnel_carries_its_window_and_reaches_nothing_of_the_proxys_own() {
 
     let (answer, mut stream) = run.begin("w1", &connect(&to.to_string(), SHOWN)).await;
     assert_eq!(status(&answer), "200");
-    // The tunnel's window is the request's.
     let inside =
         format!("GET /in HTTP/1.1\r\nHost: {to}\r\nConnection: close\r\n{TYPED}{cookies}\r\n");
     stream.write_all(&bytes(&inside)).await.unwrap();
     let answer = rest(stream).await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(answer.ends_with("\r\n\r\nhello"), "{answer}");
-    // Any other window would be given the proxy's own cookies here.
     assert!(!answer.contains("__webxy_"), "{answer}");
     let seen = run.last_seen();
     assert!(seen.starts_with("GET /in HTTP/1.1\r\n"), "{seen}");
@@ -465,7 +440,6 @@ async fn a_websocket_goes_through_with_the_kept_cookies() {
     );
     let (answer, mut stream) = run.begin("w1", &request).await;
     assert_eq!(status(&answer), "101", "{answer}");
-    // RFC 6455's own example of a key and its answer.
     let accepted = all(&answer, "sec-websocket-accept");
     assert_eq!(accepted, ["s3pPLMBiTxaQ9kYGzzhZRbK+xOo="]);
 
@@ -476,7 +450,6 @@ async fn a_websocket_goes_through_with_the_kept_cookies() {
     let seen = run.last_seen();
     assert!(seen.starts_with("GET /ws HTTP/1.1\r\n"), "{seen}");
     assert!(all(&seen, "proxy-authorization").is_empty(), "{seen}");
-    // One cookie is not ASCII, and the handshake would fail with it.
     assert_eq!(carried(&seen), ["sid=abc", "theme=dark"]);
     drop(stream);
     tidy(&run.stop().await);
@@ -503,8 +476,6 @@ async fn the_storage_is_taken_put_back_and_refused_over_the_wire() {
         (status.to_owned(), body.to_owned(), marks)
     };
 
-    // A window's connection alone is not enough: a page's requests come
-    // on it too.
     let (answer, _) = run.ask("a", TAKE, "", "").await;
     assert_eq!(status(&answer), "403");
 
@@ -519,7 +490,6 @@ async fn the_storage_is_taken_put_back_and_refused_over_the_wire() {
     );
     assert_eq!(own("b", TAKE.to_owned(), "").await, said("409", "held a\n"));
 
-    // Taken from it, and put back by the other, which says no engine.
     assert_eq!(
         own("b", format!("{TAKE}?force=1"), "").await,
         took("one", "1", "webkitgtk-2.50.1")
@@ -540,4 +510,124 @@ async fn the_storage_is_taken_put_back_and_refused_over_the_wire() {
     );
     assert_eq!(own("a", TAKE.to_owned(), "").await, took("two", "2", ""));
     tidy(&run.stop().await);
+}
+
+#[test]
+fn a_lock_is_still_given_after_a_thread_panicked_with_it() {
+    let mutex = Arc::new(Mutex::new(1));
+    let held = Arc::clone(&mutex);
+    let panicked = std::thread::spawn(move || {
+        let _held = held.lock().unwrap();
+        panic!("with the lock held");
+    });
+    assert!(panicked.join().is_err());
+    assert!(mutex.is_poisoned());
+    assert_eq!(*lock(&mutex), 1);
+}
+
+fn new_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("webxy-open-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    store::private_dir(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_jar_no_window_has_asked_is_not_saved_anew() {
+    let dir = new_dir("unasked");
+    let opened = open(&dir, "default").unwrap();
+    let shared = Shared {
+        jar: Mutex::new(opened.jar),
+        store: Mutex::new(opened.store),
+        shelf: Mutex::new(opened.shelf),
+        cert_pem: String::new(),
+        met: door::Met::default(),
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        changed: mpsc::channel().0,
+    };
+    let saved = Store::open(&dir, "default").unwrap();
+    saved.save(b"{ not a jar").unwrap();
+    shared.save();
+    assert!(saved.jar().is_err());
+    let url = Url::parse("https://example.com/").unwrap();
+    lock(&shared.jar).outgoing("w", &url, None, &Fetch::default(), Instant::now());
+    shared.save();
+    assert!(saved.jar().is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_profile_in_use_is_refused_before_anything_of_it_is_read() {
+    let dir = new_dir("in-use");
+    let claim = store::claim(&dir, "default").unwrap().unwrap();
+    let saved = Store::open(&dir, "default").unwrap();
+    saved.save(b"{ not a jar").unwrap();
+    let why = open(&dir, "default").err().unwrap();
+    assert!(why.contains("in use"), "{why}");
+    drop(claim);
+    let why = open(&dir, "default").err().unwrap();
+    assert!(why.contains("cannot be read"), "{why}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn proxies_of_several_profiles_started_at_once_make_one_token() {
+    let dir = new_dir("one-token");
+    Store::open(&dir, "default").unwrap();
+    let opened: Vec<_> = (0..8)
+        .map(|n| {
+            let dir = dir.clone();
+            std::thread::spawn(move || open(&dir, &format!("p{n}")).map(|o| o.token))
+        })
+        .collect();
+    let tokens: Vec<String> = opened
+        .into_iter()
+        .map(|t| t.join().unwrap().unwrap())
+        .collect();
+    assert!(tokens.iter().all(|t| *t == tokens[0]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_is_claimed_for_as_long_as_its_proxy_runs() {
+    let run = Running::start("claimed").await;
+    let why = open(&run.dir, "default").err().unwrap();
+    assert!(why.contains("in use"), "{why}");
+    let dir = run.stop().await;
+    assert!(open(&dir, "default").is_ok());
+    tidy(&dir);
+}
+
+fn flags(usage: &str) -> Vec<&str> {
+    let mut flags: Vec<&str> = usage
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| word.starts_with("--") && word.len() > 2)
+        .collect();
+    flags.sort_unstable();
+    flags.dedup();
+    flags
+}
+
+#[test]
+fn the_usage_names_every_argument_the_proxy_takes_and_no_other() {
+    assert_eq!(flags(USAGE), ["--listen", "--profile", "--state"]);
+    assert!(USAGE.contains(webxy_state::LISTEN));
+    assert!(USAGE.contains(webxy_state::PROFILE_NAME));
+    for flag in flags(USAGE) {
+        let why = parse([flag.to_owned()].into_iter()).err().unwrap();
+        assert_eq!(why, format!("{flag} needs a value"));
+    }
+    let why = parse(["--port".to_owned()].into_iter()).err().unwrap();
+    assert_eq!(why, "unknown argument --port");
+    assert_eq!(parse(["--help".to_owned()].into_iter()).err().unwrap(), "");
+}
+
+#[test]
+fn an_argument_that_cannot_be_used_is_said_with_its_name() {
+    let said = |line: &str| parse(line.split(' ').map(str::to_owned)).err().unwrap();
+    assert!(said("--listen here").starts_with("--listen: "));
+    assert_eq!(
+        said("--profile a/b"),
+        "--profile: a/b is not letters, digits, - and _"
+    );
 }

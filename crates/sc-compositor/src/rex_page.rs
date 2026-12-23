@@ -1,17 +1,3 @@
-//! Rex web page blocks: each one's window is `webxy`'s, started once for
-//! the block as an app is launched, in the block's place in its session's
-//! workspace ([`sc_rex::page`]).
-//!
-//! One `webxy` process draws every page's window, so the program started
-//! for a block may only hand its window to one already running. The
-//! window is the block's by the activation token of its launch, never by
-//! its process: a window of such a process that came without a token waits
-//! for it ([`crate::provenance::claim`]).
-//!
-//! A page's window is closed as a user closes one, by asking its toplevel:
-//! the scope of the launch that started the shared process holds every
-//! page's window.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
@@ -28,27 +14,23 @@ use crate::provenance::{self, Claim};
 use crate::state::{Launching, State};
 use crate::ui_state::ToplevelId;
 
-/// How long the server has to make a page before its asker is answered.
 pub(crate) const ANSWER: Duration = Duration::from_secs(5);
 
-/// A page whose window is on its way.
 pub(crate) struct Coming {
-    /// Session and block.
     pub block: (String, String),
     pub beside: bool,
-    /// Its block went from its session since: the window closes as it comes.
     shut: bool,
 }
 
-/// Who asked for a new page on `url`, as it was typed.
 pub(crate) enum Asker {
-    /// The control socket's `page`, which `reply` answers.
     Socket {
         url: String,
         reply: SyncSender<String>,
     },
-    /// The omnibar's address, to open on `side` of the focused window.
-    Address { url: String, side: Side },
+    Address {
+        url: String,
+        side: Side,
+    },
 }
 
 impl Asker {
@@ -58,8 +40,6 @@ impl Asker {
         }
     }
 
-    /// What is done for the asker once the server made its page, or why
-    /// there is none.
     fn told(&self, made: &Result<(String, Vec<String>), String>) -> Outcome {
         match (self, made) {
             (Asker::Socket { .. }, made) => Outcome::Answer(answer(made)),
@@ -73,14 +53,10 @@ impl Asker {
     }
 }
 
-/// What an asker gets.
 #[derive(Debug, PartialEq)]
 enum Outcome {
-    /// Its line on the control socket, and nothing else.
     Answer(String),
-    /// The blocks' windows, on this side of the focused one.
     Opens(Vec<String>, Side),
-    /// The address in the browser after all, on the side it was asked for.
     Browse {
         url: String,
         side: Side,
@@ -88,7 +64,6 @@ enum Outcome {
     },
 }
 
-/// A new page asked of a watch, and who waits to hear of it.
 struct Asked {
     ask: u64,
     until: Instant,
@@ -98,34 +73,23 @@ struct Asked {
 #[derive(Default)]
 pub(crate) struct Pages {
     pub coming: Vec<Coming>,
-    /// The process of each page's window: one that draws for every page.
     hosts: HashMap<ToplevelId, i32>,
-    /// Windows of such a process waiting for their token, and since when.
     parked: Vec<(ToplevelSurface, Instant)>,
     asked: Vec<Asked>,
-    /// The blocks made for an address that opens left of the focused window,
-    /// until each one's window is started.
     left: HashSet<String>,
-    /// That `webxy` could not be started was said, and it has not started
-    /// since.
     said_missing: bool,
 }
 
 impl Pages {
-    /// Whether a window waits for its token: the frame loop keeps turning
-    /// until it is registered.
     pub(crate) fn waiting(&self) -> bool {
         !self.parked.is_empty()
     }
 
-    /// A page was asked of a watch as `ask`; `asker` hears how it went, by
-    /// `until` at the latest.
     pub(crate) fn ask(&mut self, ask: u64, asker: Asker, until: Instant) {
         self.asked.push(Asked { ask, until, asker });
     }
 }
 
-/// What the control socket's `page` is answered.
 fn answer(made: &Result<(String, Vec<String>), String>) -> String {
     match made {
         Ok((_, blocks)) => format!("ok {}\n", blocks.join(" ")),
@@ -134,9 +98,6 @@ fn answer(made: &Result<(String, Vec<String>), String>) -> String {
 }
 
 impl State {
-    /// Starts `webxy` on the session's page `block`, as an app is launched:
-    /// its window takes the block's place, beside the focused window with
-    /// `beside`.
     pub(crate) fn open_page(&mut self, session: &str, block: &str, beside: bool) {
         let Some(endpoint) = self.rex_endpoint(session).map(str::to_owned) else {
             return;
@@ -177,8 +138,6 @@ impl State {
         }
     }
 
-    /// The page the launch named `launch` is the window of, when it is one
-    /// still on its way.
     pub(crate) fn claim_page(&mut self, launch: &str) -> Option<Coming> {
         let block = page::block_of(launch)?;
         let coming = &mut self.rex.pages.coming;
@@ -186,8 +145,6 @@ impl State {
         Some(coming.remove(at))
     }
 
-    /// Window `id` is page `coming`'s. One whose block went while it was on
-    /// its way, or whose session is let go, closes again.
     pub(crate) fn page_window_came(
         &mut self,
         id: ToplevelId,
@@ -208,12 +165,10 @@ impl State {
         }
     }
 
-    /// Window `id` closed.
     pub(crate) fn page_window_went(&mut self, id: ToplevelId) {
         self.rex.pages.hosts.remove(&id);
     }
 
-    /// The launch named `launch` was given up on with no window.
     pub(crate) fn page_unopened(&mut self, launch: &str) {
         if self.claim_page(launch).is_some() {
             warn!(launch, "a page's window did not come");
@@ -221,8 +176,6 @@ impl State {
         }
     }
 
-    /// The session's page `block` is gone from it: its window closes, as
-    /// one closed by hand does, and one on its way closes as it comes.
     pub(crate) fn shut_page(&mut self, session: &str, block: &str) {
         let coming = self.rex.pages.coming.iter_mut();
         for coming in coming.filter(|c| c.block.1 == block && c.block.0 == session) {
@@ -236,8 +189,6 @@ impl State {
         }
     }
 
-    /// Which launch `surface`'s new window belongs to
-    /// ([`provenance::claim`]); `waited` once its token had its time.
     pub(crate) fn launch_claim(&self, surface: &WlSurface, waited: bool) -> Claim {
         let by_token = |token: &String| self.launching.iter().position(|l| l.token == *token);
         let token = self.pending_activation.get(surface).and_then(by_token);
@@ -255,8 +206,6 @@ impl State {
         provenance::claim(token, ancestor, shared, waited)
     }
 
-    /// Whether a new window is kept back until its token comes: one of the
-    /// process that draws every page, which no token names yet.
     pub(crate) fn park_page_window(&mut self, surface: &ToplevelSurface) -> bool {
         if self.launch_claim(surface.wl_surface(), false) != Claim::Wait {
             return false;
@@ -267,9 +216,6 @@ impl State {
         true
     }
 
-    /// `token` was presented for `surface`. True when that is a window
-    /// waiting for it, which is registered now as its launch's. A token
-    /// that is no launch's ([`provenance::awaited`]) leaves it waiting.
     pub(crate) fn page_token_came(&mut self, surface: &WlSurface, token: &str) -> bool {
         let launches = self.launching.iter().map(|l| l.token.as_str());
         if !provenance::awaited(launches, token) {
@@ -286,17 +232,14 @@ impl State {
         true
     }
 
-    /// Registers a window that waited for its token. What configured it
-    /// meanwhile (its dialog hint, its decoration) may have had it draw
-    /// already, and then no first buffer is to come: it joins now.
+    /// What configured it while it waited (its dialog hint, its decoration) may
+    /// have had it draw already, and then no first buffer is to come.
     fn place_waited(&mut self, surface: &ToplevelSurface) {
         self.register_toplevel(surface.clone());
         self.configure_maximized(surface);
         self.join_on_first_buffer(surface.wl_surface());
     }
 
-    /// Once per loop turn: a window whose token never came is registered
-    /// without, and an asker the server left waiting is answered.
     pub(crate) fn poll_pages(&mut self, now: Instant) {
         let pages = &mut self.rex.pages;
         pages.parked.retain(|(surface, _)| surface.alive());
@@ -319,7 +262,6 @@ impl State {
         }
     }
 
-    /// The watch answered the page asked as `ask`.
     pub(crate) fn page_answered(&mut self, ask: u64, made: &Result<(String, Vec<String>), String>) {
         let asked = &mut self.rex.pages.asked;
         let Some(at) = asked.iter().position(|a| a.ask == ask) else {
@@ -329,8 +271,8 @@ impl State {
         self.tell_asker(&asked.asker, made);
     }
 
-    /// Does what the asker gets ([`Asker::told`]). A page's window is started
-    /// after this, by its session.
+    /// Comes before the page's window is started, which takes its side from
+    /// `left`.
     fn tell_asker(&mut self, asker: &Asker, made: &Result<(String, Vec<String>), String>) {
         match asker.told(made) {
             Outcome::Answer(line) => {

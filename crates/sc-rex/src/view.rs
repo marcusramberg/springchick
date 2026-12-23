@@ -4,19 +4,14 @@ use serde_json::Value;
 
 use crate::proto::{terminal, web};
 
-/// What a block shows, by its creator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {
     #[default]
     Terminal,
-    /// A web page ([`web::CREATOR`]).
     Web,
 }
 
 impl Kind {
-    /// The kind of a block as a view lists it; `None` for a creator
-    /// nothing here shows. Only `creator_name` says: a server may or may
-    /// not list a `ui` for the block.
     fn of(about: &Value) -> Option<Kind> {
         match about["creator_name"].as_str()? {
             terminal::CREATOR => Some(Kind::Terminal),
@@ -36,20 +31,12 @@ pub struct Block {
     pub over: Option<String>,
 }
 
-/// The session's blocks that are shown, terminals and web pages, in
-/// reading order: window by window, each layout's splits first side first,
-/// then any block its layer lists and no layout places. Each names the one
-/// it is stacked under, if any ([`columns`]).
-///
-/// A block is shown whatever its `availability`: one whose creator is down
-/// comes back by itself under the same id. A detached block is in no
-/// window, so no view lists it and it is not shown.
+/// A block whose creator is down (`availability`) comes back by itself under
+/// the same id.
 pub fn blocks(view: &Value) -> Vec<Block> {
     shown(view, |_| true)
 }
 
-/// [`blocks`], of the terminals alone: a web page is passed over as any
-/// other creator's block is.
 pub fn terminals(view: &Value) -> Vec<Block> {
     shown(view, |kind| kind == Kind::Terminal)
 }
@@ -169,8 +156,7 @@ mod tests {
     use crate::proto::terminal::CREATOR;
     use serde_json::json;
 
-    /// `session.view` of a 1.0.2 server with a terminal and a web page side
-    /// by side, as it sent it.
+    /// As a 1.0.2 server sent it.
     const BESIDE: &str = include_str!("fixtures/view_terminal_and_page.json");
     const SHELL: &str = "block:01a29edf-fada-745b-a034-bab6a434571c";
     const PAGE: &str = "block:01a29ee3-1cd8-7760-b5fb-1db967077d55";
@@ -211,7 +197,6 @@ mod tests {
                 (PAGE.to_owned(), Kind::Web, Some(SHELL.to_owned()))
             ]
         );
-        // Without the page the terminal is alone in its column.
         assert_eq!(terminals(&view)[0].over, None);
     }
 
@@ -244,7 +229,6 @@ mod tests {
         let mut view = beside();
         view["windows"][0]["layers"][0]["blocks"][1]["ui"] = json!(["com.fjordxy.web"]);
         assert_eq!(seen(&view)[1].1, Kind::Web);
-        // What another creator makes is no page, whatever its flavor says.
         let other = &mut view["windows"][0]["layers"][0]["blocks"][1];
         other["creator_name"] = "com.example.web".into();
         assert_eq!(seen(&view).len(), 1);
@@ -252,15 +236,11 @@ mod tests {
 
     #[test]
     fn a_detached_page_is_in_no_view_and_one_no_layout_places_is_shown() {
-        // Detached, it is in `session.list_blocks` alone: the view the
-        // server sends is the one without it.
         let mut view = beside();
         let layer = &mut view["windows"][0]["layers"][0];
         layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": SHELL});
         layer["blocks"].as_array_mut().unwrap().remove(1);
         assert_eq!(seen(&view), [(SHELL.to_owned(), Kind::Terminal, None)]);
-        // Listed by its layer and placed by no layout, it comes last, as a
-        // terminal does.
         let mut view = beside();
         let layer = &mut view["windows"][0]["layers"][0];
         layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": SHELL});
@@ -269,6 +249,21 @@ mod tests {
             [
                 (SHELL.to_owned(), Kind::Terminal, None),
                 (PAGE.to_owned(), Kind::Web, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_no_layout_places_comes_after_the_placed_ones() {
+        let mut view = beside();
+        let layer = &mut view["windows"][0]["layers"][0];
+        assert_eq!(layer["blocks"][0]["block_id"], SHELL);
+        layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": PAGE});
+        assert_eq!(
+            seen(&view),
+            [
+                (PAGE.to_owned(), Kind::Web, None),
+                (SHELL.to_owned(), Kind::Terminal, None)
             ]
         );
     }

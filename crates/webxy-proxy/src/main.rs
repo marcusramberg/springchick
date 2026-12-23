@@ -1,7 +1,3 @@
-//! The server half of webxy: a proxy that does a browser's fetching
-//! and keeps its cookies and, between windows, what sites store in it, so
-//! the profile stays on this machine whichever machine draws the page.
-
 #![forbid(unsafe_code)]
 
 mod ca;
@@ -38,11 +34,8 @@ use jar::{Carry, Fetch, Jar};
 use shelf::{Engine, Refused, Shelf};
 use store::Store;
 
-/// The most a window may put back as its storage.
 const LARGEST: u64 = 1 << 30;
 
-/// How long the cookies settle before they are saved, so a page's burst of
-/// changes is one write.
 const SETTLE: Duration = Duration::from_millis(300);
 
 struct Shared {
@@ -50,33 +43,26 @@ struct Shared {
     store: Mutex<Store>,
     shelf: Mutex<Shelf>,
     cert_pem: String,
-    /// Who greeted on each connection, with the token.
     met: door::Met,
     listen: SocketAddr,
     changed: mpsc::Sender<()>,
 }
 
-/// A lock whatever a thread that panicked left behind: one bad request must
-/// not end every later one.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
-    /// Says the cookies changed; they are saved shortly, off this thread.
     fn dirty(&self) {
         let _ = self.changed.send(());
     }
 
     fn save(&self) {
-        // The store is locked first and throughout, so saves land in order;
-        // the jar only while it is written out.
+        // The store is locked first and throughout, so saves land in order.
         let store = lock(&self.store);
         let cookies = {
             let mut jar = lock(&self.jar);
             if !jar.asked() {
-                // Nothing has changed, and to date the cookies anew would
-                // pass for use.
                 return;
             }
             jar.end_if_silent(Instant::now());
@@ -99,7 +85,6 @@ fn saver(shared: Arc<Shared>, changes: mpsc::Receiver<()>) {
     });
 }
 
-/// A request that went on to its site, kept for its response.
 #[derive(Clone)]
 struct Asked {
     window: String,
@@ -110,9 +95,8 @@ struct Asked {
 #[derive(Clone)]
 struct Handler {
     shared: Arc<Shared>,
-    /// Set by a `CONNECT` that was let through. hudsucker hands the handler
-    /// as that request left it to every request inside the tunnel, and a
-    /// fresh one to every request outside.
+    /// hudsucker hands the handler as a `CONNECT` left it to every request
+    /// inside the tunnel, and a fresh one to every request outside.
     tunnel: Option<Arc<Tunnel>>,
     asked: Option<Asked>,
 }
@@ -132,8 +116,6 @@ impl HttpHandler for Handler {
             window.as_deref(),
             self.shared.listen,
         );
-        // What the engine showed the relay on its machine is nothing to a
-        // site.
         req.headers_mut().remove(PROXY_AUTHORIZATION);
         req.headers_mut().remove("proxy-connection");
         let (window, url) = match gate {
@@ -184,8 +166,8 @@ impl HttpHandler for Handler {
         req.into()
     }
 
-    // A WebSocket handshake's response does not come this way (hudsucker
-    // answers it itself), so a `Set-Cookie` on one is not kept.
+    // hudsucker answers a WebSocket's handshake itself: its response does not
+    // come this way.
     async fn handle_response(
         &mut self,
         _ctx: &HttpContext,
@@ -226,8 +208,7 @@ fn cookie_header(req: &Request<Body>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-/// A line of cookies as a header. One no header can hold is said, without
-/// what is in it.
+/// A line no header can hold is said without what is in it.
 fn cookie_value(line: &str, url: &Url) -> Option<HeaderValue> {
     let value = wire::write(line);
     if value.is_none() {
@@ -244,7 +225,6 @@ fn to_websocket(req: &Request<Body>) -> bool {
     to.is_some_and(|to| to.trim().eq_ignore_ascii_case("websocket"))
 }
 
-/// What the engine said of a request besides its cookies.
 fn fetch_of(req: &Request<Body>) -> Fetch {
     let said = |name: &str| {
         let value = req.headers().get(name)?.to_str().ok()?;
@@ -261,7 +241,6 @@ fn fetch_of(req: &Request<Body>) -> Fetch {
 }
 
 const VERSION: &str = "x-storage-version";
-/// Which engine wrote the copy, when the window that put it back said.
 const ENGINE: &str = "x-storage-engine";
 
 fn answer(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Body> {
@@ -279,8 +258,6 @@ fn plain(status: StatusCode, body: impl Into<String>) -> Response<Body> {
     answer(status, "text/plain; charset=utf-8", body.into())
 }
 
-/// Sends a navigation round to the same address with the proxy's cookies
-/// planted, so it comes back showing which cookies it may carry.
 fn bounce(url: &Url, lines: &[String]) -> Response<Body> {
     let mut res = plain(StatusCode::TEMPORARY_REDIRECT, "");
     if let Ok(to) = HeaderValue::from_str(url.as_str()) {
@@ -307,7 +284,6 @@ fn failed(err: impl std::fmt::Display) -> Response<Body> {
     plain(StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n"))
 }
 
-/// The files of the shelf are read and written off the threads that serve.
 async fn on_shelf<T: Send + 'static>(
     shared: &Arc<Shared>,
     work: impl FnOnce(&mut Shelf) -> T + Send + 'static,
@@ -316,8 +292,6 @@ async fn on_shelf<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&mut lock(&shared.shelf))).await
 }
 
-/// The proxy's own pages. The gate has seen that the connection said the
-/// token and that no page sent this; `holder` is the window it greeted as.
 async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Response<Body> {
     let query = req.uri().query().unwrap_or_default().to_owned();
     let ask = |name: &str| {
@@ -360,8 +334,6 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
             }
         }
         ("POST", "/storage/hold") => {
-            // The version the holder took: one that was overtaken while it
-            // said nothing is answered `stale`.
             let base = match ask("base").map(|b| b.parse::<u64>()) {
                 None => None,
                 Some(Ok(base)) => Some(base),
@@ -421,29 +393,29 @@ struct Args {
 }
 
 const USAGE: &str = "\
-usage: webxy-proxy [--listen ADDR:PORT] [--profile NAME] [--state DIR]
+usage: webxy-proxy [--listen ADDRESS:PORT] [--profile NAME] [--state DIR]
 
-The server half of webxy. A browser that sends its traffic here keeps
-no cookies of its own: they stay in this machine's profile, and so does
-what sites store in the browser while no window has it out.
+Keeps a browser profile's cookies and site storage for webxy windows.
 
-  --listen   where to listen (default 127.0.0.1:7298), with TLS under a
-             certificate of this proxy's own. Whoever reaches it and has
-             the token is logged in as you on every site.
-  --profile  which profile's cookies to use (default: default); letters,
-             digits, - and _
-  --state    where the profiles, the certificate authority, the token a
-             window must say and the pin it knows this proxy by are kept
-             (default: ~/.local/state/webxy)
+  --listen   where to listen (default 127.0.0.1:7298). Whoever reaches it
+             and has the token is logged in as you on every site.
+  --profile  which profile to serve (default: default). Its name is
+             letters, digits, - and _
+  --state    where the profiles, the token and the pin are kept (default:
+             ~/.local/state/webxy). A window on another machine is given
+             DIR/token and DIR/pin.
 ";
 
 fn args() -> Result<Args, String> {
+    parse(std::env::args().skip(1))
+}
+
+fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut out = Args {
-        listen: SocketAddr::from(([127, 0, 0, 1], 7298)),
+        listen: webxy_state::listen(),
         profile: "default".to_owned(),
         state: store::state_dir(),
     };
-    let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -456,8 +428,9 @@ fn args() -> Result<Args, String> {
                 out.profile = value("--profile")?;
                 if !store::profile_ok(&out.profile) {
                     return Err(format!(
-                        "--profile: {} is not letters, digits, - and _",
-                        out.profile
+                        "--profile: {} is not {}",
+                        out.profile,
+                        webxy_state::PROFILE_NAME
                     ));
                 }
             }
@@ -491,9 +464,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// A profile that is this process's, read and ready to serve.
 struct Opened {
-    /// Kept until the proxy has ended.
     _claim: store::Claim,
     authority: ca::Authority,
     door: door::Door,
@@ -505,7 +476,6 @@ struct Opened {
 
 fn open(state: &Path, profile: &str) -> Result<Opened, String> {
     store::private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    // Before anything of the profile is read.
     let claim = match store::claim(state, profile) {
         Ok(Ok(claim)) => claim,
         Ok(Err(who)) => {
@@ -522,8 +492,6 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
         door::load_or_make(state).map_err(|e| format!("the proxy's own certificate: {e}"))?;
     let store = Store::open(state, profile).map_err(|e| format!("the profile: {e}"))?;
     let token = {
-        // Made once, as the authority is: a proxy of another profile may be
-        // starting on the same new folder.
         let lock = store::exclusive(&state.join("token.lock"));
         let _one_at_a_time = lock.map_err(|e| format!("the token: {e}"))?;
         secret::load_or_make(state).map_err(|e| format!("the token: {e}"))?
@@ -559,9 +527,7 @@ async fn run(args: Args) -> Result<(), String> {
     serve(opened, listener, inward().await?, told_to_stop()).await
 }
 
-/// The port requests are read on: one of loopback that only the door's
-/// connections are believed on. A connection made to it from anywhere else
-/// greeted nobody, and is refused everything.
+/// hudsucker listens on TCP alone.
 async fn inward() -> Result<TcpListener, String> {
     let any = SocketAddr::from(([127, 0, 0, 1], 0));
     let bound = TcpListener::bind(any).await;
@@ -581,8 +547,6 @@ async fn told_to_stop() {
     }
 }
 
-/// Serves the profile on `listener` until `stop`, then saves its cookies.
-/// `inward` is where the door carries what it let in.
 async fn serve(
     opened: Opened,
     listener: TcpListener,

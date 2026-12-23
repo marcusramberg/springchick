@@ -1067,7 +1067,6 @@ impl SkiaGl {
         });
     }
 
-    /// The bands over the web blocks' windows; see [`crate::web_draw`].
     pub fn draw_web_bands(&mut self, bands: &[crate::web::BandView]) {
         let Some(font) = self.mono_font() else {
             return;

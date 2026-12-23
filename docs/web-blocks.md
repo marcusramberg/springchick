@@ -4,8 +4,9 @@ Two prototypes live on `feat/web-block`.
 
 1. **Webxy, a browser whose profile lives on a server**: the spec at
    <https://claude.ai/artifact/9ronnwWTA4eTbncFu7fVeq>. `webxy-proxy` and
-   `webxy`, `webxy-way`, which is the way between the two, and
-   `webxy-block`, which makes a page a block of a Rex session that
+   `webxy`, `webxy-way`, which is the way between the two,
+   `webxy-state`, which is where a proxy keeps its token, pin and
+   authority and how each is written, and `webxy-block`, which makes a page a block of a Rex session that
    springchick shows as a column. Below, to "A block's server".
 2. **A terminal block's server opened as web**, from the platform overview:
    LibreWolf on a Rex forward. The rest of this page, from "A block's server".
@@ -205,6 +206,56 @@ when the proxy could not be reached then, what was stored is in the host's
 folder until the next host of the profile on that machine puts it back, and
 is lost if another machine puts its storage back first or the machine
 restarts.
+
+### What comes from outside, and what was weighed and left
+
+The code's comments do not repeat this document. What its tests cannot
+hold and no single line explains is here.
+
+From outside:
+
+- hudsucker, which the proxy reads requests with, listens on TCP alone.
+  That is why the TLS port carries what it let in to a port of loopback.
+- An engine may not read site storage that a newer engine wrote, so each
+  copy names the engine that wrote it.
+- The Rex server starts a whole plugin again when a ping to it is
+  unanswered for five seconds. The plugin therefore reaches the proxy on a
+  thread of its own.
+- GTK presents an activation token of its own making first when its
+  process has the focus. Both `webxy` and springchick's claim of a window
+  for a launch allow for it.
+- Printing panics when no one is left to read, and a host that ends so
+  loses the storage it has out. `webxy` therefore writes to its log only.
+- Other users of a machine can read a process's arguments, so the token,
+  the pin and a page's report go by the environment or by standard input.
+
+Weighed and left:
+
+- An `https://` proxy named to the engine. GLib has one (`GHttpsProxy`),
+  but the engine would hold the token and check the proxy's certificate by
+  address against the authorities it trusts for sites. Not run.
+- A key for the proxy's certificate worked out from the token. The token
+  could then never be changed without the certificate (S2 of the review).
+- An authority for the proxy with a certificate under it. A certificate
+  under an authority is known by a name, and the proxy is reached by many.
+- A browser started with `--kiosk` for a block's server. It asks for the
+  whole screen, which a web block's window is not given, and LibreWolf 162
+  refused it stops painting once its window has lost the focus and has it
+  back.
+- A window whose token never came, given to the one launch still without a
+  window. Such a process also opens windows no launch asked for (a dialog,
+  its own new window, a link another program opened), and one of those
+  would take the block of a page still on its way.
+- A block's `state_changed` taken as news of its revision by its window.
+  The first one after a gap in the events would hide a `navigate` lost in
+  the gap, so only `navigate_asked` counts.
+- The end a script gave its cookie. The proxy cannot see it, and ending
+  such a cookie with the session would end a login a script keeps after a
+  day off.
+- The storage a host left behind, offered back under the engine that
+  wrote it. The host does not know that; it names its own engine, which
+  differs only if the package changed in between, and the newer name is
+  what opens it next there anyway.
 
 ### Not there yet
 

@@ -46,8 +46,7 @@ pub fn attach_all<S: Transport>(control: &mut Control<S>) -> Result<(Value, u64)
     control.call("session.attach_all", json!({"event_scope": "session"}))
 }
 
-/// [`attach_all`], with what the sessions' blocks say of themselves too:
-/// a block's ports change in a `block_event`.
+/// Scope `all` adds the `block_event`s, which tell a block's changed ports.
 pub fn watch_all<S: Transport>(control: &mut Control<S>) -> Result<(Value, u64), Error> {
     control.call("session.attach_all", json!({"event_scope": "all"}))
 }
@@ -68,10 +67,6 @@ pub fn clients<S: Transport>(
     control.call("session.list_clients", at(session))
 }
 
-/// The TCP ports a terminal block's programs listen on: none when the server
-/// would not say, and `None` when it did not say in time. An error is the
-/// connection's: a call that only feeds "open as web" costs no more than its
-/// own answer.
 pub fn ports<S: Transport>(
     control: &mut Control<S>,
     session: &str,
@@ -469,8 +464,15 @@ mod tests {
         });
         let mut ask = |block: &str| ports(&mut control, "session:a", block).unwrap();
         assert_eq!(ask("block:1"), Some(vec![8000]));
-        assert_eq!(ask("block:2"), Some(Vec::new()));
+        ask("block:2");
         assert_eq!(whoami(&mut control).unwrap()["user"], "me");
+    }
+
+    #[test]
+    fn a_refused_ports_call_reads_as_no_ports_and_not_as_unknown() {
+        let (mut control, _) = server(|_, _| refuse("internal"));
+        let answer = ports(&mut control, "session:a", "block:2").unwrap();
+        assert_eq!(answer, Some(Vec::new()));
     }
 
     #[test]
@@ -503,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn a_watch_asks_for_the_blocks_events_too() {
+    fn a_watch_attaches_with_event_scope_all_which_ports_changed_needs() {
         let (mut control, calls) = server(|_, _| ok(json!({"sessions": []})));
         watch_all(&mut control).unwrap();
         let scope = json!({"event_scope": "all"});

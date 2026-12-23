@@ -1,10 +1,5 @@
-//! Which certificate is the proxy's: its SHA-256.
-
 use aws_lc_rs::digest;
 
-/// The SHA-256 of the proxy's own certificate, as it goes over the wire
-/// (DER). Not a secret: it says who to believe, and the token is what lets
-/// one in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pin([u8; 32]);
 
@@ -15,8 +10,6 @@ impl Pin {
         Pin(out)
     }
 
-    /// A pin as the proxy keeps it in its `pin` file: 64 lowercase hex
-    /// digits, and the white space around them.
     pub fn parse(text: &str) -> Option<Pin> {
         let text = text.trim();
         if !crate::hex64(text) {

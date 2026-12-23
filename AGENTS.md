@@ -39,7 +39,7 @@ Build the check matching `builtins.currentSystem`: cross-building runs rustc und
 
 ## Architecture
 
-Push logic into pure crates (no GPU, no Wayland deps) and unit-test it there. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`, and beside them `crates/termxy` (the terminal) and `crates/webxy`, `crates/webxy-proxy`, `crates/webxy-way` and `crates/webxy-block` (the browser whose profile lives on a server, `docs/web-blocks.md`); the names say what they hold.
+Push logic into pure crates (no GPU, no Wayland deps) and unit-test it there. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`, and beside them `crates/termxy` (the terminal) and `crates/webxy`, `crates/webxy-proxy`, `crates/webxy-way`, `crates/webxy-state` and `crates/webxy-block` (the browser whose profile lives on a server, `docs/web-blocks.md`); the names say what they hold.
 
 In `sc-compositor`:
 
@@ -70,6 +70,16 @@ Every crate is `#![forbid(unsafe_code)]` by default.
 ## Hand-written files
 
 `README.md` and `config.example.toml` are written by a person. Agents are not allowed to add prose to either: no new sentences or comments, and no rewording of the ones there. A new option goes into `config.example.toml` as its key at its default and nothing else; say in the PR that it needs a comment, and a person writes it.
+
+## Comments
+
+The code is written to be read by agents, who read all of it. A statement stays only where something fails when it stops being true.
+
+- No comment says what the code, a name or a type already says, how a mechanism works, or what a document says.
+- A rule the code keeps is a test whose name states it, not a comment.
+- A constraint from outside the repository (a library, a protocol, an engine, the kernel) is a comment at the one line it explains. One that spans files goes under "Invariants the code won't tell you", or in `docs/web-blocks.md` for the browser.
+- What was tried and rejected, and why, goes in those same two places.
+- Usage text and error messages say what happened and what to do, not how it works, and a test asserts the text.
 
 ## Testing expectations
 

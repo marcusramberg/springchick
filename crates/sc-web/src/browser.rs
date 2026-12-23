@@ -1,11 +1,3 @@
-//! The browser a web block is shown in: one LibreWolf process per block,
-//! each with a profile of its own that hides the browser's chrome
-//! ([`files`]), so the shell's band is the window's only chrome.
-//!
-//! Not `--kiosk`: it asks for the whole screen, which a web block's window
-//! is not given, and LibreWolf 162 refused it stops painting once its
-//! window has lost the focus and has it back.
-
 use std::path::{Path, PathBuf};
 
 pub const BROWSER: &str = "librewolf";
@@ -13,34 +5,26 @@ pub const BROWSER: &str = "librewolf";
 const BLOCK: &str = "block:";
 const APP: &str = "web-";
 
-/// A block's id without its kind, when it is safe as a file name.
 fn uuid(block: &str) -> Option<&str> {
     let id = block.strip_prefix(BLOCK)?;
     let safe = |c: char| c.is_ascii_alphanumeric() || c == '-';
     (!id.is_empty() && id.chars().all(safe)).then_some(id)
 }
 
-/// What the block's window is a window of: its launch is named this, and
-/// so is its scope.
 pub fn app_id(block: &str) -> Option<String> {
     uuid(block).map(|id| format!("{APP}{id}"))
 }
 
-/// The block an [`app_id`] names.
 pub fn block_of(app_id: &str) -> Option<String> {
     let id = app_id.strip_prefix(APP)?;
     let block = format!("{BLOCK}{id}");
     uuid(&block).is_some().then_some(block)
 }
 
-/// The block's own profile under the state directory, so that no two web
-/// blocks share storage.
 pub fn profile(state_home: &Path, block: &str) -> Option<PathBuf> {
     Some(state_home.join("springchick/web").join(uuid(block)?))
 }
 
-/// Lets the profile's stylesheet apply, and keeps a fresh profile from
-/// opening anything but the page asked for.
 const USER_JS: &str = r#"user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
@@ -49,13 +33,10 @@ user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("browser.tabs.warnOnClose", false);
 "#;
 
-/// No tabs, toolbar or menu bar, and no width the window won't go under.
 const USER_CHROME: &str = "#navigator-toolbox { visibility: collapse !important; }
 :root { min-width: 0 !important; }
 ";
 
-/// The files a profile holds before its browser starts, each with what
-/// it says.
 pub fn files(profile: &Path) -> [(PathBuf, &'static str); 2] {
     [
         (profile.join("user.js"), USER_JS),
@@ -63,12 +44,8 @@ pub fn files(profile: &Path) -> [(PathBuf, &'static str); 2] {
     ]
 }
 
-/// How long a browser may take to show its first window: a new profile
-/// is slow to start.
 pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether a launch started `age` ago is given up on, when it is a web
-/// block's (`web`); `None` for any other, which has its own rule.
 pub fn over(web: bool, age: std::time::Duration, failed: bool) -> Option<bool> {
     web.then_some(failed || age >= PATIENCE)
 }
@@ -128,6 +105,10 @@ mod tests {
         assert_eq!(over(true, secs(20), false), Some(false));
         assert_eq!(over(true, secs(20), true), Some(true));
         assert_eq!(over(true, PATIENCE, false), Some(true));
+    }
+
+    #[test]
+    fn a_launch_that_is_not_a_web_block_s_is_left_to_the_other_rules() {
         assert_eq!(over(false, PATIENCE, true), None);
     }
 

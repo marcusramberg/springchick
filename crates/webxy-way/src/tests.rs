@@ -1,6 +1,3 @@
-//! The way against stand-ins: a proxy that answers with its certificate,
-//! and listeners that are not the proxy.
-
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver};
@@ -26,16 +23,12 @@ fn has(bytes: &[u8], word: &str) -> bool {
     bytes.windows(word.len()).any(|w| w == word.as_bytes())
 }
 
-/// What `Proxy-Authorization` an engine sends for a name and a password.
 fn shows(name: &str, password: &str) -> String {
     use base64::Engine;
     let both = base64::engine::general_purpose::STANDARD.encode(format!("{name}:{password}"));
     format!("Proxy-Authorization: Basic {both}\r\n")
 }
 
-/// A stand-in for the proxy: it answers with `identity`, and to each
-/// connection that greets it says `hello` after the head of one request.
-/// What each connection greeted with and asked comes out of the channel.
 fn proxy(identity: &server::Identity) -> (SocketAddr, Receiver<(String, String)>) {
     let config = server::config(identity).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -70,8 +63,6 @@ fn proxy(identity: &server::Identity) -> (SocketAddr, Receiver<(String, String)>
     (address, hears)
 }
 
-/// A listener that is not the proxy. It answers every connection as
-/// `answers` says, and keeps everything it was sent.
 fn other(answers: fn(TcpStream, Arc<Mutex<Vec<u8>>>)) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -86,7 +77,6 @@ fn other(answers: fn(TcpStream, Arc<Mutex<Vec<u8>>>)) -> (SocketAddr, Arc<Mutex<
     (address, got)
 }
 
-/// Keeps what comes until the other end is done or says nothing more.
 fn keep(mut from: impl Read, got: &Mutex<Vec<u8>>) {
     let mut part = [0u8; 4096];
     while let Ok(n) = from.read(&mut part) {
@@ -97,14 +87,12 @@ fn keep(mut from: impl Read, got: &Mutex<Vec<u8>>) {
     }
 }
 
-/// One request to a relay, and all of its answer.
 fn through(relay: SocketAddr, request: &str) -> String {
     let mut stream = TcpStream::connect(relay).unwrap();
     stream.set_read_timeout(Some(SOON)).unwrap();
     stream.write_all(request.as_bytes()).unwrap();
     let mut answer = Vec::new();
     let mut part = [0u8; 4096];
-    // To the end of the body, or of the connection.
     loop {
         match stream.read(&mut part) {
             Ok(0) | Err(_) => break,
@@ -185,7 +173,6 @@ fn the_relay_admits_a_head_that_shows_its_secret_once() {
         head("Proxy-Authorization: Bearer secret\r\n").as_bytes(),
         "secret"
     ));
-    // A header of the page's own is not the engine's to the proxy.
     assert!(!admitted(
         head(&right.replace("Proxy-", "")).as_bytes(),
         "secret"
@@ -236,15 +223,11 @@ fn an_identity_is_made_anew_each_time_and_its_key_must_be_its_own() {
 fn a_listener_that_is_not_the_proxy_is_never_told_the_token() {
     let pin = server::pin(&server::make().unwrap()).unwrap();
 
-    // One that answers in the clear, as the old proxy did and as anything
-    // that took the port might.
     let (plain, got_plain) = other(|mut tcp, got| {
         let _ = tcp.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
         keep(tcp, &got);
     });
-    // One that takes everything and says nothing.
     let (silent, got_silent) = other(|tcp, got| keep(tcp, &got));
-    // One that closes at once: a forward whose far end is gone.
     let (closing, got_closing) = other(|tcp, got| {
         let _ = tcp.shutdown(Shutdown::Both);
         keep(tcp, &got);
@@ -261,10 +244,8 @@ fn a_listener_that_is_not_the_proxy_is_never_told_the_token() {
         assert!(!has(&got, TOKEN), "the token was sent to {address}");
         assert!(!has(&got, "webxy fox-7"));
     }
-    // It was sent a greeting of TLS, which says nothing of the token.
     assert_eq!(got_plain.lock().unwrap().first(), Some(&0x16));
 
-    // Nothing listening at all is said as that.
     let gone = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -275,8 +256,6 @@ fn a_listener_that_is_not_the_proxy_is_never_told_the_token() {
 
 #[test]
 fn another_certificate_is_not_the_proxys_however_it_answers() {
-    // What listens has a certificate and a key of its own, and would read
-    // the greeting if it were given one.
     let theirs = server::make().unwrap();
     let (address, hears) = proxy(&theirs);
     let ours = server::pin(&server::make().unwrap()).unwrap();
@@ -284,7 +263,6 @@ fn another_certificate_is_not_the_proxys_however_it_answers() {
     assert!(matches!(why, Closed::Other(_)), "{why}");
     assert!(hears.recv_timeout(Duration::from_millis(300)).is_err());
 
-    // Nor is the proxy's certificate shown by one without its key.
     let real = server::make().unwrap();
     let stolen = server::Identity {
         cert_pem: real.cert_pem.clone(),
@@ -295,8 +273,6 @@ fn another_certificate_is_not_the_proxys_however_it_answers() {
 
 #[test]
 fn passing_the_handshake_on_to_the_proxy_shows_nothing_of_the_token() {
-    // Something in between that hands every byte on to the real proxy, as
-    // it could hand on the old `/hello`, sees only what TLS lets it see.
     let identity = server::make().unwrap();
     let (real, hears) = proxy(&identity);
     static REAL: Mutex<Option<SocketAddr>> = Mutex::new(None);
@@ -329,7 +305,6 @@ fn passing_the_handshake_on_to_the_proxy_shows_nothing_of_the_token() {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert!(answer.ends_with("hello"), "{answer}");
-    // The proxy heard the token; what was in between did not.
     assert_eq!(
         hears.recv_timeout(SOON).unwrap().0,
         format!("webxy fox-7 {TOKEN}")
@@ -354,8 +329,6 @@ fn the_relay_carries_what_shows_its_secret_and_keeps_the_token_from_the_engine()
     assert!(hex64(&relay.secret));
     assert_ne!(relay.secret, TOKEN);
 
-    // Without the secret, or with the proxy's own token for it, the relay
-    // asks for it and opens nothing.
     let page = "GET http://example.org/a HTTP/1.1\r\nHost: example.org\r\n";
     for lines in [String::new(), shows("engine", TOKEN)] {
         let answer = through(relay.address, &format!("{page}{lines}\r\n"));
@@ -364,7 +337,6 @@ fn the_relay_carries_what_shows_its_secret_and_keeps_the_token_from_the_engine()
     }
     assert!(hears.recv_timeout(Duration::from_millis(300)).is_err());
 
-    // With it, the request goes on as it came, behind the host's greeting.
     let shown = shows("engine", &relay.secret);
     let answer = through(relay.address, &format!("{page}{shown}\r\n"));
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
@@ -377,7 +349,6 @@ fn the_relay_carries_what_shows_its_secret_and_keeps_the_token_from_the_engine()
         "{asked}"
     );
 
-    // Asked for the secret, the engine may show it on the same connection.
     let mut stream = TcpStream::connect(relay.address).unwrap();
     stream.set_read_timeout(Some(SOON)).unwrap();
     stream.write_all(format!("{page}\r\n").as_bytes()).unwrap();
@@ -421,7 +392,6 @@ fn the_relay_says_when_what_listens_is_not_the_proxy_and_tells_it_nothing() {
         assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
         assert!(answer.contains("was told nothing"), "{answer}");
     }
-    // Said once, however often it happens.
     let said = said.lock().unwrap();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(&address.to_string()), "{said:?}");

@@ -146,7 +146,6 @@ pub(crate) struct FramePrep {
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
     pub rex_view: Option<crate::rex::RexView>,
-    /// The bands over the web blocks' windows.
     pub web_bands: Vec<crate::web::BandView>,
     /// With its alpha.
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,

@@ -1,45 +1,23 @@
-//! What is open as web: each block's forward, browser and window, from the
-//! asking to the window's close. Pure: [`Webs::transition`] takes what
-//! happened and gives what to do.
-//!
-//! Closing the window stops the forward and nothing else: the block's
-//! server keeps running.
-//!
-//! A forward that ends leaves the block its browser, which has the block's
-//! profile in use: opened again, the block gets a forward on the port its
-//! page is at, and never a second browser.
-
 use std::collections::BTreeMap;
 
-/// A window, as the compositor numbers them.
 pub type Window = usize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// The forward was started and has not yet said where it listens.
     Forwarding,
-    /// The browser was started on `url` and has no window yet.
-    Opening {
-        url: String,
-    },
-    Shown {
-        url: String,
-        window: Window,
-    },
+    Opening { url: String },
+    Shown { url: String, window: Window },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tunnel {
-    /// The forward was started and has not yet said where it listens.
     Starting,
     Up,
-    /// It ended by itself, with the browser still there.
     Down,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Web {
-    /// What the block is called, for what is said of it.
     label: String,
     stage: Stage,
     tunnel: Tunnel,
@@ -47,42 +25,36 @@ struct Web {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The block was asked for as web; `forward` is the command that
-    /// forwards to it, on [`Webs::port`] when there is one.
     Open {
         block: String,
         label: String,
         forward: Vec<String>,
     },
-    /// The block's forward listens, at `url`.
-    Forwarded { block: String, url: String },
-    /// The block's forward ended by itself, saying `why`.
-    Unforwarded { block: String, why: String },
-    /// The browser's window came.
-    Mapped { block: String, window: Window },
-    /// The browser ended, or was given up on, before it had a window.
-    Unopened { block: String },
-    /// A window closed, a web block's or not.
-    Closed { window: Window },
+    Forwarded {
+        block: String,
+        url: String,
+    },
+    Unforwarded {
+        block: String,
+        why: String,
+    },
+    Mapped {
+        block: String,
+        window: Window,
+    },
+    Unopened {
+        block: String,
+    },
+    Closed {
+        window: Window,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Run the forward, and say [`Event::Forwarded`] or
-    /// [`Event::Unforwarded`].
-    Forward {
-        block: String,
-        command: Vec<String>,
-    },
-    /// Start the block's browser on `url`, and say [`Event::Mapped`] or
-    /// [`Event::Unopened`].
-    Launch {
-        block: String,
-        url: String,
-    },
-    /// The block is open already: go to its window.
+    Forward { block: String, command: Vec<String> },
+    Launch { block: String, url: String },
     Focus(Window),
-    /// Stop the block's forward, if it still runs.
     Stop(String),
     Say(String),
 }
@@ -182,14 +154,12 @@ impl Webs {
         self.blocks.get(block).map(|w| &w.stage)
     }
 
-    /// The block shown in `window`.
     pub fn block_of(&self, window: Window) -> Option<&str> {
         let shows = |w: &Web| matches!(w.stage, Stage::Shown { window: at, .. } if at == window);
         let found = self.blocks.iter().find(|(_, w)| shows(w));
         found.map(|(block, _)| block.as_str())
     }
 
-    /// The block's window, once it has one.
     pub fn window_of(&self, block: &str) -> Option<Window> {
         match self.stage(block)? {
             Stage::Shown { window, .. } => Some(*window),
@@ -197,14 +167,11 @@ impl Webs {
         }
     }
 
-    /// Whether the block is open or on its way, with nothing to open again.
     pub fn is_open(&self, block: &str) -> bool {
         let web = self.blocks.get(block);
         web.is_some_and(|w| w.tunnel != Tunnel::Down)
     }
 
-    /// The port the block's browser has its page at, for the forward that
-    /// brings the page back.
     pub fn port(&self, block: &str) -> Option<u16> {
         match self.stage(block)? {
             Stage::Forwarding => None,
@@ -212,7 +179,6 @@ impl Webs {
         }
     }
 
-    /// Every block that is open or on its way.
     pub fn blocks(&self) -> impl Iterator<Item = &str> {
         self.blocks.keys().map(String::as_str)
     }
@@ -364,7 +330,6 @@ mod tests {
             webs.transition(Event::Closed { window: 7 }),
             [Effect::Stop(BLOCK.into())]
         );
-        // The profile is free again: a browser of its own, on any port.
         assert_eq!(webs.port(BLOCK), None);
         webs.transition(open());
         assert!(matches!(

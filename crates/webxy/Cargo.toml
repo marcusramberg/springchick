@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+webxy-state = { path = "../webxy-state" }
 sc-config = { path = "../sc-config" }
 sc-omnibar = { path = "../sc-omnibar" }
 serde = { version = "1", features = ["derive"] }

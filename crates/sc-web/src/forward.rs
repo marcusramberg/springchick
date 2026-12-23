@@ -1,23 +1,14 @@
-//! The Rex forward a web block is shown through: `rex forward open`, which
-//! listens on a free local port, prints the URL and runs until it is
-//! interrupted.
-
 pub const REX: &str = "rex";
 
-/// What the forward goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// The one port the block's programs listen on, which Rex finds.
     Block,
-    /// This one of the ports they listen on.
     Port(u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The block listens on these, and none was asked for.
     Several(Vec<u16>),
-    /// The block isn't known to listen on the port asked for.
     NotListening(u16),
 }
 
@@ -33,10 +24,6 @@ impl Refusal {
     }
 }
 
-/// Where a forward to a block goes: `known` are the ports its programs
-/// were last seen listening on, `asked` the one to take. A port is only
-/// taken when the block is known to hold it; with none known Rex is left
-/// to look, since what is known here can be minutes old.
 pub fn choose(known: &[u16], asked: Option<u16>) -> Result<Target, Refusal> {
     match asked {
         Some(port) if known.contains(&port) => Ok(Target::Port(port)),
@@ -46,7 +33,6 @@ pub fn choose(known: &[u16], asked: Option<u16>) -> Result<Target, Refusal> {
     }
 }
 
-/// An endpoint as `rex --server` takes it: a socket's path gets its scheme.
 pub fn server(endpoint: &str) -> String {
     if endpoint.contains("://") {
         endpoint.to_owned()
@@ -55,9 +41,6 @@ pub fn server(endpoint: &str) -> String {
     }
 }
 
-/// The command that forwards port `on` of 127.0.0.1, or a free one, to
-/// `block` of `session` on the server at `endpoint`, and keeps the tunnel's
-/// block in that session.
 pub fn command(
     endpoint: &str,
     session: &str,
@@ -79,7 +62,6 @@ pub fn command(
         .collect()
 }
 
-/// The URL in a line the forward printed, if it is one to open.
 pub fn url(line: &str) -> Option<String> {
     let line = line.trim();
     let rest = line
@@ -89,15 +71,12 @@ pub fn url(line: &str) -> Option<String> {
     (plain && !rest.is_empty()).then(|| line.to_owned())
 }
 
-/// The port a forward's URL names.
 pub fn port(url: &str) -> Option<u16> {
     let (_, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     authority.rsplit_once(':')?.1.parse().ok()
 }
 
-/// Why a forward ended, from what it wrote to stderr: the CLI's error
-/// without its prefix, or else its last line.
 pub fn why(stderr: &str) -> String {
     let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
     let error = lines().find_map(|l| l.strip_prefix("Error: "));
@@ -187,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_forward_that_ended_says_its_last_line() {
+    fn a_forward_that_ended_says_its_error_line_without_the_prefix_or_else_its_last_line() {
         let said = "warning: slow\nError: block target \"block:2\" not found\n\n";
         assert_eq!(why(said), "block target \"block:2\" not found");
         assert_eq!(why(""), "the forward ended");

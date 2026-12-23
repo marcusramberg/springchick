@@ -1,30 +1,19 @@
-//! Where a profile's site storage rests between windows: the engine's data
-//! folder, packed by the window that last had it. One window has it out at a
-//! time, and what comes back replaces only the copy that window took. A few
-//! older copies stay beside the newest. Nothing here falls back to one: a
-//! person does, by removing the newest `N.tar`.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::store::{private_dir, profile_ok, write_private};
+use crate::store::{private_dir, profile_ok, write_private, NOT_A_PROFILE};
 
-/// A window that has said nothing for this long has lost its hold.
 pub const LAPSE: Duration = Duration::from_secs(90);
 
-/// How many copies are kept, the newest among them.
 pub const KEPT: usize = 3;
 
-/// Which engine wrote a copy, as the window that put it back says. The
-/// folder's layout is the engine's own, and an older engine may not read
-/// what a newer one wrote.
+/// An older engine may not read what a newer one wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Engine(String);
 
 impl Engine {
-    /// At most 64 letters, digits, `.`, `-` and `_`.
     pub fn new(name: &str) -> Option<Self> {
         let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
         let ok = (1..=64).contains(&name.len()) && name.bytes().all(plain);
@@ -36,7 +25,6 @@ impl Engine {
     }
 }
 
-/// A stored copy as it is given out. Version 0 is the empty one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Copy {
     pub version: u64,
@@ -46,9 +34,7 @@ pub struct Copy {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Another window has the storage out.
     Held(String),
-    /// The copy this window took is no longer the newest.
     Stale,
 }
 
@@ -65,7 +51,7 @@ pub struct Shelf {
 impl Shelf {
     pub fn open(state: &Path, profile: &str) -> io::Result<Self> {
         if !profile_ok(profile) {
-            return Err(io::Error::other("not a profile name"));
+            return Err(io::Error::other(NOT_A_PROFILE));
         }
         let all = state.join("storage");
         private_dir(&all)?;
@@ -92,7 +78,6 @@ impl Shelf {
         self.versions().first().copied().unwrap_or(0)
     }
 
-    /// The copies there are, newest first.
     fn versions(&self) -> Vec<u64> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -116,9 +101,6 @@ impl Shelf {
         self.dir.join(format!("{version}.engine"))
     }
 
-    /// Gives `holder` the storage. If the stored copy cannot be read that is
-    /// an error and nobody is given it: an empty copy handed out under the
-    /// stored one's version would later be put back over it.
     pub fn take(
         &mut self,
         holder: &str,
@@ -145,11 +127,6 @@ impl Shelf {
         }))
     }
 
-    /// `holder` says it still has the copy it took as version `base`. A
-    /// holder that fell silent long enough for another to take the storage
-    /// and put it back is told its copy is stale, not that it still has
-    /// it: what it stores from then on would be refused when it put it
-    /// back. With no `base` (an older window) only another's hold refuses.
     pub fn hold(&mut self, holder: &str, base: Option<u64>, now: Instant) -> Result<(), Refused> {
         if let Some(other) = self.other(holder, now) {
             return Err(Refused::Held(other.to_owned()));
@@ -179,8 +156,6 @@ impl Shelf {
         let next = current + 1;
         let partial = self.dir.join("incoming");
         write_private(&partial, bytes)?;
-        // Before the copy is in place. Another's name may be there still, of
-        // a copy a person removed.
         match engine {
             Some(engine) => write_private(&self.engine_path(next), engine.as_str().as_bytes())?,
             None => match fs::remove_file(self.engine_path(next)) {
@@ -249,17 +224,29 @@ mod tests {
         assert_eq!(files(&dir), kept);
         assert_eq!(shelf.version(), 5);
 
-        // Removing the newest file gives the one before, and only that.
         let old = Some("webkitgtk-2.50.1");
         fs::remove_file(dir.join("storage/default/5.tar")).unwrap();
         let taken = shelf.take("a", false, now).unwrap();
         assert_eq!(taken, Ok(copy(4, "copy 4", old)));
-        // What the removed one's engine was is not said of the next.
         assert_eq!(shelf.put("a", 4, b"again", None, now).unwrap(), Ok(5));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_engine_a_removed_copy_left_behind_is_not_said_of_the_next_copy() {
+        let (mut shelf, dir) = shelf("leftover");
+        let now = Instant::now();
+        let engine = Engine::new("webkitgtk-2.50.1");
+        for base in 0..2 {
+            let put = shelf.put("a", base, b"first", engine.as_ref(), now);
+            assert_eq!(put.unwrap(), Ok(base + 1));
+        }
+        fs::remove_file(dir.join("storage/default/2.tar")).unwrap();
+        assert_eq!(files(&dir), ["1.engine", "1.tar", "2.engine"]);
+        assert_eq!(shelf.put("a", 1, b"again", None, now).unwrap(), Ok(2));
         let taken = shelf.take("a", false, now).unwrap();
-        assert_eq!(taken, Ok(copy(5, "again", None)));
-        let kept = ["3.engine", "3.tar", "4.engine", "4.tar", "5.tar"];
-        assert_eq!(files(&dir), kept);
+        assert_eq!(taken, Ok(copy(2, "again", None)));
+        assert_eq!(files(&dir), ["1.engine", "1.tar", "2.tar"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -283,6 +270,17 @@ mod tests {
         assert_eq!(shelf.put("a", 1, b"two", None, now).unwrap(), Ok(2));
         let taken = shelf.take("a", false, now).unwrap();
         assert_eq!(taken, Ok(copy(2, "two", None)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_not_put_in_place_before_its_engine_is_written() {
+        let (mut shelf, dir) = shelf("engine-first");
+        let engine = Engine::new("2.50.1");
+        fs::create_dir(dir.join("storage/default/1.engine")).unwrap();
+        let put = shelf.put("a", 0, b"one", engine.as_ref(), Instant::now());
+        assert!(put.is_err());
+        assert_eq!(shelf.version(), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -363,22 +361,12 @@ mod tests {
         let (mut shelf, dir) = shelf("resumed");
         let now = Instant::now();
         shelf.take("a", false, now).unwrap().unwrap();
-        // A lid closed; meanwhile another machine took it and put it back.
         let later = now + LAPSE * 2;
         shelf.take("b", false, later).unwrap().unwrap();
         assert_eq!(shelf.put("b", 0, b"b's", None, later).unwrap(), Ok(1));
         shelf.release("b");
         assert_eq!(shelf.hold("a", Some(0), later), Err(Refused::Stale));
-        // It was not given the storage by asking, so the next taker is not
-        // told "held a".
-        assert!(shelf.take("c", false, later).unwrap().is_ok());
-        shelf.release("c");
-        // An older window, which says no version, is answered as before.
-        assert_eq!(shelf.hold("a", None, later), Ok(()));
-        shelf.release("a");
 
-        // Taken by another and let go with nothing put back: the copy is
-        // still the newest, and the hold is the first holder's again.
         shelf.take("d", false, later).unwrap().unwrap();
         shelf.release("d");
         assert_eq!(shelf.hold("e", Some(1), later), Ok(()));
@@ -390,14 +378,40 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_that_names_no_copy_is_refused_only_while_another_window_has_the_storage() {
+        let (mut shelf, dir) = shelf("no-base");
+        let now = Instant::now();
+        shelf.take("a", false, now).unwrap().unwrap();
+        shelf.take("b", true, now).unwrap().unwrap();
+        assert_eq!(shelf.put("b", 0, b"b's", None, now).unwrap(), Ok(1));
+        let held = Err(Refused::Held("b".to_owned()));
+        assert_eq!(shelf.hold("a", None, now), held);
+        shelf.release("b");
+        assert_eq!(shelf.hold("a", None, now), Ok(()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_refused_hold_does_not_give_the_window_the_storage() {
+        let (mut shelf, dir) = shelf("refused");
+        let now = Instant::now();
+        assert_eq!(shelf.put("b", 0, b"b's", None, now).unwrap(), Ok(1));
+        shelf.release("b");
+        assert_eq!(shelf.hold("a", Some(0), now), Err(Refused::Stale));
+        assert!(shelf.take("c", false, now).unwrap().is_ok());
+        let held = Err(Refused::Held("c".to_owned()));
+        assert_eq!(shelf.hold("a", None, now), held);
+        assert_eq!(shelf.hold("c", Some(1), now), Ok(()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_stored_copy_that_cannot_be_read_is_an_error_and_is_not_given_out() {
         let (mut shelf, dir) = shelf("unreadable");
         let now = Instant::now();
-        // A folder where the copy should be: reading it fails.
         fs::create_dir(dir.join("storage/default/3.tar")).unwrap();
         assert!(shelf.take("a", false, now).is_err());
         assert!(shelf.take("a", true, now).is_err());
-        // Nobody was given it, so the next window is not told "held a".
         assert!(shelf.hold("b", None, now).is_ok());
         assert_eq!(shelf.version(), 3);
         fs::remove_dir_all(&dir).unwrap();

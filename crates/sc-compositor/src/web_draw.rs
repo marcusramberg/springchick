@@ -1,6 +1,3 @@
-//! The band over a web block's window: back and forward, then the page's
-//! title. Sizes are logical px; `scale` makes them physical.
-
 use sc_config::style::radius;
 use sc_config::Theme;
 use sc_skia::{fill, rgba, skia, stroke};
@@ -10,14 +7,11 @@ use skia_safe::{Canvas, ClipOp, Font, Point, RRect, Rect};
 use crate::omnibar_draw::text;
 use crate::web::BandView;
 
-/// Half a chevron's height, and how far its point reaches.
 const CHEVRON: (f32, f32) = (5.0, 3.0);
 
 pub(crate) fn draw(canvas: &Canvas, band: &BandView, font: &Font, theme: Theme, scale: f32) {
     let r = skia(band.rect);
     let corner = radius::WINDOW * scale;
-    // The window under it has round corners of its own: the ground runs on
-    // behind them, so the two read as one block.
     canvas.save();
     let window = Rect::from_xywh(r.left, r.bottom, r.width(), corner * 4.0);
     canvas.clip_rrect(
