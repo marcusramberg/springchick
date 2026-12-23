@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod ca;
+mod door;
 mod gate;
 mod jar;
 mod secret;
@@ -23,7 +24,7 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hudsucker::certificate_authority::RcgenAuthority;
 use hudsucker::hyper::body::Bytes;
 use hudsucker::hyper::header::{
-    HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, PROXY_AUTHENTICATE,
+    HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION,
     PROXY_AUTHORIZATION, SET_COOKIE, UPGRADE,
 };
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
@@ -49,7 +50,8 @@ struct Shared {
     store: Mutex<Store>,
     shelf: Mutex<Shelf>,
     cert_pem: String,
-    token: String,
+    /// Who greeted on each connection, with the token.
+    met: door::Met,
     listen: SocketAddr,
     changed: mpsc::Sender<()>,
 }
@@ -118,26 +120,24 @@ struct Handler {
 impl HttpHandler for Handler {
     async fn handle_request(
         &mut self,
-        _ctx: &HttpContext,
+        ctx: &HttpContext,
         mut req: Request<Body>,
     ) -> RequestOrResponse {
+        let window = self.shared.met.window(ctx.client_addr);
         let gate = gate::gate(
             req.method(),
             req.uri(),
             req.headers(),
             self.tunnel.as_deref(),
-            &self.shared.token,
+            window.as_deref(),
             self.shared.listen,
         );
+        // What the engine showed the relay on its machine is nothing to a
+        // site.
         req.headers_mut().remove(PROXY_AUTHORIZATION);
         req.headers_mut().remove("proxy-connection");
         let (window, url) = match gate {
             Gate::No(status, why) => return plain(status, why).into(),
-            Gate::Unauthorized => return unauthorized().into(),
-            Gate::Hello(nonce) => {
-                let proof = secret::proof(&self.shared.token, &nonce);
-                return plain(StatusCode::OK, format!("{proof}\n")).into();
-            }
             Gate::Own { window } => return own_page(&window, req, &self.shared).await.into(),
             Gate::Connect(tunnel) => {
                 self.tunnel = Some(Arc::new(tunnel));
@@ -279,18 +279,6 @@ fn plain(status: StatusCode, body: impl Into<String>) -> Response<Body> {
     answer(status, "text/plain; charset=utf-8", body.into())
 }
 
-fn unauthorized() -> Response<Body> {
-    let mut res = plain(
-        StatusCode::PROXY_AUTHENTICATION_REQUIRED,
-        "show the token\n",
-    );
-    res.headers_mut().insert(
-        PROXY_AUTHENTICATE,
-        HeaderValue::from_static("Basic realm=\"webxy\""),
-    );
-    res
-}
-
 /// Sends a navigation round to the same address with the proxy's cookies
 /// planted, so it comes back showing which cookies it may carry.
 fn bounce(url: &Url, lines: &[String]) -> Response<Body> {
@@ -328,8 +316,8 @@ async fn on_shelf<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&mut lock(&shared.shelf))).await
 }
 
-/// The proxy's own pages. The gate has seen the token and that no page
-/// sent this; `holder` is the window the token came with.
+/// The proxy's own pages. The gate has seen that the connection said the
+/// token and that no page sent this; `holder` is the window it greeted as.
 async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Response<Body> {
     let query = req.uri().query().unwrap_or_default().to_owned();
     let ask = |name: &str| {
@@ -439,12 +427,14 @@ The server half of webxy. A browser that sends its traffic here keeps
 no cookies of its own: they stay in this machine's profile, and so does
 what sites store in the browser while no window has it out.
 
-  --listen   where to listen (default 127.0.0.1:7298). Whoever reaches it
-             and has the token is logged in as you on every site.
+  --listen   where to listen (default 127.0.0.1:7298), with TLS under a
+             certificate of this proxy's own. Whoever reaches it and has
+             the token is logged in as you on every site.
   --profile  which profile's cookies to use (default: default); letters,
              digits, - and _
-  --state    where the profiles, the certificate authority and the token a
-             window must show are kept (default: ~/.local/state/webxy)
+  --state    where the profiles, the certificate authority, the token a
+             window must say and the pin it knows this proxy by are kept
+             (default: ~/.local/state/webxy)
 ";
 
 fn args() -> Result<Args, String> {
@@ -506,6 +496,7 @@ struct Opened {
     /// Kept until the proxy has ended.
     _claim: store::Claim,
     authority: ca::Authority,
+    door: door::Door,
     token: String,
     jar: Jar,
     store: Store,
@@ -527,6 +518,8 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
         Err(e) => return Err(format!("the profile's lock: {e}")),
     };
     let authority = ca::load_or_make(state).map_err(|e| format!("the authority: {e}"))?;
+    let door =
+        door::load_or_make(state).map_err(|e| format!("the proxy's own certificate: {e}"))?;
     let store = Store::open(state, profile).map_err(|e| format!("the profile: {e}"))?;
     let token = {
         // Made once, as the authority is: a proxy of another profile may be
@@ -540,6 +533,7 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
     Ok(Opened {
         _claim: claim,
         authority,
+        door,
         token,
         jar,
         store,
@@ -553,14 +547,25 @@ async fn run(args: Args) -> Result<(), String> {
         .await
         .map_err(|e| format!("{}: {e}", args.listen))?;
     println!(
-        "listening on {} · profile {} · {} cookies · authority {} · token {}",
+        "listening on {} · profile {} · {} cookies · authority {} · token {} · pin {} ({})",
         args.listen,
         args.profile,
         opened.jar.len(),
         args.state.join(ca::CERT).display(),
-        args.state.join(secret::TOKEN).display()
+        args.state.join(secret::TOKEN).display(),
+        opened.door.pin.hex(),
+        args.state.join(door::PIN).display()
     );
-    serve(opened, listener, told_to_stop()).await
+    serve(opened, listener, inward().await?, told_to_stop()).await
+}
+
+/// The port requests are read on: one of loopback that only the door's
+/// connections are believed on. A connection made to it from anywhere else
+/// greeted nobody, and is refused everything.
+async fn inward() -> Result<TcpListener, String> {
+    let any = SocketAddr::from(([127, 0, 0, 1], 0));
+    let bound = TcpListener::bind(any).await;
+    bound.map_err(|e| format!("the proxy: {e}"))
 }
 
 async fn told_to_stop() {
@@ -577,14 +582,17 @@ async fn told_to_stop() {
 }
 
 /// Serves the profile on `listener` until `stop`, then saves its cookies.
+/// `inward` is where the door carries what it let in.
 async fn serve(
     opened: Opened,
     listener: TcpListener,
+    inward: TcpListener,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let Opened {
         _claim,
         authority,
+        door,
         token,
         jar,
         store,
@@ -596,7 +604,7 @@ async fn serve(
         store: Mutex::new(store),
         shelf: Mutex::new(shelf),
         cert_pem: authority.cert_pem,
-        token,
+        met: door::Met::default(),
         listen: listener
             .local_addr()
             .map_err(|e| format!("the proxy: {e}"))?,
@@ -604,8 +612,28 @@ async fn serve(
     });
     saver(Arc::clone(&shared), changes);
 
+    let inner = inward.local_addr().map_err(|e| format!("the proxy: {e}"))?;
+    let (stops, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        stop.await;
+        let _ = stops.send(true);
+    });
+    let met = shared.met.clone();
+    tokio::spawn(door::answer(
+        listener,
+        inner,
+        door.config,
+        token,
+        met,
+        stopped.clone(),
+    ));
+    let stop = async move {
+        let mut stopped = stopped;
+        let _ = stopped.changed().await;
+    };
+
     let proxy = Proxy::builder()
-        .with_listener(listener)
+        .with_listener(inward)
         .with_ca(RcgenAuthority::new(
             authority.issuer,
             1_000,

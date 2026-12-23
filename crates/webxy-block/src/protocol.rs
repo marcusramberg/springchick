@@ -225,14 +225,15 @@ pub fn welcome(server_revision: u64) -> Value {
             "output_schema": counted,
         },
         "proxy": {
-            "description": "How a window on the server's machine, or one that forwards the port, reaches the proxy that keeps the profile. Starts the proxy if it is not running. The token is the profile's secret.",
+            "description": "How a window on the server's machine, or one that forwards the port, reaches the proxy that keeps the profile. Starts the proxy if it is not running. The token is the profile's secret, and is said only to what answers with the pin's certificate.",
             "input_schema": none,
             "output_schema": object(json!({
                 "address": {"type": "string", "description": "Where the proxy listens, as 127.0.0.1:PORT."},
                 "token": {"type": "string", "description": "The proxy's secret: 64 hex digits."},
-                "ca_pem": {"type": "string", "description": "The proxy's certificate authority, which the window must trust."},
+                "pin": {"type": "string", "description": "The SHA-256 of the certificate the proxy itself answers with: 64 hex digits."},
+                "ca_pem": {"type": "string", "description": "The authority the proxy answers for sites with, which the window's engine must trust."},
                 "profile": {"type": "string", "description": "The profile whose cookies and storage the proxy keeps."},
-            }), &["address", "token", "ca_pem", "profile"]),
+            }), &["address", "token", "pin", "ca_pem", "profile"]),
         },
     });
     let events = json!({
@@ -515,7 +516,7 @@ mod tests {
         );
         assert_eq!(
             methods["proxy"]["output_schema"]["required"],
-            json!(["address", "token", "ca_pem", "profile"])
+            json!(["address", "token", "pin", "ca_pem", "profile"])
         );
         let events = creator["api"]["events"].as_object().unwrap();
         let mut names: Vec<&str> = events.keys().map(String::as_str).collect();

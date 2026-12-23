@@ -46,9 +46,10 @@ use webkit::prelude::*;
 
 use notes::note;
 use remote::Proxy;
+use webxy_way::{Pin, Relay};
 
 const USAGE: &str = "\
-usage: webxy [--proxy HOST:PORT] [--token TOKEN] [--take] [ADDRESS]
+usage: webxy [--proxy HOST:PORT] [--token TOKEN] [--pin PIN] [--take] [ADDRESS]
        webxy --block block:ID --session session:ID [--server ENDPOINT]
 
 A browser window whose profile lives on the proxy's machine. It draws the
@@ -63,6 +64,9 @@ goes back when the last one closes, so one machine has it at a time.
            proxy's). A proxy keeps it in webxy/token under its machine's
            state folder (~/.local/state). Other users can read a command
            line, so $WEBXY_TOKEN is the better place for it.
+  --pin    which certificate is that proxy's (default: $WEBXY_PIN, or this
+           machine's own proxy's): webxy/pin beside the token, and given
+           with it. The token is said to nothing that answers with another.
   --take   take the site storage from a window that has it elsewhere; what
            that window stored since it opened is then not kept
   --block  be the window of this web block of a Rex session (--session):
@@ -78,6 +82,8 @@ const DATA: &str = "WEBXY_DATA";
 /// The proxy's secret: the user's to give, and the keeper's to hand to the
 /// window. It goes in the environment because other users can read argv.
 const TOKEN: &str = "WEBXY_TOKEN";
+/// Which certificate is the proxy's: the user's to give, with the token.
+const PIN: &str = "WEBXY_PIN";
 /// Who the window is to the proxy, handed to it by the keeper.
 const WINDOW: &str = "WEBXY_WINDOW";
 const VERSION: &str = "x-storage-version";
@@ -122,18 +128,20 @@ struct Args {
     local: bool,
     take: bool,
     token: Option<String>,
+    pin: Option<String>,
     address: Option<String>,
     /// The block this is the window of. The proxy is then the block's.
     block: Option<block::Ids>,
 }
 
-/// The proxy's `HOST:PORT` from what was given for it. Only plain HTTP is
-/// spoken to a proxy, and its secret is not part of its address.
+/// The proxy's `HOST:PORT` from what was given for it. An address says no
+/// scheme of its own (`http://` is taken for none: it was how a proxy was
+/// named before it answered with TLS), and its secret is not part of it.
 fn proxy_address(given: &str) -> Result<String, String> {
     let bad = |why: &str| Err(format!("the proxy {given}: {why}"));
     let rest = match given.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
-        Some(_) => return bad("only http is spoken to a proxy"),
+        Some(_) => return bad("a proxy is named as HOST:PORT"),
         None => given,
     };
     let rest = rest.strip_suffix('/').unwrap_or(rest);
@@ -164,6 +172,7 @@ fn parse(
         proxy: named.unwrap_or_else(|| LOCAL.to_owned()),
         take: false,
         token: None,
+        pin: None,
         address: None,
         block: None,
     };
@@ -180,6 +189,10 @@ fn parse(
             "--token" => {
                 out.token = Some(it.next().ok_or("--token needs a value")?);
                 plain.get_or_insert("--token");
+            }
+            "--pin" => {
+                out.pin = Some(it.next().ok_or("--pin needs a value")?);
+                plain.get_or_insert("--pin");
             }
             "--take" => {
                 out.take = true;
@@ -230,8 +243,9 @@ fn args() -> Result<Args, String> {
     )
 }
 
-/// What the process that draws the windows is started with. The token is
-/// not among them: it goes in the environment.
+/// What the process that draws the windows is started with: where the
+/// host's relay listens. The relay's secret is not among them: it goes in
+/// the environment.
 fn window_args(proxy: &str) -> Vec<String> {
     vec!["--proxy".to_owned(), proxy.to_owned()]
 }
@@ -296,30 +310,71 @@ fn state_dir() -> PathBuf {
     state_dir_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
 }
 
-/// The proxy's secret, and whether it is this machine's own proxy's.
+/// The proxy's secret, which certificate is its own, and whether it is
+/// this machine's own proxy's.
 struct Secret {
     token: String,
+    pin: Pin,
     here: bool,
 }
 
-/// The token given, or else the one this machine's proxy keeps. A proxy
-/// just started may not have written its token yet, so that one is waited
-/// for.
-fn secret(args: &Args, started: bool) -> Result<Secret, String> {
-    let given = args
-        .token
-        .clone()
-        .or_else(|| std::env::var(TOKEN).ok().filter(|t| !t.is_empty()));
-    if let Some(given) = given {
-        let token = remote::token(&given).ok_or("the token is 64 lowercase hex digits")?;
-        return Ok(Secret { token, here: false });
+/// What the user gave for `name`: on the command line, else in the
+/// environment.
+fn given(arg: &Option<String>, name: &str) -> Option<String> {
+    let named = || std::env::var(name).ok().filter(|value| !value.is_empty());
+    arg.clone().or_else(named)
+}
+
+/// The token and the pin the user gave for the proxy at `address`, if
+/// any. They are given together: a token is said only to what answers with
+/// the pin's certificate, so a token from elsewhere with no pin, or with
+/// this machine's, would be said to nothing.
+fn pair(
+    token: Option<String>,
+    pin: Option<String>,
+    address: &str,
+) -> Result<Option<(String, Pin)>, String> {
+    match (token, pin) {
+        (Some(token), Some(pin)) => {
+            let token = remote::token(&token).ok_or("the token is 64 lowercase hex digits")?;
+            let pin = Pin::parse(&pin).ok_or("the pin is 64 lowercase hex digits")?;
+            Ok(Some((token, pin)))
+        }
+        (Some(_), None) => Err(format!(
+            "a token for the proxy at {address} and no pin. A proxy keeps both under its \
+             machine's state folder (~/.local/state/webxy/token and \
+             ~/.local/state/webxy/pin); give the pin with $WEBXY_PIN or --pin"
+        )),
+        (None, Some(_)) => Err(format!(
+            "a pin for the proxy at {address} and no token; give the token with \
+             $WEBXY_TOKEN or --token"
+        )),
+        (None, None) => Ok(None),
     }
-    let path = state_dir().join("token");
+}
+
+/// The token and the pin given, or else the ones this machine's proxy
+/// keeps. A proxy just started may not have written its own yet, so those
+/// are waited for.
+fn secret(args: &Args, started: bool) -> Result<Secret, String> {
+    let dir = state_dir();
+    let given = pair(
+        given(&args.token, TOKEN),
+        given(&args.pin, PIN),
+        &args.proxy,
+    )?;
+    if let Some((token, pin)) = given {
+        let here = false;
+        return Ok(Secret { token, pin, here });
+    }
     let until = Instant::now() + Duration::from_secs(if started { 5 } else { 0 });
     loop {
-        let kept = std::fs::read_to_string(&path).ok();
-        if let Some(token) = kept.and_then(|t| remote::token(&t)) {
-            return Ok(Secret { token, here: true });
+        let kept = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let token = kept("token").and_then(|t| remote::token(&t));
+        let pin = kept("pin").and_then(|p| Pin::parse(&p));
+        if let (Some(token), Some(pin)) = (token, pin) {
+            let here = true;
+            return Ok(Secret { token, pin, here });
         }
         if Instant::now() >= until {
             break;
@@ -327,11 +382,11 @@ fn secret(args: &Args, started: bool) -> Result<Secret, String> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Err(format!(
-        "no token for the proxy at {}. A proxy keeps it in webxy/token under its \
-         machine's state folder (~/.local/state/webxy/token); give it with \
-         $WEBXY_TOKEN or --token ({} is not there)",
+        "no token and pin for the proxy at {}. A proxy keeps them in webxy/token and \
+         webxy/pin under its machine's state folder (~/.local/state); give them with \
+         $WEBXY_TOKEN and $WEBXY_PIN, or --token and --pin (they are not in {})",
         args.proxy,
-        path.display()
+        dir.display()
     ))
 }
 
@@ -373,9 +428,9 @@ fn certificate(pem: String, from: &str) -> Result<String, String> {
     }
 }
 
-/// The proxy's own certificate authority. This machine's proxy keeps it in
-/// a file; another's is asked for, which is only done of a proxy that has
-/// shown it knows the token.
+/// The authority the proxy answers for sites with. This machine's proxy
+/// keeps it in a file; another's is asked for, inside a connection the
+/// proxy's own certificate answered.
 fn authority(proxy: &Proxy, here: bool) -> Result<String, String> {
     if here {
         let path = state_dir().join("ca.pem");
@@ -1208,8 +1263,9 @@ struct Way {
 
 impl Way {
     /// Looks whether the way still stands and opens it again if not:
-    /// `Ok(true)` when it had to. What listens there then has to show
-    /// again that it knows the token.
+    /// `Ok(true)` when it had to, and the proxy is there again. Whatever
+    /// else has the port meanwhile is told nothing, by the host or by the
+    /// engine: every connection is the proxy's certificate's to answer.
     fn mend(&mut self, proxy: &Proxy) -> Result<bool, String> {
         if let Some(forward) = self.forward.as_mut() {
             if !forward.gone() {
@@ -1226,14 +1282,14 @@ impl Way {
         } else {
             return Ok(false);
         }
-        proxy.hello().map(|()| true)
+        proxy.meet().map(|()| true)
     }
 }
 
-/// Finds the profile's proxy and has it show that it is the proxy. A
-/// block says where its proxy is, what its token is and what authority it
-/// signs with; nothing secret goes to that address before whatever
-/// listens there has shown that it knows the token.
+/// Finds the profile's proxy. A block says where its proxy is, what its
+/// token is, which certificate is its own and what authority it signs
+/// sites with; the token goes to that address only inside a connection
+/// that certificate answered.
 fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     let Some(ids) = &args.block else {
         // This machine's proxy is started before `trust` changes which
@@ -1245,10 +1301,11 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
         let secret = secret(args, started)?;
         let proxy = Proxy {
             address: args.proxy.clone(),
+            pin: secret.pin,
             window: holder(),
             token: secret.token,
         };
-        proxy.hello()?;
+        proxy.meet()?;
         let pem = authority(&proxy, args.local && secret.here)?;
         return Ok((proxy, pem, link::Rex::new(block::Ids::default()), None));
     };
@@ -1263,11 +1320,12 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     };
     let proxy = Proxy {
         address,
+        pin: reach.pin,
         window: holder(),
         token: reach.token,
     };
     let pem = proxy
-        .hello()
+        .meet()
         .and_then(|()| certificate(reach.ca_pem, "the block's answer"));
     match pem {
         Ok(pem) => Ok((proxy, pem, rex, forward)),
@@ -1340,7 +1398,7 @@ struct Host<'a> {
 /// what a shell gave one launch.
 fn kept_from_engine(name: &str) -> bool {
     name.starts_with("REX_")
-        || [block::REX_ENV, host::HOST, "WEBXY_PROXY"].contains(&name)
+        || [block::REX_ENV, host::HOST, "WEBXY_PROXY", PIN].contains(&name)
         || host::LAUNCH.contains(&name)
 }
 
@@ -1390,11 +1448,22 @@ fn serve(
         .as_ref()
         .map(|t| t.data.as_os_str())
         .unwrap_or_default();
+    // The engine is given this relay for its proxy and the relay's own
+    // secret, never the token: what it holds it would send to whatever
+    // listens where its proxy was.
+    let relay = Relay::start(proxy.way(), |why| {
+        if why.is_empty() {
+            note!("webxy: the engine reaches the proxy again");
+        } else {
+            note!("webxy: the engine cannot reach the proxy: {why}");
+        }
+    })
+    .map_err(|e| format!("the engine's way to the proxy: {e}"))?;
     let mut command = Command::new(exe);
     command
-        .args(window_args(&proxy.address))
+        .args(window_args(&relay.address.to_string()))
         .env(DATA, data)
-        .env(TOKEN, &proxy.token)
+        .env(TOKEN, &relay.secret)
         .env(WINDOW, &proxy.window)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1662,12 +1731,10 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
             request,
             host: host_args(args),
             // Other users can read a command line, so a token given on
-            // this one goes on in the environment.
-            environment: args
-                .token
-                .clone()
-                .map(|t| (TOKEN, Some(t)))
+            // this one goes on in the environment, and its pin with it.
+            environment: [(TOKEN, &args.token), (PIN, &args.pin)]
                 .into_iter()
+                .filter_map(|(name, value)| Some((name, Some(value.clone()?))))
                 .collect(),
             take: args.take,
         });
@@ -1686,7 +1753,7 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
         request,
         host: host_args(args),
         // A block's host has the token from the block and from nowhere else.
-        environment: vec![(TOKEN, None), ("WEBXY_PROXY", None)],
+        environment: vec![(TOKEN, None), (PIN, None), ("WEBXY_PROXY", None)],
         take: false,
     })
 }
@@ -1752,13 +1819,22 @@ fn destination(typed: &str) -> Option<String> {
     })
 }
 
-/// The proxy as the engine is given it: its address and nothing more.
+/// The engine's proxy: the relay its host runs on this machine, and what
+/// the engine shows it. Not the profile's proxy, and not the token.
+#[derive(Clone)]
+struct Near {
+    address: String,
+    name: String,
+    secret: String,
+}
+
+/// The relay as the engine is given it: its address and nothing more.
 /// libsoup, on a 407 from a proxy whose address carries a name and a
 /// password, answers it by sending the request to the proxy's own address
-/// in place of the page's, so the token is given when the engine asks
+/// in place of the page's, so the secret is given when the engine asks
 /// (`proxy_asks`) and never here.
-fn proxy_uri(proxy: &Proxy) -> String {
-    format!("http://{}", proxy.address)
+fn proxy_uri(near: &Near) -> String {
+    format!("http://{}", near.address)
 }
 
 fn host_port(address: &str) -> Option<(&str, u32)> {
@@ -1767,8 +1843,8 @@ fn host_port(address: &str) -> Option<(&str, u32)> {
     Some((host, port.parse().ok()?))
 }
 
-/// Whether a request for a name and password is the profile's proxy
-/// asking, which alone is answered with the token. A site's own request
+/// Whether a request for a name and password is the host's relay
+/// asking, which alone is answered with its secret. A site's own request
 /// is left to the engine.
 fn proxy_asks(for_proxy: bool, host: &str, port: u32, address: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -1778,11 +1854,11 @@ fn proxy_asks(for_proxy: bool, host: &str, port: u32, address: &str) -> bool {
 }
 
 /// What every window of the process that draws them shares: one engine,
-/// reaching the web through the profile's proxy.
+/// reaching the web through its host's relay to the profile's proxy.
 struct Set {
     app: gtk::Application,
     session: webkit::NetworkSession,
-    proxy: Proxy,
+    near: Near,
     /// Keeps the process when its last window closes: the host says when
     /// it is to end.
     _held: gio::ApplicationHoldGuard,
@@ -1973,7 +2049,7 @@ fn settle_font_dpi() {
 
 /// The process that draws the windows: every window of the profile on
 /// this machine, in one engine.
-fn draw(proxy: Proxy, data: Option<String>) -> ExitCode {
+fn draw(near: Near, data: Option<String>) -> ExitCode {
     // The host speaks on this process's input: a line is something to do,
     // and the end of it means close every window and end.
     std::thread::spawn(|| {
@@ -2009,14 +2085,14 @@ fn draw(proxy: Proxy, data: Option<String>) -> ExitCode {
             }
             None => webkit::NetworkSession::new_ephemeral(),
         };
-        let settings = webkit::NetworkProxySettings::new(Some(&proxy_uri(&proxy)), AROUND_PROXY);
+        let settings = webkit::NetworkProxySettings::new(Some(&proxy_uri(&near)), AROUND_PROXY);
         session.set_proxy_settings(webkit::NetworkProxyMode::Custom, Some(&settings));
         chrome::install(&sc_config::load().theme);
         settle_font_dpi();
         let set = Set {
             app: app.clone(),
             session,
-            proxy: proxy.clone(),
+            near: near.clone(),
             _held: app.hold(),
         };
         STAGE.with_borrow_mut(|stage| stage.set = Some(set));
@@ -2049,19 +2125,19 @@ fn main() -> ExitCode {
         };
     };
     let data = data.into_string().ok().filter(|d| !d.is_empty());
-    let token = std::env::var(TOKEN).ok().and_then(|t| remote::token(&t));
-    let (Some(token), Ok(name)) = (token, std::env::var(WINDOW)) else {
+    let secret = std::env::var(TOKEN).ok().and_then(|t| remote::token(&t));
+    let (Some(secret), Ok(name)) = (secret, std::env::var(WINDOW)) else {
         eprintln!("webxy: {DATA} is set by webxy itself, with {TOKEN} and {WINDOW}");
         return ExitCode::from(2);
     };
-    // The engine's processes have no use for the token.
+    // The engine's processes have no use for the relay's secret.
     std::env::remove_var(TOKEN);
-    let proxy = Proxy {
+    let near = Near {
         address: args.proxy,
-        window: name,
-        token,
+        name,
+        secret,
     };
-    draw(proxy, data)
+    draw(near, data)
 }
 
 /// Opens a window: for a block, on its page with its back and forward;
@@ -2069,9 +2145,9 @@ fn main() -> ExitCode {
 fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
     let set = STAGE.with_borrow(|stage| {
         let set = stage.set.as_ref()?;
-        Some((set.app.clone(), set.session.clone(), set.proxy.clone()))
+        Some((set.app.clone(), set.session.clone(), set.near.clone()))
     });
-    let Some((app, network, proxy)) = set else {
+    let Some((app, network, near)) = set else {
         return say(&wire::Said::End { id });
     };
     let view = webkit::WebView::builder()
@@ -2079,26 +2155,21 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         .vexpand(true)
         .hexpand(true)
         .build();
-    // The proxy asks every request who it is from, and the engine asks
+    // The relay asks a connection who it is from, and the engine asks
     // here: once, after which it sends the answer with each request.
     view.connect_authenticate(move |_, request| {
         let host = request.host().unwrap_or_default();
-        if !proxy_asks(
-            request.is_for_proxy(),
-            &host,
-            request.port(),
-            &proxy.address,
-        ) {
+        if !proxy_asks(request.is_for_proxy(), &host, request.port(), &near.address) {
             return false;
         }
         if request.is_retry() {
-            // The proxy did not take the token; asking again would not end.
+            // The relay did not take its secret; asking again would not end.
             request.cancel();
             return true;
         }
         request.authenticate(Some(&webkit::Credential::new(
-            &proxy.window,
-            &proxy.token,
+            &near.name,
+            &near.secret,
             webkit::CredentialPersistence::ForSession,
         )));
         true
@@ -2463,6 +2534,7 @@ mod tests {
 
         assert!(parsed("--proxy", None).is_err());
         assert!(parsed("--token", None).is_err());
+        assert!(parsed("--pin", None).is_err());
         assert!(parsed("--bogus", None).is_err());
         assert!(parsed("", Some("ftp://box:21")).is_err());
         assert_eq!(parsed("--help", None).err(), Some(String::new()));
@@ -2470,15 +2542,17 @@ mod tests {
 
     #[test]
     fn the_token_is_on_no_command_line_webxy_writes() {
-        let args = parsed("--token abc123 --take --proxy box:7298 example.com", None).unwrap();
+        let line = "--token abc123 --pin def456 --take --proxy box:7298 example.com";
+        let args = parsed(line, None).unwrap();
         assert_eq!(args.token.as_deref(), Some("abc123"));
+        assert_eq!(args.pin.as_deref(), Some("def456"));
         // The host is told which proxy, and takes as the user asked; the
         // address is the window's, asked for over the host's socket.
         let host = host_args(&args);
         assert_eq!(host, ["--proxy", "box:7298", "--take"]);
         let again = parse(host.into_iter(), None, None).unwrap();
         assert_eq!(again.proxy, "box:7298");
-        assert!(again.take && !again.local && again.token.is_none());
+        assert!(again.take && !again.local && again.token.is_none() && again.pin.is_none());
         assert!(host_args(&parsed("example.com", None).unwrap()).is_empty());
 
         let passed = window_args("box:7298");
@@ -2528,9 +2602,16 @@ mod tests {
     }
 
     #[test]
-    fn a_blocks_window_takes_no_address_proxy_token_or_take() {
+    fn a_blocks_window_takes_no_address_proxy_token_pin_or_take() {
         let line = format!("--block {BLOCK} --session {SESSION}");
-        for with in ["example.com", "--proxy box:7298", "--token abc", "--take"] {
+        let alone = [
+            "example.com",
+            "--proxy box:7298",
+            "--token abc",
+            "--pin abc",
+            "--take",
+        ];
+        for with in alone {
             let refused = parsed(&format!("{line} {with}"), None).err().unwrap();
             assert!(refused.contains("does not go with --block"), "{refused}");
             assert!(parsed(&format!("{with} {line}"), None).is_err());
@@ -2922,12 +3003,22 @@ mod tests {
     /// the bytes that came with it.
     fn stand_in(canned: Vec<Canned>) -> (Proxy, Receiver<(String, Vec<u8>)>) {
         use std::io::Read;
+        use webxy_way::server;
+        let identity = server::make().unwrap();
+        let answers_with = server::config(&identity).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (asked, asks) = mpsc::channel();
         std::thread::spawn(move || {
             for canned in canned {
-                let (mut stream, _) = listener.accept().unwrap();
+                let (tcp, _) = listener.accept().unwrap();
+                // One that would not believe this certificate asked nothing.
+                let Ok(mut stream) = server::accept_blocking(&answers_with, tcp) else {
+                    continue;
+                };
+                // The window and the token come first, and once.
+                let greeting = server::greeting_of_blocking(&mut stream).unwrap();
+                assert_eq!(greeting, format!("webxy fox-7 {}", "ab".repeat(32)));
                 let mut read = Vec::new();
                 let mut buf = [0u8; 4096];
                 let (head, mut body) = loop {
@@ -2965,11 +3056,14 @@ mod tests {
                     );
                     stream.write_all(head.as_bytes()).unwrap();
                     stream.write_all(&body).unwrap();
+                    stream.conn.send_close_notify();
+                    let _ = stream.flush();
                 }
             }
         });
         let proxy = Proxy {
             address,
+            pin: server::pin(&identity).unwrap(),
             window: "fox-7".to_owned(),
             token: "ab".repeat(32),
         };
@@ -3115,6 +3209,7 @@ mod tests {
         // The proxy is gone: every try fails, and so does letting go.
         let gone = Proxy {
             address: "127.0.0.1:1".to_owned(),
+            pin: Pin::of(b"a proxy that is gone"),
             window: "fox-7".to_owned(),
             token: "ab".repeat(32),
         };
@@ -3247,7 +3342,66 @@ mod tests {
     }
 
     #[test]
-    fn only_the_profiles_proxy_is_given_the_token() {
+    fn a_token_and_its_pin_are_given_together() {
+        let (token, pin) = ("ab".repeat(32), "cd".repeat(32));
+        let some = |text: &str| Some(text.to_owned());
+        let both = pair(some(&token), some(&format!("{pin}\n")), "box:7298");
+        assert_eq!(both, Ok(Some((token.clone(), Pin::parse(&pin).unwrap()))));
+        assert_eq!(pair(None, None, "box:7298"), Ok(None));
+        let unpinned = pair(some(&token), None, "box:7298").unwrap_err();
+        assert!(unpinned.contains("no pin") && unpinned.contains("$WEBXY_PIN"));
+        assert!(!unpinned.contains(&token));
+        let alone = pair(None, some(&pin), "box:7298").unwrap_err();
+        assert!(alone.contains("no token"), "{alone}");
+        assert!(pair(some("short"), some(&pin), "box:7298").is_err());
+        assert!(pair(some(&token), some(&pin.to_uppercase()), "box:7298").is_err());
+    }
+
+    #[test]
+    fn the_proxy_is_met_by_its_certificate_and_whatever_else_listens_is_told_nothing() {
+        use std::io::Read;
+        let (proxy, asks) = stand_in(vec![
+            says(200, "webxy proxy\n"),
+            says(407, "not the token\n"),
+        ]);
+        assert_eq!(proxy.meet(), Ok(()));
+        let refused = proxy.meet().unwrap_err();
+        assert!(refused.contains("refused the token"), "{refused}");
+        assert_eq!(asked(&asks), ["GET /", "GET /"]);
+
+        // Something else has the port: what answered `/hello` in the clear
+        // once, or passes on what it is sent. It gets the start of a TLS
+        // handshake, and neither the token nor the window's name.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = Proxy {
+            address: listener.local_addr().unwrap().to_string(),
+            ..proxy.clone()
+        };
+        let got = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+            let mut got = Vec::new();
+            let _ = stream.read_to_end(&mut got);
+            got
+        });
+        let why = other.meet().unwrap_err();
+        assert!(why.contains("was told nothing"), "{why}");
+        let got = got.join().unwrap();
+        let has = |word: &str| got.windows(word.len()).any(|w| w == word.as_bytes());
+        assert!(!got.is_empty() && !has(&proxy.token) && !has("fox-7"));
+
+        // The same proxy known by another pin is not this window's proxy.
+        let (real, asks) = stand_in(vec![says(200, "webxy proxy\n")]);
+        let mistaken = Proxy {
+            pin: Pin::of(b"another proxy's certificate"),
+            ..real
+        };
+        assert!(mistaken.meet().unwrap_err().contains("was told nothing"));
+        assert!(asked(&asks).is_empty());
+    }
+
+    #[test]
+    fn only_the_hosts_relay_is_shown_its_secret() {
         let ours = "127.0.0.1:7298";
         assert!(proxy_asks(true, "127.0.0.1", 7298, ours));
         assert!(!proxy_asks(false, "127.0.0.1", 7298, ours));
@@ -3257,12 +3411,12 @@ mod tests {
         assert!(proxy_asks(true, "::1", 7298, "[::1]:7298"));
         assert!(!proxy_asks(true, "box", 7298, "nonsense"));
 
-        let proxy = Proxy {
+        let near = Near {
             address: ours.to_owned(),
-            window: "fox-7".to_owned(),
-            token: "ab".repeat(32),
+            name: "fox-7".to_owned(),
+            secret: "ab".repeat(32),
         };
-        assert_eq!(proxy_uri(&proxy), "http://127.0.0.1:7298");
+        assert_eq!(proxy_uri(&near), "http://127.0.0.1:7298");
     }
 
     #[test]

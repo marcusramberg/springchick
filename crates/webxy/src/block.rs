@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use webxy_way::Pin;
 
 /// The program that speaks to Rex: `$WEBXY_REX` if set, else `rex` from
 /// `PATH`. Naming another is for a `rex` that is not on `PATH`, and for
@@ -290,13 +291,16 @@ pub struct Reach {
     pub address: String,
     pub port: u16,
     pub token: String,
+    /// Which certificate is the proxy's own.
+    pub pin: Pin,
     pub ca_pem: String,
     pub profile: String,
 }
 
 /// The block's answer to `proxy`, believed only when every part is what a
-/// proxy's would be: the token is sent to the address, and the certificate
-/// becomes the only one the engine trusts.
+/// proxy's would be: the token is said at the address to what answers with
+/// the pin's certificate, and the authority becomes the only one the
+/// engine trusts.
 pub fn proxy(answer: &str) -> Result<Reach, String> {
     let value = object(answer, "proxy")?;
     let text = |name: &str| value[name].as_str().unwrap_or_default();
@@ -308,6 +312,12 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
     if token.len() != 64 || !token.chars().all(hex) {
         return Err("the block's proxy token is not 64 lowercase hex digits".to_owned());
     }
+    let pin = Pin::parse(text("pin"))
+        .filter(|_| webxy_way::hex64(text("pin")))
+        .ok_or(
+            "the block's proxy gave no pin of 64 lowercase hex digits: its webxy-block \
+         and webxy-proxy are older than this webxy",
+        )?;
     let ca_pem = text("ca_pem");
     if !ca_pem.contains("-----BEGIN CERTIFICATE-----") {
         return Err("the block's proxy gave no certificate".to_owned());
@@ -316,6 +326,7 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
         address: address.to_owned(),
         port,
         token: token.to_owned(),
+        pin,
         ca_pem: ca_pem.to_owned(),
         profile: one_line(text("profile")),
     })
@@ -899,8 +910,11 @@ mod tests {
         assert_eq!(state(&long).unwrap().session, "");
     }
 
+    const PIN: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
     fn proxy_answer(address: &str, token: &str, pem: &str) -> String {
-        json!({"address": address, "token": token, "ca_pem": pem, "profile": "default"}).to_string()
+        json!({"address": address, "token": token, "pin": PIN, "ca_pem": pem, "profile": "default"})
+            .to_string()
     }
 
     #[test]
@@ -911,6 +925,7 @@ mod tests {
         assert_eq!(reach.address, "127.0.0.1:7298");
         assert_eq!(reach.port, 7298);
         assert_eq!(reach.token, token);
+        assert_eq!(reach.pin.hex(), PIN);
         assert_eq!(reach.ca_pem, pem);
         assert_eq!(reach.profile, "default");
         assert!(proxy(&proxy_answer("[::1]:7298", &token, pem)).is_ok());
@@ -921,6 +936,17 @@ mod tests {
         assert!(proxy(&proxy_answer("127.0.0.1:7298", &format!("{token}\n"), pem)).is_err());
         assert!(proxy(&proxy_answer("127.0.0.1:7298", &token[1..], pem)).is_err());
         assert!(proxy(&proxy_answer("127.0.0.1:7298", &token, "no certificate")).is_err());
+        // Without the pin there is nothing to say the token to: an older
+        // plugin's answer, or one with a pin that is none.
+        let whole = proxy_answer("127.0.0.1:7298", &token, pem);
+        for pin in [format!("{PIN}\n"), PIN.to_uppercase(), PIN[1..].to_owned()] {
+            let why = proxy(&whole.replace(PIN, &pin.replace('\n', "\\n")))
+                .err()
+                .unwrap();
+            assert!(why.contains("no pin"), "{why}");
+        }
+        let unpinned = json!({"address": "127.0.0.1:7298", "token": token, "ca_pem": pem});
+        assert!(proxy(&unpinned.to_string()).is_err());
         assert!(proxy(r#"{"address":"127.0.0.1:7298"}"#).is_err());
         assert!(proxy("Error: unknown method proxy").is_err());
         assert!(proxy("").is_err());
