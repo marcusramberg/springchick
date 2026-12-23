@@ -134,10 +134,11 @@ pub fn forwards(program: &str, ids: &Ids, port: u16, on: Option<u16>) -> Vec<Str
 }
 
 /// `rex api call` attaches to the session named in the arguments.
-pub fn adds(program: &str, ids: &Ids) -> Vec<String> {
+pub fn adds(program: &str, ids: &Ids, url: Option<&str>) -> Vec<String> {
+    let options = url.map_or_else(|| json!({}), |url| json!({ "url": url }));
     let args = json!({
         "session_id": ids.session,
-        "layout": { "block": { "flavor": FLAVOR, "label": "web", "options": {} } },
+        "layout": { "block": { "flavor": FLAVOR, "label": "web", "options": options } },
     });
     let call = ["api", "call", "session.new_window", &args.to_string()];
     with(rex(program, ids), &call)
@@ -541,7 +542,7 @@ mod tests {
              \"label\":\"web\",\"options\":{{}}}}}},\"session_id\":\"{SESSION}\"}}"
         );
         assert_eq!(
-            adds("rex", &ids(Some(server))),
+            adds("rex", &ids(Some(server)), None),
             [
                 "rex",
                 "-S",
@@ -553,7 +554,7 @@ mod tests {
                 &args
             ]
         );
-        let local = adds("/opt/rex", &ids(None));
+        let local = adds("/opt/rex", &ids(None), None);
         assert_eq!(local[..2], ["/opt/rex", "--autostart=false"]);
         assert_eq!(local.len(), 6);
     }
@@ -561,11 +562,21 @@ mod tests {
     #[test]
     fn nothing_of_the_window_that_asks_for_a_new_page_goes_along() {
         for server in [None, Some("https://box:7443")] {
-            let line = adds("rex", &ids(server));
+            let line = adds("rex", &ids(server), None);
             assert!(!line.iter().any(|part| part.contains(BLOCK)));
             let args: Value = serde_json::from_str(line.last().unwrap()).unwrap();
             assert_eq!(args["layout"]["block"]["options"], json!({}));
         }
+    }
+
+    #[test]
+    fn a_page_asked_for_by_a_link_is_made_at_its_address() {
+        let line = adds("rex", &ids(None), Some("https://example.com/a"));
+        let args: Value = serde_json::from_str(line.last().unwrap()).unwrap();
+        assert_eq!(
+            args["layout"]["block"]["options"],
+            json!({"url": "https://example.com/a"})
+        );
     }
 
     #[test]

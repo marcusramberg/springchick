@@ -63,6 +63,8 @@ pub enum Said {
     },
     New {
         id: Window,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     End {
         id: Window,
@@ -119,6 +121,10 @@ pub fn said(line: &str) -> Option<Said> {
             } else {
                 String::new()
             },
+        }),
+        Said::New { id, url } => Some(Said::New {
+            id,
+            url: url.and_then(|url| block::page_url(&url)),
         }),
         other => Some(other),
     }
@@ -267,9 +273,22 @@ mod tests {
             Some(Said::End { id: 9 })
         );
 
-        let new = said_line(&Said::New { id: 4 });
+        let new = said_line(&Said::New { id: 4, url: None });
         assert_eq!(new, "webxy\t{\"new\":{\"id\":4}}\n");
-        assert_eq!(said(&new), Some(Said::New { id: 4 }));
+        assert_eq!(said(&new), Some(Said::New { id: 4, url: None }));
+        let to = |url: &str| {
+            let url = Some(url.to_owned());
+            said(&said_line(&Said::New { id: 4, url }))
+        };
+        let there = Some("https://example.com/a".to_owned());
+        assert_eq!(
+            to("https://example.com/a"),
+            Some(Said::New { id: 4, url: there })
+        );
+        assert_eq!(
+            to("file:///etc/passwd"),
+            Some(Said::New { id: 4, url: None })
+        );
         assert_eq!(said("webxy\t{\"new\":{}}"), None);
 
         assert_eq!(said("** (WebKitWebProcess:7): WARNING **: x"), None);
