@@ -113,9 +113,9 @@ impl Rex {
         self.run(&block::tells(&self.program, &self.ids, method), Some(args))
     }
 
-    pub fn add(&self) -> Result<Ids, String> {
+    pub fn add(&self, url: Option<&str>) -> Result<Ids, String> {
         let made = self
-            .run(&block::adds(&self.program, &self.ids), None)
+            .run(&block::adds(&self.program, &self.ids, url), None)
             .and_then(|answer| block::added(&answer));
         match made {
             Ok(block) => Ok(Ids {

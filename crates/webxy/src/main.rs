@@ -764,7 +764,7 @@ impl Desk {
                     });
                 }
             }
-            Msg::Said(wire::Said::New { id }) => self.another(id),
+            Msg::Said(wire::Said::New { id, url }) => self.another(id, url),
             Msg::Said(wire::Said::End { id }) => self.ended(id),
             Msg::News(stream, news) => self.news(&stream, news),
             Msg::Missed(id, url) => self.go(id, url),
@@ -874,7 +874,7 @@ impl Desk {
         self.windows.insert(id, shown);
     }
 
-    fn another(&mut self, from: wire::Window) {
+    fn another(&mut self, from: wire::Window, url: Option<String>) {
         if self.closing {
             return;
         }
@@ -884,7 +884,7 @@ impl Desk {
         let Some(block) = shown.block.as_mut() else {
             let id = self.next;
             self.next += 1;
-            return self.plain(id, Asker::Window(from), String::new(), None);
+            return self.plain(id, Asker::Window(from), String::new(), url);
         };
         if std::mem::replace(&mut block.adding, true) {
             // One answer at a time: a key held down is not a row of pages.
@@ -893,7 +893,7 @@ impl Desk {
         let opener = block::opener(true, block.springchick);
         let (rex, hears) = (block.rex.clone(), self.hears.clone());
         std::thread::spawn(move || {
-            let _ = hears.send(Msg::Added(from, opener, rex.add()));
+            let _ = hears.send(Msg::Added(from, opener, rex.add(url.as_deref())));
         });
     }
 
@@ -1987,6 +1987,17 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             window.set_title(Some(title.as_deref().unwrap_or("Web")));
         }
     ));
+    // The binding's `connect_create` cannot answer with no view.
+    view.connect_local("create", false, move |values| {
+        let asked = values
+            .get(1)
+            .and_then(|action| action.get::<webkit::NavigationAction>().ok())
+            .and_then(|mut action| action.request()?.uri());
+        if let Some(url) = asked.and_then(|url| block::page_url(&url)) {
+            say(&wire::Said::New { id, url: Some(url) });
+        }
+        Some(None::<gtk::Widget>.to_value())
+    });
     view.connect_load_failed_with_tls_errors(|view, uri, _, errors| {
         let page = format!(
             "<h2>This page is not coming through the profile's proxy</h2>\
@@ -2081,7 +2092,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         "<Control>n",
         Box::new(move || {
             show_asked(id, "");
-            say(&wire::Said::New { id });
+            say(&wire::Said::New { id, url: None });
         }),
     );
     window.add_controller(keys);
@@ -2414,7 +2425,7 @@ mod tests {
             session: String::new(),
             block: false,
         };
-        let new = |id| Msg::Said(wire::Said::New { id });
+        let new = |id| Msg::Said(wire::Said::New { id, url: None });
         let end = |id| Msg::Said(wire::Said::End { id });
         let stays = |desk: &Desk| !host_done(desk.windows.len(), desk.served, HOST_IDLE, None);
 
@@ -2450,6 +2461,20 @@ mod tests {
         assert!(stays(&desk));
         desk.take(new(2));
         assert_eq!(wire::told(&next_line(&mut told)), Some(open(3)));
+        let url = "https://example.com/a".to_owned();
+        desk.take(Msg::Said(wire::Said::New {
+            id: 3,
+            url: Some(url.clone()),
+        }));
+        let linked = wire::Told::Open {
+            id: 4,
+            token: String::new(),
+            url,
+            session: String::new(),
+            block: false,
+        };
+        assert_eq!(wire::told(&next_line(&mut told)), Some(linked));
+        desk.take(end(4));
         desk.take(end(2));
         assert!(stays(&desk));
         desk.take(end(3));
