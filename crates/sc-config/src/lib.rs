@@ -1439,7 +1439,7 @@ impl Config {
             bar.rail = raw.rail.map(|names| parse_rail(&names));
         }
         let theme = parse_theme(file.theme);
-        let osk_haptics = file.osk.as_ref().and_then(|o| o.haptics).unwrap_or(false);
+        let osk_haptics = file.osk.as_ref().and_then(|o| o.haptics).unwrap_or(true);
         // The popup's chosen accent follows the theme unless `[osk]` says.
         let osk = {
             let o = file.osk.unwrap_or_default();
@@ -2545,8 +2545,8 @@ mod tests {
         assert_eq!(Config::parse(accent).osk.selected, 0x000001);
         let own = format!("{accent}[osk]\nselected = \"#000002\"\n");
         assert_eq!(Config::parse(&own).osk.selected, 0x000002);
-        assert!(!Config::parse("").osk_haptics);
-        assert!(Config::parse("[osk]\nhaptics = true\n").osk_haptics);
+        assert!(Config::parse("").osk_haptics);
+        assert!(!Config::parse("[osk]\nhaptics = false\n").osk_haptics);
     }
 
     #[test]
