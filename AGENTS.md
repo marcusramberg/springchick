@@ -39,7 +39,7 @@ Build the check matching `builtins.currentSystem`: cross-building runs rustc und
 
 ## Architecture
 
-Push logic into pure crates (no GPU, no Wayland deps) and unit-test it. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`; the names are descriptive.
+Push logic into pure crates (no GPU, no Wayland deps) and unit-test it there. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`, and beside them `crates/termxy` (the terminal) and `crates/webxy`, `crates/webxy-proxy`, `crates/webxy-way` and `crates/webxy-block` (the browser whose profile lives on a server, `docs/web-blocks.md`); the names say what they hold.
 
 In `sc-compositor`:
 

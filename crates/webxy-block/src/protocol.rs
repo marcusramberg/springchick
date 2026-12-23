@@ -185,8 +185,19 @@ pub fn welcome(server_revision: u64) -> Value {
             "session": {"type": "string", "description":
                 "The window's back/forward list as it serialised it, in base64; empty before a window has given one."},
             "revision": revision,
+            "asked": {"type": "integer", "description":
+                "The revision of the last navigate; 0 when there was none."},
         }),
-        &["url", "title", "session", "revision"],
+        &["url", "title", "session", "revision", "asked"],
+    );
+    let reported = object(
+        json!({
+            "revision": revision,
+            "stale": {"type": "boolean", "description":
+                "The report was from before the last navigate and nothing was taken."},
+            "url": url("With stale: the address the page was asked to go to, or has gone to since."),
+        }),
+        &["revision"],
     );
     let methods = json!({
         "state": {
@@ -201,8 +212,10 @@ pub fn welcome(server_revision: u64) -> Value {
                 "title": title,
                 "session": {"type": "string", "description":
                     "The window's back/forward list, in base64, at most 1 MiB. Left out, the stored one stays."},
+                "base": {"type": "integer", "description":
+                    "The revision the window last knew. From before the last navigate, the report is stale."},
             }), &["url"]),
-            "output_schema": counted,
+            "output_schema": reported,
         },
         "navigate": {
             "description": "Ask the page to go to an address. Emits navigate_asked, which its window follows, and state_changed.",
@@ -212,14 +225,15 @@ pub fn welcome(server_revision: u64) -> Value {
             "output_schema": counted,
         },
         "proxy": {
-            "description": "How a window on the server's machine, or one that forwards the port, reaches the proxy that keeps the profile. Starts the proxy if it is not running. The token is the profile's secret.",
+            "description": "How a window on the server's machine, or one that forwards the port, reaches the proxy that keeps the profile. Starts the proxy if it is not running. The token is the profile's secret, and is said only to what answers with the pin's certificate.",
             "input_schema": none,
             "output_schema": object(json!({
                 "address": {"type": "string", "description": "Where the proxy listens, as 127.0.0.1:PORT."},
                 "token": {"type": "string", "description": "The proxy's secret: 64 hex digits."},
-                "ca_pem": {"type": "string", "description": "The proxy's certificate authority, which the window must trust."},
+                "pin": {"type": "string", "description": "The SHA-256 of the certificate the proxy itself answers with: 64 hex digits."},
+                "ca_pem": {"type": "string", "description": "The authority the proxy answers for sites with, which the window's engine must trust."},
                 "profile": {"type": "string", "description": "The profile whose cookies and storage the proxy keeps."},
-            }), &["address", "token", "ca_pem", "profile"]),
+            }), &["address", "token", "pin", "ca_pem", "profile"]),
         },
     });
     let events = json!({
@@ -498,11 +512,11 @@ mod tests {
         );
         assert_eq!(
             methods["state"]["output_schema"]["required"],
-            json!(["url", "title", "session", "revision"])
+            json!(["url", "title", "session", "revision", "asked"])
         );
         assert_eq!(
             methods["proxy"]["output_schema"]["required"],
-            json!(["address", "token", "ca_pem", "profile"])
+            json!(["address", "token", "pin", "ca_pem", "profile"])
         );
         let events = creator["api"]["events"].as_object().unwrap();
         let mut names: Vec<&str> = events.keys().map(String::as_str).collect();

@@ -5,7 +5,7 @@
 //! `block_closed`. The ports a followed session's blocks listen on are asked
 //! for once, and then kept from `ports_changed`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use serde_json::Value;
@@ -32,8 +32,9 @@ pub enum Input<'a> {
         others: Vec<String>,
         seq: u64,
     },
-    /// The answer of a terminal block's `ports`, or nothing when the server
-    /// would not say.
+    /// The answer of a terminal block's `ports`, or none when the server
+    /// would not say. One that did not come in time is not told: what was
+    /// known stands, and `ports_changed` says the rest.
     Ports { block: &'a str, ports: Vec<u16> },
     /// The server would not show the session's view.
     Unread(&'a str),
@@ -61,6 +62,16 @@ pub enum Effect {
     },
     /// End the session: it had no window for a beat.
     End(String),
+}
+
+impl Effect {
+    /// Takes the call to make next: a block's ports only once nothing else
+    /// is left, so that a server slow to look for them holds up no more.
+    pub fn next(calls: &mut VecDeque<Effect>) -> Option<Effect> {
+        let ports = |call: &Effect| matches!(call, Effect::Ports { .. });
+        let at = calls.iter().position(|call| !ports(call));
+        calls.remove(at.unwrap_or(0))
+    }
 }
 
 /// The followed sessions as they are now.
@@ -166,7 +177,12 @@ impl Server {
             .map(|(id, s)| (id.clone(), s.label.clone()))
             .collect();
         seen.homes.clone_from(&self.homes);
-        seen.ports.clone_from(&self.ports);
+        // A block that went in a gap of the events is in no session.
+        let ports = self
+            .ports
+            .iter()
+            .filter(|(b, _)| self.homes.contains_key(*b));
+        seen.ports = ports.map(|(b, ports)| (b.clone(), ports.clone())).collect();
         seen
     }
 
@@ -184,19 +200,32 @@ impl Server {
         self.sessions.remove(id);
         self.left.remove(id);
         self.empties.forget(id);
+        self.forget_ports(id);
         self.homes.retain(|_, home| home != id);
         if self.watched.contains(id) {
             self.gone.insert(id.to_owned());
         }
     }
 
+    /// The session's blocks are asked for their ports once more when its view
+    /// is read; what was known stands until then.
+    fn ask_ports_again(&mut self, id: &str) {
+        let homes = &self.homes;
+        self.asked.retain(|block| !lives_in(homes, block, id));
+    }
+
+    fn forget_ports(&mut self, id: &str) {
+        self.ask_ports_again(id);
+        let homes = &self.homes;
+        self.ports.retain(|block, _| !lives_in(homes, block, id));
+    }
+
     fn watch(&mut self, ids: &[String], now: Instant) -> Vec<Effect> {
         let latest: BTreeSet<String> = ids.iter().cloned().collect();
         let mut effects = Vec::new();
-        for id in self.watched.difference(&latest) {
-            let left = |block: &String| self.homes.get(block).is_none_or(|home| home == id);
-            self.ports.retain(|block, _| !left(block));
-            self.asked.retain(|block| !left(block));
+        let dropped: Vec<String> = self.watched.difference(&latest).cloned().collect();
+        for id in &dropped {
+            self.forget_ports(id);
             if let Some(session) = self.sessions.get_mut(id) {
                 (session.blocks, session.others) = (None, None);
                 self.left.insert(id.clone(), now);
@@ -323,8 +352,15 @@ impl Server {
                 Vec::new()
             }
             "event_dropped" => match fields["session_id"].as_str() {
-                Some(id) => self.reread(id),
-                None => vec![Effect::List],
+                // It may have said what a block listens on now.
+                Some(id) => {
+                    self.ask_ports_again(id);
+                    self.reread(id)
+                }
+                None => {
+                    self.asked.clear();
+                    vec![Effect::List]
+                }
             },
             "session_event" => match fields["session_id"].as_str() {
                 Some(id) => self.session_event(id, seq, &fields["event"]),
@@ -404,6 +440,11 @@ impl Server {
         }
         effects
     }
+}
+
+/// Whether the block is in session `id`, or in none that is known.
+fn lives_in(homes: &HashMap<String, String>, block: &str, id: &str) -> bool {
+    homes.get(block).is_none_or(|home| home == id)
 }
 
 #[cfg(test)]
@@ -903,6 +944,15 @@ mod tests {
     }
 
     #[test]
+    fn ports_are_asked_for_after_every_other_call() {
+        let (one, two) = (ports_of(A, "block:1"), ports_of(A, "block:2"));
+        let view = Effect::View(A.into());
+        let mut calls = VecDeque::from([one.clone(), view.clone(), two.clone(), Effect::List]);
+        let order: Vec<Effect> = std::iter::from_fn(|| Effect::next(&mut calls)).collect();
+        assert_eq!(order, [view, Effect::List, one, two]);
+    }
+
+    #[test]
     fn the_ports_follow_what_the_block_says_changed() {
         let mut watch = watching();
         watch.event(ports_changed(A, "block:1", &[3000, 8000]));
@@ -910,6 +960,52 @@ mod tests {
         watch.event(ports_changed(A, "block:1", &[]));
         assert!(watch.server.seen().ports.is_empty());
         watch.event(ports_changed(B, "block:2", &[8000]));
+        assert!(watch.server.seen().ports.is_empty());
+    }
+
+    #[test]
+    fn after_a_gap_the_ports_are_asked_for_again() {
+        let mut watch = watching();
+        watch.viewed(A, 2, &["block:1", "block:3"]);
+        watch.event(ports_changed(A, "block:1", &[8000]));
+        watch.event(ports_changed(A, "block:3", &[3000]));
+        watch.seq += 1;
+        assert_eq!(
+            watch.event(ports_changed(A, "block:1", &[9000])),
+            [Effect::List]
+        );
+        // `block:3` closed meanwhile.
+        assert_eq!(watch.viewed(A, 3, &["block:1"]), [ports_of(A, "block:1")]);
+        // Until the answer, or when none comes, what was known stands.
+        let known = HashMap::from([("block:1".to_owned(), vec![8000])]);
+        assert_eq!(watch.server.seen().ports, known);
+        watch.take(Input::Ports {
+            block: "block:1",
+            ports: vec![9000],
+        });
+        assert_eq!(watch.server.seen().ports["block:1"], [9000]);
+    }
+
+    #[test]
+    fn an_event_dropped_from_a_session_asks_for_its_ports_again() {
+        let mut watch = watching();
+        watch.event(ports_changed(A, "block:1", &[8000]));
+        let mut fields = json!({"event_type": "block_event", "size": 1 << 20});
+        fields["session_id"] = A.into();
+        watch.event(json!({"type": "event_dropped", "payload": fields}));
+        assert_eq!(watch.viewed(A, 1, &["block:1"]), [ports_of(A, "block:1")]);
+        fields["session_id"] = Value::Null;
+        watch.event(json!({"type": "event_dropped", "payload": fields}));
+        assert_eq!(watch.viewed(A, 1, &["block:1"]), [ports_of(A, "block:1")]);
+    }
+
+    #[test]
+    fn a_session_that_is_back_is_asked_for_its_ports_again() {
+        let mut watch = watching();
+        watch.event(ports_changed(A, "block:1", &[8000]));
+        watch.take(Input::Gone(A));
+        assert!(watch.server.seen().ports.is_empty());
+        assert_eq!(watch.viewed(A, 2, &["block:1"]), [ports_of(A, "block:1")]);
         assert!(watch.server.seen().ports.is_empty());
     }
 

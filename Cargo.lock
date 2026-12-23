@@ -5382,13 +5382,13 @@ dependencies = [
  "serde_json",
  "tar",
  "webkit6",
+ "webxy-way",
 ]
 
 [[package]]
 name = "webxy-block"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
  "serde",
  "serde_json",
 ]
@@ -5406,7 +5406,21 @@ dependencies = [
  "publicsuffix",
  "rusqlite",
  "tokio",
+ "tokio-rustls",
  "url",
+ "webxy-way",
+]
+
+[[package]]
+name = "webxy-way"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "rcgen",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

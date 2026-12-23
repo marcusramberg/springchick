@@ -91,7 +91,7 @@ fn block_id(block: &str) -> String {
 
 impl State {
     /// Opens `block`'s server in a browser window, or goes to the window
-    /// it has. `port` names one of several the block listens on.
+    /// it has, with a new forward if that one's ended. `port` names one of several the block listens on.
     pub(crate) fn open_web(&mut self, block: &str, port: Option<u16>) -> Result<(), String> {
         let block = block_id(block);
         if browser::app_id(&block).is_none() {
@@ -102,7 +102,8 @@ impl State {
         };
         let known = self.web.ports_of(&endpoint, &block);
         let target = forward::choose(known, port).map_err(|refusal| refusal.says())?;
-        let forward = forward::command(&endpoint, &session, &block, target);
+        let on = self.web.webs.port(&block);
+        let forward = forward::command(&endpoint, &session, &block, target, on);
         let effects = self.web.webs.transition(Event::Open {
             block,
             label,
@@ -246,7 +247,6 @@ impl State {
                     self.children.push(child);
                 }
                 self.web_take(Event::Unforwarded { block, why });
-                self.resize_web_windows();
             }
             Told::Listening { .. } | Told::Ended { .. } => {}
         }
@@ -320,11 +320,11 @@ impl State {
     }
 
     /// The attached sessions' blocks whose programs listen and that are
-    /// not open as web yet, in the sessions' order.
+    /// not open as web, or have lost their forward, in the sessions' order.
     pub(crate) fn web_blocks(&self) -> Vec<sc_omnibar::Web> {
         let listening = self.rex_blocks().filter_map(|(about, block)| {
             let ports = self.web.ports_of(&about.endpoint, block);
-            let open = self.web.webs.stage(block).is_some();
+            let open = self.web.webs.is_open(block);
             if ports.is_empty() || open {
                 return None;
             }
@@ -439,16 +439,8 @@ impl State {
         debug!(toplevel = id, ?button, "a web block's band sent its keys");
     }
 
-    /// A band that went leaves its window the height it gave up.
-    fn resize_web_windows(&mut self) {
-        let shown: Vec<ToplevelId> = self.columns.iter().map(|(id, _)| *id).collect();
-        for id in shown {
-            self.resize_if_stale(id);
-        }
-    }
-
     /// The web blocks open or on their way, one a line: BLOCK STAGE, and
-    /// for one shown its window and where its forward listens.
+    /// for one shown its window and where its forward listens, or did.
     pub(crate) fn web_dump(&self) -> String {
         use sc_web::life::Stage;
         let lines = self.web.webs.blocks().filter_map(|block| {

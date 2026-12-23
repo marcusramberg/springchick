@@ -30,8 +30,16 @@ use url::Url;
 /// and `_n`. They are never kept and never sent on.
 pub const SENTINEL: &str = "__webxy_";
 
+/// How long a cookie a script made is kept: the longest a browser keeps one.
+const SCRIPTED: cookie::time::Duration = cookie::time::Duration::days(400);
+
 /// A window that has asked for nothing for this long is forgotten.
 const IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A browser session is over when no window has asked for anything for this
+/// long. The proxy outlives every window, so no browser is ever seen to
+/// close.
+pub const SESSION_END: Duration = Duration::from_secs(24 * 60 * 60);
 
 static SUFFIXES: OnceLock<publicsuffix::List> = OnceLock::new();
 
@@ -254,6 +262,16 @@ pub struct Incoming {
 pub struct Jar {
     store: CookieStore,
     windows: HashMap<String, View>,
+    /// When a window last asked for something, or was answered.
+    asked: Option<Instant>,
+    /// The cookies that ended with a session. A window that was open all
+    /// along may still hold one after its view is gone.
+    ended: HashMap<Key, Ended>,
+}
+
+struct Ended {
+    host_only: bool,
+    value: String,
 }
 
 impl Default for Jar {
@@ -319,6 +337,33 @@ fn domain_matches(domain: &str, host_only: bool, host: &str) -> bool {
         || (!host_only
             && host.ends_with(domain)
             && host[..host.len() - domain.len()].ends_with('.'))
+}
+
+/// Whether a `Secure` cookie may be set and read at `url`: `https`, or this
+/// machine itself. The same rule `cookie_store` sends them by.
+fn trusted(url: &Url) -> bool {
+    url.scheme() == "https"
+        || match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
+}
+
+/// Whether the jar keeps a `Secure` cookie that one called `name`, for
+/// `domain` and `path`, would stand in for or replace: the same name, a
+/// domain that matches either way round, and a path it reaches. What comes
+/// in the clear leaves such a cookie alone (RFC 6265bis, 5.7, steps 8 and
+/// 9); `cookie_store` has no such rule.
+fn guarded(store: &CookieStore, name: &str, domain: &str, path: &str) -> bool {
+    store.iter_unexpired().any(|kept| {
+        let theirs = String::from(&kept.domain);
+        kept.secure() == Some(true)
+            && kept.name() == name
+            && (domain_matches(&theirs, false, domain) || domain_matches(domain, false, &theirs))
+            && path_matches(&String::from(&kept.path), path)
+    })
 }
 
 /// The folder of a request path: the path a cookie gets when none is given.
@@ -405,6 +450,8 @@ impl Jar {
         Self {
             store: CookieStore::new_with_public_suffix(Some(suffixes())),
             windows: HashMap::new(),
+            asked: None,
+            ended: HashMap::new(),
         }
     }
 
@@ -427,7 +474,45 @@ impl Jar {
         Ok(Self {
             store,
             windows: HashMap::new(),
+            asked: None,
+            ended: HashMap::new(),
         })
+    }
+
+    /// Whether any window has asked for something since the jar was made or
+    /// loaded.
+    pub fn asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Drops the cookies that last as long as the browser session: those
+    /// with no end of their own. Says whether there were any.
+    pub fn end_session(&mut self) -> bool {
+        let over: Vec<(Key, Ended)> = self
+            .store
+            .iter_any()
+            .filter(|c| c.expires == CookieExpiration::SessionEnd)
+            .map(|c| {
+                let ended = Ended {
+                    host_only: matches!(c.domain, CookieDomain::HostOnly(_)),
+                    value: c.value().to_owned(),
+                };
+                (key(c), ended)
+            })
+            .collect();
+        for ((domain, path, name), _) in &over {
+            self.store.remove(domain, path, name);
+        }
+        let any = !over.is_empty();
+        self.ended.extend(over);
+        any
+    }
+
+    /// Ends the session if no window has asked for anything for
+    /// [`SESSION_END`].
+    pub fn end_if_silent(&mut self, now: Instant) -> bool {
+        let silent = |last| now.saturating_duration_since(last) >= SESSION_END;
+        self.asked.is_some_and(silent) && self.end_session()
     }
 
     /// Drops the cookies whose time has passed.
@@ -480,7 +565,14 @@ impl Jar {
         fetch: &Fetch,
         now: Instant,
     ) -> Outgoing {
-        let Self { store, windows } = self;
+        let mut changed = self.end_if_silent(now);
+        self.asked = Some(now);
+        let Self {
+            store,
+            windows,
+            ended,
+            ..
+        } = self;
         let view = Self::view(windows, window, now);
         let host = url.host_str().unwrap_or_default().to_owned();
         let path = url.path();
@@ -523,7 +615,7 @@ impl Jar {
                 let lines = plant.iter().map(|k| sentinel(k, &view.epoch)).collect();
                 return Outgoing {
                     header: None,
-                    changed: false,
+                    changed,
                     bounce: Some(lines),
                     carry: Carry::default(),
                 };
@@ -536,7 +628,6 @@ impl Jar {
         let hidden = |name: &str| known.iter().any(|k| k.http_only && k.key.2 == name);
         let mut used = vec![false; known.len()];
         let mut touched: HashSet<Key> = HashSet::new();
-        let mut changed = false;
         let mut expire = Vec::new();
         let mut out: Vec<(String, String)> = Vec::new();
 
@@ -582,6 +673,24 @@ impl Jar {
                 }
                 continue;
             }
+            // An engine this view knows nothing of may hold what ended with
+            // a session. The view learns of it here, as of any cookie the
+            // site ended.
+            let left = ended.iter().find(|(key, was)| {
+                !in_sync
+                    && (present.any() || was.value == value)
+                    && key.2 == name
+                    && !touched.contains(*key)
+                    && domain_matches(&key.0, was.host_only, &host)
+                    && path_matches(&key.1, path)
+            });
+            if let Some((key, was)) = left {
+                view.cookies.entry(key.clone()).or_insert_with(|| Entry {
+                    host_only: was.host_only,
+                    held: Some(value.to_owned()),
+                    ..Entry::default()
+                });
+            }
             // The jar has no such cookie for this request. Does the view?
             let lost = view
                 .cookies
@@ -608,9 +717,19 @@ impl Jar {
                 }
                 view.cookies.remove(&key);
             }
+            // In the clear, nothing a client says stands in for a `Secure`
+            // cookie, which this request did not carry: it is neither kept
+            // nor sent on.
+            if !trusted(url) && guarded(store, name, &host, "/") {
+                continue;
+            }
             // New, from a script. Where the script put it is not known.
+            // Nor is the end the script gave it: it is kept as long as a
+            // browser keeps any cookie, and not ended with the session, as
+            // a login a script keeps would be after a day off.
             let raw = RawCookie::build((name.to_owned(), value.to_owned()))
                 .path("/")
+                .max_age(SCRIPTED)
                 .build();
             if store.insert_raw(&raw, url).is_ok() {
                 changed = true;
@@ -705,7 +824,8 @@ impl Jar {
         carry: &Carry,
         now: Instant,
     ) -> Incoming {
-        let Self { store, windows } = self;
+        self.asked = Some(now);
+        let Self { store, windows, .. } = self;
         let view = Self::view(windows, window, now);
         let mut to_client = Vec::new();
         let mut changed = false;
@@ -722,6 +842,12 @@ impl Jar {
             };
             let cookie = cookie.into_owned();
             let key = key(&cookie);
+            // A response in the clear sets no `Secure` cookie, and neither
+            // replaces nor ends one that is kept.
+            let secure = raw.secure().unwrap_or(false);
+            if !trusted(url) && (secure || guarded(store, &key.2, &key.0, &key.1)) {
+                continue;
+            }
             let ends = cookie.is_expired();
             let host_only = matches!(cookie.domain, CookieDomain::HostOnly(_));
             let before = live(store, &key).map(state);

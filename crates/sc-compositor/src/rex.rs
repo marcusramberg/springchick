@@ -163,11 +163,13 @@ enum Ask {
     /// one costs. With an app, the block runs it.
     NewBlock(String, Option<App>),
     /// A new web page on `url` in the session, in a window of its own as a
-    /// new shell is; asked as `ask`.
+    /// new shell is; asked as `ask`. Its asker is told there is none at
+    /// `until`, and none is made after.
     NewPage {
         ask: u64,
         session: String,
         url: String,
+        until: Instant,
     },
 }
 
@@ -865,8 +867,9 @@ impl Joined {
         end
     }
 
-    /// Makes one call and tells the sessions its answer.
-    fn make(&mut self, call: Call, told: &Teller) -> Result<(), sc_rex::Error> {
+    /// Makes one call and tells the sessions its answer. False when none
+    /// came in time to a call the watch can do without.
+    fn make(&mut self, call: Call, told: &Teller) -> Result<bool, sc_rex::Error> {
         let now = Instant::now();
         match call {
             Call::List => {
@@ -892,7 +895,7 @@ impl Joined {
                     Ok((clients, seq)) => (link::others(&clients, &self.me, &ours), seq),
                     Err(e) if verbs::gone(&e) => {
                         self.take(Input::Gone(id), now);
-                        return Ok(());
+                        return Ok(true);
                     }
                     // The server answered, and the session is there.
                     Err(sc_rex::Error::Rpc(_)) => (Vec::new(), 0),
@@ -901,13 +904,9 @@ impl Joined {
                 self.take(Input::Clients { id, others, seq }, now);
             }
             Call::Ports { session, block } => {
-                let ports = match verbs::ports(&mut self.control, &session, &block) {
-                    Ok(reply) => sc_rex::ports::listening(&reply),
-                    Err(sc_rex::Error::Rpc(e)) => {
-                        debug!(%e.message, block, "the Rex server would not list a block's ports");
-                        Vec::new()
-                    }
-                    Err(e) => return Err(e),
+                let Some(ports) = verbs::ports(&mut self.control, &session, &block)? else {
+                    debug!(block, "the Rex server did not list a block's ports in time");
+                    return Ok(false);
                 };
                 let block = block.as_str();
                 self.take(Input::Ports { block, ports }, now);
@@ -929,17 +928,22 @@ impl Joined {
                 Err(e) => return Err(e),
             },
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Takes the events and makes the calls they ask for, until none is left.
+    /// Takes the events and makes the calls they ask for, until none is left
+    /// or the server let one's time run out: the beat is due by then, and its
+    /// ping tells a slow server from one that is gone. The rest, all of them
+    /// for ports, come after it.
     fn settle(&mut self, told: &Teller) -> Result<(), sc_rex::Error> {
         loop {
             self.drain()?;
-            let Some(call) = self.calls.pop_front() else {
+            let Some(call) = Call::next(&mut self.calls) else {
                 return Ok(());
             };
-            self.make(call, told)?;
+            if !self.make(call, told)? {
+                return Ok(());
+            }
         }
     }
 
@@ -1036,8 +1040,13 @@ fn watch_server(endpoint: &str, asked: Receiver<Ask>, wake: UnixStream, told: Te
                     };
                     Some(Told::Made(made.map(|blocks| (session, blocks)), id))
                 }
-                Ask::NewPage { ask, session, url } => {
-                    let made = match &mut server {
+                Ask::NewPage {
+                    ask,
+                    session,
+                    url,
+                    until,
+                } => {
+                    let made = match server.as_mut().filter(|_| now < until) {
                         None => Err("the Rex server is not answering".to_string()),
                         Some(joined) => {
                             let block = sc_rex::page::block(&url);
@@ -2493,16 +2502,13 @@ impl State {
         true
     }
 
-    /// A new web page on the address `typed` names, in the session in view:
+    /// A new web page on the address `asker` typed, in the session in view:
     /// a block of its own window there, as a new shell is, which opens
-    /// beside the focused window. `reply` hears the new block or why there
+    /// beside the focused window. `asker` hears the new block or why there
     /// is none, when the server has answered; what is wrong before it is
     /// asked comes back here.
-    pub(crate) fn rex_page(
-        &mut self,
-        typed: &str,
-        reply: Option<std::sync::mpsc::SyncSender<String>>,
-    ) -> Result<(), String> {
+    pub(crate) fn rex_page(&mut self, asker: crate::rex_page::Asker) -> Result<(), String> {
+        let typed = asker.url();
         let url = sc_omnibar::as_url(typed).ok_or(format!("{typed} is not a web address"))?;
         let none = "no Rex session on this workspace";
         let session = self.session_in_view().ok_or(none)?;
@@ -2514,9 +2520,15 @@ impl State {
         let ask = self.rex.number();
         let gone = "the session's server is not watched";
         let watch = self.rex.watches.get(&endpoint).ok_or(gone)?;
-        let page = Ask::NewPage { ask, session, url };
+        let until = Instant::now() + crate::rex_page::ANSWER;
+        let page = Ask::NewPage {
+            ask,
+            session,
+            url,
+            until,
+        };
         watch.ask.send(page).map_err(|_| gone)?;
-        self.rex.pages.ask(ask, reply);
+        self.rex.pages.ask(ask, asker, until);
         Ok(())
     }
 

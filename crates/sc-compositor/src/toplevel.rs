@@ -182,8 +182,14 @@ impl State {
     /// In a new window of the browser that opens such links, on `side` of
     /// the one focused now. When that browser is webxy and the workspace in
     /// view holds a Rex session, the address is a page of the session: a
-    /// block, which the session keeps.
+    /// block, which the session keeps. The browser opens it after all when
+    /// no page comes of it ([`crate::rex_page`]).
     pub(crate) fn open_url(&mut self, url: &str, side: Side) {
+        self.open_url_as(url, side, true);
+    }
+
+    /// [`Self::open_url`], as a page of the session only with `page`.
+    pub(crate) fn open_url_as(&mut self, url: &str, side: Side, page: bool) {
         let scheme = url.split_once("://").map_or("https", |(s, _)| s);
         let mime = |scheme: &str| format!("x-scheme-handler/{}", scheme.to_ascii_lowercase());
         let browser = sc_catalog::defaults_for(&mime(scheme), std::env::var_os)
@@ -195,8 +201,12 @@ impl State {
             self.say("browser", crate::notices::Said::News(said));
             return;
         };
-        if sc_rex::page::is_browser(&entry.id) && self.rex_page(url, None).is_ok() {
-            return;
+        if page && sc_rex::page::is_browser(&entry.id) {
+            let url = url.to_owned();
+            let asker = crate::rex_page::Asker::Address { url, side };
+            if self.rex_page(asker).is_ok() {
+                return;
+            }
         }
         self.thaw_instances(&entry.id);
         let command = sc_catalog::open_url_command(&entry, url);

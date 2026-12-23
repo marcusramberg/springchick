@@ -1,14 +1,18 @@
 //! Reaching the profile's `webxy-proxy` on this machine: where it listens,
-//! its token and authority, starting it when it is not running, and having
-//! it show that it is the one.
+//! its token, its pin and its authority, and starting it when it is not
+//! running.
 //!
-//! The proxy's own rules for its folder, its token and its `/hello` are
-//! repeated here (`crates/webxy-proxy`: `store.rs`, `secret.rs`), so that
-//! the plugin does not link the proxy.
+//! The plugin says nothing to what listens there. A window is given the
+//! pin of the proxy's own certificate with the token, both from the
+//! proxy's folder, and says the token only to what answers with that
+//! certificate: something else that has the port is told nothing.
+//!
+//! The proxy's own rules for its folder, its token and its pin are
+//! repeated here (`crates/webxy-proxy`: `store.rs`, `secret.rs`,
+//! `door.rs`), so that the plugin does not link the proxy.
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -16,16 +20,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use aws_lc_rs::{hmac, rand};
 use serde_json::Value;
 
 const TOKEN: &str = "token";
+const PIN: &str = "pin";
 const CERT: &str = "ca.pem";
 const LOG: &str = "proxy.log";
 /// How long a proxy this starts may take to listen.
 const START: Duration = Duration::from_secs(5);
-/// How long a listener on this machine may take over one answer.
-const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The plugin's `settings` in the server's init.lua.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +109,8 @@ impl Settings {
 pub struct Reach {
     pub address: String,
     pub token: String,
+    /// The SHA-256 of the proxy's own certificate.
+    pub pin: String,
     pub ca_pem: String,
     pub profile: String,
 }
@@ -127,136 +131,12 @@ pub fn state_dir() -> PathBuf {
     state_dir_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
 }
 
-/// A secret as the proxy keeps it: 64 lowercase hex digits, and a line end.
-fn token(text: &str) -> Option<String> {
+/// A token or a pin as the proxy keeps it: 64 lowercase hex digits, and a
+/// line end.
+fn hex64(text: &str) -> Option<String> {
     let text = text.trim_end_matches(['\n', '\r']);
     let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     (text.len() == 64 && text.bytes().all(hex)).then(|| text.to_owned())
-}
-
-/// What only a holder of the token can say of a nonce.
-fn proof(token: &str, nonce: &str) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
-    hmac::sign(&key, nonce.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// Letters and digits made from random bytes.
-fn nonce_from(random: &[u8]) -> String {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    random
-        .iter()
-        .map(|byte| LETTERS[usize::from(*byte) % LETTERS.len()] as char)
-        .collect()
-}
-
-fn nonce() -> Result<String, String> {
-    let mut random = [0u8; 32];
-    rand::fill(&mut random).map_err(|_| "no random bytes".to_owned())?;
-    Ok(nonce_from(&random))
-}
-
-/// The request for the proxy's own `/hello`, in proxy form. It carries no
-/// secret, so it may go to whatever listens.
-fn asked(nonce: &str) -> String {
-    format!(
-        "GET http://webxy.proxy/hello?nonce={nonce} HTTP/1.1\r\nHost: webxy.proxy\r\n\
-         X-Webxy: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    )
-}
-
-/// The status and body of an answer read to its end.
-fn parse(raw: &[u8]) -> Result<(u16, Vec<u8>), &'static str> {
-    const NOT: &str = "is not a webxy proxy";
-    const CUT: &str = "the answer was cut short";
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or(NOT)?;
-    let head = std::str::from_utf8(&raw[..end]).map_err(|_| NOT)?;
-    let mut lines = head.split("\r\n");
-    let line = lines.next().ok_or(NOT)?;
-    if !line.starts_with("HTTP/1.") {
-        return Err(NOT);
-    }
-    let status = line
-        .split(' ')
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or(NOT)?;
-    let headers: Vec<(&str, &str)> = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(k, v)| (k.trim(), v.trim()))
-        .collect();
-    let named = |name: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
-    };
-    let rest = &raw[end + 4..];
-    let body = if named("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
-        unchunk(rest).ok_or(CUT)?
-    } else {
-        let length: usize = named("content-length")
-            .ok_or("the answer does not say how long it is")?
-            .parse()
-            .map_err(|_| NOT)?;
-        if rest.len() != length {
-            return Err(CUT);
-        }
-        rest.to_vec()
-    };
-    Ok((status, body))
-}
-
-fn unchunk(mut rest: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let end = rest.windows(2).position(|w| w == b"\r\n")?;
-        let size = std::str::from_utf8(&rest[..end]).ok()?;
-        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
-        rest = rest.get(end + 2..)?;
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(rest.get(..size)?);
-        rest = rest.get(size.checked_add(2)?..)?;
-    }
-}
-
-/// Whether an answer to `/hello` is the proxy's that holds the token.
-fn proven(raw: &[u8], token: &str, nonce: &str) -> bool {
-    match parse(raw) {
-        Ok((200, body)) => String::from_utf8_lossy(&body).trim() == proof(token, nonce),
-        _ => false,
-    }
-}
-
-/// Has whatever listens at the address show that it knows the token.
-fn hello(address: SocketAddr, token: &str) -> Result<(), String> {
-    let other = || {
-        format!(
-            "something else is listening on {address}: it does not know the proxy's token. \
-             Stop it, or give the plugin another address with settings = {{ listen = \"127.0.0.1:PORT\" }}"
-        )
-    };
-    let nonce = nonce()?;
-    let mut stream =
-        TcpStream::connect_timeout(&address, PATIENCE).map_err(|e| format!("{address}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(PATIENCE));
-    let _ = stream.set_write_timeout(Some(PATIENCE));
-    stream
-        .write_all(asked(&nonce).as_bytes())
-        .map_err(|_| other())?;
-    let mut raw = Vec::new();
-    // No proof is longer than this; what sends more is not the proxy.
-    let _ = stream.take(64 * 1024).read_to_end(&mut raw);
-    if proven(&raw, token, &nonce) {
-        Ok(())
-    } else {
-        Err(other())
-    }
 }
 
 fn listening(address: SocketAddr) -> bool {
@@ -330,26 +210,32 @@ fn start(settings: &Settings, log_dir: &Path) -> Result<(), String> {
     ))
 }
 
-/// Makes sure the proxy runs and is the real one, and says how a window
-/// reaches it. May take seconds: not for the thread that reads the pipe.
+/// Makes sure something listens where the proxy does, and says how a
+/// window reaches the proxy and knows it. May take seconds: not for the
+/// thread that reads the pipe.
 pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
     let address = settings.address();
     if !listening(address) {
         start(settings, log_dir)?;
     }
     let dir = state_dir();
-    let path = dir.join(TOKEN);
-    let token = fs::read_to_string(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|text| token(&text).ok_or_else(|| "it is not 64 lowercase hex digits".to_owned()))
-        .map_err(|why| {
-            format!(
-                "the proxy's token at {}: {why}. The proxy on {address} keeps its state elsewhere, \
-                 or something else listens there",
-                path.display()
-            )
-        })?;
-    hello(address, &token)?;
+    let kept = |name: &str, what: &str| {
+        let path = dir.join(name);
+        fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                hex64(&text).ok_or_else(|| "it is not 64 lowercase hex digits".to_owned())
+            })
+            .map_err(|why| {
+                format!(
+                    "the proxy's {what} at {}: {why}. The proxy on {address} keeps its state \
+                     elsewhere, is older than this plugin, or something else listens there",
+                    path.display()
+                )
+            })
+    };
+    let token = kept(TOKEN, "token")?;
+    let pin = kept(PIN, "pin")?;
     let path = dir.join(CERT);
     let ca_pem = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !ca_pem.contains("-----BEGIN CERTIFICATE-----") {
@@ -358,6 +244,7 @@ pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
     Ok(Reach {
         address: address.to_string(),
         token,
+        pin,
         ca_pem,
         profile: settings.profile.clone(),
     })
@@ -367,7 +254,6 @@ pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::net::TcpListener;
 
     #[test]
     fn settings_left_out_are_the_proxys_own_defaults() {
@@ -445,136 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_64_lowercase_hex_digits_and_a_line_end() {
+    fn a_token_and_a_pin_are_64_lowercase_hex_digits_and_a_line_end() {
         let hex = "0123456789abcdef".repeat(4);
-        assert_eq!(token(&hex), Some(hex.clone()));
-        assert_eq!(token(&format!("{hex}\n")), Some(hex.clone()));
-        assert_eq!(token(&hex.to_uppercase()), None);
-        assert_eq!(token(&hex[1..]), None);
-        assert_eq!(token(&format!(" {hex}")), None);
-        assert_eq!(token(""), None);
-    }
-
-    #[test]
-    fn the_proof_is_the_hmac_of_the_nonce_under_the_token() {
-        // RFC 4231, test case 2.
-        assert_eq!(
-            proof("Jefe", "what do ya want for nothing?"),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-    }
-
-    #[test]
-    fn hello_is_asked_in_proxy_form_with_a_nonce_of_letters_and_digits_and_no_secret() {
-        let nonce = nonce_from(&(0..=255).collect::<Vec<u8>>()[..64]);
-        assert_eq!(nonce.len(), 64);
-        assert!(nonce.chars().all(|c| c.is_ascii_alphanumeric()));
-        let random = super::nonce().unwrap();
-        assert_eq!(random.len(), 32);
-        assert!(random.chars().all(|c| c.is_ascii_alphanumeric()));
-        assert_ne!(random, super::nonce().unwrap());
-        let asked = asked("abc");
-        assert!(asked.starts_with("GET http://webxy.proxy/hello?nonce=abc HTTP/1.1\r\n"));
-        assert!(asked.contains("\r\nHost: webxy.proxy\r\n"));
-        assert!(asked.contains("\r\nX-Webxy: 1\r\n"));
-        assert!(asked.ends_with("\r\n\r\n"));
-        assert!(!asked.to_ascii_lowercase().contains("authorization"));
-    }
-
-    #[test]
-    fn an_answer_is_read_whole_or_in_chunks_and_not_when_cut_short() {
-        let whole = parse(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nab\r\ncd").unwrap();
-        assert_eq!(whole, (200, b"ab\r\ncd".to_vec()));
-        let chunks = parse(
-            b"HTTP/1.1 409 Conflict\r\ntransfer-encoding: chunked\r\n\r\n5\r\nheld \r\n3\r\nfox\r\n0\r\n\r\n",
-        )
-        .unwrap();
-        assert_eq!(chunks, (409, b"held fox".to_vec()));
-        assert!(parse(b"SSH-2.0-OpenSSH").is_err());
-        assert!(parse(b"SSH-2.0-OpenSSH\r\n\r\n").is_err());
-        assert!(parse(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").is_err());
-        assert!(parse(b"HTTP/1.1 200 OK\r\n\r\nabc").is_err());
-        assert!(parse(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel").is_err());
-    }
-
-    #[test]
-    fn only_the_tokens_proof_of_the_nonce_with_a_200_is_the_proxy() {
-        let token = "a".repeat(64);
-        let answer = |status: &str, body: &str| {
-            format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .into_bytes()
-        };
-        let right = proof(&token, "nonce");
-        assert!(proven(&answer("200 OK", &right), &token, "nonce"));
-        assert!(proven(
-            &answer("200 OK", &format!("{right}\n")),
-            &token,
-            "nonce"
-        ));
-        assert!(!proven(
-            &answer("407 Proxy Authentication Required", &right),
-            &token,
-            "nonce"
-        ));
-        assert!(!proven(
-            &answer("200 OK", &proof(&token, "other")),
-            &token,
-            "nonce"
-        ));
-        assert!(!proven(
-            &answer("200 OK", &proof(&"b".repeat(64), "nonce")),
-            &token,
-            "nonce"
-        ));
-        assert!(!proven(&answer("200 OK", ""), &token, "nonce"));
-        assert!(!proven(b"hello", &token, "nonce"));
-    }
-
-    #[test]
-    fn a_listener_that_is_not_the_proxy_is_named_as_something_else() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let served = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut asked = [0u8; 1024];
-            let _ = stream.read(&mut asked);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
-        });
-        let why = hello(address, &"a".repeat(64)).unwrap_err();
-        assert!(
-            why.starts_with(&format!("something else is listening on {address}")),
-            "{why}"
-        );
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn a_listener_that_proves_the_token_is_the_proxy() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let token = "c".repeat(64);
-        let knows = token.clone();
-        let served = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut asked = [0u8; 1024];
-            let n = stream.read(&mut asked).unwrap();
-            let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
-            let nonce = asked
-                .split("nonce=")
-                .nth(1)
-                .and_then(|rest| rest.split(' ').next())
-                .unwrap();
-            let body = proof(&knows, nonce);
-            let answer = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(answer.as_bytes()).unwrap();
-        });
-        assert_eq!(hello(address, &token), Ok(()));
-        served.join().unwrap();
+        assert_eq!(hex64(&hex), Some(hex.clone()));
+        assert_eq!(hex64(&format!("{hex}\n")), Some(hex.clone()));
+        assert_eq!(hex64(&hex.to_uppercase()), None);
+        assert_eq!(hex64(&hex[1..]), None);
+        assert_eq!(hex64(&format!(" {hex}")), None);
+        assert_eq!(hex64(""), None);
     }
 }

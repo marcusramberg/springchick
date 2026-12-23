@@ -4,8 +4,9 @@ Two prototypes live on `feat/web-block`.
 
 1. **Webxy, a browser whose profile lives on a server**: the spec at
    <https://claude.ai/artifact/9ronnwWTA4eTbncFu7fVeq>. `webxy-proxy` and
-   `webxy`, and `webxy-block`, which makes a page a block of a Rex session
-   that springchick shows as a column. Below, to "A block's server".
+   `webxy`, `webxy-way`, which is the way between the two, and
+   `webxy-block`, which makes a page a block of a Rex session that
+   springchick shows as a column. Below, to "A block's server".
 2. **A terminal block's server opened as web**, from the platform overview:
    LibreWolf on a Rex forward. The rest of this page, from "A block's server".
 
@@ -18,7 +19,10 @@ runs the engine and draws the page.
 - `webxy-proxy` runs where the profile lives. It answers HTTPS with a
   private authority made on first run, adds the profile's cookies to each
   request and keeps the ones that come back, in SQLite under
-  `~/.local/state/webxy`. A cookie marked `HttpOnly` never
+  `~/.local/state/webxy`. A cookie with no end of its own lasts as long as
+  the browser session, which is over when no window has asked the proxy for
+  anything for 24 hours. What comes in the clear (`http`) neither sets a
+  `Secure` cookie nor replaces or ends one. A cookie marked `HttpOnly` never
   reaches a client. The others are what a page's scripts may read, so a
   client is given them, and what its scripts set, change or delete is kept:
   the proxy remembers what each window holds, so a window with an old value
@@ -27,7 +31,10 @@ runs the engine and draws the page.
   credentials, other sites' cookies in a page): the proxy plants marker
   cookies named `__webxy_…` in the engine, hidden from scripts, and reads
   from the ones that come back what the engine decided. A cookie set for a
-  whole public suffix (`Domain=com`) is refused.
+  whole public suffix (`Domain=com`) is refused. One proxy serves a profile:
+  it holds a lock on it (`locks/PROFILE` in the state folder) for as long
+  as it runs, and a second one started on the same profile says who has it
+  and ends.
 - `webxy [ADDRESS]` is the window: WebKitGTK with no stored cookies, under
   a bar of its own with back, forward, reload and an address field (an
   address, or a search). The bar lies on the ground and the page under it
@@ -36,12 +43,16 @@ runs the engine and draws the page.
   is the engine's data folder. A machine takes it from the proxy when its
   first window of the profile opens and sends it back when its last one
   closes ("One host", below). The proxy keeps it packed under
-  `storage/PROFILE` in its state folder.
+  `storage/PROFILE` in its state folder: the three newest copies, as
+  `N.tar`, each with the name of the engine that wrote it in `N.engine`
+  when the window said. Only the newest is given out. To go back to the
+  one before, close the profile's windows and remove the newest `N.tar`.
 
 ```bash
 webxy example.com                          # the profile is this machine's
 ssh -N -L 7298:127.0.0.1:7298 SERVER &     # from another machine
-WEBXY_TOKEN=$(ssh SERVER cat .local/state/webxy/token) webxy example.com
+WEBXY_TOKEN=$(ssh SERVER cat .local/state/webxy/token) \
+  WEBXY_PIN=$(ssh SERVER cat .local/state/webxy/pin) webxy example.com
 ```
 
 With no `--proxy` and no `$WEBXY_PROXY`, `webxy` uses `127.0.0.1:7298` and,
@@ -55,18 +66,64 @@ Log in on one machine, open the site on the other, and it is logged in.
 
 Anyone the proxy lets in is logged in as its owner on every site, so it
 asks for a token: 64 hex digits it makes on first run and keeps in
-`token` in its state folder, readable by its owner only. `webxy` reads that
-file when the proxy is this machine's; from another machine give it with
-`--token` or `$WEBXY_TOKEN`. Before the token is sent anywhere, what
-listens has to show that it knows it (`/hello`), so something else that
-took the port is refused. Then `webxy` takes the proxy's authority (from
+`token` in its state folder, readable by its owner only.
+
+The token is said to the proxy and to nothing else that may listen where
+the proxy did. The proxy answers on its port with TLS, under a certificate
+of its own that it makes on first run (`tls.pem` and `tls.key` in its state
+folder). That certificate signs nothing and answers for no site; it is not
+the authority below. Its SHA-256 is the proxy's pin, 64 hex digits in
+`pin` beside the token. A window knows the pin before it connects, from
+where it has the token and never from what listens: `webxy` reads both
+files when the proxy is this machine's, a block gives both, and from
+another machine both are given, with `--token` and `--pin` or `$WEBXY_TOKEN`
+and `$WEBXY_PIN`. A token with no pin is refused, and said. Each connection
+is opened so: the certificate with that pin answers the handshake, which
+only the holder of its key can, and then the first line says who is asking
+and the token (`webxy WINDOW TOKEN`). Every request on the connection is
+that window's, and none carries the token. Something else that has the port
+(the proxy or a forward died under open windows, and another user of the
+machine took the port) is sent the start of a TLS handshake and no more,
+whether it answers itself or passes what it gets on to the real proxy. The
+certificate is known by its pin alone, so it names no address and is held
+to no date. A greeting without the token is answered 407 and closed, and
+nothing at all is answered in the clear.
+
+The engine never has the token. What it holds it sends to whatever listens
+where its proxy was, and it has no way to know a proxy by a pin. So the
+profile's host ("One host", below) runs a relay on a
+port of this machine's loopback, and that is the engine's proxy: the engine
+speaks plain HTTP to it and shows it a secret made when the relay started,
+which is the relay's alone and worth nothing once the host is gone. A
+connection that shows the secret in its first request is carried whole to
+the proxy, behind the host's greeting; one that does not is asked for it
+(407) and nothing is opened for it. When the relay cannot reach the proxy
+the engine is answered 502 with the reason, and the host's log says it
+once.
+
+Then `webxy` takes the authority the proxy answers for sites with (from
 the state folder when the proxy is this machine's, else from
-`http://webxy.proxy/ca.pem`) and the engine trusts only that. Every request
-without the token gets a 407, and the proxy's own pages (the authority, the
-storage) answer only to `webxy` itself, never to a page. It still listens on
-`127.0.0.1` unless told otherwise (`--listen`): the token crosses in the
-clear, so off this machine use a forwarded port or the tailnet.
-`--profile NAME` keeps a separate set of cookies and storage.
+`http://webxy.proxy/ca.pem`, asked inside such a connection) and the engine
+trusts only that. The proxy's own pages (the authority, the storage) answer
+only to `webxy` itself, never to a page. It still listens on `127.0.0.1`
+unless told otherwise (`--listen`). `--profile NAME` keeps a separate set
+of cookies and storage.
+
+Requests are read by a part of the proxy that listens on TCP alone, on a
+port of loopback the proxy picks. Only what came in by the TLS port and
+said the token is believed there: a connection made to that port directly
+is refused everything (403).
+
+Seen with the engine (WebKitGTK 2.54.1, a build tree, a headless sway) on
+one machine, against a proxy named with `--proxy`, `$WEBXY_TOKEN` and
+`$WEBXY_PIN`: a page over `http` and a fetch over `https` through the
+relay; with the proxy stopped under the open window and something else
+listening on its port, the host's next ask got it the start of a TLS
+handshake and no token, and the host's log said what listened was not the
+proxy; with the proxy started again the storage went back at closing. Not
+tried: the engine asking while something else has the port (tests cover
+the relay there, not the engine), two machines, a `rex forward`, a block's
+window, the Nix package.
 
 ### One host for a profile on a machine
 
@@ -86,14 +143,42 @@ Three kinds of process run the one program.
   one engine under it. A second window is a second window of that process,
   so both see the same localStorage at once.
 
+What the host, the windows' process and the engine say goes to
+`host-….log` beside the host's socket. A host adds to what the one before
+it said, and starts the file over when it is larger than 1 MiB. A `webxy`
+whose host would not start says why, or names that file.
+
 The host takes the storage from the proxy when it starts, unpacks it in its
 folder under `$XDG_RUNTIME_DIR/webxy`, tells the proxy every 30 seconds that
-it still has it, and puts it back when its last window has closed and the
-engine has let go of the folder. It waits 30 seconds for the engine, then
-asks it to end; if it still has not, the storage is not put back, rather
-than packed half written. Then the host ends. A `webxy` run while a host is
-ending waits for it (45 seconds at most) and starts the next. Folders left
-by a host that crashed are removed by the next `webxy` that starts.
+it still has the version it took, and puts it back when its last window has
+closed and the engine has let go of the folder. It waits 30 seconds for the
+process that draws the windows and the engine under it, then asks them to
+end, and five seconds later kills them with their group: what a killed
+engine leaves is packed as what a crashed one leaves would be read. A put
+says which engine wrote it, and a host that takes storage a newer WebKitGTK
+wrote says so under its windows' address fields and goes on with it. Then
+the host ends. A `webxy` run while a host is ending waits for it (45
+seconds at most) and starts the next.
+
+The host notes in its folder which version of the storage it took and for
+which profile (`taken`). A put-back the proxy does not answer is tried three
+times; after that the folder is left where it is and said to be. The next
+host of the profile to start offers the proxy every folder so left, and
+those of hosts that crashed, before it takes the storage out itself. The
+proxy takes one only if no newer copy was put back since it was taken; one
+it refuses is dropped, and that is said. A folder that says nothing of what
+it holds is removed. The folders are under `$XDG_RUNTIME_DIR`, so they do
+not outlive a logout or a restart of the machine.
+
+While it runs the host looks every five seconds whether its way to the
+proxy stands: the forward's `rex` for another machine's proxy, the
+listening port for this machine's. A forward that ended is opened again on
+the port it had, which is where the engine looks for the proxy; this
+machine's proxy is started again. The proxy is then met again: it answers
+with its certificate and takes the token. While the proxy cannot be
+reached, or what listens there is not the proxy, the windows say so under
+their address fields; what listens there meanwhile is told nothing by the
+host or by the engine.
 
 Ctrl+N in a window opens another on the empty page, with the address field
 ready. The host opens it in the same drawing process, so no `webxy` is run
@@ -110,11 +195,16 @@ machine that has it, and what that one stored since it took it is then
 refused when it puts it back, and said under its windows' address fields.
 `--take` is the starting host's to do; given to a window that joins a host
 it says so and does nothing. A host that says nothing for 90 seconds (a
-crash, a closed lid) has lost its hold. Cookies are not part of this: every
-window on every machine has them at once.
+crash, a closed lid) has lost its hold. One that comes back after another
+machine took the storage and put it back meanwhile is told its copy is
+stale, and says so under its windows' address fields. Cookies are not part
+of this: every window on every machine has them at once.
 
-The storage goes back only when the last window closes, so a crash or a
-lost connection loses what was stored since the host started.
+The storage goes back only when the last window closes. After a crash, or
+when the proxy could not be reached then, what was stored is in the host's
+folder until the next host of the profile on that machine puts it back, and
+is lost if another machine puts its storage back first or the machine
+restarts.
 
 ### Not there yet
 
@@ -123,18 +213,45 @@ lost connection loses what was stored since the host started.
   travels whole and unpacked into memory each time.
 - Open tabs and history are not kept on the server for a plain window; one
   window is one page. A block's window keeps its page in its block (below).
-- The trust rests on `NIX_SSL_CERT_FILE`, which nixpkgs' GnuTLS reads.
-- No sound or video: the package brings no GStreamer plugins.
+- One token lets every client in, and is never changed: a token for each
+  client machine, which the proxy could take back, is not there.
+- The relay listens on `127.0.0.1`, where any user of the machine can
+  connect. Without its secret they are answered 407, but the port is not
+  the owner's alone as a socket in a folder would be; the engine takes no
+  such proxy.
+- The engine's trust rests on `NIX_SSL_CERT_FILE`, which nixpkgs' GnuTLS
+  reads.
+- Sound and video are GStreamer's: the Nix package puts its plugins (base,
+  good, bad, libav) on `webxy`'s plugin path. Without a sink for sound
+  WebKit's page process aborts on the first media element, so a `webxy` run
+  from a build tree needs them on `GST_PLUGIN_SYSTEM_PATH_1_0` too.
 - Only the Nix package has `webxy`, `webxy-proxy` and `webxy-block`;
   `packaging/nfpm.yaml` does not, since the trust needs nixpkgs' GnuTLS.
-- A client with the token can still use the proxy to reach any host and
-  port the server can, its loopback included (so a dev server there opens),
-  and a `CONNECT` that is neither TLS nor HTTP is passed through as it is.
+- The proxy fetches from any host and port the server can reach, its
+  loopback included (so a dev server there opens). That is not only for
+  someone with the token: any page open in a window can have the engine
+  ask for `http://127.0.0.1:PORT/` there, as it could on the machine of an
+  ordinary browser, but here it is the server's loopback and not the
+  machine's that draws. A `CONNECT` that is neither TLS nor HTTP is passed
+  through as it is.
 - A cookie a script makes is kept for its host under `Path=/`: the proxy
-  cannot see the path or domain the script gave it. `Set-Cookie` on a
-  WebSocket's handshake is not kept.
+  cannot see the path or domain the script gave it, nor its end: it is kept
+  for 400 days, and does not end with the session. `Set-Cookie` on a
+  WebSocket's handshake is not kept, and the handshake goes without cookies
+  that are not ASCII.
+- A cookie's bytes that are not ASCII are kept and sent back as they came.
 - After the proxy restarts it no longer knows what each open window holds,
-  so a cookie it dropped meanwhile can come back from such a window.
+  so a cookie that a site or a script ended before the restart can come
+  back from such a window. One that ended with the browser session as the
+  proxy started does not.
+- When a browser session ended is judged, across a restart of the proxy,
+  from when the cookies were last saved: at each change and at a graceful
+  stop. A proxy that crashed after use that changed no cookie may end the
+  session early.
+- An `http` page's script can still replace a `Secure` cookie that scripts
+  may read where the engine lets it: the proxy sees the new value only on
+  the next `https` request, as a script's change. The proxy's own rule
+  covers what the engine does not hold or was not sent.
 - The public suffix list is a copy in the crate
   (`crates/webxy-proxy/public_suffix_list.dat`, MPL-2.0), as old as its
   last update.
@@ -186,8 +303,15 @@ rex block close BLOCK
 - `url`, the one option, and `navigate`'s take `about:blank` or an address
   that starts with `http://` or `https://`, of at most 8192 bytes. Anything
   else is `bad_request`, with the reason.
-- `state` answers `url`, `title`, `session` and `revision`.
-- `report` is the window's: what the page now is. A `title` left out stays
+- `state` answers `url`, `title`, `session`, `revision` and `asked`, the
+  revision of the last `navigate` (0 when there was none).
+- `report` is the window's: what the page now is. Its `url` is held to the
+  same rule as `navigate`'s, and its `session` must be standard base64. It
+  may say `base`, the revision the window last knew; a report with a `base`
+  from before the last `navigate` takes nothing and is answered
+  `{revision, stale: true, url}`. One without `base` is taken. Two windows
+  of one block each say where they are, and the last to say so is what the
+  block keeps. A `title` left out stays
   while the address does and is forgotten with it (one longer than 1024
   bytes is cut); a `session` left out stays. A report of what is already
   stored changes nothing. Otherwise the revision goes up by one and
@@ -195,15 +319,16 @@ rex block close BLOCK
 - `navigate` is anyone's: it stores the address, forgets the title, keeps
   the session, and sends `navigate_asked {url, revision}`, which the window
   follows, and `state_changed`. Asked for the address it has, it asks again.
-- `proxy` answers `address`, `token`, `ca_pem` and `profile`. If nothing
-  listens on the address it starts `webxy-proxy` (the one beside
+- `proxy` answers `address`, `token`, `pin`, `ca_pem` and `profile`. If
+  nothing listens on the address it starts `webxy-proxy` (the one beside
   `webxy-block`, else from the server's `PATH`) with the settings' `--listen`
   and `--profile`, in a process group of its own, its output in `proxy.log`
-  in the plugin's state folder, and waits up to five seconds. Then it has the
-  listener prove the token (`/hello`) before it answers. The token and
-  `ca.pem` are read from the proxy's state folder, which is the same for both
-  since the proxy inherits the plugin's environment, and the plugin the
-  server's. The proxy outlives the plugin and the server.
+  in the plugin's state folder, and waits up to five seconds. The token, the
+  pin and `ca.pem` are read from the proxy's state folder, which is the same
+  for both since the proxy inherits the plugin's environment, and the plugin
+  the server's. The plugin says nothing to what listens: the window, given
+  the pin, says the token only to the proxy. The proxy outlives the plugin
+  and the server.
 
 Each page is written to `block_<uuid>.json` in the plugin's state folder
 (the `state_dir` of the server's hello:
@@ -220,16 +345,16 @@ webxy --block block:UUID --session session:UUID [--server ENDPOINT]
 ```
 
 `--server` is the session's Rex server as `rex -S` takes it; left out, it
-is `$REX_SERVER`, or rex's own. An address, `--proxy`, `--token` and
-`--take` do not go with `--block`: the block says them. `webxy` speaks to
+is `$REX_SERVER`, or rex's own. An address, `--proxy`, `--token`, `--pin`
+and `--take` do not go with `--block`: the block says them. `webxy` speaks to
 Rex by running `rex` (`$WEBXY_REX` if set, else the one on `PATH`), never
 starting a server that is not there, and nothing secret is ever given to
 it.
 
 - The `webxy` that is run asks the block for its `proxy`, which says which
-  profile's host to join or start. The host has what listens at the address
-  show that it knows the token, as for any proxy, and the engine trusts the
-  authority the block gave. A block's window on the machine of its Rex
+  profile's host to join or start. The host says the token at the address
+  only to what answers with the certificate of the pin the block gave, as
+  for any proxy, and the engine trusts the authority the block gave. A block's window on the machine of its Rex
   server joins the same host as a plain `webxy` there on the same address.
 - A server reached over a Unix socket is this machine's and its proxy is
   reached at its address. Any other server is another machine's: the host
@@ -237,12 +362,19 @@ it.
   open`, for as long as it runs.
 - The window opens on the block's `state`: the address and, when the
   engine can read them, back and forward. What it browses to it tells the
-  block with `report`, at most twice a second and off its main loop.
+  block with `report`, at most twice a second and off its main loop, with
+  the revision it is based on. A report that fails is sent again, 1 to 30
+  seconds apart, until the block takes it or a newer one replaces it. The
+  last one at closing gets one try, and a host that is ending waits ten
+  seconds at most for all of them. Told that a report was stale, the window
+  goes where its block was asked to go.
 - The host follows `rex events -s SESSION --json`, once for each session
   with a window. `navigate_asked` makes the block's window load the
   address; `block_closed` closes it. While the stream is down the window
   says under its address field that the session's server is not answering,
-  and the host tries again.
+  and the host tries again. Once the stream has held for five seconds the
+  host reads each block's `state` and sends a window where its block was
+  asked to go meanwhile.
 - Ctrl+N asks the session for a page in a window of its own, where a new
   shell would go, so the new window is a block too and is kept with the
   session: `rex api call session.new_window` with a `com.fjordxy.web.page`
@@ -274,9 +406,9 @@ server at `$XDG_RUNTIME_DIR/rex/server.sock`. The window is the block's by
 the activation token of its launch. One process draws every page, so a new
 window of that process waits (a quarter of a second at most) for a token
 that is a launch's, and one GTK made for itself does not end the wait. A
-window that waited it out is the one page still on its way, or nobody's
-when several are: an ordinary window, as a plain `webxy` that joined the
-host is.
+window that waited it out is nobody's: an ordinary window, as a plain
+`webxy` that joined the host is, and as a dialog or a Ctrl+N window of the
+drawing process is. It never takes the block of a page still on its way.
 
 ```bash
 springchick page example.com    # ok block:…  a new page in the session in view
@@ -291,10 +423,15 @@ machine is not answering, or the server has no `com.fjordxy.web` creator.
 
 The omnibar has one row for a typed address, which opens it in the browser
 that opens links (`x-scheme-handler/https` in `mimeapps.list`). When that
-browser is webxy (`webxy.desktop`, which the package installs) and the
-workspace in view is a session's, the address opens as a page of the
-session; on any other workspace, and from a link another program opens, it
-is a window of webxy that is no block.
+browser is webxy (`webxy.desktop`, which the package installs for `http`
+and `https` links and nothing else) and the workspace in view is a
+session's, the address opens as a page of the session, on the side asked
+for. When the server makes no page (it has no `com.fjordxy.web` creator, or
+does not answer in five seconds), that is said and the address opens in a
+window of webxy that is no block. So it does on any other workspace, and
+from a link another program opens. `webxy` itself goes nowhere with a path
+or an address of another scheme (`file:`, `mailto:`): it is not searched
+for.
 
 - Closing a page's window by hand closes the window only, as with a
   terminal: the block stays in its session, and no window comes back for it
@@ -315,7 +452,8 @@ is a window of webxy that is no block.
   ends without a window, or shows none in that time, is given up on, and
   said once. A window that goes by itself is not started again.
 - On a remote session a page's window dims and refuses keys while the
-  machine is not answering, as a terminal's does. `webxy` there still has to
+  machine is not answering, as a terminal's does, also while another page
+  of the session is still on its way. `webxy` there still has to
   reach the proxy, through its forward.
 
 ### Trying it
@@ -359,31 +497,46 @@ Limits, plainly:
   stacked under a vertical split, a session of pages alone, a remote
   session's dimming, a block moved to another session while its window is
   on its way.
-- A session on another machine was not tried across two machines. `webxy`
-  alone was run against the same server under another name, which makes it
-  open the forward.
+- A session on another machine has since been tried across two machines;
+  what was seen there is not written down here. Before that, `webxy` alone
+  was run against the same server under another name, which makes it open
+  the forward.
 - Launches through `systemd-run` were not tried: the nested run had no user
   manager. With one, the host and the engine live in the scope of the page
   that started them, so every page of the profile shares that page's scope,
   its accounting and its limits; the later pages' own scopes hold only the
   small `webxy` that was run.
-- A `navigate` asked while the host's events stream is down is missed by
-  the window: the block has the new address and the window the old page.
+- A `navigate` asked while the host's events stream is down reaches the
+  window when the stream is back, or with the answer to the window's next
+  report. A block closed in that time is not noticed: its window stays
+  open, and its reports are tried again every 30 seconds.
+- A report the block refuses for good (a page that is at no web address)
+  is tried again every 30 seconds until the page changes or the window
+  closes.
+- A line of the engine's output that is not UTF-8 ends the host's reading
+  of the windows' process: it then hears of no more reports or closed
+  windows.
 - The proxy outlives the plugin, the server and springchick. Nothing stops
   it.
 - Whoever may call a block's methods gets the profile's token from `proxy`:
   any client of the session.
 - A token that comes later than the quarter second finds its window already
-  placed as nobody's, when several pages were on their way.
+  placed as nobody's. Its page is then given up on as one that showed no
+  window, and comes back when the session is attached again.
 - A plugin's own `bad_request` reaches a client as `internal`; it says
   `invalid_input`, which the server passes on as `bad_request`.
 - The session may be 1 MiB, but a Rex request may be 1024 KiB in all, so a
-  report with one much over 1000 KiB never arrives. It is checked for
-  base64's letters and not decoded.
+  report with one much over 1000 KiB never arrives. It is checked to be
+  well-formed standard base64 and not decoded.
 - `proxy` says the profile of the settings. A proxy that already listened
   there, started by hand with another, is not asked which it has.
 - The address is the server's loopback: a window elsewhere reaches it
-  through `rex forward`.
+  through `rex forward`, and the TLS is the window's with the proxy, inside
+  the forward.
+- A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
+  work with ones from after: the plugin's answer has no pin for the window,
+  or the proxy answers in the clear and is told nothing. Update the three
+  together on each machine.
 - A block's file stays if its session is deleted while the plugin is not
   running.
 - `WEBXY_BLOCK_LOG=FILE` in the plugin's `env` logs every line read and
@@ -402,7 +555,8 @@ of the shell's with back and forward. A prototype; `feat/web-block`.
 ## What happens
 
 1. `rex forward open --url-only --session SESSION BLOCK` carries a free port
-   on `127.0.0.1` to the block's server and prints its URL. Rex keeps the
+   on `127.0.0.1` (`--port=N` when a forward that ended is opened again) to
+   the block's server and prints its URL. Rex keeps the
    tunnel as a block in the session. With several ports the port is named
    instead of the block.
 2. LibreWolf starts on that URL, one process per block, on a profile of its
@@ -416,7 +570,10 @@ of the shell's with back and forward. A prototype; `feat/web-block`.
 
 Closing the window stops the forward and nothing else: the terminal block
 and its server run on. A forward that ends on its own leaves the window
-open, without its band. Every forward ends with the compositor.
+open, with its band. Opened as web again, the block gets a new forward on
+the same local port and its window the focus, never a second browser;
+reload the page if it does not come back by itself. Every forward ends
+with the compositor.
 
 The pure half is `crates/sc-web` (which forward, the browser's command and
 profile, the band's layout and keys, what is open). The ports a block
@@ -444,7 +601,8 @@ python3 -m http.server 8000 --bind 127.0.0.1
 Then, with `springchick` being `target/debug/springchick`:
 
 ```bash
-springchick web block:…         # open it; asked again, focuses its window
+springchick web block:…         # open it; asked again, focuses its window,
+                                #   with a new forward if that ended
 springchick web block:… 8000    # one port of several
 springchick web                 # what is open: BLOCK STAGE WINDOW URL
 springchick run close-app       # close the focused window; the forward stops

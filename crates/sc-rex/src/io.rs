@@ -47,6 +47,16 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Whether only the time the caller gives a call ran out. The connection
+    /// may be good still, and an answer that comes later is skipped. Any
+    /// other error but [`Error::Rpc`] is the connection's: one the kernel
+    /// gave up on is `TimedOut`, never this.
+    pub fn is_late(&self) -> bool {
+        matches!(self, Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+}
+
 impl From<tungstenite::Error> for Error {
     fn from(e: tungstenite::Error) -> Self {
         match e {

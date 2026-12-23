@@ -100,6 +100,20 @@ pub fn create(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
+/// A file for this user alone, to write at the end of. One that has more
+/// than `most` bytes in it is started over.
+pub fn append(path: &Path, most: u64) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    if file.metadata()?.len() > most {
+        file.set_len(0)?;
+    }
+    Ok(file)
+}
+
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     create(path)?.write_all(bytes)
 }
@@ -166,6 +180,15 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"theirs");
         assert_eq!(fs::read(&file).unwrap(), b"ours");
         assert_eq!(mode(&file), 0o600);
+
+        let log = base.join("log");
+        for line in [b"one\n", b"two\n"] {
+            append(&log, 7).unwrap().write_all(line).unwrap();
+        }
+        assert_eq!(mode(&log), 0o600);
+        assert_eq!(fs::read(&log).unwrap(), b"one\ntwo\n");
+        append(&log, 7).unwrap().write_all(b"three\n").unwrap();
+        assert_eq!(fs::read(&log).unwrap(), b"three\n");
         fs::remove_dir_all(&base).unwrap();
     }
 }

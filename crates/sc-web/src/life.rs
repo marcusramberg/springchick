@@ -4,6 +4,10 @@
 //!
 //! Closing the window stops the forward and nothing else: the block's
 //! server keeps running.
+//!
+//! A forward that ends leaves the block its browser, which has the block's
+//! profile in use: opened again, the block gets a forward on the port its
+//! page is at, and never a second browser.
 
 use std::collections::BTreeMap;
 
@@ -24,17 +28,27 @@ pub enum Stage {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tunnel {
+    /// The forward was started and has not yet said where it listens.
+    Starting,
+    Up,
+    /// It ended by itself, with the browser still there.
+    Down,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Web {
     /// What the block is called, for what is said of it.
     label: String,
     stage: Stage,
+    tunnel: Tunnel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The block was asked for as web; `forward` is the command that
-    /// forwards to it.
+    /// forwards to it, on [`Webs::port`] when there is one.
     Open {
         block: String,
         label: String,
@@ -85,37 +99,57 @@ impl Webs {
                 block,
                 label,
                 forward,
-            } => match self.blocks.get(&block).map(|w| &w.stage) {
-                Some(Stage::Shown { window, .. }) => vec![Effect::Focus(*window)],
-                Some(_) => Vec::new(),
-                None => {
-                    let stage = Stage::Forwarding;
-                    self.blocks.insert(block.clone(), Web { label, stage });
-                    let command = forward;
-                    vec![Effect::Forward { block, command }]
+            } => {
+                let command = forward;
+                let Some(web) = self.blocks.get_mut(&block) else {
+                    let web = Web {
+                        label,
+                        stage: Stage::Forwarding,
+                        tunnel: Tunnel::Starting,
+                    };
+                    self.blocks.insert(block.clone(), web);
+                    return vec![Effect::Forward { block, command }];
+                };
+                if web.tunnel == Tunnel::Down {
+                    web.tunnel = Tunnel::Starting;
+                    return vec![Effect::Forward { block, command }];
                 }
-            },
+                match web.stage {
+                    Stage::Shown { window, .. } => vec![Effect::Focus(window)],
+                    _ => Vec::new(),
+                }
+            }
             Event::Forwarded { block, url } => match self.blocks.get_mut(&block) {
-                Some(web) if web.stage == Stage::Forwarding => {
-                    web.stage = Stage::Opening { url: url.clone() };
-                    vec![Effect::Launch { block, url }]
+                Some(web) if web.tunnel == Tunnel::Starting => {
+                    web.tunnel = Tunnel::Up;
+                    match web.stage {
+                        Stage::Forwarding => {
+                            web.stage = Stage::Opening { url: url.clone() };
+                            vec![Effect::Launch { block, url }]
+                        }
+                        Stage::Opening { .. } => Vec::new(),
+                        Stage::Shown { window, .. } => vec![Effect::Focus(window)],
+                    }
                 }
                 Some(_) => Vec::new(),
                 None => vec![Effect::Stop(block)],
             },
-            Event::Unforwarded { block, why } => match self.blocks.remove(&block) {
-                Some(web) if web.stage == Stage::Forwarding => {
-                    vec![Effect::Say(format!(
-                        "Can't open {} as web: {why}",
-                        web.label
-                    ))]
+            Event::Unforwarded { block, why } => {
+                let Some(web) = self.blocks.get_mut(&block) else {
+                    return Vec::new();
+                };
+                let was = std::mem::replace(&mut web.tunnel, Tunnel::Down);
+                let said = match was {
+                    Tunnel::Starting => format!("Can't open {} as web: {why}", web.label),
+                    Tunnel::Up | Tunnel::Down => {
+                        format!("The tunnel to {} closed: {why}", web.label)
+                    }
+                };
+                if web.stage == Stage::Forwarding {
+                    self.blocks.remove(&block);
                 }
-                Some(web) => vec![Effect::Say(format!(
-                    "The tunnel to {} closed: {why}",
-                    web.label
-                ))],
-                None => Vec::new(),
-            },
+                vec![Effect::Say(said)]
+            }
             Event::Mapped { block, window } => {
                 if let Some(web) = self.blocks.get_mut(&block) {
                     if let Stage::Opening { url } = &web.stage {
@@ -163,7 +197,22 @@ impl Webs {
         }
     }
 
-    /// Every block with a forward that should be running.
+    /// Whether the block is open or on its way, with nothing to open again.
+    pub fn is_open(&self, block: &str) -> bool {
+        let web = self.blocks.get(block);
+        web.is_some_and(|w| w.tunnel != Tunnel::Down)
+    }
+
+    /// The port the block's browser has its page at, for the forward that
+    /// brings the page back.
+    pub fn port(&self, block: &str) -> Option<u16> {
+        match self.stage(block)? {
+            Stage::Forwarding => None,
+            Stage::Opening { url } | Stage::Shown { url, .. } => crate::forward::port(url),
+        }
+    }
+
+    /// Every block that is open or on its way.
     pub fn blocks(&self) -> impl Iterator<Item = &str> {
         self.blocks.keys().map(String::as_str)
     }
@@ -188,6 +237,13 @@ mod tests {
         Event::Forwarded {
             block: BLOCK.into(),
             url: URL.into(),
+        }
+    }
+
+    fn unforwarded(why: &str) -> Event {
+        Event::Unforwarded {
+            block: BLOCK.into(),
+            why: why.into(),
         }
     }
 
@@ -271,20 +327,65 @@ mod tests {
     }
 
     #[test]
-    fn a_forward_that_ends_under_its_window_is_said_and_forgotten() {
+    fn a_forward_that_ends_under_its_window_is_started_again_without_a_second_browser() {
         let mut webs = shown(7);
-        let ended = Event::Unforwarded {
-            block: BLOCK.into(),
-            why: "the server went away".into(),
-        };
+        assert!(webs.is_open(BLOCK));
         assert_eq!(
-            webs.transition(ended),
+            webs.transition(unforwarded("the server went away")),
             [Effect::Say(
                 "The tunnel to api closed: the server went away".into()
             )]
         );
-        assert_eq!(webs.block_of(7), None);
-        assert_eq!(webs.transition(Event::Closed { window: 7 }), []);
+        assert!(!webs.is_open(BLOCK), "it can be asked for again");
+        assert_eq!(webs.block_of(7), Some(BLOCK));
+        assert_eq!(webs.port(BLOCK), Some(4000));
+        assert!(matches!(
+            webs.transition(open())[..],
+            [Effect::Forward { .. }]
+        ));
+        assert!(webs.is_open(BLOCK));
+        assert_eq!(webs.transition(forwarded()), [Effect::Focus(7)]);
+        assert_eq!(webs.transition(open()), [Effect::Focus(7)]);
+    }
+
+    #[test]
+    fn a_forward_that_does_not_come_back_leaves_the_block_its_window() {
+        let mut webs = shown(7);
+        webs.transition(unforwarded("the server went away"));
+        webs.transition(open());
+        assert_eq!(
+            webs.transition(unforwarded("the port is in use")),
+            [Effect::Say(
+                "Can't open api as web: the port is in use".into()
+            )]
+        );
+        assert_eq!(webs.window_of(BLOCK), Some(7));
+        assert_eq!(
+            webs.transition(Event::Closed { window: 7 }),
+            [Effect::Stop(BLOCK.into())]
+        );
+        // The profile is free again: a browser of its own, on any port.
+        assert_eq!(webs.port(BLOCK), None);
+        webs.transition(open());
+        assert!(matches!(
+            webs.transition(forwarded())[..],
+            [Effect::Launch { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_forward_that_ends_before_the_window_came_leaves_the_block_its_browser() {
+        let mut webs = Webs::default();
+        webs.transition(open());
+        webs.transition(forwarded());
+        webs.transition(unforwarded("the server went away"));
+        assert!(matches!(
+            webs.transition(open())[..],
+            [Effect::Forward { .. }]
+        ));
+        assert_eq!(webs.transition(forwarded()), []);
+        webs.transition(mapped(7));
+        assert_eq!(webs.window_of(BLOCK), Some(7));
     }
 
     #[test]
