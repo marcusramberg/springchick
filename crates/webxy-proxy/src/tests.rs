@@ -631,3 +631,20 @@ fn an_argument_that_cannot_be_used_is_said_with_its_name() {
         "--profile: a/b is not letters, digits, - and _"
     );
 }
+
+#[test]
+fn a_request_does_not_name_its_schemes_own_port() {
+    let plain = |uri: &str| without_default_port(&uri.parse().unwrap()).map(|u| u.to_string());
+    assert_eq!(
+        plain("https://lichess.org:443/player-count?a=1").as_deref(),
+        Some("https://lichess.org/player-count?a=1")
+    );
+    assert_eq!(plain("http://box:80/").as_deref(), Some("http://box/"));
+    assert_eq!(
+        plain("https://[::1]:443/").as_deref(),
+        Some("https://[::1]/")
+    );
+    assert_eq!(plain("https://lichess.org:8443/"), None);
+    assert_eq!(plain("http://box:443/"), None);
+    assert_eq!(plain("https://lichess.org/"), None);
+}
