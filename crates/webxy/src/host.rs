@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 use gtk::glib;
 
+use crate::notes::note;
+use crate::private;
 use crate::wire::{self, Reply, Request};
 
 /// Set for the host: the socket it is to answer on.
@@ -36,6 +38,8 @@ const HOST_STARTS: Duration = Duration::from_secs(60);
 /// How long a new host waits for the one before it to let go.
 const HOST_ENDS: Duration = Duration::from_secs(45);
 const ASKS: Duration = Duration::from_secs(5);
+/// A log longer than this is started over by the next host.
+const LOG_MOST: u64 = 1024 * 1024;
 
 /// Which profile a host is for, as told from this machine. A proxy reached
 /// at an address of this machine's is that address, whether a block or the
@@ -60,6 +64,29 @@ pub fn socket_name(key: &str) -> String {
 
 fn lock_path(sock: &Path) -> PathBuf {
     sock.with_extension("lock")
+}
+
+/// Where the hosts of a profile say what they have to say, beside their
+/// socket. One adds to what the one before it said: that one may still be
+/// putting the storage back, and how that went is what is looked for.
+pub fn log_path(base: &Path, key: &str) -> PathBuf {
+    base.join(socket_name(key)).with_extension("log")
+}
+
+/// Why a host ended, from what was added to the log since it was started:
+/// the last thing webxy said there, not what an engine did.
+fn last_words(added: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(added);
+    let mut said = text.lines().filter_map(|l| l.strip_prefix("webxy: "));
+    said.next_back().map(str::to_owned)
+}
+
+/// What the log has after its first `from` bytes.
+fn added(log: &Path, from: u64) -> Vec<u8> {
+    let read = std::fs::read(log).unwrap_or_default();
+    let from = usize::try_from(from).unwrap_or(usize::MAX);
+    // One started over meanwhile is new from its beginning.
+    read.get(from..).unwrap_or(&read).to_vec()
 }
 
 /// Becomes the host that answers on `sock`, waiting for one that is
@@ -170,13 +197,20 @@ pub struct Asked {
     pub take: bool,
 }
 
-fn start(sock: &Path, asked: &Asked) -> Result<Child, String> {
+/// Starts a host. It outlives the one that starts it and that one's
+/// terminal, so what it says goes to its log. Also how long the log was.
+fn start(sock: &Path, log: &Path, asked: &Asked) -> Result<(Child, u64), String> {
     let exe = std::env::current_exe().map_err(|_| "cannot find itself to start".to_owned())?;
+    let fail = |e: std::io::Error| format!("{}: {e}", log.display());
+    let to = private::append(log, LOG_MOST).map_err(fail)?;
+    let from = to.metadata().map_err(fail)?.len();
     let mut command = Command::new(exe);
     command
         .args(&asked.host)
         .env(HOST, sock)
         .stdin(Stdio::null())
+        .stdout(to.try_clone().map_err(fail)?)
+        .stderr(to)
         // Of no launch: it outlives the window of the one that started it.
         .process_group(0);
     for name in LAUNCH {
@@ -188,7 +222,8 @@ fn start(sock: &Path, asked: &Asked) -> Result<Child, String> {
             None => command.env_remove(name),
         };
     }
-    command.spawn().map_err(|e| format!("the host: {e}"))
+    let child = command.spawn().map_err(|e| format!("the host: {e}"))?;
+    Ok((child, from))
 }
 
 fn asks(sock: &Path, request: &Request) -> Option<(UnixStream, Reply)> {
@@ -205,18 +240,18 @@ fn asks(sock: &Path, request: &Request) -> Option<(UnixStream, Reply)> {
 
 /// Gets a window from the profile's host, starting the host if there is
 /// none. The connection is the window's: it says when the window closed,
-/// and closing it closes the window. An empty error is one the host has
-/// already told.
+/// and closing it closes the window.
 pub fn window(base: &Path, asked: &Asked) -> Result<UnixStream, String> {
     let sock = base.join(socket_name(&asked.key));
     let until = Instant::now() + HOST_STARTS;
-    let mut host: Option<Child> = None;
+    let log = log_path(base, &asked.key);
+    let mut host: Option<(Child, u64)> = None;
     let mut started = false;
     loop {
         match asks(&sock, &asked.request) {
             Some((stream, Reply::Opened)) => {
                 if asked.take && !started {
-                    eprintln!(
+                    note!(
                         "webxy: --take does nothing here: this machine already has the \
                          profile's site storage, in the windows that are open"
                     );
@@ -228,19 +263,27 @@ pub fn window(base: &Path, asked: &Asked) -> Result<UnixStream, String> {
             // A host that is ending, or one that ended before it answered.
             Some((_, Reply::Closing)) | None => {}
         }
-        match host.as_mut().map(Child::try_wait) {
+        match host.as_mut().map(|(child, from)| (child.try_wait(), *from)) {
             None => {
-                host = Some(start(&sock, asked)?);
+                host = Some(start(&sock, &log, asked)?);
                 started = true;
             }
-            // It said why itself.
-            Some(Ok(Some(status))) if !status.success() => return Err(String::new()),
+            // It said why in its log.
+            Some((Ok(Some(status)), from)) if !status.success() => {
+                return Err(match last_words(&added(&log, from)) {
+                    Some(why) => why,
+                    None => format!("the profile's host ended; see {}", log.display()),
+                });
+            }
             // Another became the host first, and may be gone again.
-            Some(Ok(Some(_))) => host = None,
+            Some((Ok(Some(_)), _)) => host = None,
             Some(_) => {}
         }
         if Instant::now() >= until {
-            return Err("the profile's host did not answer".to_owned());
+            return Err(format!(
+                "the profile's host did not answer; see {}",
+                log.display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -339,6 +382,35 @@ mod tests {
             lock_path(Path::new("/run/user/1000/webxy/host-ab.sock")),
             Path::new("/run/user/1000/webxy/host-ab.lock")
         );
+    }
+
+    #[test]
+    fn a_host_that_would_not_start_says_why_in_its_log() {
+        let base = std::env::temp_dir().join(format!("webxy-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let key = "proxy 127.0.0.1:7298";
+        let log = log_path(&base, key);
+        assert_eq!(log.parent(), Some(base.as_path()));
+        assert_eq!(
+            log.file_name().unwrap().to_str().unwrap(),
+            socket_name(key).replace(".sock", ".log")
+        );
+
+        assert_eq!(last_words(&added(&log, 0)), None);
+        // What an earlier host said is not this one's reason.
+        std::fs::write(&log, "webxy: earlier\n").unwrap();
+        assert_eq!(last_words(&added(&log, 15)), None);
+        std::fs::write(
+            &log,
+            b"webxy: earlier\nwebxy: one\nwebxy: no token\n** engine \xff\n",
+        )
+        .unwrap();
+        assert_eq!(last_words(&added(&log, 15)).as_deref(), Some("no token"));
+        // Started over since.
+        std::fs::write(&log, "webxy: new\n").unwrap();
+        assert_eq!(last_words(&added(&log, 15)).as_deref(), Some("new"));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

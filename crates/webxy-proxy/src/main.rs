@@ -5,14 +5,17 @@
 #![forbid(unsafe_code)]
 
 mod ca;
+mod door;
 mod gate;
 mod jar;
 mod secret;
 mod shelf;
 mod store;
+mod wire;
 
+use std::future::Future;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,17 +24,18 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hudsucker::certificate_authority::RcgenAuthority;
 use hudsucker::hyper::body::Bytes;
 use hudsucker::hyper::header::{
-    HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, PROXY_AUTHENTICATE,
-    PROXY_AUTHORIZATION, SET_COOKIE,
+    HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION,
+    PROXY_AUTHORIZATION, SET_COOKIE, UPGRADE,
 };
 use hudsucker::hyper::{Method, Request, Response, StatusCode};
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::{Body, HttpContext, HttpHandler, Proxy, RequestOrResponse};
+use tokio::net::TcpListener;
 use url::Url;
 
 use gate::{Gate, Tunnel};
 use jar::{Carry, Fetch, Jar};
-use shelf::{Refused, Shelf};
+use shelf::{Engine, Refused, Shelf};
 use store::Store;
 
 /// The most a window may put back as its storage.
@@ -46,7 +50,8 @@ struct Shared {
     store: Mutex<Store>,
     shelf: Mutex<Shelf>,
     cert_pem: String,
-    token: String,
+    /// Who greeted on each connection, with the token.
+    met: door::Met,
     listen: SocketAddr,
     changed: mpsc::Sender<()>,
 }
@@ -69,6 +74,12 @@ impl Shared {
         let store = lock(&self.store);
         let cookies = {
             let mut jar = lock(&self.jar);
+            if !jar.asked() {
+                // Nothing has changed, and to date the cookies anew would
+                // pass for use.
+                return;
+            }
+            jar.end_if_silent(Instant::now());
             jar.prune();
             jar.save()
         };
@@ -109,26 +120,24 @@ struct Handler {
 impl HttpHandler for Handler {
     async fn handle_request(
         &mut self,
-        _ctx: &HttpContext,
+        ctx: &HttpContext,
         mut req: Request<Body>,
     ) -> RequestOrResponse {
+        let window = self.shared.met.window(ctx.client_addr);
         let gate = gate::gate(
             req.method(),
             req.uri(),
             req.headers(),
             self.tunnel.as_deref(),
-            &self.shared.token,
+            window.as_deref(),
             self.shared.listen,
         );
+        // What the engine showed the relay on its machine is nothing to a
+        // site.
         req.headers_mut().remove(PROXY_AUTHORIZATION);
         req.headers_mut().remove("proxy-connection");
         let (window, url) = match gate {
             Gate::No(status, why) => return plain(status, why).into(),
-            Gate::Unauthorized => return unauthorized().into(),
-            Gate::Hello(nonce) => {
-                let proof = secret::proof(&self.shared.token, &nonce);
-                return plain(StatusCode::OK, format!("{proof}\n")).into();
-            }
             Gate::Own { window } => return own_page(&window, req, &self.shared).await.into(),
             Gate::Connect(tunnel) => {
                 self.tunnel = Some(Arc::new(tunnel));
@@ -151,7 +160,20 @@ impl HttpHandler for Handler {
         if let Some(lines) = out.bounce {
             return bounce(&url, &lines).into();
         }
-        if let Some(value) = out.header.and_then(|h| HeaderValue::from_str(&h).ok()) {
+        let header = out.header.and_then(|all| {
+            if !to_websocket(&req) {
+                return Some(all);
+            }
+            let (kept, fewer) = wire::ascii_only(&all);
+            if fewer {
+                eprintln!(
+                    "webxy-proxy: a WebSocket of {} goes without its cookies that are not ASCII",
+                    url.host_str().unwrap_or_default()
+                );
+            }
+            kept
+        });
+        if let Some(value) = header.and_then(|h| cookie_value(&h, &url)) {
             req.headers_mut().insert(COOKIE, value);
         }
         self.asked = Some(Asked {
@@ -176,7 +198,7 @@ impl HttpHandler for Handler {
             .headers()
             .get_all(SET_COOKIE)
             .iter()
-            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .map(wire::read)
             .collect();
         res.headers_mut().remove(SET_COOKIE);
         let got = lock(&self.shared.jar).incoming(
@@ -190,7 +212,7 @@ impl HttpHandler for Handler {
             self.shared.dirty();
         }
         for line in got.to_client {
-            if let Ok(value) = HeaderValue::from_str(&line) {
+            if let Some(value) = cookie_value(&line, &asked.url) {
                 res.headers_mut().append(SET_COOKIE, value);
             }
         }
@@ -199,13 +221,27 @@ impl HttpHandler for Handler {
 }
 
 fn cookie_header(req: &Request<Body>) -> Option<String> {
-    let parts: Vec<&str> = req
-        .headers()
-        .get_all(COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .collect();
+    let all = req.headers().get_all(COOKIE);
+    let parts: Vec<String> = all.iter().map(wire::read).collect();
     (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// A line of cookies as a header. One no header can hold is said, without
+/// what is in it.
+fn cookie_value(line: &str, url: &Url) -> Option<HeaderValue> {
+    let value = wire::write(line);
+    if value.is_none() {
+        eprintln!(
+            "webxy-proxy: cookies of {} do not fit in a header and are left out",
+            url.host_str().unwrap_or_default()
+        );
+    }
+    value
+}
+
+fn to_websocket(req: &Request<Body>) -> bool {
+    let to = req.headers().get(UPGRADE).and_then(|v| v.to_str().ok());
+    to.is_some_and(|to| to.trim().eq_ignore_ascii_case("websocket"))
 }
 
 /// What the engine said of a request besides its cookies.
@@ -225,6 +261,8 @@ fn fetch_of(req: &Request<Body>) -> Fetch {
 }
 
 const VERSION: &str = "x-storage-version";
+/// Which engine wrote the copy, when the window that put it back said.
+const ENGINE: &str = "x-storage-engine";
 
 fn answer(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Body> {
     let body: Bytes = body.into();
@@ -241,18 +279,6 @@ fn plain(status: StatusCode, body: impl Into<String>) -> Response<Body> {
     answer(status, "text/plain; charset=utf-8", body.into())
 }
 
-fn unauthorized() -> Response<Body> {
-    let mut res = plain(
-        StatusCode::PROXY_AUTHENTICATION_REQUIRED,
-        "show the token\n",
-    );
-    res.headers_mut().insert(
-        PROXY_AUTHENTICATE,
-        HeaderValue::from_static("Basic realm=\"webxy\""),
-    );
-    res
-}
-
 /// Sends a navigation round to the same address with the proxy's cookies
 /// planted, so it comes back showing which cookies it may carry.
 fn bounce(url: &Url, lines: &[String]) -> Response<Body> {
@@ -263,7 +289,7 @@ fn bounce(url: &Url, lines: &[String]) -> Response<Body> {
     res.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     for line in lines {
-        if let Ok(value) = HeaderValue::from_str(line) {
+        if let Some(value) = cookie_value(line, url) {
             res.headers_mut().append(SET_COOKIE, value);
         }
     }
@@ -290,8 +316,8 @@ async fn on_shelf<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&mut lock(&shared.shelf))).await
 }
 
-/// The proxy's own pages. The gate has seen the token and that no page
-/// sent this; `holder` is the window the token came with.
+/// The proxy's own pages. The gate has seen that the connection said the
+/// token and that no page sent this; `holder` is the window it greeted as.
 async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Response<Body> {
     let query = req.uri().query().unwrap_or_default().to_owned();
     let ask = |name: &str| {
@@ -318,10 +344,14 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
         ("POST", "/storage/take") => {
             let force = ask("force").is_some();
             match on_shelf(shared, move |shelf| shelf.take(&holder, force, now)).await {
-                Ok(Ok(Ok((version, bytes)))) => {
-                    let mut res = answer(StatusCode::OK, "application/x-tar", bytes);
+                Ok(Ok(Ok(copy))) => {
+                    let mut res = answer(StatusCode::OK, "application/x-tar", copy.bytes);
                     res.headers_mut()
-                        .insert(VERSION, HeaderValue::from(version));
+                        .insert(VERSION, HeaderValue::from(copy.version));
+                    let engine = copy.engine.as_ref().map(|e| e.as_str().parse());
+                    if let Some(Ok(engine)) = engine {
+                        res.headers_mut().insert(ENGINE, engine);
+                    }
                     res
                 }
                 Ok(Ok(Err(why))) => refused(why),
@@ -329,10 +359,19 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                 Err(err) => failed(err),
             }
         }
-        ("POST", "/storage/hold") => match lock(&shared.shelf).hold(&holder, now) {
-            Ok(()) => plain(StatusCode::OK, "ok\n"),
-            Err(why) => refused(why),
-        },
+        ("POST", "/storage/hold") => {
+            // The version the holder took: one that was overtaken while it
+            // said nothing is answered `stale`.
+            let base = match ask("base").map(|b| b.parse::<u64>()) {
+                None => None,
+                Some(Ok(base)) => Some(base),
+                Some(Err(_)) => return plain(StatusCode::BAD_REQUEST, "base is not a version\n"),
+            };
+            match lock(&shared.shelf).hold(&holder, base, now) {
+                Ok(()) => plain(StatusCode::OK, "ok\n"),
+                Err(why) => refused(why),
+            }
+        }
         ("POST", "/storage/release") => {
             lock(&shared.shelf).release(&holder);
             plain(StatusCode::OK, "ok\n")
@@ -340,6 +379,13 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
         ("PUT", "/storage") => {
             let Some(base) = ask("base").and_then(|b| b.parse().ok()) else {
                 return plain(StatusCode::BAD_REQUEST, "no base\n");
+            };
+            let engine = match ask("engine").map(|name| Engine::new(&name)) {
+                None => None,
+                Some(Some(engine)) => Some(engine),
+                Some(None) => {
+                    return plain(StatusCode::BAD_REQUEST, "engine is not a plain name\n")
+                }
             };
             let too_large = || plain(StatusCode::PAYLOAD_TOO_LARGE, "too large\n");
             let said = req.headers().get(CONTENT_LENGTH);
@@ -355,7 +401,9 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                 Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => return too_large(),
                 Err(err) => return plain(StatusCode::BAD_REQUEST, format!("{err}\n")),
             };
-            match on_shelf(shared, move |shelf| shelf.put(&holder, base, &bytes, now)).await {
+            let put =
+                move |shelf: &mut Shelf| shelf.put(&holder, base, &bytes, engine.as_ref(), now);
+            match on_shelf(shared, put).await {
                 Ok(Ok(Ok(version))) => plain(StatusCode::OK, format!("{version}\n")),
                 Ok(Ok(Err(why))) => refused(why),
                 Ok(Err(err)) => failed(err),
@@ -379,12 +427,14 @@ The server half of webxy. A browser that sends its traffic here keeps
 no cookies of its own: they stay in this machine's profile, and so does
 what sites store in the browser while no window has it out.
 
-  --listen   where to listen (default 127.0.0.1:7298). Whoever reaches it
-             and has the token is logged in as you on every site.
+  --listen   where to listen (default 127.0.0.1:7298), with TLS under a
+             certificate of this proxy's own. Whoever reaches it and has
+             the token is logged in as you on every site.
   --profile  which profile's cookies to use (default: default); letters,
              digits, - and _
-  --state    where the profiles, the certificate authority and the token a
-             window must show are kept (default: ~/.local/state/webxy)
+  --state    where the profiles, the certificate authority, the token a
+             window must say and the pin it knows this proxy by are kept
+             (default: ~/.local/state/webxy)
 ";
 
 fn args() -> Result<Args, String> {
@@ -441,28 +491,149 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> Result<(), String> {
-    store::private_dir(&args.state).map_err(|e| format!("{}: {e}", args.state.display()))?;
-    let authority = ca::load_or_make(&args.state).map_err(|e| format!("the authority: {e}"))?;
-    let store = Store::open(&args.state, &args.profile).map_err(|e| format!("the profile: {e}"))?;
-    let token = secret::load_or_make(&args.state).map_err(|e| format!("the token: {e}"))?;
+/// A profile that is this process's, read and ready to serve.
+struct Opened {
+    /// Kept until the proxy has ended.
+    _claim: store::Claim,
+    authority: ca::Authority,
+    door: door::Door,
+    token: String,
+    jar: Jar,
+    store: Store,
+    shelf: Shelf,
+}
+
+fn open(state: &Path, profile: &str) -> Result<Opened, String> {
+    store::private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    // Before anything of the profile is read.
+    let claim = match store::claim(state, profile) {
+        Ok(Ok(claim)) => claim,
+        Ok(Err(who)) => {
+            return Err(format!(
+                "profile {profile} is in use by another webxy-proxy (pid {who}) on {}; \
+                 one proxy serves a profile, so use that one or another --profile",
+                state.display()
+            ))
+        }
+        Err(e) => return Err(format!("the profile's lock: {e}")),
+    };
+    let authority = ca::load_or_make(state).map_err(|e| format!("the authority: {e}"))?;
+    let door =
+        door::load_or_make(state).map_err(|e| format!("the proxy's own certificate: {e}"))?;
+    let store = Store::open(state, profile).map_err(|e| format!("the profile: {e}"))?;
+    let token = {
+        // Made once, as the authority is: a proxy of another profile may be
+        // starting on the same new folder.
+        let lock = store::exclusive(&state.join("token.lock"));
+        let _one_at_a_time = lock.map_err(|e| format!("the token: {e}"))?;
+        secret::load_or_make(state).map_err(|e| format!("the token: {e}"))?
+    };
     let jar = store.jar()?;
-    let kept = jar.len();
-    let shelf = Shelf::open(&args.state, &args.profile).map_err(|e| format!("the storage: {e}"))?;
+    let shelf = Shelf::open(state, profile).map_err(|e| format!("the storage: {e}"))?;
+    Ok(Opened {
+        _claim: claim,
+        authority,
+        door,
+        token,
+        jar,
+        store,
+        shelf,
+    })
+}
+
+async fn run(args: Args) -> Result<(), String> {
+    let opened = open(&args.state, &args.profile)?;
+    let listener = TcpListener::bind(args.listen)
+        .await
+        .map_err(|e| format!("{}: {e}", args.listen))?;
+    println!(
+        "listening on {} · profile {} · {} cookies · authority {} · token {} · pin {} ({})",
+        args.listen,
+        args.profile,
+        opened.jar.len(),
+        args.state.join(ca::CERT).display(),
+        args.state.join(secret::TOKEN).display(),
+        opened.door.pin.hex(),
+        args.state.join(door::PIN).display()
+    );
+    serve(opened, listener, inward().await?, told_to_stop()).await
+}
+
+/// The port requests are read on: one of loopback that only the door's
+/// connections are believed on. A connection made to it from anywhere else
+/// greeted nobody, and is refused everything.
+async fn inward() -> Result<TcpListener, String> {
+    let any = SocketAddr::from(([127, 0, 0, 1], 0));
+    let bound = TcpListener::bind(any).await;
+    bound.map_err(|e| format!("the proxy: {e}"))
+}
+
+async fn told_to_stop() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut ended) => tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = ended.recv() => {}
+        },
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+/// Serves the profile on `listener` until `stop`, then saves its cookies.
+/// `inward` is where the door carries what it let in.
+async fn serve(
+    opened: Opened,
+    listener: TcpListener,
+    inward: TcpListener,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
+    let Opened {
+        _claim,
+        authority,
+        door,
+        token,
+        jar,
+        store,
+        shelf,
+    } = opened;
     let (changed, changes) = mpsc::channel();
     let shared = Arc::new(Shared {
         jar: Mutex::new(jar),
         store: Mutex::new(store),
         shelf: Mutex::new(shelf),
         cert_pem: authority.cert_pem,
-        token,
-        listen: args.listen,
+        met: door::Met::default(),
+        listen: listener
+            .local_addr()
+            .map_err(|e| format!("the proxy: {e}"))?,
         changed,
     });
     saver(Arc::clone(&shared), changes);
 
+    let inner = inward.local_addr().map_err(|e| format!("the proxy: {e}"))?;
+    let (stops, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        stop.await;
+        let _ = stops.send(true);
+    });
+    let met = shared.met.clone();
+    tokio::spawn(door::answer(
+        listener,
+        inner,
+        door.config,
+        token,
+        met,
+        stopped.clone(),
+    ));
+    let stop = async move {
+        let mut stopped = stopped;
+        let _ = stopped.changed().await;
+    };
+
     let proxy = Proxy::builder()
-        .with_addr(args.listen)
+        .with_listener(inward)
         .with_ca(RcgenAuthority::new(
             authority.issuer,
             1_000,
@@ -474,29 +645,13 @@ async fn run(args: Args) -> Result<(), String> {
             tunnel: None,
             asked: None,
         })
-        .with_graceful_shutdown(async {
-            use tokio::signal::unix::{signal, SignalKind};
-            match signal(SignalKind::terminate()) {
-                Ok(mut ended) => tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = ended.recv() => {}
-                },
-                Err(_) => {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
-            }
-        })
+        .with_graceful_shutdown(stop)
         .build()
         .map_err(|e| format!("the proxy: {e}"))?;
-
-    println!(
-        "listening on {} · profile {} · {kept} cookies · authority {} · token {}",
-        args.listen,
-        args.profile,
-        args.state.join(ca::CERT).display(),
-        args.state.join(secret::TOKEN).display()
-    );
     let ended = proxy.start().await.map_err(|e| e.to_string());
     shared.save();
     ended
 }
+
+#[cfg(test)]
+mod tests;

@@ -981,7 +981,11 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         }
         DebugCmd::Page(url) => {
             // Answered when the session's server has: `State::page_answered`.
-            if let Err(why) = state.rex_page(&url, Some(reply.clone())) {
+            let asker = crate::rex_page::Asker::Socket {
+                url,
+                reply: reply.clone(),
+            };
+            if let Err(why) = state.rex_page(asker) {
                 let _ = reply.send(format!("err {why}\n"));
             }
         }

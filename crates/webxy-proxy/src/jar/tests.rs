@@ -638,7 +638,13 @@ fn a_cookie_a_script_makes_is_kept_sent_and_given_to_other_windows() {
     // Under where it was seen, it does.
     let other = round(&mut jar, &mut two, "w2", SITE, &typed(), "sln", &[]);
     assert_eq!(other.upstream.as_deref(), Some("theme=dark"));
-    assert_eq!(theirs(&other.to_client), ["theme=dark; Path=/"]);
+    // The end the script gave it is not known either: it is kept as long
+    // as any cookie may be, and does not end with the browser session.
+    let given = theirs(&other.to_client);
+    assert!(given[0].starts_with("theme=dark; Path=/; Expires="));
+    assert_eq!(given.len(), 1);
+    assert!(!jar.end_session());
+    assert_eq!(jar.len(), 1);
     let gone = page(&mut jar, &mut one, "w1", "https://example.com/a/c", &[]);
     assert!(gone.changed);
     assert_eq!(jar.len(), 0);
@@ -826,6 +832,100 @@ fn cookies_stay_with_their_site_and_secure_ones_out_of_the_clear() {
     assert_eq!(first("http://example.com/"), None);
 }
 
+/// A page of the site in the clear, asked from that site.
+fn clear(jar: &mut Jar, engine: &mut Engine, at: &str, response: &[&str]) -> Round {
+    round(jar, engine, "w", at, &script("same-origin"), "sl", response)
+}
+
+#[test]
+fn a_response_in_the_clear_leaves_a_secure_cookie_alone() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(
+        &mut jar,
+        &mut engine,
+        "w",
+        SITE,
+        &["sid=abc; Path=/; Secure; HttpOnly"],
+    );
+    let mut plain = Engine::default();
+    let at = "http://example.com/";
+    // The same cookie, one for the whole domain, one on a deeper path,
+    // one that ends it, and one from a subdomain.
+    for line in [
+        "sid=evil",
+        "sid=evil; Path=/",
+        "sid=evil; Domain=example.com",
+        "sid=evil; Path=/deep",
+        "sid=; Max-Age=0",
+    ] {
+        let got = clear(&mut jar, &mut plain, at, &[line]);
+        assert!(!got.changed, "{line}");
+        assert_eq!(theirs(&got.to_client), [] as [&str; 0], "{line}");
+    }
+    let sub = "http://www.example.com/";
+    let got = clear(&mut jar, &mut plain, sub, &["sid=evil; Domain=example.com"]);
+    assert!(!got.changed);
+    assert_eq!(jar.len(), 1);
+    let safe = page(&mut jar, &mut engine, "w", SITE, &[]);
+    assert_eq!(safe.upstream.as_deref(), Some("sid=abc"));
+
+    // Nor does it set a `Secure` cookie of its own.
+    let got = clear(&mut jar, &mut plain, at, &["new=1; Secure"]);
+    assert!(!got.changed);
+    assert_eq!(jar.len(), 1);
+}
+
+#[test]
+fn a_client_in_the_clear_does_not_stand_in_for_a_secure_cookie() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(
+        &mut jar,
+        &mut engine,
+        "w",
+        SITE,
+        &["sid=abc; Path=/; Secure"],
+    );
+    // What a script on the plain page made, or anyone on the way put in.
+    let mut plain = Engine::default();
+    let at = "http://example.com/";
+    clear(&mut jar, &mut plain, at, &[]);
+    plain.script_sets("sid", Some("forged"));
+    let got = clear(&mut jar, &mut plain, at, &[]);
+    assert!(!got.changed);
+    assert_eq!(got.upstream, None);
+    assert_eq!(jar.len(), 1);
+    let safe = page(&mut jar, &mut engine, "w", SITE, &[]);
+    assert_eq!(safe.upstream.as_deref(), Some("sid=abc"));
+}
+
+#[test]
+fn what_comes_in_the_clear_is_kept_where_no_secure_cookie_is_in_the_way() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(
+        &mut jar,
+        &mut engine,
+        "w",
+        SITE,
+        &["sid=abc; Path=/account; Secure"],
+    );
+    let mut plain = Engine::default();
+    let at = "http://example.com/";
+    // Another name, and the same name where the kept one's path does not
+    // reach.
+    assert!(clear(&mut jar, &mut plain, at, &["theme=dark"]).changed);
+    assert!(clear(&mut jar, &mut plain, at, &["sid=other; Path=/"]).changed);
+    assert!(!clear(&mut jar, &mut plain, at, &["sid=x; Path=/account/in"]).changed);
+    assert_eq!(jar.len(), 3);
+    // Another site's cookie of that name is not in the way either.
+    let mut other = Engine::default();
+    assert!(clear(&mut jar, &mut other, "http://other.test/", &["sid=theirs"]).changed);
+    // This machine itself is not the clear.
+    let mut here = Engine::default();
+    let local = "http://localhost:8000/";
+    assert!(clear(&mut jar, &mut here, local, &["dev=1; Secure"]).changed);
+    assert!(clear(&mut jar, &mut here, local, &["dev=2; Secure"]).changed);
+}
+
 #[test]
 fn the_jar_survives_being_saved() {
     let (mut jar, mut engine) = (Jar::new(), Engine::default());
@@ -848,6 +948,135 @@ fn the_jar_survives_being_saved() {
         &[],
     );
     assert_eq!(names(got.upstream), "keepsid");
+}
+
+const TWO_KINDS: [&str; 2] = ["sid=abc; Path=/", "keep=1; Path=/; Max-Age=864000"];
+
+/// One request some time after the others, without a response.
+fn later(jar: &mut Jar, engine: &Engine, window: &str, now: Instant) -> Outgoing {
+    let header = engine.header("sln");
+    let fetch = script("same-origin");
+    jar.outgoing(window, &url(SITE), header.as_deref(), &fetch, now)
+}
+
+#[test]
+fn a_session_cookie_lasts_while_windows_ask_at_least_once_a_day() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &TWO_KINDS);
+    let start = Instant::now();
+    let most = SESSION_END - Duration::from_secs(60);
+    for days in 1..4 {
+        let out = later(&mut jar, &engine, "w", start + most * days);
+        assert!(!out.changed);
+        assert_eq!(names(out.header), "keepsid");
+    }
+    assert_eq!(Jar::load(&jar.save()).unwrap().len(), 2);
+}
+
+#[test]
+fn a_silent_day_ends_the_session_cookies_and_no_others() {
+    let (mut jar, mut engine) = (Jar::new(), Engine::default());
+    page(&mut jar, &mut engine, "w", SITE, &TWO_KINDS);
+    page(&mut jar, &mut engine, "w", SITE, &["hid=1; HttpOnly"]);
+    let over = Instant::now() + SESSION_END;
+    let out = jar.outgoing("new", &url(SITE), None, &typed(), over);
+    assert!(out.changed);
+    assert_eq!(out.header.as_deref(), Some("keep=1"));
+    assert_eq!(jar.len(), 1);
+    let again = jar.outgoing("new", &url(SITE), None, &typed(), over);
+    assert!(!again.changed);
+
+    // Where the first request is sent round, the change is told all the same.
+    page(&mut jar, &mut engine, "w", SITE, &["sid=2"]);
+    let blind = Fetch {
+        safe: true,
+        get: true,
+        navigating: true,
+        ..Fetch::default()
+    };
+    let plain = url("http://plain.example/");
+    let out = jar.outgoing("x", &plain, None, &blind, over + SESSION_END);
+    assert!(out.bounce.is_some() && out.changed);
+
+    // A jar nothing has asked since it was loaded ends nothing by this.
+    page(&mut jar, &mut engine, "w", SITE, &["sid=3"]);
+    let mut loaded = Jar::load(&jar.save()).unwrap();
+    assert!(!loaded.asked());
+    assert!(!loaded.end_if_silent(over + SESSION_END * 9));
+    assert_eq!(loaded.len(), 2);
+}
+
+/// The window still holds `sid` and asks: it is not sent on nor kept, and
+/// the window is told to drop it.
+fn stays_ended(jar: &mut Jar, engine: &mut Engine, now: Instant) {
+    assert!(engine.header("sln").unwrap().contains("sid=abc"));
+    let out = later(jar, engine, "w", now);
+    assert_eq!(out.header.as_deref(), Some("keep=1"));
+    let got = jar.incoming("w", &url(SITE), &[], &out.carry, now);
+    assert!(got
+        .to_client
+        .contains(&"sid=; Path=/; Max-Age=0".to_owned()));
+    engine.take(&got.to_client);
+    let next = later(jar, engine, "w", now);
+    assert_eq!(next.header.as_deref(), Some("keep=1"));
+    assert!(!next.changed);
+    assert_eq!(jar.len(), 1);
+
+    // A script that sets it anew afterwards is making a new cookie.
+    engine.script_sets("sid", Some("abc"));
+    let anew = later(jar, engine, "w", now);
+    assert!(anew.changed);
+    assert_eq!(names(anew.header), "keepsid");
+}
+
+#[test]
+fn a_window_does_not_bring_back_a_cookie_that_ended_with_the_session() {
+    let over = Instant::now() + SESSION_END * 2;
+    let fresh = || {
+        let (mut jar, mut engine) = (Jar::new(), Engine::default());
+        page(&mut jar, &mut engine, "w", SITE, &TWO_KINDS);
+        page(&mut jar, &mut engine, "w", SITE, &[]);
+        (jar, engine)
+    };
+    // The first to ask after the silence.
+    let (mut jar, mut engine) = fresh();
+    stays_ended(&mut jar, &mut engine, over);
+
+    // Another window asked first, and what this one held was forgotten.
+    let (mut jar, mut engine) = fresh();
+    jar.outgoing("new", &url(SITE), None, &typed(), over);
+    assert!(!jar.windows.contains_key("w"));
+    stays_ended(&mut jar, &mut engine, over);
+
+    // The session ended while no proxy ran.
+    let (jar, mut engine) = fresh();
+    let mut jar = Jar::load(&jar.save()).unwrap();
+    assert!(jar.end_session());
+    stays_ended(&mut jar, &mut engine, over);
+}
+
+#[test]
+fn a_cookie_that_is_not_ascii_is_kept_and_sent_back_byte_for_byte() {
+    use crate::wire;
+    use hudsucker::hyper::header::HeaderValue;
+    // UTF-8 whose last byte is 0xA0, and Latin-1.
+    for value in ["voil\u{e0}".as_bytes(), b"bl\xe5b\xe6r\x85"] {
+        let bytes = [b"city=", value].concat();
+        let line = wire::read(&HeaderValue::from_bytes(&bytes).unwrap());
+        let (mut jar, mut engine) = (Jar::new(), Engine::default());
+        let got = page(&mut jar, &mut engine, "w", SITE, &[&line]);
+        let given = wire::write(theirs(&got.to_client)[0]).unwrap();
+        assert_eq!(given.as_bytes(), bytes);
+        let sent = |got: Round| wire::write(&got.upstream.unwrap()).unwrap();
+        let next = page(&mut jar, &mut engine, "w", SITE, &[]);
+        assert!(!next.changed);
+        assert_eq!(sent(next).as_bytes(), bytes);
+        // And after a restart, to another window.
+        let mut jar = Jar::load(&jar.save()).unwrap();
+        let mut other = Engine::default();
+        let got = round(&mut jar, &mut other, "w2", SITE, &typed(), "", &[]);
+        assert_eq!(sent(got).as_bytes(), bytes);
+    }
 }
 
 #[test]

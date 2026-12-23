@@ -55,17 +55,26 @@ pub fn server(endpoint: &str) -> String {
     }
 }
 
-/// The command that forwards a free port on 127.0.0.1 to `block` of
-/// `session` on the server at `endpoint`, and keeps the tunnel's block in
-/// that session.
-pub fn command(endpoint: &str, session: &str, block: &str, target: Target) -> Vec<String> {
+/// The command that forwards port `on` of 127.0.0.1, or a free one, to
+/// `block` of `session` on the server at `endpoint`, and keeps the tunnel's
+/// block in that session.
+pub fn command(
+    endpoint: &str,
+    session: &str,
+    block: &str,
+    target: Target,
+    on: Option<u16>,
+) -> Vec<String> {
+    let on = on.map(|port| format!("--port={port}"));
     let target = match target {
         Target::Block => block.to_owned(),
         Target::Port(port) => port.to_string(),
     };
     [REX, "--server", &server(endpoint), "forward", "open"]
         .into_iter()
-        .chain(["--url-only", "--session", session, &target])
+        .chain(["--url-only"])
+        .chain(on.as_deref())
+        .chain(["--session", session, &target])
         .map(str::to_owned)
         .collect()
 }
@@ -78,6 +87,13 @@ pub fn url(line: &str) -> Option<String> {
         .or_else(|| line.strip_prefix("https://"))?;
     let plain = !line.contains(|c: char| c.is_whitespace() || c.is_control());
     (plain && !rest.is_empty()).then(|| line.to_owned())
+}
+
+/// The port a forward's URL names.
+pub fn port(url: &str) -> Option<u16> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    authority.rsplit_once(':')?.1.parse().ok()
 }
 
 /// Why a forward ended, from what it wrote to stderr: the CLI's error
@@ -126,6 +142,7 @@ mod tests {
             "session:1",
             "block:2",
             Target::Block,
+            None,
         );
         assert_eq!(
             words.join(" "),
@@ -137,11 +154,20 @@ mod tests {
             "session:1",
             "block:2",
             Target::Port(8000),
+            Some(41000),
         );
         assert_eq!(
             words.join(" "),
-            "rex --server https://fox.ts.net:7297 forward open --url-only --session session:1 8000"
+            "rex --server https://fox.ts.net:7297 forward open --url-only --port=41000 \
+             --session session:1 8000"
         );
+    }
+
+    #[test]
+    fn a_forward_s_url_names_its_port() {
+        assert_eq!(port("http://localhost:46763"), Some(46763));
+        assert_eq!(port("https://127.0.0.1:8000/app?at=1:2"), Some(8000));
+        assert_eq!(port("http://localhost/a:80"), None);
     }
 
     #[test]

@@ -1835,7 +1835,8 @@ mod tests {
         assert_eq!(desk.sessions.heard(about), "14:03");
         assert_eq!(
             desk.sessions.state(about, true, desk.now),
-            link::State::Attaching
+            link::State::Offline,
+            "a block on its way does not hide it"
         );
         assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
 

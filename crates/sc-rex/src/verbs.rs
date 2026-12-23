@@ -68,15 +68,23 @@ pub fn clients<S: Transport>(
     control.call("session.list_clients", at(session))
 }
 
-/// What a terminal block's programs listen on: the answer of its `ports`.
+/// The TCP ports a terminal block's programs listen on: none when the server
+/// would not say, and `None` when it did not say in time. An error is the
+/// connection's: a call that only feeds "open as web" costs no more than its
+/// own answer.
 pub fn ports<S: Transport>(
     control: &mut Control<S>,
     session: &str,
     block: &str,
-) -> Result<Value, Error> {
+) -> Result<Option<Vec<u16>>, Error> {
     let ask = json!({"session_id": session, "block_id": block, "args": {}});
     let method = format!("{}.ports", crate::proto::terminal::CREATOR);
-    control.call(&method, ask).map(|(ports, _)| ports)
+    match control.call(&method, ask) {
+        Ok((ports, _)) => Ok(Some(crate::ports::listening(&ports))),
+        Err(Error::Rpc(_)) => Ok(Some(Vec::new())),
+        Err(e) if e.is_late() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// How the server knows this connection.
@@ -448,6 +456,50 @@ mod tests {
             calls.lock().unwrap()[0],
             ("session.attach_all".into(), scope)
         );
+    }
+
+    #[test]
+    fn a_ports_call_that_fails_leaves_the_connection_to_the_next() {
+        let (mut control, _) = server(|_, ask| match ask["block_id"].as_str() {
+            Some("block:1") => {
+                ok(json!({"status": "ok", "ports": [{"port": 8000, "protocol": "tcp"}]}))
+            }
+            Some("block:2") => refuse("internal"),
+            _ => ok(json!({"user": "me"})),
+        });
+        let mut ask = |block: &str| ports(&mut control, "session:a", block).unwrap();
+        assert_eq!(ask("block:1"), Some(vec![8000]));
+        assert_eq!(ask("block:2"), Some(Vec::new()));
+        assert_eq!(whoami(&mut control).unwrap()["user"], "me");
+    }
+
+    #[test]
+    fn a_late_ports_answer_is_unknown_and_skipped_by_the_next_call() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (mut control, socket) = connect_to(move |msg| {
+            if msg["method"] == "server.whoami" {
+                return ok(json!({"user": "me"}));
+            }
+            let _ = wait.recv();
+            ok(json!({"ports": [{"port": 8000, "protocol": "tcp"}]}))
+        });
+        let time = std::time::Duration::from_millis(50);
+        socket.set_read_timeout(Some(time)).unwrap();
+        let late = ports(&mut control, "session:a", "block:1").unwrap();
+        assert_eq!(late, None);
+        socket.set_read_timeout(None).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(whoami(&mut control).unwrap()["user"], "me");
+    }
+
+    #[test]
+    fn a_connection_that_went_during_a_ports_call_is_an_error() {
+        let (mut control, socket) = connect_to(|_| ok(json!({})));
+        socket.shutdown(std::net::Shutdown::Both).unwrap();
+        let gone = ports(&mut control, "session:a", "block:1").unwrap_err();
+        assert!(!gone.is_late());
+        let kernel = Error::Io(std::io::ErrorKind::TimedOut.into());
+        assert!(!kernel.is_late());
     }
 
     #[test]

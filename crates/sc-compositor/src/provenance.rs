@@ -44,21 +44,18 @@ pub enum Claim {
 /// The token always says. Without one the ancestor does, unless the client
 /// is `shared`: one process that draws the windows of several launches
 /// (every web block's page), whose ancestry names only the launch that
-/// started it. Its window waits for its token; `waited` out, it is the
-/// `lone` shared launch still without a window, or nobody's when several
-/// are, and never the ancestor's.
-pub fn claim(
-    token: Option<usize>,
-    ancestor: Option<usize>,
-    shared: bool,
-    waited: bool,
-    lone: Option<usize>,
-) -> Claim {
+/// started it. Its window waits for its token; `waited` out, it is
+/// nobody's, and never the ancestor's. Not even the one shared launch still
+/// without a window has it: such a process also opens windows no launch
+/// asked for (a dialog, its own new window, a link another program opened),
+/// and one of those would take the block of a page still on its way, whose
+/// own window then found its launch gone.
+pub fn claim(token: Option<usize>, ancestor: Option<usize>, shared: bool, waited: bool) -> Claim {
     match (token, shared, waited) {
         (Some(launch), _, _) => Claim::Launch(launch),
         (None, false, _) => ancestor.map_or(Claim::Unclaimed, Claim::Launch),
         (None, true, false) => Claim::Wait,
-        (None, true, true) => lone.map_or(Claim::Unclaimed, Claim::Launch),
+        (None, true, true) => Claim::Unclaimed,
     }
 }
 
@@ -153,29 +150,33 @@ mod tests {
     #[test]
     fn a_token_names_the_launch_whatever_process_drew_the_window() {
         // Launch 1's token, from the process launch 0 started.
-        assert_eq!(claim(Some(1), Some(0), true, false, None), Claim::Launch(1));
-        assert_eq!(
-            claim(Some(1), Some(0), false, false, None),
-            Claim::Launch(1)
-        );
-        assert_eq!(claim(Some(1), None, true, true, Some(0)), Claim::Launch(1));
+        assert_eq!(claim(Some(1), Some(0), true, false), Claim::Launch(1));
+        assert_eq!(claim(Some(1), Some(0), false, false), Claim::Launch(1));
+        assert_eq!(claim(Some(1), None, true, true), Claim::Launch(1));
     }
 
     #[test]
     fn a_window_of_one_launch_s_own_process_is_its_ancestor_s() {
         // What a terminal, or any app, gets: no waiting.
-        assert_eq!(claim(None, Some(0), false, false, None), Claim::Launch(0));
-        assert_eq!(claim(None, None, false, false, None), Claim::Unclaimed);
-        assert_eq!(claim(None, Some(0), false, true, Some(2)), Claim::Launch(0));
+        assert_eq!(claim(None, Some(0), false, false), Claim::Launch(0));
+        assert_eq!(claim(None, None, false, false), Claim::Unclaimed);
+        assert_eq!(claim(None, Some(0), false, true), Claim::Launch(0));
     }
 
     #[test]
     fn a_window_of_a_process_shared_by_launches_waits_for_its_token() {
-        assert_eq!(claim(None, Some(0), true, false, Some(0)), Claim::Wait);
-        // It never came: the one launch it can be, and never the ancestor
-        // when it can be several.
-        assert_eq!(claim(None, Some(0), true, true, Some(1)), Claim::Launch(1));
-        assert_eq!(claim(None, Some(0), true, true, None), Claim::Unclaimed);
+        assert_eq!(claim(None, Some(0), true, false), Claim::Wait);
+    }
+
+    #[test]
+    fn a_window_whose_token_never_came_takes_no_page_s_block() {
+        // A dialog of the page host, its Ctrl+N window, or a plain `webxy`
+        // that joined it, while one page (launch 0, which started the host)
+        // is still on its way: not that page's window, whose own comes with
+        // its token.
+        assert_eq!(claim(None, Some(0), true, true), Claim::Unclaimed);
+        assert_eq!(claim(None, None, true, true), Claim::Unclaimed);
+        assert_eq!(claim(Some(0), Some(0), true, true), Claim::Launch(0));
     }
 
     #[test]

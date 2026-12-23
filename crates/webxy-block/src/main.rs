@@ -141,6 +141,7 @@ impl Plugin {
                     let result = json!({
                         "address": reach.address,
                         "token": reach.token,
+                        "pin": reach.pin,
                         "ca_pem": reach.ca_pem,
                         "profile": reach.profile,
                     });
