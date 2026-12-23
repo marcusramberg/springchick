@@ -23,7 +23,7 @@ use hudsucker::hyper::header::{
     HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION,
     PROXY_AUTHORIZATION, SET_COOKIE, UPGRADE,
 };
-use hudsucker::hyper::{Method, Request, Response, StatusCode};
+use hudsucker::hyper::{Method, Request, Response, StatusCode, Uri};
 use hudsucker::rustls::crypto::aws_lc_rs;
 use hudsucker::{Body, HttpContext, HttpHandler, Proxy, RequestOrResponse};
 use tokio::net::TcpListener;
@@ -127,6 +127,9 @@ impl HttpHandler for Handler {
             }
             Gate::Fetch { window, url } => (window, url),
         };
+        if let Some(plain) = without_default_port(req.uri()) {
+            *req.uri_mut() = plain;
+        }
         let from_client = cookie_header(&req);
         req.headers_mut().remove(COOKIE);
         let out = lock(&self.shared.jar).outgoing(
@@ -200,6 +203,24 @@ impl HttpHandler for Handler {
         }
         res
     }
+}
+
+/// A tunnel names its port, and so would every request inside it. No browser
+/// names a scheme's own port, and a site's guard takes one that does for a bot.
+fn without_default_port(uri: &Uri) -> Option<Uri> {
+    let authority = uri.authority()?;
+    let own = match uri.scheme_str()? {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    if authority.port_u16() != Some(own) {
+        return None;
+    }
+    let host = authority.as_str().strip_suffix(&format!(":{own}"))?;
+    let mut parts = uri.clone().into_parts();
+    parts.authority = Some(host.parse().ok()?);
+    Uri::from_parts(parts).ok()
 }
 
 fn cookie_header(req: &Request<Body>) -> Option<String> {
