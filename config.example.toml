@@ -26,9 +26,9 @@ dpi = 3
 # Idle seconds before the panel blanks. 0 disables.
 idle_blank_secs = 600
 
-# Corner radius in px of app cards; other radii scale from it. "auto": the 
-# panel's corner radius from gmobile's device database (see `GMOBILE_DT_COMPATIBLES`), 
-# else 120. Set 0 on desktop to avoid rounded corners. 
+# Corner radius in px of app cards; other radii scale from it. "auto": the
+# panel's corner radius from gmobile's device database (see `GMOBILE_DT_COMPATIBLES`),
+# else 120. Set 0 on desktop to avoid rounded corners.
 card_radius = "auto"
 
 # ms the accelerometer must hold an orientation before a app turns. 0 turns at once.
@@ -48,7 +48,7 @@ rotate_ui = false
 # wallpaper_light = "~/Pictures/wallpaper-light.jpg"
 
 # Wide outputs: draw the wallpaper in the gaps around and between the window
-# columns, instead of the [theme] background colour. 
+# columns, instead of the [theme] background colour.
 wallpaper_behind_windows = false
 
 # Draw a marker under each touch/pointer contact, for demo recordings.
@@ -119,10 +119,10 @@ gpu_min_mhz = "auto"
 # applies when the log shows "connector supports VRR" at startup.
 vrr = true
 
-# Seat keymap, applied live on reload. default `to the XKB_DEFAULT_* environment, 
+# Seat keymap, applied live on reload. default `to the XKB_DEFAULT_* environment,
 # then "us".  If multiple layouts are set with a ','
 # the on-screen keyboard then gains a "lang" key cycling the same
-# groups, with labels and long-press accents from the active one. 
+# groups, with labels and long-press accents from the active one.
 [xkb]
 model = ""
 layout = ""        # e.g. "no,us"
@@ -132,7 +132,7 @@ repeat_delay = 500 # ms a key is held before it repeats
 repeat_rate = 25   # repeats per second; 0 turns repeat off
 
 # On-screen keyboard word completion. Will remember and prefer your history
-# Dictionaries by frequency: `springchick/predict/NAME.txt` in the XDG data dirs. 
+# Dictionaries by frequency: `springchick/predict/NAME.txt` in the XDG data dirs.
 # The package ships every AOSP LatinIME list ("nb", "en_US", "de", "fr", "sv", ...)
 # via scripts/predict-lists.sh; a list of your own in ~/.local/share wins.
 # With several lists, one layout completes either language, as a phone does.
@@ -187,7 +187,7 @@ latched = "#e5e5ea"        # shift / modifier held
 ink = "#ffffff"            # labels and icons
 ink_on_latched = "#000000"
 # selected = "#0a84ff"     # the chosen accent in a long-press popup; unset: [theme] accent
-haptics = true # vibrate on key down, via feedbackd
+haptics = false # vibrate on key down, via feedbackd
 
 # Per-app resource limits, set on each app's systemd scope on focus change.
 # Requires the cpu (and memory) controllers delegated to user@.service:

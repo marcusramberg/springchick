@@ -129,6 +129,7 @@ mkTest {
     pkgs.glib.bin
     pkgs.swaybg
     pkgs.libnotify
+    pkgs.socat
     pkgs.adwaita-icon-theme
   ];
 
@@ -145,16 +146,20 @@ mkTest {
             f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc {line}"
         ).strip()
 
-    def notify(app, summary, body, flags=""):
+    def notify(app, name, summary, body, flags=""):
         machine.succeed(
             "su - tester -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
-            f" notify-send {flags} -h string:desktop-entry:{app} \"{summary}\" \"{body}\""
+            f" notify-send {flags} -a {name} -h string:desktop-entry:{app} \"{summary}\" \"{body}\""
             " >/dev/null 2>&1 &'"
         )
 
     def fresh():
         """Restart the compositor (dropping its clients); bring back the wallpaper."""
         machine.succeed(f"rm -f {IPC_SOCK}")
+        # sc-notices outlives the compositor, and the omnibar counts what it holds.
+        machine.succeed(
+            "echo '{\"op\":\"clear\"}' | socat -t1 - UNIX-CONNECT:/run/user/1000/sc-notices.sock"
+        )
         machine.succeed("systemctl --user -M tester@.host restart springchick.service")
         machine.wait_until_succeeds(f"ls {IPC_SOCK}", timeout=30)
         sock = machine.succeed("basename $(ls /run/user/1000/springchick-*.lock) .lock").strip()
@@ -249,15 +254,17 @@ mkTest {
     dbg("omnibar notices")
     machine.wait_until_succeeds(f"{IPC} sheet | grep -q '^ok notices '", timeout=30)
     # Sent to the open sheet, they arrive without banners.
-    notify("org.gnome.Weather", "Rain from 16:00", "Light rain until the evening, 9°.")
-    notify("org.gnome.Calendar", "Design review", "Tomorrow at 10:00 in the workshop.")
-    notify("org.gnome.Calendar", "Lunch with Ada", "In 30 minutes at the engine house.")
-    notify("org.gnome.clocks", "Timer finished", "Tea, 4 minutes.", "-A again=Repeat -A stop=Stop")
+    notify("org.gnome.Weather", "Weather", "Rain from 16:00", "Light rain until the evening, 9°.")
+    notify("org.gnome.Calendar", "Calendar", "Design review", "Tomorrow at 10:00 in the workshop.")
+    notify("org.gnome.Calendar", "Calendar", "Lunch with Ada", "In 30 minutes at the engine house.")
+    notify(
+        "org.gnome.clocks", "Clocks", "Timer finished", "Tea, 4 minutes.", "-A again=Repeat -A stop=Stop"
+    )
     machine.sleep(5)
     shot("notifications")
 
     fresh()
-    notify("org.gnome.Calendar", "Lunch with Ada", "In 30 minutes at the engine house.")
+    notify("org.gnome.Calendar", "Calendar", "Lunch with Ada", "In 30 minutes at the engine house.")
     machine.wait_until_succeeds(f"{JOURNAL} | grep -qF 'notice banner'", timeout=30)
     machine.sleep(2)
     machine.screenshot("banner")
