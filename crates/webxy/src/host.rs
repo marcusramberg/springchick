@@ -1,5 +1,6 @@
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -56,6 +57,23 @@ fn added(log: &Path, from: u64) -> Vec<u8> {
     let read = std::fs::read(log).unwrap_or_default();
     let from = usize::try_from(from).unwrap_or(usize::MAX);
     read.get(from..).unwrap_or(&read).to_vec()
+}
+
+/// A connection to the Wayland display that says nothing and ends with the
+/// compositor.
+pub fn display(var: impl Fn(&'static str) -> Option<OsString>) -> Option<UnixStream> {
+    let dir = PathBuf::from(var("XDG_RUNTIME_DIR")?);
+    let display = UnixStream::connect(dir.join(var("WAYLAND_DISPLAY")?)).ok()?;
+    display.set_nonblocking(true).ok()?;
+    Some(display)
+}
+
+pub fn gone(display: &Option<UnixStream>) -> bool {
+    let ended = |mut display: &UnixStream| match display.read(&mut [0]) {
+        Ok(read) => read == 0,
+        Err(why) => why.kind() != ErrorKind::WouldBlock,
+    };
+    display.as_ref().is_some_and(ended)
 }
 
 pub fn claim(sock: &Path) -> Result<Option<(File, UnixListener)>, String> {
@@ -189,14 +207,22 @@ fn asks(sock: &Path, request: &Request) -> Option<(UnixStream, Reply)> {
     Some((stream, wire::reply(&line)?))
 }
 
-pub fn window(base: &Path, asked: &Asked) -> Result<UnixStream, String> {
+pub fn window(
+    base: &Path,
+    asked: &Asked,
+    display: &Option<UnixStream>,
+) -> Result<UnixStream, String> {
     let sock = base.join(socket_name(&asked.key));
     let until = Instant::now() + HOST_STARTS;
     let log = log_path(base, &asked.key);
     let mut host: Option<(Child, u64)> = None;
     let mut started = false;
     loop {
-        match asks(&sock, &asked.request) {
+        let answer = asks(&sock, &asked.request);
+        if gone(display) {
+            return Err("the display is gone".to_owned());
+        }
+        match answer {
             Some((stream, Reply::Opened)) => {
                 if asked.take && !started {
                     note!(
@@ -353,6 +379,67 @@ mod tests {
         assert_eq!(last_words(&added(&log, 15)).as_deref(), Some("no token"));
         std::fs::write(&log, "webxy: new\n").unwrap();
         assert_eq!(last_words(&added(&log, 15)).as_deref(), Some("new"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_display_is_gone_with_its_compositor_and_not_while_it_is_silent() {
+        let dir = std::env::temp_dir().join(format!("webxy-display-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let var = |name: &str| match name {
+            "XDG_RUNTIME_DIR" => Some(dir.clone().into()),
+            "WAYLAND_DISPLAY" => Some("wayland-7".into()),
+            _ => None,
+        };
+        let none = display(var);
+        assert!(none.is_none() && !gone(&none));
+        let compositor = UnixListener::bind(dir.join("wayland-7")).unwrap();
+        let (one, two) = (display(var), display(var));
+        let taken = compositor.accept().unwrap();
+        assert!(one.is_some() && !gone(&one) && !gone(&two));
+        drop((compositor, taken));
+        until("the compositor is gone", || display(var).is_none());
+        assert!(gone(&two), "the compositor never took this one");
+        until("the display is gone", || gone(&one));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_webxy_whose_display_went_while_it_waited_starts_no_host_and_takes_no_window() {
+        let base = std::env::temp_dir().join(format!("webxy-no-display-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        for (key, answer) in [("one", Reply::Closing), ("two", Reply::Opened)] {
+            let asked = Asked {
+                key: key.to_owned(),
+                request: Request {
+                    token: String::new(),
+                    address: None,
+                    block: None,
+                    springchick: false,
+                },
+                // The tests' program would run every test.
+                host: vec!["--no-host".to_owned()],
+                environment: Vec::new(),
+                take: false,
+            };
+            let (display, compositor) = UnixStream::pair().unwrap();
+            display.set_nonblocking(true).unwrap();
+            let (display, seen) = (Some(display.try_clone().unwrap()), Some(display));
+            let compositor = std::sync::Mutex::new(Some(compositor));
+            let (_lock, listener) = claim(&base.join(socket_name(key))).unwrap().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            listen(listener, stop.clone(), move |_, stream| {
+                drop(compositor.lock().unwrap().take());
+                until("the display is gone", || gone(&seen));
+                say(&stream, &answer);
+            });
+            let why = window(&base, &asked, &display).unwrap_err();
+            assert_eq!(why, "the display is gone");
+            assert!(!log_path(&base, key).exists());
+            stop.store(true, Ordering::Relaxed);
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 

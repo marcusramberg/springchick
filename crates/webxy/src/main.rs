@@ -691,11 +691,11 @@ struct Shown {
     asker: Asker,
     block: Option<Blocked>,
     open: bool,
-    hung: bool,
 }
 
 struct Desk {
     child: Child,
+    display: Option<UnixStream>,
     rex: link::Rex,
     hears: Sender<Msg>,
     windows: BTreeMap<wire::Window, Shown>,
@@ -754,15 +754,27 @@ impl Desk {
         self.closing = true;
         self.followers.clear();
         self.child.stdin.take();
+        let coming = self.windows.extract_if(.., |_, shown| !shown.open);
+        for (_, shown) in coming {
+            shown.asker.say(&wire::Reply::Closing);
+        }
+    }
+
+    fn cannot_draw(&mut self) -> bool {
+        host::gone(&self.display) || !matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn finished(&mut self, idle: Duration) -> bool {
+        let unused = self.windows.is_empty() && (self.served || idle >= HOST_IDLE);
+        unused || self.cannot_draw()
     }
 
     fn take(&mut self, msg: Msg) {
         match msg {
             Msg::Asked(request, stream) => self.asked(request, stream),
-            Msg::Hung(id) => match self.windows.get_mut(&id) {
+            Msg::Hung(id) => match self.windows.get(&id) {
                 Some(shown) if shown.open => self.tell(&wire::Told::Close { id }),
-                Some(shown) => shown.hung = true,
-                None => {}
+                _ => drop(self.removed(id)),
             },
             Msg::Said(wire::Said::Report {
                 id,
@@ -830,13 +842,13 @@ impl Desk {
             }
             (Some(_), Err(fail)) if fail.gone => self.tell(&wire::Told::Close { id }),
             (Some(_), Err(fail)) => note!("webxy: {}", fail.why),
-            (None, Ok(page)) if !shown.hung && !self.closing => self.ready(id, page),
-            (None, page) => self.unopened(id, page.err()),
+            (None, Ok(page)) => self.ready(id, page),
+            (None, Err(fail)) => self.unopened(id, fail.why),
         }
     }
 
     fn asked(&mut self, request: wire::Request, stream: UnixStream) {
-        if self.closing {
+        if self.closing || self.cannot_draw() {
             host::say(&stream, &wire::Reply::Closing);
             return;
         }
@@ -867,7 +879,6 @@ impl Desk {
             asker,
             block: None,
             open: true,
-            hung: false,
         };
         self.windows.insert(id, shown);
         if !answered {
@@ -895,7 +906,6 @@ impl Desk {
             asker,
             block: Some(block),
             open: false,
-            hung: false,
         };
         self.windows.insert(id, shown);
         self.look(&[id]);
@@ -952,12 +962,8 @@ impl Desk {
         self.tell(&wire::Told::Notice { id: from, text });
     }
 
-    fn unopened(&mut self, id: wire::Window, fail: Option<link::Fail>) {
+    fn unopened(&mut self, id: wire::Window, why: String) {
         let Some(asker) = self.removed(id) else {
-            return;
-        };
-        let Some(link::Fail { why, .. }) = fail else {
-            asker.say(&wire::Reply::Closing);
             return;
         };
         if let Asker::Window(from) = asker {
@@ -1262,6 +1268,7 @@ fn serve(
             command.env_remove(name);
         }
     }
+    let display = host::display(std::env::var_os);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(why) => {
@@ -1295,6 +1302,7 @@ fn serve(
     });
     let mut desk = Desk {
         child,
+        display,
         rex,
         hears,
         windows: BTreeMap::new(),
@@ -1351,10 +1359,6 @@ fn serve(
     Ok((ok, folder))
 }
 
-fn host_done(windows: usize, served: bool, idle: Duration, gone: Option<Duration>) -> bool {
-    (windows == 0 && (served || idle >= HOST_IDLE)) || gone.is_some_and(|gone| gone >= LAST_WORDS)
-}
-
 fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held: Option<u64>) {
     let proxy = proxy.clone();
     let main_loop = glib::MainLoop::new(None, false);
@@ -1372,7 +1376,6 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held
         );
     }
     let began = Instant::now();
-    let gone = Cell::new(None::<Instant>);
     glib::timeout_add_local(
         Duration::from_millis(40),
         glib::clone!(
@@ -1392,11 +1395,7 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held
                 if desk.way.closed.is_empty() && desk.way.forward_ended() {
                     desk.mend(&proxy);
                 }
-                if gone.get().is_none() && !matches!(desk.child.try_wait(), Ok(None)) {
-                    gone.set(Some(Instant::now()));
-                }
-                let gone = gone.get().map(|at| at.elapsed());
-                if host_done(desk.windows.len(), desk.served, began.elapsed(), gone) {
+                if desk.finished(began.elapsed()) {
                     main_loop.quit();
                     return glib::ControlFlow::Break;
                 }
@@ -1512,8 +1511,9 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
 fn run(args: &Args) -> ExitCode {
     let window = private::runtime_dir()
         .and_then(|base| {
+            let display = host::display(std::env::var_os);
             let asked = asked(args)?;
-            let stream = host::window(&base, &asked)?;
+            let stream = host::window(&base, &asked, &display)?;
             Ok((stream, host::log_path(&base, &asked.key)))
         })
         .map(|(stream, log)| (host::stay(stream, &[SIGHUP, SIGINT, SIGTERM]), log));
@@ -2433,13 +2433,74 @@ mod tests {
 
     #[test]
     fn a_host_ends_with_its_last_window_or_when_none_is_asked_for() {
+        let (mut desk, _told) = desk();
         let none = Duration::ZERO;
-        assert!(!host_done(0, false, none, None));
-        assert!(host_done(0, false, HOST_IDLE, None));
-        assert!(!host_done(1, true, HOST_IDLE * 100, None));
-        assert!(host_done(0, true, none, None));
-        assert!(!host_done(2, true, none, Some(none)));
-        assert!(host_done(2, true, none, Some(LAST_WORDS)));
+        assert!(!desk.finished(none));
+        assert!(desk.finished(HOST_IDLE));
+        desk.served = true;
+        assert!(desk.finished(none));
+        desk.plain(1, Asker::Window(0), String::new(), None);
+        assert!(!desk.finished(HOST_IDLE * 100));
+    }
+
+    #[test]
+    fn a_host_that_can_draw_no_more_ends_and_sends_who_asks_to_the_next() {
+        let (display, compositor) = UnixStream::pair().unwrap();
+        display.set_nonblocking(true).unwrap();
+        let (mut no_display, _one) = Pages::opened("display");
+        no_display.desk.display = Some(display);
+        assert!(!no_display.desk.finished(HOST_IDLE));
+        drop(compositor);
+        link::tests::until("the display is gone", || {
+            host::gone(&no_display.desk.display)
+        });
+        let (mut no_process, _two) = Pages::opened("process");
+        no_process.desk.child.kill().unwrap();
+        no_process.desk.child.wait().unwrap();
+
+        for mut pages in [no_display, no_process] {
+            let mut stub = BufReader::new(pages.asks());
+            assert_eq!(pages.desk.windows.len(), 1);
+            let reply = wire::reply(&next_line(&mut stub));
+            assert_eq!(reply, Some(wire::Reply::Closing));
+            assert!(pages.desk.finished(Duration::ZERO));
+            pages.ends();
+        }
+    }
+
+    #[test]
+    fn a_host_that_ends_waits_for_its_windows_and_sends_all_others_to_the_next() {
+        let (mut pages, open) = Pages::opened("ends");
+        let waits = pages.asks();
+        let (mut process, _) = group_running("sleep 60");
+        std::mem::swap(&mut pages.desk.child, &mut process);
+        pages.desk.close();
+        for stub in [waits, pages.asks()] {
+            let reply = wire::reply(&next_line(&mut BufReader::new(stub)));
+            assert_eq!(reply, Some(wire::Reply::Closing));
+        }
+        pages.hears_an_answer();
+        assert!(!pages.desk.finished(Duration::ZERO));
+        pages.desk.take(Msg::Said(wire::Said::End { id: 1 }));
+        assert!(pages.desk.finished(Duration::ZERO));
+        let mut open = BufReader::new(open);
+        for reply in [wire::Reply::Opened, wire::Reply::Closed] {
+            assert_eq!(wire::reply(&next_line(&mut open)), Some(reply));
+        }
+        std::mem::swap(&mut pages.desk.child, &mut process);
+        process.kill().unwrap();
+        pages.ends();
+    }
+
+    #[test]
+    fn a_webxy_that_is_gone_before_its_window_is_open_gets_none() {
+        let mut pages = Pages::new("hung");
+        let _stub = pages.asks();
+        pages.desk.take(Msg::Hung(1));
+        assert_eq!(pages.desk.windows.len(), 0);
+        pages.hears_an_answer();
+        pages.is_told_nothing();
+        pages.ends();
     }
 
     fn desk() -> (Desk, BufReader<std::process::ChildStdout>) {
@@ -2451,6 +2512,7 @@ mod tests {
         let told = BufReader::new(child.stdout.take().unwrap());
         let desk = Desk {
             child,
+            display: None,
             rex: link::Rex::new(block::Ids::default()),
             hears: mpsc::channel().0,
             windows: BTreeMap::new(),
@@ -2486,7 +2548,7 @@ mod tests {
         };
         let new = |id| Msg::Said(wire::Said::New { id, url: None });
         let end = |id| Msg::Said(wire::Said::End { id });
-        let stays = |desk: &Desk| !host_done(desk.windows.len(), desk.served, HOST_IDLE, None);
+        let stays = |desk: &mut Desk| !desk.finished(HOST_IDLE);
 
         let (stub, hosts) = UnixStream::pair().unwrap();
         stub.set_read_timeout(Some(Duration::from_secs(10)))
@@ -2517,7 +2579,7 @@ mod tests {
             Some(wire::Reply::Closed)
         );
         assert_eq!(desk.windows.len(), 1);
-        assert!(stays(&desk));
+        assert!(stays(&mut desk));
         desk.take(new(2));
         assert_eq!(wire::told(&next_line(&mut told)), Some(open(3)));
         let url = "https://example.com/a".to_owned();
@@ -2535,9 +2597,9 @@ mod tests {
         assert_eq!(wire::told(&next_line(&mut told)), Some(linked));
         desk.take(end(4));
         desk.take(end(2));
-        assert!(stays(&desk));
+        assert!(stays(&mut desk));
         desk.take(end(3));
-        assert!(!stays(&desk));
+        assert!(!stays(&mut desk));
 
         desk.take(new(3));
         desk.close();
@@ -2829,13 +2891,6 @@ mod tests {
             "{told:?}"
         );
         assert_eq!(pages.desk.windows.len(), 0);
-
-        std::fs::remove_file(pages.dir.join("gone")).unwrap();
-        let mut stub = BufReader::new(pages.asks());
-        pages.desk.closing = true;
-        pages.hears_an_answer();
-        let reply = wire::reply(&next_line(&mut stub));
-        assert_eq!(reply, Some(wire::Reply::Closing));
         pages.ends();
     }
 
