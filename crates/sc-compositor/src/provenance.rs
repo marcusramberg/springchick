@@ -69,15 +69,20 @@ pub enum Origin {
     Block(String),
 }
 
-/// The processes at the start of `chain` ([`ancestry`]) that run in the same
-/// Rex block as its first, by the block `of` each. With none, all of them.
-pub fn inside(mut chain: Vec<u32>, of: impl Fn(u32) -> Option<String>) -> Vec<u32> {
-    if let Some(block) = chain.first().and_then(|pid| of(*pid)) {
-        let left = |pid: &u32| of(*pid).as_deref() != Some(&block);
-        let left = chain.iter().position(left);
-        chain.truncate(left.unwrap_or(chain.len()));
+/// The Rex block that the first process of `chain` ([`ancestry`]) runs in, by
+/// the block `of` each: its own, else its nearest parent's. And the processes
+/// as far as that block goes, or all of them with none.
+pub fn inside(chain: Vec<u32>, of: impl Fn(u32) -> Option<String>) -> (Vec<u32>, Option<String>) {
+    let (mut inside, mut block) = (Vec::new(), None);
+    for pid in chain {
+        let its = of(pid);
+        if block.is_some() && its != block {
+            break;
+        }
+        block = its;
+        inside.push(pid);
     }
-    chain
+    (inside, block)
 }
 
 /// Among `windows`, each with its client's pid and the one to prefer first:
@@ -93,7 +98,7 @@ pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<String>) ->
 }
 
 /// The Rex block a process's environment (`/proc/<pid>/environ`) names.
-pub fn rex_block(environ: &[u8]) -> Option<&str> {
+fn rex_block(environ: &[u8]) -> Option<&str> {
     environ
         .split(|&b| b == 0)
         .find_map(|var| var.strip_prefix(b"REX_BLOCK="))
@@ -123,6 +128,9 @@ pub fn block_of(pid: u32) -> Option<String> {
 /// How long a launch's icon pulses for a window that hasn't come.
 pub const PULSE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a token is good, and a launch waits for its window.
+pub const TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Where a launch's child is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Child {
@@ -143,9 +151,11 @@ impl Child {
     }
 }
 
-/// Whether a launch started `age` ago is given up on.
-pub fn over(age: std::time::Duration, child: Child) -> bool {
-    child == Child::Failed || age >= PULSE
+/// Whether a launch started `age` ago is given up on. A web `page`'s process
+/// is there for as long as its window may come.
+pub fn over(age: std::time::Duration, child: Child, page: bool) -> bool {
+    let ended = child == Child::Failed || (page && child == Child::HandedOff);
+    ended || age >= TOKEN_LIFE
 }
 
 #[cfg(test)]
@@ -153,13 +163,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_launch_is_over_when_it_failed_or_its_pulse_ran_out() {
-        let second = std::time::Duration::from_secs(1);
-        assert!(!over(second, Child::Running));
-        assert!(over(PULSE, Child::Running));
-        assert!(over(second, Child::Failed));
-        assert!(!over(second, Child::HandedOff));
-        assert!(over(PULSE, Child::HandedOff));
+    fn a_launch_lives_as_long_as_its_token_unless_it_failed() {
+        for page in [false, true] {
+            assert!(!over(PULSE, Child::Running, page), "its icon rests by then");
+            assert!(over(TOKEN_LIFE, Child::Running, page));
+            assert!(over(PULSE, Child::Failed, page));
+        }
+        assert!(!over(PULSE, Child::HandedOff, false));
+        assert!(over(TOKEN_LIFE, Child::HandedOff, false));
+    }
+
+    #[test]
+    fn a_page_s_launch_ends_with_its_process() {
+        assert!(over(PULSE, Child::HandedOff, true));
     }
 
     #[test]
@@ -239,10 +255,21 @@ mod tests {
             300 => Some("block:b".to_owned()),
             _ => None,
         };
-        assert_eq!(inside(vec![500, 400, 300, 1], of), [500, 400]);
-        assert_eq!(inside(vec![500, 400], of), [500, 400]);
-        assert_eq!(inside(vec![200, 400, 1], of), [200, 400, 1], "in no block");
-        assert!(inside(Vec::new(), of).is_empty());
+        let a = || Some("block:a".to_owned());
+        assert_eq!(inside(vec![500, 400, 300, 1], of), (vec![500, 400], a()));
+        assert_eq!(inside(vec![500, 400], of), (vec![500, 400], a()));
+        assert_eq!(inside(vec![200, 1], of), (vec![200, 1], None), "in none");
+    }
+
+    #[test]
+    fn a_process_that_names_no_block_runs_in_its_nearest_parent_s() {
+        let of = |pid: u32| match pid {
+            400 | 300 => Some(format!("block:{pid}")),
+            _ => None,
+        };
+        let (inside, block) = inside(vec![600, 500, 400, 300], of);
+        assert_eq!(block.as_deref(), Some("block:400"));
+        assert_eq!(inside, [600, 500, 400]);
     }
 
     #[test]

@@ -21,8 +21,6 @@ use crate::workspaces::{Place, RowId};
 /// window it came from.
 const JUST_OPENED: Duration = Duration::from_secs(5);
 
-pub(crate) const TOKEN_LIFE: Duration = Duration::from_secs(120);
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     Asked(Asked),
@@ -552,13 +550,6 @@ mod tests {
     fn a_token_that_names_no_window_is_heard_only_from_the_app_the_person_is_in() {
         assert!(heard(None, true));
         assert!(!heard(None, false));
-    }
-
-    #[test]
-    fn a_launch_s_token_is_good_for_as_long_as_its_window_is_waited_for() {
-        assert!(TOKEN_LIFE > provenance::PULSE);
-        assert!(TOKEN_LIFE > sc_rex::page::PATIENCE);
-        assert!(TOKEN_LIFE > sc_web::browser::PATIENCE);
     }
 
     #[test]

@@ -35,13 +35,6 @@ pub fn command(program: &str, block: &str, server: Option<&str>) -> Vec<String> 
     argv.into_iter().map(str::to_owned).collect()
 }
 
-/// Longer than `webxy` waits itself for its profile's host.
-pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
-
-pub fn over(page: bool, age: std::time::Duration, running: bool) -> Option<bool> {
-    page.then_some(!running || age >= PATIENCE)
-}
-
 pub fn block(url: &str) -> Value {
     json!({"flavor": PAGE, "label": LABEL, "options": {"url": url}})
 }
@@ -66,15 +59,6 @@ mod tests {
         assert_eq!(block_of("rex-page:"), None);
         assert_eq!(block_of("org.gnome.Epiphany"), None);
         assert_eq!(block_of("web:block:01a2"), None);
-    }
-
-    #[test]
-    fn a_page_s_launch_is_waited_for_while_its_program_runs() {
-        let second = std::time::Duration::from_secs(1);
-        assert_eq!(over(true, 30 * second, true), Some(false));
-        assert_eq!(over(true, PATIENCE, true), Some(true));
-        assert_eq!(over(true, second, false), Some(true));
-        assert_eq!(over(false, second, true), None);
     }
 
     #[test]

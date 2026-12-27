@@ -52,7 +52,8 @@ pub fn next_scope(app_id: &str) -> Option<String> {
 }
 
 /// `token` is the xdg-activation token that ties the window back to this
-/// launch ([`crate::provenance`]); set under both spellings.
+/// launch ([`crate::provenance`]); set under both spellings. `block`, the Rex
+/// block it is started for, tells of the windows after that one.
 ///
 /// `scope` puts the app and its children in one cgroup under [`APP_SLICE`].
 /// `systemd-run --scope` execs in place, so env and pid are the app's own.
@@ -61,6 +62,7 @@ pub fn spawn_command(
     command: Option<LaunchCommand>,
     wayland_display: &str,
     token: &str,
+    block: Option<&str>,
     scope: Option<&str>,
 ) -> Option<Child> {
     let Some(command) = command else {
@@ -108,6 +110,7 @@ pub fn spawn_command(
             .env("QT_QPA_PLATFORM", "wayland")
             .env("XDG_ACTIVATION_TOKEN", token)
             .env("DESKTOP_STARTUP_ID", token)
+            .envs(block.map(|block| ("REX_BLOCK", block)))
             // Needed for zwp_text_input_v3.
             .env_remove("QT_IM_MODULE")
             .env_remove("DISPLAY")

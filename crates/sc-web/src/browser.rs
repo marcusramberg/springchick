@@ -44,12 +44,6 @@ pub fn files(profile: &Path) -> [(PathBuf, &'static str); 2] {
     ]
 }
 
-pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
-
-pub fn over(web: bool, age: std::time::Duration, failed: bool) -> Option<bool> {
-    web.then_some(failed || age >= PATIENCE)
-}
-
 pub fn command(profile: &Path, url: &str) -> Vec<String> {
     let profile = profile.to_string_lossy();
     [BROWSER, "--new-instance", "--profile", &profile, url]
@@ -97,19 +91,6 @@ mod tests {
         assert!(js.contains("legacyUserProfileCustomizations.stylesheets\", true"));
         assert_eq!(sheet, Path::new("/state/web/01a2/chrome/userChrome.css"));
         assert!(css.starts_with("#navigator-toolbox"));
-    }
-
-    #[test]
-    fn a_browser_is_waited_for_longer_than_an_app() {
-        let secs = std::time::Duration::from_secs;
-        assert_eq!(over(true, secs(20), false), Some(false));
-        assert_eq!(over(true, secs(20), true), Some(true));
-        assert_eq!(over(true, PATIENCE, false), Some(true));
-    }
-
-    #[test]
-    fn a_launch_that_is_not_a_web_block_s_is_left_to_the_other_rules() {
-        assert_eq!(over(false, PATIENCE, true), None);
     }
 
     #[test]

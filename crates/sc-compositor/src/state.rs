@@ -83,8 +83,8 @@ pub(crate) struct AppToplevel {
     pub came_forward: bool,
 }
 
-/// Spawned but not yet mapped; its icon pulses. Several can overlap ("new
-/// window"), so attribution must pick the right one.
+/// Spawned but not yet mapped; its icon pulses at first. Several can overlap
+/// ("new window"), so attribution must pick the right one.
 pub(crate) struct Launching {
     pub app_id: String,
     pub child: Child,
@@ -98,7 +98,6 @@ pub(crate) struct Launching {
 }
 
 impl Launching {
-    /// Whether its icon still pulses ([`crate::provenance::over`]).
     pub(crate) fn pulsing(&self) -> bool {
         self.started.elapsed() < crate::provenance::PULSE
     }

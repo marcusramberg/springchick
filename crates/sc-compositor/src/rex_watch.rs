@@ -207,8 +207,8 @@ impl Joined {
         let Some((id, pid)) = watch::joined(event).filter(|_| self.here) else {
             return;
         };
-        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-        if let Some(block) = provenance::rex_block(&environ) {
+        let (_, block) = provenance::inside(provenance::ancestry(pid), provenance::block_of);
+        if let Some(block) = &block {
             self.take(Input::Client { id, block });
         }
     }

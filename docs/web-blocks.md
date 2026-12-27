@@ -509,7 +509,7 @@ of another scheme (`file:`, `mailto:`): it is not searched for.
 - A block whose plugin is down (`availability` in the view) keeps its
   window; `webxy` waits for it. A detached block is in no view and gets no
   window.
-- A page's launch is waited for while its `webxy` runs, 90 seconds at most:
+- A page's launch is waited for while its `webxy` runs, two minutes at most:
   a first start takes the storage and may open a forward. A `webxy` that
   ends without a window, or shows none in that time, is given up on, and
   said once. A window that goes by itself is not started again.

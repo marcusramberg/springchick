@@ -453,6 +453,7 @@ impl XdgActivationHandler for State {
         // What the app opens after its launch's window is its own.
         let mut launches = self.launching.iter();
         if let Some(i) = launches.position(|l| l.token == token.as_str()) {
+            self.forget_token(token.as_str());
             self.end_launch(i);
         }
         if let Some(Opening::Asked(asked)) = opening {

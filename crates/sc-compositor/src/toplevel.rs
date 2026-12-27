@@ -19,8 +19,8 @@ use sc_rex::view::Kind;
 use tracing::{info, warn};
 
 use crate::launcher::spawn_command;
-use crate::opening::{Asked, Opening, TOKEN_LIFE};
-use crate::provenance::Origin;
+use crate::opening::{Asked, Opening};
+use crate::provenance::{Origin, TOKEN_LIFE};
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
@@ -255,10 +255,17 @@ impl State {
         app_id: &str,
         opening: Opening,
     ) -> bool {
+        let block = match &opening {
+            Opening::Asked(Asked {
+                by: Origin::Block(block),
+                ..
+            }) => Some(block.clone()),
+            _ => None,
+        };
         let token = self.token_for(opening);
         let scope = crate::launcher::next_scope(app_id);
-        let socket = &self.wayland_socket;
-        if let Some(child) = spawn_command(entry, command, socket, &token, scope.as_deref()) {
+        let (socket, scope, block) = (&self.wayland_socket, scope.as_deref(), block.as_deref());
+        if let Some(child) = spawn_command(entry, command, socket, &token, block, scope) {
             self.launching.push(Launching {
                 app_id: app_id.to_string(),
                 pid: child.id(),
@@ -288,8 +295,8 @@ impl State {
         }
     }
 
-    /// Reaps failed launches and gives up on those [`provenance::over`] says
-    /// are over. Mapped windows are handled in `register_toplevel`.
+    /// Gives up on the launches that are [`provenance::over`]. Mapped windows
+    /// are handled in `register_toplevel`.
     pub(crate) fn poll_launching(&mut self) {
         // Every launch outcome funnels through here, so reap here.
         keybinds::reap(&mut self.children);
@@ -305,29 +312,19 @@ impl State {
             }
         }
 
-        let mut done = Vec::new();
-        for (i, l) in self.launching.iter_mut().enumerate() {
-            let child = provenance::Child::of(&mut l.child);
-            let web = sc_web::browser::block_of(&l.app_id).is_some();
-            let page = l.block.is_some();
-            let running = child == provenance::Child::Running;
-            if sc_web::browser::over(web, l.started.elapsed(), child == provenance::Child::Failed)
-                .or_else(|| sc_rex::page::over(page, l.started.elapsed(), running))
-                .unwrap_or_else(|| provenance::over(l.started.elapsed(), child))
-            {
-                done.push(i);
-            }
-        }
         // Back to front so earlier indices stay valid.
-        for i in done.into_iter().rev() {
-            self.end_launch(i);
+        for i in (0..self.launching.len()).rev() {
+            let l = &mut self.launching[i];
+            let child = provenance::Child::of(&mut l.child);
+            if provenance::over(l.started.elapsed(), child, l.block.is_some()) {
+                self.end_launch(i);
+            }
         }
     }
 
-    /// Forgets the token too, so the pool doesn't grow all session.
+    /// Its token stays good: a program that failed may have passed it on.
     pub(crate) fn end_launch(&mut self, i: usize) {
         let l = self.launching.remove(i);
-        self.forget_token(&l.token);
         self.children.push(l.child);
         self.web_unopened(&l.app_id);
         if let Some((_, block)) = &l.block {
@@ -362,11 +359,11 @@ impl State {
                 Some((t, u32::try_from(pid).ok()?))
             })
             .collect();
-        let chain = provenance::inside(provenance::ancestry(pid), provenance::block_of);
-        provenance::origin(&chain, &windows, provenance::block_of(pid))
+        let (chain, block) = provenance::inside(provenance::ancestry(pid), provenance::block_of);
+        provenance::origin(&chain, &windows, block)
     }
 
-    fn forget_token(&mut self, token: &str) {
+    pub(crate) fn forget_token(&mut self, token: &str) {
         self.xdg_activation_state
             .remove_token(&XdgActivationToken::from(token.to_string()));
     }
@@ -923,7 +920,9 @@ impl State {
         self.record_launch(&app_id);
         self.ui.retag_app(id, &app_id);
         if let Some(i) = launch {
-            let opening = self.signed(&self.launching[i].token);
+            let token = self.launching[i].token.clone();
+            let opening = self.signed(&token);
+            self.forget_token(&token);
             self.end_launch(i);
             if let Some(Opening::Asked(asked)) = opening {
                 self.reopen(id, asked);
@@ -947,7 +946,8 @@ impl State {
             Origin::Block(_) => Some(("", false)),
         };
         let app = provenance::app_of(says, from)?;
-        self.launching.iter().position(|l| l.app_id == app)
+        let is = |l: &Launching| l.app_id == app && l.pulsing();
+        self.launching.iter().position(is)
     }
 
     pub(crate) fn record_launch(&mut self, app_id: &str) {
