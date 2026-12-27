@@ -92,6 +92,8 @@
           vm-card-mask = import ./nix/vm-card-mask-test.nix { inherit self pkgs; };
           vm-osk-card = import ./nix/vm-osk-card-test.nix { inherit self pkgs; };
           vm-switches = import ./nix/vm-switches-test.nix { inherit self pkgs; };
+          vm-vault = import ./nix/vm-vault-test.nix { inherit self pkgs; };
+          vault-core = pkgs.callPackage ./nix/vault-core.nix { };
           vm-screenshots = import ./nix/vm-screenshots-test.nix { inherit self pkgs; };
         };
 

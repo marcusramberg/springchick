@@ -130,7 +130,7 @@ A prompt asks in one of four ways, by its `kind`:
 | `show` | `code` to type on another device, its first `entered` digits lit | esc only |
 
 The footer names Enter `join` for a secret and `send` for other text, or
-what the prompt's `enter` says, and what Escape does what its `cancel` says.
+what the prompt's `enter` says, and Escape `cancel` or what its `cancel` says.
 
 A code is in the model because it is there to be seen. What is typed in
 answer goes out in `answer` and never comes back in a model.
