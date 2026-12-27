@@ -1,6 +1,6 @@
 #!/bin/sh
 # A stand-in for `rex` in webxy's tests (`link.rs`), run as `$WEBXY_REX` is.
-# The session it is given is a folder of the test's own, and the files there
+# The server it is given is a folder of the test's own, and the files there
 # say what to answer:
 #
 #   forward open   prints http://localhost:PORT/ and stays, PORT being what
@@ -20,8 +20,8 @@
 dir= asked= what= words=
 while [ $# -gt 0 ]; do
   case "$1" in
-    -s | --session) dir=$2; shift ;;
-    -S | -b) shift ;;
+    -S) dir=$2; shift ;;
+    -s | --session | -b) shift ;;
     --port=*) asked=${1#--port=} ;;
     --*) ;;
     *)
@@ -48,10 +48,6 @@ case "$what" in
     set -- $words
     method=$2 args=$3
     [ "$args" != - ] || args=$(cat)
-    if [ "$what" = api ]; then
-      # `api call METHOD JSON` names its session in the JSON alone.
-      dir=$(printf '%s' "$args" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p')
-    fi
     echo "$method $args" >>"$dir/told"
     [ ! -e "$dir/slow" ] || sleep "$(cat "$dir/slow")"
     if [ -e "$dir/refuse" ]; then

@@ -541,8 +541,8 @@ pub(crate) mod tests {
             program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex.sh").to_owned(),
             ids: Ids {
                 block: "block:0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
-                session: dir.to_str().unwrap().to_owned(),
-                server: None,
+                session: "session:7c9e6679-7425-40de-944b-e07fc1f90ae7".to_owned(),
+                server: Some(dir.to_str().unwrap().to_owned()),
             },
             trust: Vec::new(),
         };
