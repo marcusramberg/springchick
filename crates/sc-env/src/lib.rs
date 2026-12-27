@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `key`'s value; an empty one is none, as the XDG spec has it.
-fn set<S: Into<OsString>>(
+pub fn set<S: Into<OsString>>(
     env: &impl Fn(&'static str) -> Option<S>,
     key: &'static str,
 ) -> Option<OsString> {

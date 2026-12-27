@@ -684,7 +684,7 @@ struct Shown {
 
 struct Desk {
     child: Child,
-    display: Option<UnixStream>,
+    display: host::Display,
     rex: link::Rex,
     hears: Sender<Msg>,
     windows: BTreeMap<wire::Window, Shown>,
@@ -2424,7 +2424,7 @@ mod tests {
         let (display, compositor) = UnixStream::pair().unwrap();
         display.set_nonblocking(true).unwrap();
         let (mut no_display, _one) = Pages::opened("display");
-        no_display.desk.display = Some(display);
+        no_display.desk.display = Some(Ok(display));
         assert!(!no_display.desk.finished(HOST_IDLE));
         drop(compositor);
         link::tests::until("the display is gone", || {

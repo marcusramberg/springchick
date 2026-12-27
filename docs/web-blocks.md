@@ -603,6 +603,9 @@ Limits, plainly:
   there is told that the storage is in use and keeps none.
 - A page whose storage takes longer to arrive than `webxy` waits gets no
   window, unless it is asked for again while the storage still comes.
+- A `webxy` that was started just before springchick ended, and gets going
+  only when the next springchick is up, opens its window there: an app's,
+  beside the page's own.
 - A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
   work with ones from after: the plugin's answer has no pin for the window,
   or the proxy answers in the clear and is told nothing. Update the three

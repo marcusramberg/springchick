@@ -59,21 +59,25 @@ fn added(log: &Path, from: u64) -> Vec<u8> {
     read.get(from..).unwrap_or(&read).to_vec()
 }
 
-/// A connection to the Wayland display that says nothing and ends with the
-/// compositor.
-pub fn display(var: impl Fn(&'static str) -> Option<OsString>) -> Option<UnixStream> {
-    let dir = PathBuf::from(var("XDG_RUNTIME_DIR")?);
-    let display = UnixStream::connect(dir.join(var("WAYLAND_DISPLAY")?)).ok()?;
-    display.set_nonblocking(true).ok()?;
-    Some(display)
+/// A connection to the Wayland display, if one is named. It says nothing and
+/// ends with the compositor.
+pub type Display = Option<std::io::Result<UnixStream>>;
+
+pub fn display(var: impl Fn(&'static str) -> Option<OsString>) -> Display {
+    let dir = sc_env::runtime_dir(&var)?;
+    let display = UnixStream::connect(dir.join(sc_env::set(&var, "WAYLAND_DISPLAY")?));
+    Some(display.and_then(|display| display.set_nonblocking(true).map(|()| display)))
 }
 
-pub fn gone(display: &Option<UnixStream>) -> bool {
+pub fn gone(display: &Display) -> bool {
+    let Some(there) = display else {
+        return false;
+    };
     let ended = |mut display: &UnixStream| match display.read(&mut [0]) {
         Ok(read) => read == 0,
         Err(why) => why.kind() != ErrorKind::WouldBlock,
     };
-    display.as_ref().is_some_and(ended)
+    there.as_ref().map_or(true, ended)
 }
 
 pub fn claim(sock: &Path) -> Result<Option<(File, UnixListener)>, String> {
@@ -211,7 +215,7 @@ fn asks(sock: &Path, request: &Request, waits: impl Fn() -> bool) -> Option<(Uni
 pub fn window(
     base: &Path,
     asked: &Asked,
-    display: &Option<UnixStream>,
+    display: &Display,
     until: Instant,
 ) -> Result<UnixStream, String> {
     let sock = base.join(socket_name(&asked.key));
@@ -219,7 +223,7 @@ pub fn window(
     let waits = || !gone(display) && Instant::now() < until;
     let mut host: Option<(Child, u64)> = None;
     let mut started = false;
-    loop {
+    while waits() {
         let answer = asks(&sock, &asked.request, waits);
         if !waits() {
             break;
@@ -398,14 +402,20 @@ mod tests {
             "WAYLAND_DISPLAY" => Some("wayland-7".into()),
             _ => None,
         };
-        let none = display(var);
-        assert!(none.is_none() && !gone(&none));
+        assert!(gone(&display(var)), "no compositor is there yet");
+        for none in [None, Some("")] {
+            let unnamed = |name| match name {
+                "WAYLAND_DISPLAY" => none.map(Into::into),
+                _ => var(name),
+            };
+            assert!(!gone(&display(unnamed)), "none is named");
+        }
         let compositor = UnixListener::bind(dir.join("wayland-7")).unwrap();
         let (one, two) = (display(var), display(var));
         let taken = compositor.accept().unwrap();
-        assert!(one.is_some() && !gone(&one) && !gone(&two));
+        assert!(!gone(&one) && !gone(&two));
         drop((compositor, taken));
-        until("the compositor is gone", || display(var).is_none());
+        until("the compositor is gone", || gone(&display(var)));
         assert!(gone(&two), "the compositor never took this one");
         until("the display is gone", || gone(&one));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -415,7 +425,7 @@ mod tests {
     /// `with` what asks it, and whether it asked.
     fn no_window(
         name: &str,
-        display: &Option<UnixStream>,
+        display: &Display,
         patience: Duration,
         with: impl Fn(&UnixStream) + Send + Sync + 'static,
     ) -> (String, bool) {
@@ -466,7 +476,7 @@ mod tests {
         for (name, answer) in ["closing", "opened", "none"].into_iter().zip(answers) {
             let (display, compositor) = UnixStream::pair().unwrap();
             display.set_nonblocking(true).unwrap();
-            let (display, seen) = (Some(display.try_clone().unwrap()), Some(display));
+            let (display, seen) = (Some(display.try_clone()), Some(Ok(display)));
             let compositor = std::sync::Mutex::new(Some(compositor));
             let (why, _) = no_window(name, &display, 2 * ASKS, move |stream| {
                 drop(compositor.lock().unwrap().take());
@@ -477,6 +487,13 @@ mod tests {
             });
             assert_eq!(why, "the display is gone");
         }
+    }
+
+    #[test]
+    fn a_webxy_whose_display_was_gone_as_it_started_asks_for_no_window() {
+        let nowhere = Some(Err(ErrorKind::ConnectionRefused.into()));
+        let (why, asked) = no_window("late", &nowhere, ASKS, |_| {});
+        assert_eq!((why.as_str(), asked), ("the display is gone", false));
     }
 
     #[test]
