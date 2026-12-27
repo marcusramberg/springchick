@@ -97,10 +97,6 @@ pub fn reply(request: &Value, result: Result<(), Refusal>) -> Value {
     }
 }
 
-pub fn open(url: &str, block: Option<&str>, token: Option<&str>) -> Result<(), Refusal> {
-    launch(&["xdg-open".to_owned(), url.to_owned()], block, token)
-}
-
 /// In a scope of its own, so that an app this starts outlives the terminal
 /// and isn't throttled with it, and out of its process group, so it isn't
 /// hung up with it. With `token` as `XDG_ACTIVATION_TOKEN`, what it opens

@@ -573,17 +573,18 @@ impl App {
     }
 
     fn launch(&self, block: &str, pattern: usize, text: &str) {
-        self.launch_from(Launch {
+        let launch = Launch {
             block: Some(block.to_owned()),
             command: self.hints.command(pattern, text),
             asked: None,
-        });
+        };
+        self.launch_from(launch, None);
     }
 
     /// Runs `launch` once the compositor has made a token for its block's
-    /// window, so that what it opens comes beside that window; at once
-    /// without the window or the protocol.
-    fn launch_from(&self, launch: Launch) {
+    /// window, so that what it opens comes beside that window; at once, with
+    /// `token` if there is one, without the window or the protocol.
+    fn launch_from(&self, launch: Launch, token: Option<&str>) {
         let mut windows = self.windows.iter();
         let win = windows.find(|w| Some(&w.block) == launch.block.as_ref());
         if let (Some(win), Some(activation)) = (win, &self.activation) {
@@ -598,7 +599,7 @@ impl App {
             activation.request_token(&self.qh, request);
             return;
         }
-        self.run(&launch, None);
+        self.run(&launch, token);
     }
 
     fn run(&self, launch: &Launch, token: Option<&str>) {
@@ -681,9 +682,13 @@ impl App {
         if let (Some(win), Some(activation), Some(token)) = (win, &self.activation, &token) {
             activation.activate::<App>(win.window.wl_surface(), token.clone());
         }
-        let open = |url: String| open::open(&url, block.as_deref(), token.as_deref());
-        if let Some(Err(e)) = link.map(open) {
-            eprintln!("termxy: {e:?}");
+        if let Some(url) = link {
+            let launch = Launch {
+                block,
+                command: self.hints.command(0, &url),
+                asked: None,
+            };
+            self.launch_from(launch, token.as_deref());
         }
     }
 
@@ -695,12 +700,12 @@ impl App {
         let done = match open::judge(request, (!local).then_some(name), uid) {
             Ok(Verdict::Open(url)) => {
                 let block = asking(request).or(self.focus.as_deref());
-                self.launch_from(Launch {
+                let launch = Launch {
                     block: block.map(str::to_owned),
                     command: vec!["xdg-open".to_owned(), url],
                     asked: Some((endpoint.to_owned(), request.clone())),
-                });
-                return;
+                };
+                return self.launch_from(launch, None);
             }
             Ok(Verdict::Ask { url, from }) => {
                 let title = format!("{from} wants to open a link");
