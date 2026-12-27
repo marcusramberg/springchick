@@ -493,9 +493,10 @@ that is said and the address opens in a plain window of webxy. So does a link
 another program opens. `webxy` itself goes nowhere with a path or an address
 of another scheme (`file:`, `mailto:`): it is not searched for.
 
-- A block that is closed on its server (`rex block close`), or taken out of
-  every window there, has its window closed: springchick asks the toplevel to
-  close, and never stops the launch's scope, which holds every page.
+- The window of a block that is closed on its server (`rex block close`) is
+  `webxy`'s to close, as a terminal's is `termxy`'s. springchick doesn't: a
+  block on its way to another session looks closed for a moment. It never
+  stops the launch's scope either, which holds every page.
 - After a restart of springchick the attached sessions' pages come back as
   their terminals do, each on its block's page with its back and forward.
 - A block whose plugin is down (`availability` in the view) keeps its

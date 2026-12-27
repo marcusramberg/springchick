@@ -604,10 +604,10 @@ impl Sessions {
         effects
     }
 
-    /// Forgets the blocks the server no longer has, and closes the windows
-    /// that go with theirs. A terminal's is its client's to close. A Wayland
-    /// window is an app that runs here, whatever its server lost: it goes
-    /// only with a block that was closed.
+    /// Forgets the blocks the server no longer has. The window of a terminal
+    /// or a page is its program's to close. A Wayland window is an app that
+    /// runs here, whatever its server lost: it goes only with a block that
+    /// was closed.
     fn shut(&mut self, endpoint: &str, seen: &Seen) -> Vec<Effect> {
         let mut effects = Vec::new();
         let ours = self.attached.iter_mut();
@@ -616,12 +616,7 @@ impl Sessions {
             let closed = |b: &Block| seen.closed.contains(&b.id);
             let gone = |b: &mut Block| closed(b) || (read && !seen.homes.contains_key(&b.id));
             for block in about.blocks.extract_if(.., gone) {
-                let shuts = match block.kind {
-                    Kind::Terminal => false,
-                    Kind::Web => true,
-                    Kind::Wayland => closed(&block),
-                };
-                if shuts {
+                if block.kind == Kind::Wayland && closed(&block) {
                     effects.push(Effect::Shut {
                         session: id.clone(),
                         block: block.id,
@@ -1882,14 +1877,29 @@ mod tests {
     }
 
     #[test]
-    fn a_page_gone_from_its_session_is_shut_and_a_terminal_is_its_client_s() {
+    fn the_window_of_a_terminal_or_a_page_that_is_gone_is_its_program_s_to_close() {
         let mut desk = desk();
         let all = vec![block("block:1"), block("block:2"), page("block:p")];
         desk.shows(A, all, &[]);
-        let left = || vec![block("block:1")];
-        assert_eq!(desk.shows(A, left(), &[]), [shut(A, "block:p")]);
+        let left = vec![block("block:1")];
+        assert!(desk.shows(A, left, &["block:p"]).is_empty());
         assert_eq!(desk.blocks(A), ["block:1"]);
-        assert!(desk.shows(A, left(), &[]).is_empty(), "told once");
+    }
+
+    #[test]
+    fn a_page_told_gone_from_one_session_before_it_is_told_of_in_another_is_moved() {
+        let mut desk = desk();
+        let left = || vec![block("block:1"), block("block:2")];
+        let mut all = left();
+        all.push(page("block:p"));
+        desk.shows(A, all, &[]);
+        assert!(desk.shows(A, left(), &["block:p"]).is_empty());
+        let there = vec![block("block:3"), page("block:p")];
+        assert_eq!(
+            desk.shows(B, there, &[]),
+            [rehome("block:p", B, "two", false)]
+        );
+        assert_eq!(desk.blocks(B), ["block:3", "block:p"]);
     }
 
     #[test]
