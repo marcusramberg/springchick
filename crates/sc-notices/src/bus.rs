@@ -38,6 +38,7 @@ const INTROSPECTION: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS 
     </method>
     <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
     <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+    <signal name="ActivationToken"><arg type="u"/><arg type="s"/></signal>
   </interface>
 </node>"#;
 
@@ -71,6 +72,8 @@ impl Bus {
 fn emit(bus: &LocalConnection, signals: &[Signal]) {
     for s in signals {
         let m = match s {
+            Signal::Token { id, token } => Message::new_signal(PATH, NAME, "ActivationToken")
+                .map(|m| m.append2(*id, token.as_str())),
             Signal::Action { id, key } => Message::new_signal(PATH, NAME, "ActionInvoked")
                 .map(|m| m.append2(*id, key.as_str())),
             Signal::Closed { id, reason } => Message::new_signal(PATH, NAME, "NotificationClosed")

@@ -9,6 +9,7 @@ use sc_omnibar::{Mode, Notice};
 
 use smithay::reexports::wayland_server::Resource;
 
+use crate::provenance::Origin;
 use crate::state::State;
 
 /// How long a banner stays, unless it is critical.
@@ -337,10 +338,12 @@ impl State {
             None
         };
         if item.live && (!alt || action.is_some()) {
+            let token = Some(self.token_from(Origin::Unknown));
             self.tell_notices(Op::Open {
                 id,
                 action,
                 keep: true,
+                token,
             });
         }
         if alt {

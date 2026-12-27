@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::frame::{Frame, Pixels};
 use crate::hints::Shown;
+use crate::notices::About;
 
 pub enum Event {
     Frame {
@@ -66,9 +67,9 @@ pub enum Event {
         block: String,
         text: String,
     },
-    /// Someone clicked a notification from this block.
-    Raise {
-        block: String,
+    /// Someone pressed a notification, which `token` lets the compositor know.
+    Pressed {
+        about: About,
         token: Option<String>,
     },
 }

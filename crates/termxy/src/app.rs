@@ -47,7 +47,7 @@ use crate::fonts::Fonts;
 use crate::gl::{Gl, Target};
 use crate::hints::{self, Shown, Then};
 use crate::input::Seat;
-use crate::notices::{Click, Notices};
+use crate::notices::{About, Notices};
 use crate::server::{Request, Server, Size};
 use crate::shell::{self, Shell, Wanted};
 use crate::term::{self, Command, Options, View};
@@ -537,15 +537,14 @@ impl App {
                 if self.focus.as_ref() != Some(&block)
                     && let Some(notices) = &mut self.notices
                 {
-                    notices.show(&title, &body, Click::Raise(block));
+                    let about = About {
+                        block: Some(block),
+                        link: None,
+                    };
+                    notices.show(&title, &body, about);
                 }
             }
-            Event::Raise { block, token } => {
-                let win = self.windows.iter().find(|w| w.block == block);
-                if let (Some(win), Some(activation), Some(token)) = (win, &self.activation, token) {
-                    activation.activate::<App>(win.window.wl_surface(), token);
-                }
-            }
+            Event::Pressed { about, token } => self.on_pressed(about, token),
             Event::Shape { block, shape } => {
                 if let Some(win) = self.windows.iter_mut().find(|w| w.block == block) {
                     win.shape = shape;
@@ -673,6 +672,18 @@ impl App {
         self.close(block, !matches!(why, Why::Gone));
     }
 
+    /// The window comes forward first, as a link opens beside the one that is.
+    fn on_pressed(&self, About { block, link }: About, token: Option<String>) {
+        let mut windows = self.windows.iter();
+        let win = windows.find(|w| Some(&w.block) == block.as_ref());
+        if let (Some(win), Some(activation), Some(token)) = (win, &self.activation, &token) {
+            activation.activate::<App>(win.window.wl_surface(), token.clone());
+        }
+        if let Some(Err(e)) = link.map(|url| open::open(&url, token.as_deref())) {
+            eprintln!("termxy: {e:?}");
+        }
+    }
+
     fn on_asked(&mut self, endpoint: &str, request: &Value) {
         let local = sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
             || endpoint.starts_with('/');
@@ -690,7 +701,11 @@ impl App {
             Ok(Verdict::Ask { url, from }) => {
                 let title = format!("{from} wants to open a link");
                 if let Some(notices) = &mut self.notices {
-                    notices.show(&title, &url, Click::Open(url.clone()));
+                    let about = About {
+                        block: asking(request).map(str::to_owned),
+                        link: Some(url.clone()),
+                    };
+                    notices.show(&title, &url, about);
                 }
                 Ok(())
             }

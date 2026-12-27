@@ -52,7 +52,7 @@ opened it:
 | by a program in the window you are in: a command you typed, a link you followed | that window | yes |
 | by a program in a window you are not in | that window | no |
 | by an agent, wherever you are | the agent's terminal | no |
-| by you, from a link in an agent's terminal | that terminal | yes |
+| by you, from a link in an agent's terminal, clicked or approved | that terminal | yes |
 | on the server, by a program in a terminal (`rex run`) | that terminal | as above |
 | on the server, by nobody known | the agent at work in the session, else where the session has it | no |
 

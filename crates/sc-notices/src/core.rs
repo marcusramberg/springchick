@@ -14,6 +14,7 @@ pub const BY_CALL: u32 = 3;
 /// What an app hears on the bus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Signal {
+    Token { id: u32, token: String },
     Action { id: u32, key: String },
     Closed { id: u32, reason: u32 },
 }
@@ -165,7 +166,12 @@ impl Notices {
         match op {
             Op::Subscribe | Op::Add { .. } | Op::Get { .. } => {}
             Op::Say { item } => return self.say(*item),
-            Op::Open { id, action, keep } => {
+            Op::Open {
+                id,
+                action,
+                keep,
+                token,
+            } => {
                 let Some(item) = self.store.get(id) else {
                     return out;
                 };
@@ -175,6 +181,8 @@ impl Notices {
                 }
                 let key = action.unwrap_or_else(|| DEFAULT_ACTION.into());
                 if item.actions.iter().any(|(k, _)| *k == key) {
+                    let token = token.map(|token| Signal::Token { id, token });
+                    out.signals.extend(token);
                     out.signals.push(Signal::Action { id, key });
                 }
                 if keep {
@@ -301,6 +309,7 @@ mod tests {
             id,
             action: None,
             keep: false,
+            token: None,
         });
         assert_eq!(
             out.signals,
@@ -319,6 +328,31 @@ mod tests {
     }
 
     #[test]
+    fn an_action_comes_just_after_the_token_of_the_press_that_ran_it() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0);
+        let out = n.op(Op::Open {
+            id,
+            action: None,
+            keep: true,
+            token: Some("pressed".into()),
+        });
+        assert_eq!(
+            out.signals[..2],
+            [
+                Signal::Token {
+                    id,
+                    token: "pressed".into()
+                },
+                Signal::Action {
+                    id,
+                    key: "default".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn an_action_it_never_offered_is_not_sent() {
         let mut n = Notices::new(Store::memory());
         let (id, _) = n.notify(note("a"), 0);
@@ -326,6 +360,7 @@ mod tests {
             id,
             action: Some("reply".into()),
             keep: false,
+            token: Some("pressed".into()),
         });
         assert_eq!(
             out.signals,
@@ -345,6 +380,7 @@ mod tests {
             id,
             action: None,
             keep: false,
+            token: None,
         });
         assert!(out.signals.is_empty());
         let Event::Updated { item } = &out.events[0] else {
@@ -361,6 +397,7 @@ mod tests {
             id,
             action: None,
             keep: true,
+            token: None,
         });
         assert_eq!(out.signals.len(), 2);
         let Event::Updated { item } = &out.events[0] else {
@@ -377,6 +414,7 @@ mod tests {
             id,
             action: None,
             keep: true,
+            token: None,
         });
         let out = n.close(id);
         assert!(out.events.is_empty());
