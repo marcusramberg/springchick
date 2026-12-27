@@ -546,17 +546,19 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_page_is_made_once_and_by_rex_only_when_springchick_made_none() {
-        use std::os::unix::fs::PermissionsExt;
         let (mut rex, dir) = stand_in("adds");
         let path = std::env::var("PATH").unwrap();
         rex.trust = vec![("PATH", Some(format!("{}:{path}", dir.display()).into()))];
         let made = |by: &str| format!("block:{by}f8fad5b-d9cb-469f-a165-70867728950e");
         let answer = format!(r#"{{"block_ids": ["{}"]}}"#, made("2"));
         std::fs::write(dir.join("answer"), answer).unwrap();
+        // By a child: a program this process wrote does not run ("text file busy")
+        // while another test's fork has it open still.
         let springchick = |does: &str| {
-            let program = dir.join("springchick");
-            std::fs::write(&program, format!("#!/bin/sh\n{does}\n")).unwrap();
-            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+            let write = format!("echo '#!/bin/sh\n{does}' >springchick && chmod +x springchick");
+            let mut child = Command::new("sh");
+            let wrote = child.args(["-c", &write]).current_dir(&dir).status();
+            assert!(wrote.unwrap().success());
         };
         let asked = || std::fs::read_to_string(dir.join("told")).unwrap_or_default();
 
