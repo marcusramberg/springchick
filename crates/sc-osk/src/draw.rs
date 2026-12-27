@@ -90,6 +90,24 @@ fn draw_shaped(
     );
 }
 
+/// `s` with its middle on `centre`, cut with an ellipsis to `max` wide.
+fn word(
+    canvas: &skia_safe::Canvas,
+    s: &str,
+    centre: (f32, f32),
+    font: &Font,
+    paint: &Paint,
+    max: f32,
+) {
+    let (parts, width) = sc_fonts::fitted(font, s, max);
+    let mut x = centre.0 - width / 2.0;
+    let baseline = centre.1 + font.metrics().1.cap_height / 2.0;
+    for (part, font) in &parts {
+        canvas.draw_str(part, (x, baseline), font, paint);
+        x += font.measure_str(part, None).0;
+    }
+}
+
 /// `pixels`: ARGB8888 (little-endian BGRA), `w`×`h` buffer px at `scale`.
 /// The keys start `x` logical px in.
 #[allow(clippy::too_many_arguments)]
@@ -177,7 +195,13 @@ pub fn draw(
         paint.set_color(if latch.on() { ink_on_latched } else { ink });
         // A variation selector (❤️) measures as width but draws nothing.
         let label = p.label.trim_end_matches('\u{fe0f}');
-        centred(canvas, label, (r.center_x(), r.center_y()), font, &paint);
+        let centre = (r.center_x(), r.center_y());
+        if single {
+            centred(canvas, label, centre, font, &paint);
+        } else {
+            let max = r.width() - 2.0 * radius::KEY;
+            word(canvas, label, centre, font, &paint, max);
+        }
         if latch == Latch::Locked {
             let bar = Rect::from_xywh(r.center_x() - 6.0, r.bottom() - 6.0, 12.0, 2.0);
             canvas.draw_rect(bar, &paint);
@@ -330,4 +354,67 @@ fn icon(canvas: &skia_safe::Canvas, key: Key, r: Rect, fill: Color, ink: Color) 
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::{self, code, Bar, Labels};
+
+    const SIZE: (i32, i32) = (400, 260);
+
+    fn keys(layout_name: &str) -> Vec<Placed> {
+        let labels = Labels {
+            key: &|_, _| None,
+            find: &|_| None,
+            layout_name,
+            layouts: 2,
+        };
+        let (w, h) = (SIZE.0 as f32, SIZE.1 as f32);
+        grid::layout(Page::Letters, Bar::Default, false, w, h, &labels)
+    }
+
+    fn drawn(grid: &[Placed]) -> Vec<u8> {
+        let mut pixels = vec![0; (SIZE.0 * SIZE.1 * 4) as usize];
+        let (osk, colors) = (Osk::default(), OskColors::default());
+        let fonts = &mut fonts();
+        draw(
+            &mut pixels,
+            SIZE.0,
+            SIZE.1,
+            1.0,
+            0.0,
+            grid,
+            &osk,
+            None,
+            &[],
+            fonts,
+            &colors,
+        );
+        pixels
+    }
+
+    #[test]
+    fn a_layout_name_wider_than_the_space_bar_is_cut_to_stay_on_it() {
+        let named = keys("English (US, intl., with AltGr dead keys)");
+        let (long, bare) = (drawn(&named), drawn(&keys("")));
+        let space = named
+            .iter()
+            .find(|p| p.key == Key::Plain(code::SPACE))
+            .unwrap()
+            .rect;
+        let differ = |x: i32, y: i32| {
+            let at = ((y * SIZE.0 + x) * 4) as usize;
+            long[at..at + 4] != bare[at..at + 4]
+        };
+        let inked: Vec<(i32, i32)> = (0..SIZE.1)
+            .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+            .filter(|&(x, y)| differ(x, y))
+            .collect();
+        assert!(!inked.is_empty(), "the name is drawn");
+        let (left, right) = (space.x + 3.0, space.x + space.w - 3.0);
+        for (x, y) in inked {
+            assert!(left <= x as f32 && (x as f32) < right, "ink at {x},{y}");
+        }
+    }
 }
