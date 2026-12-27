@@ -67,7 +67,9 @@ pub fn labels(list: &Value) -> HashMap<String, String> {
         .collect()
 }
 
-pub(crate) fn sessions(list: &Value) -> impl Iterator<Item = (&str, &str)> {
+/// Each session's id and label in a `session.list` or `session.attach_all`
+/// answer.
+pub fn sessions(list: &Value) -> impl Iterator<Item = (&str, &str)> {
     let sessions = list["sessions"].as_array().into_iter().flatten();
     sessions.filter_map(|s| Some((s["session_id"].as_str()?, s["label"].as_str()?)))
 }
@@ -349,33 +351,6 @@ pub fn move_block<S: Transport>(
     control.call("session.transfer_window", ask).map(|_| ())
 }
 
-/// The first session in `list`, a `session.list` or `session.attach_all`
-/// answer, whose view has the terminal `block`, and its label. A session
-/// the server won't show is passed over.
-fn holder<S: Transport>(
-    control: &mut Control<S>,
-    list: &Value,
-    block: &str,
-) -> Result<Option<(String, String)>, Error> {
-    for (id, label) in sessions(list) {
-        match view(control, id) {
-            Ok((view, _)) if view::terminals(&view).iter().any(|b| b.id == block) => {
-                return Ok(Some((id.to_owned(), label.to_owned())));
-            }
-            Ok(_) | Err(Error::Rpc(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(None)
-}
-
-/// [`holder`]'s session, on a connection that has asked for nothing yet:
-/// it is let ask about every session first.
-pub fn find<S: Transport>(control: &mut Control<S>, block: &str) -> Result<Option<String>, Error> {
-    let (all, _) = attach_all(control)?;
-    Ok(holder(control, &all, block)?.map(|(session, _)| session))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -462,49 +437,6 @@ mod tests {
         assert!(gone(&rpc("session_not_found")));
         assert!(!gone(&rpc("conflict")));
         assert!(!gone(&protocol("session_not_found")));
-    }
-
-    #[test]
-    fn the_holder_is_the_first_listed_session_whose_view_has_the_block() {
-        let (mut control, _) = server(|_, ask| {
-            let id = ask["session_id"].as_str().unwrap();
-            if id == "session:gone" {
-                return refuse("session_not_found");
-            }
-            shown(id, vec![window("w", &[&id.replace("session", "block")])])
-        });
-        let list = json!({"sessions": [
-            {"session_id": "session:a", "label": "one"},
-            {"session_id": "session:gone", "label": "lost"},
-            {"session_id": "session:b", "label": "two"},
-        ]});
-        let mut holder = |block| holder(&mut control, &list, block).unwrap();
-        assert_eq!(holder("block:b"), Some(("session:b".into(), "two".into())));
-        assert_eq!(holder("block:a"), Some(("session:a".into(), "one".into())));
-        assert_eq!(holder("block:gone"), None);
-    }
-
-    #[test]
-    fn a_fresh_connection_lists_the_sessions_as_it_joins_and_finds_the_holder() {
-        let (mut control, calls) = server(|method, ask| match method {
-            "session.attach_all" => ok(json!({"sessions": [
-                {"session_id": "session:a", "label": "one"},
-            ]})),
-            _ => shown(
-                ask["session_id"].as_str().unwrap(),
-                vec![window("w", &["block:1"])],
-            ),
-        });
-        assert_eq!(
-            find(&mut control, "block:1").unwrap().as_deref(),
-            Some("session:a")
-        );
-        assert_eq!(find(&mut control, "block:2").unwrap(), None);
-        let scope = json!({"event_scope": "session"});
-        assert_eq!(
-            calls.lock().unwrap()[0],
-            ("session.attach_all".into(), scope)
-        );
     }
 
     #[test]

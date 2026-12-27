@@ -162,6 +162,9 @@ impl Drop for Server {
 
 /// Why a block could not be shown.
 enum Fail {
+    /// It isn't in the session it was looked for in.
+    Moved,
+    /// No session has it.
     Gone,
     Away,
 }
@@ -169,7 +172,7 @@ enum Fail {
 impl From<Error> for Fail {
     fn from(e: Error) -> Self {
         match e {
-            Error::Rpc(_) => Fail::Gone,
+            Error::Rpc(_) => Fail::Moved,
             _ => Fail::Away,
         }
     }
@@ -587,19 +590,19 @@ impl State {
         if result.is_ok() {
             result = self.try_open(block);
             for _ in 0..FOLLOWS {
-                if !matches!(result, Err(Fail::Gone)) {
+                if !matches!(result, Err(Fail::Moved)) {
                     break;
                 }
-                match self.ask_holder(block) {
+                result = match self.ask_holder(block) {
                     Ok(Some(session)) => {
                         if let Some(b) = self.blocks.get_mut(block) {
                             b.session = session;
                         }
-                        result = self.try_open(block);
+                        self.try_open(block)
                     }
-                    Ok(None) => break,
-                    Err(_) => result = Err(Fail::Away),
-                }
+                    Ok(None) => Err(Fail::Gone),
+                    Err(_) => Err(Fail::Away),
+                };
             }
         }
         let restored = self.blocking(false);
@@ -610,6 +613,8 @@ impl State {
                     up: true,
                 });
             }
+            // Looked for again at the next tick.
+            Err(Fail::Moved) => {}
             Err(Fail::Gone) => {
                 self.blocks.remove(block);
                 let _ = self.events.send(Event::Closed {
@@ -628,7 +633,7 @@ impl State {
 
     fn ask_holder(&self, block: &str) -> Result<Option<String>, Error> {
         let mut control = rex::control(&self.endpoint, None)?;
-        let found = sc_rex::verbs::find(&mut control, block);
+        let found = rex::find(&mut control, block);
         control.close();
         found
     }
@@ -764,7 +769,6 @@ fn read(
 mod tests {
     use std::os::unix::net::UnixListener;
 
-    use sc_rex::proto::terminal::CREATOR;
     use tungstenite::handshake::server::{Request as Asked, Response};
     use tungstenite::{Message, WebSocket};
 
@@ -938,7 +942,9 @@ mod tests {
 
     impl Peer {
         fn next(&mut self) -> (String, String, Value) {
+            let started = Instant::now();
             loop {
+                assert!(started.elapsed() < WAIT, "asked for nothing");
                 if let Message::Text(text) = self.ws.read().unwrap() {
                     let mut msg: Value = serde_json::from_str(text.as_str()).unwrap();
                     assert_eq!(msg["type"], "request");
@@ -1279,13 +1285,12 @@ mod tests {
             &id,
             json!({"sessions": [session("session:2"), session("session:3")]}),
         );
-        let (id, asked) = asker.expect("session.view");
+        let (id, asked) = asker.expect("session.list_blocks");
         assert_eq!(asked, json!({"session_id": "session:2"}));
-        asker.answer(&id, json!({"windows": []}));
-        let (id, asked) = asker.expect("session.view");
+        asker.refuse(&id);
+        let (id, asked) = asker.expect("session.list_blocks");
         assert_eq!(asked, json!({"session_id": "session:3"}));
-        let block = json!({"block_id": "block:1", "creator_name": CREATOR, "label": "sh"});
-        asker.answer(&id, json!({"windows": [{"layers": [{"blocks": [block]}]}]}));
+        asker.answer(&id, json!({"blocks": [{"block_id": "block:1"}]}));
         assert!(asker.closed());
 
         let _data = rex.opens(&mut peer, "session:3", "block:1", true);
@@ -1296,6 +1301,59 @@ mod tests {
             key: json!({}),
         });
         assert_eq!(peer.take("client.key")["session_id"], "session:3");
+    }
+
+    #[test]
+    fn a_block_between_two_sessions_is_followed_to_the_one_it_comes_to() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let (id, _) = peer.expect("session.attach");
+        peer.refuse(&id);
+
+        let mut asker = rex.control(json!({}));
+        let (id, _) = asker.expect("session.attach_all");
+        let session = |id: &str| json!({"session_id": id, "label": id});
+        asker.answer(
+            &id,
+            json!({"sessions": [session("session:1"), session("session:2")]}),
+        );
+        for _ in 0..2 {
+            let (id, _) = asker.expect("session.list_blocks");
+            asker.answer(&id, json!({"blocks": []}));
+        }
+        for (session, block) in [("session:1", "block:2"), ("session:2", "block:1")] {
+            asker.event(json!({"type": "session_event", "payload": {
+                "session_id": session,
+                "event": {"type": "block_created", "payload": {"block_id": block}},
+            }}));
+        }
+        assert!(asker.closed());
+        let _data = rex.opens(&mut peer, "session:2", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
+    }
+
+    #[test]
+    fn a_block_that_moves_on_and_on_is_not_gone() {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), QUICK);
+        let _pieces = client.add("block:1", "session:0");
+        let mut peer = rex.control(first());
+        for at in 1..=FOLLOWS {
+            let (id, _) = peer.expect("session.attach");
+            peer.refuse(&id);
+            let mut asker = rex.control(json!({}));
+            let (id, _) = asker.expect("session.attach_all");
+            let session = json!({"session_id": format!("session:{at}"), "label": ""});
+            asker.answer(&id, json!({"sessions": [session]}));
+            let (id, _) = asker.expect("session.list_blocks");
+            asker.answer(&id, json!({"blocks": [{"block_id": "block:1"}]}));
+            assert!(asker.closed());
+        }
+        let (id, _) = peer.expect("session.attach");
+        peer.refuse(&id);
+        let _data = rex.opens(&mut peer, "session:3", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
     }
 
     #[test]
