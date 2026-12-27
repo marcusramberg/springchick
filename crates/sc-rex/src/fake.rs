@@ -9,8 +9,9 @@ use tungstenite::Message;
 
 use crate::{proto, Control};
 
-/// Welcomes, then sends an event and `answer`'s payload or error for every request.
-fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Value) {
+/// Welcomes, then sends an event and `answer`'s payload or error for every
+/// request. With no answer it hangs up.
+pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>) {
     let mut ws = tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
         response.headers_mut().insert(
             "Sec-WebSocket-Protocol",
@@ -31,7 +32,9 @@ fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Value) {
             })]
         } else {
             seq += 1;
-            let mut response = answer(&msg);
+            let Some(mut response) = answer(&msg) else {
+                return;
+            };
             response["type"] = "response".into();
             response["id"] = msg["id"].clone();
             response["seq"] = seq.into();
@@ -46,11 +49,11 @@ fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Value) {
     }
 }
 
-pub(crate) fn connect_to(
-    answer: impl FnMut(&Value) -> Value + Send + 'static,
+pub fn connect_to(
+    mut answer: impl FnMut(&Value) -> Value + Send + 'static,
 ) -> (Control<UnixStream>, UnixStream) {
     let (ours, theirs) = UnixStream::pair().unwrap();
-    std::thread::spawn(move || serve(theirs, answer));
+    std::thread::spawn(move || serve(theirs, |msg| Some(answer(msg))));
     let control = Control::open(ours.try_clone().unwrap(), "test", None).unwrap();
     (control, ours)
 }

@@ -45,6 +45,11 @@ impl Desktop {
         format!("{machine}/{}/{}/{}", self.boot, self.pid, self.started)
     }
 
+    /// What `ask` goes by on a server that other desktops ask too.
+    pub fn key(&self, ask: u64) -> String {
+        format!("{}/{ask}", self.run())
+    }
+
     /// The block for a window of `app` called `title`.
     pub fn block(&self, app: &str, title: &str) -> Value {
         let options = json!({"app": app, "host": self.host, "desktop": self.run()});
@@ -167,6 +172,21 @@ mod tests {
             json!({"flavor": "com.fjordxy.wayland.window", "label": "Oslo", "options": {
                 "app": "org.gnome.Maps", "host": "fox", "desktop": "0000000000000001/boot/42/7"}})
         );
+    }
+
+    #[test]
+    fn each_ask_of_each_desktop_has_a_key_of_its_own_that_the_server_takes() {
+        let here = desktop(1, "today", 50, 9);
+        for other in [
+            here.key(8),
+            desktop(2, "today", 50, 9).key(7),
+            desktop(1, "yesterday", 50, 9).key(7),
+            desktop(1, "today", 51, 9).key(7),
+            desktop(1, "today", 50, 8).key(7),
+        ] {
+            assert_ne!(here.key(7), other);
+        }
+        assert!(Desktop::here().key(u64::MAX).len() <= 128);
     }
 
     #[test]

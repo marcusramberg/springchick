@@ -46,7 +46,7 @@ const CLOSES: Duration = Duration::from_secs(3);
 
 const NO_SERVER: &str = "no Rex server here · a plain terminal";
 
-static DESKTOP: LazyLock<Desktop> = LazyLock::new(Desktop::here);
+pub(crate) static DESKTOP: LazyLock<Desktop> = LazyLock::new(Desktop::here);
 
 /// A terminal app from the catalog, to run in a block of its own labelled
 /// with its id, so a launch finds the block again ([`State::rex_app_window`]).
@@ -410,14 +410,21 @@ impl State {
         let elsewhere = matches!(making.what, What::App(_)) && host != HERE;
         let block = making.what.block(&endpoint);
         making.session = Some(session.clone());
-        if elsewhere || !self.ask_for(ask, &endpoint, session, block) {
+        let until = Some(Instant::now() + ANSWER);
+        if elsewhere || !self.ask_for(ask, &endpoint, session, block, until) {
             self.unmade(ask, &host, Unmade::Away);
         }
     }
 
     /// False with no watch on the server to ask.
-    fn ask_for(&self, ask: u64, endpoint: &str, session: String, block: Value) -> bool {
-        let until = Instant::now() + ANSWER;
+    fn ask_for(
+        &self,
+        ask: u64,
+        endpoint: &str,
+        session: String,
+        block: Value,
+        until: Option<Instant>,
+    ) -> bool {
         let make = Ask::Make {
             ask,
             session,
@@ -783,7 +790,8 @@ impl State {
 
     fn block_for_window(&mut self, id: ToplevelId, session: String, now: Instant) {
         let blocks = &self.rex.blocks;
-        if blocks.windows.values().any(|(window, ..)| *window == id) {
+        let mut asked = blocks.windows.values();
+        if asked.any(|(window, on, _)| *window == id && *on == session) {
             return;
         }
         let endpoint = self.rex_endpoint(&session).map(str::to_owned);
@@ -792,7 +800,7 @@ impl State {
         };
         let block = DESKTOP.block(self.window_app(id), &self.toplevel_title(id));
         let ask = self.rex.number();
-        if self.ask_for(ask, &endpoint, session.clone(), block) {
+        if self.ask_for(ask, &endpoint, session.clone(), block, None) {
             let asked = (id, session, self.window_label(id));
             self.rex.blocks.windows.insert(ask, asked);
         }

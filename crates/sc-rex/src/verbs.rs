@@ -169,13 +169,19 @@ pub fn create<S: Transport>(
 }
 
 /// Makes `block` in the session, in a window of its own: its id. The
-/// connection must be able to act on the session.
+/// connection must be able to act on the session. Asked again with the same
+/// `key` within minutes, the server makes no other and gives the first's id.
 pub fn make_block<S: Transport>(
     control: &mut Control<S>,
+    key: &str,
     session: &str,
     block: &Value,
 ) -> Result<String, Error> {
-    let ask = json!({"session_id": session, "layout": {"block": block}});
+    let ask = json!({
+        "session_id": session,
+        "layout": {"block": block},
+        "idempotency_key": key,
+    });
     let (made, _) = control.call("session.new_window", ask)?;
     let id = block_ids(&made).into_iter().next();
     id.ok_or_else(|| protocol("the server made no block"))
@@ -617,7 +623,7 @@ mod tests {
         let (mut control, _) = server(|_, _| ok(json!({})));
         let made = create(&mut control, None);
         assert!(matches!(made, Err(Error::Protocol(_))));
-        let made = make_block(&mut control, "session:a", &json!({}));
+        let made = make_block(&mut control, "1", "session:a", &json!({}));
         assert!(matches!(made, Err(Error::Protocol(_))));
     }
 
@@ -625,9 +631,13 @@ mod tests {
     fn a_block_is_made_in_a_window_of_its_own() {
         let (mut control, calls) = server(|_, _| ok(json!({"block_ids": ["block:1"]})));
         let block = json!({"flavor": "shell"});
-        let made = make_block(&mut control, "session:a", &block).unwrap();
+        let made = make_block(&mut control, "1", "session:a", &block).unwrap();
         assert_eq!(made, "block:1");
-        let asked = json!({"session_id": "session:a", "layout": {"block": block}});
+        let asked = json!({
+            "session_id": "session:a",
+            "layout": {"block": block},
+            "idempotency_key": "1",
+        });
         assert_eq!(
             calls.lock().unwrap()[0],
             ("session.new_window".into(), asked)

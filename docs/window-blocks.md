@@ -89,6 +89,8 @@ alone.
 - A window taken to another workspace takes its block along. A terminal or a
   page can only go where its own server keeps the session; any other window
   can go anywhere, and gets a new block there.
+- A window gets one block, from a slow server too: when the answer is lost the
+  same block is asked for again, and the server gives the one it made.
 - Windows go in the same order on the server as on the workspace, and windows
   stacked in a column are a split in the vertical direction.
 - On a workspace that is another machine's session, the titles of the windows
