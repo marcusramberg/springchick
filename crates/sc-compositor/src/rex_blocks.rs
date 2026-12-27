@@ -545,7 +545,8 @@ impl State {
                 let cmd = cmd.filter(|_| host == HERE);
                 let text = no_terminal(host, &why, cmd.is_some());
                 if let Some(cmd) = cmd {
-                    crate::keybinds::spawn_command(&cmd, &mut self.keys.children);
+                    let token = self.token_for(opening);
+                    crate::keybinds::spawn_command(&cmd, Some(&token), &mut self.keys.children);
                 }
                 match text == NO_SERVER {
                     true => self.say_once(text),

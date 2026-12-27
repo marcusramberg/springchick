@@ -655,7 +655,7 @@ impl State {
         // They inherit `WAYLAND_DISPLAY` from our env.
         let mut children = Vec::new();
         for command in &config.startup {
-            crate::keybinds::spawn_command(command, &mut children);
+            crate::keybinds::spawn_command(command, None, &mut children);
         }
 
         // v6: wvkbd binds wl_compositor@6.

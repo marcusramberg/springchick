@@ -216,6 +216,16 @@ impl State {
         self.launch_with(&entry, command, &entry.id, opening);
     }
 
+    pub(crate) fn xdg_open(&mut self, what: &str) {
+        let token = self.token_for(self.opening_here());
+        let mut open = std::process::Command::new("xdg-open");
+        match open.arg(what).env("XDG_ACTIVATION_TOKEN", token).spawn() {
+            Ok(child) => self.keys.children.push(child),
+            // Not of what: a login link is a secret until used.
+            Err(e) => warn!(%e, "xdg-open failed"),
+        }
+    }
+
     /// Spawns `entry` as a launch of `app_id`, which its window will be
     /// attributed to. A terminal app opens in a Rex block when it can
     /// ([`Self::rex_app`]).

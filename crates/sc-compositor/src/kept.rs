@@ -338,14 +338,6 @@ impl State {
         });
     }
 
-    /// A screenshot's file, in whatever opens it.
-    pub(crate) fn open_kept_file(&mut self, path: &str) {
-        match std::process::Command::new("xdg-open").arg(path).spawn() {
-            Ok(child) => self.keys.children.push(child),
-            Err(e) => warn!(%e, path, "xdg-open failed"),
-        }
-    }
-
     /// A screenshot, kept with a thumbnail. The shrink happens here, the
     /// rest off the thread.
     pub(crate) fn keep_screenshot(

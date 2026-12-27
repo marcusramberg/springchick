@@ -326,7 +326,7 @@ impl State {
         if item.kind != Kind::Notification {
             match (alt, item.path.clone()) {
                 (false, _) => self.restore(id),
-                (true, Some(path)) => self.open_kept_file(&path),
+                (true, Some(path)) => self.xdg_open(&path),
                 (true, None) => {}
             }
             return;
