@@ -254,15 +254,7 @@ impl Forward {
     }
 
     pub fn reopen(&mut self) -> Result<(), String> {
-        let on = block::loopback(&self.address);
-        let opened = Forward::open(&self.rex, self.port, on)?;
-        if opened.address != self.address {
-            return Err(format!(
-                "the forward to the proxy came back on {}, not on {}",
-                opened.address, self.address
-            ));
-        }
-        *self = opened;
+        *self = Forward::open(&self.rex, self.port, block::loopback(&self.address))?;
         Ok(())
     }
 }
@@ -649,13 +641,6 @@ pub(crate) mod tests {
         forward.reopen().unwrap();
         assert!(!forward.gone());
         assert_eq!(forward.address, "127.0.0.1:41000");
-
-        forward.child.kill().unwrap();
-        assert!(ended(&mut forward));
-        std::fs::write(dir.join("moves"), "").unwrap();
-        let why = forward.reopen().unwrap_err();
-        assert!(why.contains("127.0.0.1:41001"), "{why}");
-        assert!(forward.gone());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

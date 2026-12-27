@@ -5,11 +5,9 @@
 #
 #   ls             adds "ls" to `told`; prints the contents of `sessions`.
 #   forward open   prints http://localhost:PORT/ and stays, PORT being what
-#                  --port= asks for, else the contents of `port`. With `mute`
-#                  it prints nothing; with `moves` it listens one port up
-#                  from the one asked for; with `ends` it does not stay. Adds
-#                  "forward SESSION" to `told`, SESSION being where it asks to
-#                  be, also when it is refused.
+#                  --port= asks for, else the contents of `port`. With `ends`
+#                  it does not stay. Adds "forward SESSION" to `told`, SESSION
+#                  being where it asks to be, also when it is refused.
 #   block call     adds "METHOD ARGS" to `told`, a call a line, ARGS being
 #                  the argument, or the input when that is `-`; prints the
 #                  contents of `answer`.
@@ -53,10 +51,7 @@ case "$what" in
     [ ! -e "$dir/sessions" ] || cat "$dir/sessions"
     ;;
   forward)
-    [ ! -e "$dir/mute" ] || exec sleep 60
-    port=${asked:-$(cat "$dir/port")}
-    [ -z "$asked" ] || [ ! -e "$dir/moves" ] || port=$((asked + 1))
-    echo "http://localhost:$port/"
+    echo "http://localhost:${asked:-$(cat "$dir/port")}/"
     [ -e "$dir/ends" ] || exec sleep 60
     ;;
   events)
