@@ -294,8 +294,8 @@ after it, a list in the terminal, and for the Passwords window
   which does nothing once something else was copied.
 - The terminal's form for changing a login never has its password: it says "kept",
   and one that is made up is made up in the core.
-- With the vault's recycle bin off, nothing is deleted. KeePassXC's code moves a deleted entry to the recycle bin as it is, so its
-  passkey goes with it and no longer signs in.
+- With the vault's recycle bin off, nothing is deleted. KeePassXC's code moves a
+  deleted entry there as it is, so its passkey goes with it and no longer signs in.
 
 What this does not stop, from a program that runs as the user:
 
