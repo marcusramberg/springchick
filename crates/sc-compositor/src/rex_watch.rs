@@ -186,6 +186,7 @@ impl Joined {
     fn ping(&mut self) -> Result<Duration, Error> {
         let start = Instant::now();
         self.me = verbs::whoami(&mut self.control)?;
+        self.told = None;
         Ok(start.elapsed())
     }
 
@@ -284,29 +285,27 @@ impl Joined {
         Ok(true)
     }
 
-    /// Stops once the server let a call's time run out: the beat is due by then,
-    /// and its ping tells a slow server from one that is gone.
-    fn settle(&mut self, owed: &mut Owed) -> Result<(), Error> {
-        loop {
-            self.drain()?;
-            if let Some(call) = Call::next(&mut self.calls) {
-                if !self.make(call)? {
-                    return Ok(());
-                }
-            } else if let Some((session, how)) = owed.arranged.front() {
-                self.arrange(session, how)?;
-                owed.arranged.pop_front();
-            } else if let Some(block) = owed.block(&self.sessions) {
-                if self.pay(&block, owed.blocks[&block].as_deref())? {
-                    owed.blocks.remove(&block);
-                }
-            } else if let Some(session) = owed.due(Instant::now()) {
-                self.end_empty(&session)?;
-                owed.sessions.remove(&session);
-            } else {
-                return Ok(());
-            }
+    /// Makes the next call there is to make. False when there is none, or once
+    /// the server let a call's time run out: the beat is due by then, and its
+    /// ping tells a slow server from one that is gone.
+    fn step(&mut self, owed: &mut Owed) -> Result<bool, Error> {
+        self.drain()?;
+        if let Some((session, how)) = owed.arranged.front() {
+            self.arrange(session, how)?;
+            owed.arranged.pop_front();
+        } else if let Some(block) = owed.close(&self.sessions) {
+            self.pay(owed, &block)?;
+        } else if let Some(call) = Call::next(&mut self.calls) {
+            return self.make(call);
+        } else if let Some(block) = owed.block(&self.sessions) {
+            self.pay(owed, &block)?;
+        } else if let Some(session) = owed.due(Instant::now()) {
+            self.end_empty(&session)?;
+            owed.sessions.remove(&session);
+        } else {
+            return Ok(false);
         }
+        Ok(true)
     }
 
     fn arrange(&mut self, session: &str, how: &Arrange) -> Result<(), Error> {
@@ -319,23 +318,22 @@ impl Joined {
         told(done, session)
     }
 
-    /// False when the block has left the session it was in.
-    fn pay(&mut self, block: &str, label: Option<&str>) -> Result<bool, Error> {
-        let Some(session) = self.sessions.home(block) else {
-            return Ok(true);
-        };
-        let done = match label {
-            Some(label) => verbs::set_block_label(&mut self.control, &session, block, label),
-            None => verbs::close_block(&mut self.control, &session, block),
-        };
-        match done {
-            Err(e) if verbs::lacks(&e) => {
+    /// Still owed when the block has left the session it was in.
+    fn pay(&mut self, owed: &mut Owed, block: &str) -> Result<(), Error> {
+        if let Some(session) = self.sessions.home(block) {
+            let done = match &owed.blocks[block] {
+                Some(label) => verbs::set_block_label(&mut self.control, &session, block, label),
+                None => verbs::close_block(&mut self.control, &session, block),
+            };
+            if done.as_ref().is_err_and(verbs::lacks) {
                 let (id, now) = (session.as_str(), Instant::now());
                 self.take(Input::Left { id, block, now });
-                Ok(false)
+                return Ok(());
             }
-            done => told(done, block).map(|()| true),
+            told(done, block)?;
         }
+        owed.blocks.remove(block);
+        Ok(())
     }
 
     fn end_empty(&mut self, session: &str) -> Result<(), Error> {
@@ -347,11 +345,11 @@ impl Joined {
         told(done, session)
     }
 
-    /// Tells the sessions when they changed, or `again`.
-    fn tell(&mut self, told: &Teller, again: bool) {
+    /// Tells the sessions when they changed, or were not told since the beat.
+    fn tell(&mut self, told: &Teller) {
         let seen = self.sessions.seen();
         self.sessions.told();
-        if again || self.told.as_ref() != Some(&seen) {
+        if self.told.as_ref() != Some(&seen) {
             told.tell(Told::Seen(Box::new(seen.clone())));
         }
         self.told = Some(Seen {
@@ -376,6 +374,13 @@ struct Owed {
 impl Owed {
     fn is_empty(&self) -> bool {
         self.arranged.is_empty() && self.blocks.is_empty() && self.sessions.is_empty()
+    }
+
+    /// The next block to close that is known to be in a session.
+    fn close(&self, sessions: &watch::Server) -> Option<String> {
+        let mut blocks = self.blocks.iter();
+        let known = blocks.find(|(b, label)| label.is_none() && sessions.home(b).is_some());
+        known.map(|(block, _)| block.clone())
     }
 
     /// The next block that is in a session, or will be in none.
@@ -434,9 +439,12 @@ impl Watcher {
                     }
                 }
             }
-            self.hear(due);
+            let more = self.hear(due);
             if closing && self.owed.is_empty() && self.unanswered.is_empty() {
                 break;
+            }
+            if more {
+                continue;
             }
             let server = self.server.as_ref();
             let due = self.owed.sessions.values().min().copied();
@@ -611,26 +619,33 @@ impl Watcher {
     }
 
     /// Takes what the server says; on a beat, asks whether it still answers.
-    fn hear(&mut self, due: bool) {
+    /// True when there is more to do, so that what is asked for meanwhile does
+    /// not wait for all of it.
+    fn hear(&mut self, due: bool) -> bool {
         let Some(joined) = &mut self.server else {
-            return;
+            return false;
         };
         let heard = match due {
             true => joined.ping().map(Some),
             false => Ok(None),
         };
-        let settled = heard.and_then(|rtt| {
+        let more = heard.and_then(|rtt| {
             if let Some(rtt) = rtt {
                 self.told.tell(Told::Heard(rtt));
             }
-            joined.settle(&mut self.owed)
+            joined.step(&mut self.owed)
         });
-        if let Err(e) = settled {
-            return self.lost(&e);
+        match more {
+            Ok(false) => {}
+            Ok(true) => return true,
+            Err(e) => {
+                self.lost(&e);
+                return false;
+            }
         }
         let settles = joined.sessions.settles();
         if settles.is_none_or(|at| at <= Instant::now()) {
-            joined.tell(&self.told, due);
+            joined.tell(&self.told);
         }
         // After the first beat, so that nothing asked at the start waits.
         if self.sweep.take_if(|at| Instant::now() >= *at).is_some() {
@@ -639,6 +654,7 @@ impl Watcher {
                 self.sweep = Some(Instant::now() + link::BEAT);
             }
         }
+        false
     }
 }
 
@@ -661,6 +677,7 @@ mod tests {
     use std::collections::HashSet;
     use std::os::unix::net::UnixListener;
     use std::path::Path;
+    use std::sync::mpsc::sync_channel;
 
     use sc_rex::proto::terminal::CREATOR;
     use serde_json::json;
@@ -783,7 +800,8 @@ mod tests {
     }
 
     /// A server whose `held` says what each session has, and the calls that
-    /// name a session, as they come: the call, the session and the block.
+    /// name a session, as they come: the call, the session and the block. Each
+    /// is answered once it is taken.
     fn holding(
         socket: &std::path::Path,
         held: &[(&str, &[&str])],
@@ -794,7 +812,7 @@ mod tests {
             ((*id).to_owned(), blocks)
         };
         let mut held: BTreeMap<String, Vec<String>> = held.iter().map(own).collect();
-        let (tell, asked) = channel();
+        let (tell, asked) = sync_channel(0);
         std::thread::spawn(move || {
             for stream in server.incoming() {
                 sc_rex::fake::serve(stream.unwrap(), |msg| {
@@ -864,6 +882,32 @@ mod tests {
             .map(|(m, s, b)| (m.as_str(), s.as_str(), b.as_str()));
         let there = ("block.close", "session:b", "block:1");
         assert_eq!(closed, Some(there));
+    }
+
+    #[test]
+    fn a_close_does_not_wait_until_every_session_is_read_and_a_title_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let held: &[(&str, &[&str])] = &[
+            ("session:a", &["block:1", "block:2"]),
+            ("session:b", &[]),
+            ("session:c", &[]),
+            ("session:d", &[]),
+        ];
+        let asked = holding(&socket, held);
+        let (news, _told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let mut calls = std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
+        assert!(calls.any(|(_, session, _)| session == "session:b"));
+        let (block, label) = ("block:1".to_owned(), "new".to_owned());
+        let title = sessions::Ask::Title { block, label };
+        for ask in [title, sessions::Ask::Close("block:2".into())] {
+            watch.ask(Ask::Session(ask)).unwrap();
+        }
+        let next: Vec<_> = calls.map(|(call, ..)| call).take(4).collect();
+        let at = |call: &str| next.iter().position(|c| c == call);
+        assert!(matches!(at("block.close"), Some(0 | 1)), "{next:?}");
+        assert_eq!(at("session.set_block_label"), Some(3), "{next:?}");
     }
 
     #[test]
@@ -1021,24 +1065,39 @@ mod tests {
     }
 
     #[test]
-    fn a_session_let_go_of_while_its_server_was_away_ends_after_its_last_block() {
+    fn a_server_that_was_away_is_told_how_blocks_are_stacked_then_which_closed_then_what_ends() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("rex.sock");
         let (news, _told) = calloop::channel::channel();
         let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let (block, above) = ("block:2".into(), "block:1".into());
+        let how = Arrange::Under { block, above };
         for ask in [
             sessions::Ask::EndEmpty("session:a".into()),
             sessions::Ask::Close("block:1".into()),
+            sessions::Ask::Close("block:2".into()),
+            sessions::Ask::Arrange {
+                session: "session:a".into(),
+                how,
+            },
         ] {
             watch.ask(Ask::Session(ask)).unwrap();
         }
         drop(watch);
         std::thread::sleep(link::BEAT);
-        let asked = holding(&socket, &[("session:a", &["block:1"])]);
+        let asked = holding(&socket, &[("session:a", &["block:1", "block:2"])]);
         let calls = std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
         let methods = calls.map(|(method, ..)| method);
-        let done = methods.filter(|m| ["block.close", "session.destroy"].contains(&m.as_str()));
-        let done: Vec<String> = done.take(2).collect();
-        assert_eq!(done, ["block.close", "session.destroy"]);
+        let order = [
+            "session.move_block",
+            "block.close",
+            "block.close",
+            "session.destroy",
+        ];
+        let done: Vec<String> = methods
+            .filter(|m| order.contains(&m.as_str()))
+            .take(4)
+            .collect();
+        assert_eq!(done, order);
     }
 }
