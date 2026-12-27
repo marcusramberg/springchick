@@ -636,15 +636,14 @@ impl State {
         (one.session == other.session).then(pair)
     }
 
-    /// Window `id` was stacked here under the window above it in its
-    /// column: two blocks of one session are stacked on its server too.
+    /// Window `id` came to its place in its column, or moved there: two
+    /// blocks of one session, one above the other, are so on its server too.
     pub(crate) fn rex_stacked(&mut self, id: ToplevelId) {
-        let column = self.workspaces.column_of(id);
-        let above = column.iter().position(|w| *w == id);
-        let above = above.and_then(|i| column.get(i.checked_sub(1)?));
-        if let Some((session, block, above)) = above.and_then(|a| self.rex_pair(id, *a)) {
-            let how = Arrange::Under { block, above };
-            self.rex_take(Event::Arrange { session, how });
+        for pair in self.workspaces.column_of(id).windows(2) {
+            if let Some((session, block, above)) = self.rex_pair(pair[1], pair[0]) {
+                let how = Arrange::Under { block, above };
+                self.rex_take(Event::Arrange { session, how });
+            }
         }
     }
 
@@ -678,15 +677,6 @@ impl State {
         let session = shown.session.clone();
         let how = Arrange::Order(blocks);
         self.rex_take(Event::Arrange { session, how });
-    }
-
-    /// Windows `id` and `other` swapped places in their stack: two blocks
-    /// of one session swap on its server too.
-    pub(crate) fn rex_swapped(&mut self, id: ToplevelId, other: ToplevelId) {
-        if let Some((session, block, other)) = self.rex_pair(id, other) {
-            let how = Arrange::Swap { block, other };
-            self.rex_take(Event::Arrange { session, how });
-        }
     }
 
     /// Puts the windows of `blocks`, and of the blocks the session's layout

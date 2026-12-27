@@ -651,11 +651,6 @@ impl State {
         };
         self.rex_windows.insert(id, shown);
         self.rex_stacked(id);
-        let column = self.workspaces.column_of(id);
-        let under = column.iter().skip_while(|w| **w != id).nth(1).copied();
-        if let Some(under) = under {
-            self.rex_stacked(under);
-        }
         self.rex_reordered(id);
     }
 

@@ -76,15 +76,13 @@ impl Attached {
     }
 }
 
-/// A change to where a block is in its session's splits.
+/// Where a block is in its session's splits. Its server may be told twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arrange {
     /// Stacked directly under `above`: a split in the vertical direction.
     Under { block: String, above: String },
     /// Out of the splits it is in, into a window of its own.
     Out(String),
-    /// The two swap places.
-    Swap { block: String, other: String },
     /// The blocks' windows go in this order among the session's windows.
     Order(Vec<String>),
 }
@@ -165,7 +163,7 @@ pub enum Event {
     Made { session: String, block: Block },
     /// Name the session as its workspace was named here.
     Relabel { session: String, label: String },
-    /// A block of the session was stacked, pulled out or swapped here.
+    /// Blocks of the session were stacked, pulled out or put in order here.
     Arrange { session: String, how: Arrange },
     /// End the session for every client.
     End(String),
@@ -800,7 +798,7 @@ impl Sessions {
     /// Asks the session's server to arrange a block as it was arranged
     /// here. What is known of its blocks waits for the server to show it:
     /// until then the arrangement here stands, and it stands alone if the
-    /// server is away or refuses.
+    /// server refuses.
     fn arrange(&self, session: String, how: Arrange) -> Vec<Effect> {
         let Some(about) = self.attached.get(&session).filter(|a| a.ended.is_none()) else {
             return Vec::new();

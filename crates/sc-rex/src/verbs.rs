@@ -263,17 +263,6 @@ pub fn stack_under<S: Transport>(
     control.call("session.move_block", ask).map(|_| ())
 }
 
-/// Swaps the places of two blocks of `session`.
-pub fn swap_blocks<S: Transport>(
-    control: &mut Control<S>,
-    session: &str,
-    block: &str,
-    other: &str,
-) -> Result<(), Error> {
-    let ask = json!({"session_id": session, "block_id": block, "other_block_id": other});
-    control.call("session.swap_blocks", ask).map(|_| ())
-}
-
 /// Puts the windows of `blocks` in their order among the session's windows,
 /// each moved before the next from the back; others keep their places.
 pub fn order_windows<S: Transport>(
@@ -747,17 +736,13 @@ mod tests {
     }
 
     #[test]
-    fn stacking_and_swapping_ask_the_server_for_a_vertical_split_and_a_swap() {
+    fn stacking_asks_the_server_for_a_vertical_split() {
         let (mut control, calls) = server(|_, _| ok(json!({})));
         stack_under(&mut control, "session:a", "block:2", "block:1").unwrap();
-        swap_blocks(&mut control, "session:a", "block:2", "block:1").unwrap();
         let calls = calls.lock().unwrap();
         let stacked = json!({"session_id": "session:a", "block_id": "block:2",
             "anchor_block_id": "block:1", "direction": "vertical", "side": "after"});
         assert_eq!(calls[0], ("session.move_block".into(), stacked));
-        let swapped =
-            json!({"session_id": "session:a", "block_id": "block:2", "other_block_id": "block:1"});
-        assert_eq!(calls[1], ("session.swap_blocks".into(), swapped));
     }
 
     #[test]

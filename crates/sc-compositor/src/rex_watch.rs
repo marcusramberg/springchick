@@ -140,6 +140,15 @@ fn refused(e: &Error) -> bool {
     matches!(e, Error::Rpc(_) | Error::Protocol(_))
 }
 
+/// Fails only when the server may not have been told.
+fn told(done: Result<(), Error>, about: &str) -> Result<(), Error> {
+    match done {
+        Err(e) if refused(&e) => debug!(%e, about, "the Rex server would not"),
+        done => return done,
+    }
+    Ok(())
+}
+
 /// Why a watch could not do what it was asked, as it is said.
 fn why(e: Error) -> String {
     match e {
@@ -284,6 +293,9 @@ impl Joined {
                 if !self.make(call)? {
                     return Ok(());
                 }
+            } else if let Some((session, how)) = owed.arranged.front() {
+                self.arrange(session, how)?;
+                owed.arranged.pop_front();
             } else if let Some(block) = owed.block(&self.sessions) {
                 if self.pay(&block, owed.blocks[&block].as_deref())? {
                     owed.blocks.remove(&block);
@@ -297,8 +309,17 @@ impl Joined {
         }
     }
 
-    /// False when the block has left the session it was in. Fails only when
-    /// the server may not have been told.
+    fn arrange(&mut self, session: &str, how: &Arrange) -> Result<(), Error> {
+        let c = &mut self.control;
+        let done = match how {
+            Arrange::Under { block, above } => verbs::stack_under(c, session, block, above),
+            Arrange::Out(block) => verbs::own_window(c, session, block),
+            Arrange::Order(blocks) => verbs::order_windows(c, session, blocks),
+        };
+        told(done, session)
+    }
+
+    /// False when the block has left the session it was in.
     fn pay(&mut self, block: &str, label: Option<&str>) -> Result<bool, Error> {
         let Some(session) = self.sessions.home(block) else {
             return Ok(true);
@@ -311,24 +332,19 @@ impl Joined {
             Err(e) if verbs::lacks(&e) => {
                 let (id, now) = (session.as_str(), Instant::now());
                 self.take(Input::Left { id, block, now });
-                return Ok(false);
+                Ok(false)
             }
-            Err(e) if refused(&e) => debug!(%e, block, "the Rex server would not"),
-            Err(e) => return Err(e),
-            Ok(()) => {}
+            done => told(done, block).map(|()| true),
         }
-        Ok(true)
     }
 
-    /// Fails only when the session may be there still, with no block.
     fn end_empty(&mut self, session: &str) -> Result<(), Error> {
-        match verbs::end_empty(&mut self.control, session) {
-            Ok(true) => info!(session, "ended a Rex session with no block left"),
-            Ok(false) => {}
-            Err(e) if refused(&e) => debug!(%e, session, "the Rex server would not end it"),
-            Err(e) => return Err(e),
-        }
-        Ok(())
+        let done = verbs::end_empty(&mut self.control, session).map(|ended| {
+            if ended {
+                info!(session, "ended a Rex session with no block left");
+            }
+        });
+        told(done, session)
     }
 
     /// Tells the sessions when they changed, or `again`.
@@ -348,6 +364,8 @@ impl Joined {
 /// What a server is told however often the connection to it is lost.
 #[derive(Default)]
 struct Owed {
+    /// How the blocks of each session are arranged, the latest last.
+    arranged: VecDeque<(String, Arrange)>,
     /// The blocks to give a label or, without one, to close, as soon as the
     /// server says which session has them.
     blocks: BTreeMap<String, Option<String>>,
@@ -357,7 +375,7 @@ struct Owed {
 
 impl Owed {
     fn is_empty(&self) -> bool {
-        self.blocks.is_empty() && self.sessions.is_empty()
+        self.arranged.is_empty() && self.blocks.is_empty() && self.sessions.is_empty()
     }
 
     /// The next block that is in a session, or will be in none.
@@ -567,19 +585,7 @@ impl Watcher {
                 Some(Told::Moved(block, went.map_err(|e| e.to_string())))
             }
             Ask::Arrange { session, how } => {
-                let done = self.call(|c| match &how {
-                    Arrange::Under { block, above } => {
-                        verbs::stack_under(c, &session, block, above)
-                    }
-                    Arrange::Out(block) => verbs::own_window(c, &session, block),
-                    Arrange::Swap { block, other } => verbs::swap_blocks(c, &session, block, other),
-                    Arrange::Order(blocks) => verbs::order_windows(c, &session, blocks),
-                });
-                // The arrangement here stands; the server's is what comes
-                // back on the next start.
-                if let Err(e) = done {
-                    debug!(%e, session, ?how, "the Rex server would not arrange the block");
-                }
+                self.owed.arranged.push_back((session, how));
                 None
             }
             Ask::End(id) => {
@@ -858,6 +864,23 @@ mod tests {
             .map(|(m, s, b)| (m.as_str(), s.as_str(), b.as_str()));
         let there = ("block.close", "session:b", "block:1");
         assert_eq!(closed, Some(there));
+    }
+
+    #[test]
+    fn windows_put_in_another_order_while_the_server_is_away_are_so_there_once_it_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let (news, _told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let how = Arrange::Order(vec!["block:2".into(), "block:1".into()]);
+        let session = "session:a".to_owned();
+        let arrange = sessions::Ask::Arrange { session, how };
+        watch.ask(Ask::Session(arrange)).unwrap();
+        drop(watch);
+        std::thread::sleep(link::BEAT / 2);
+        let asked = holding(&socket, &[("session:a", &["block:1", "block:2"])]);
+        let mut calls = std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
+        assert!(calls.any(|(method, ..)| method == "session.move_window"));
     }
 
     /// The sessions that a block of `session:a` is closed in, one after the
