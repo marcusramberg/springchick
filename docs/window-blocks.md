@@ -85,7 +85,10 @@ alone.
 
 - A workspace gets its session with its first window, on this machine's
   server. An unnamed workspace takes the name the server gave. A session that
-  is attached gets a workspace of its own.
+  is attached gets a workspace of its own, or the locked one with its name that
+  has no session.
+- A locked workspace (`workspace-lock`) stays when it empties and is back on
+  the next start, and so is its session.
 - A window taken to another workspace takes its block along. A terminal or a
   page can only go where its own server keeps the session; any other window
   can go anywhere, and gets a new block there.
@@ -107,8 +110,9 @@ alone.
 - A block closed on the server closes its window. An app may refuse, to ask
   about unsaved work: the window stays and gets a new block.
 - A session with no window left ends after two seconds, if it was open on this
-  desktop. One that is empty when springchick starts ends too, on this
-  machine's server.
+  desktop and its workspace is not locked. One that is empty when springchick
+  starts ends too, on this machine's server, unless a locked workspace has its
+  name.
 - Ending a session closes every window of its workspace. Detaching another
   machine's closes its terminals and pages; the other windows stay.
 - After a restart of springchick this machine's terminals and pages are back.

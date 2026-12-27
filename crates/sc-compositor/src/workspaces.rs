@@ -104,6 +104,10 @@ impl Row {
     fn unused(&self) -> bool {
         self.windows.is_empty() && self.session.is_none() && !self.locked
     }
+
+    fn awaits(&self, name: &str) -> bool {
+        self.locked && self.session.is_none() && !name.is_empty() && self.name == name
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -214,10 +218,15 @@ impl Workspaces {
     }
 
     /// Whether Rex session `session` has a workspace that is there without
-    /// it: one with a window, whose block may be on its way.
+    /// it: a locked one, or one with a window, whose block may be on its way.
     pub fn stays(&self, session: &str) -> bool {
         let row = self.row_of_session(session).map(|row| &self.rows[row]);
-        row.is_some_and(|row| !row.windows.is_empty())
+        row.is_some_and(|row| row.locked || !row.windows.is_empty())
+    }
+
+    /// Whether a locked workspace has no session, and takes the one `name`.
+    pub fn awaits(&self, name: &str) -> bool {
+        self.rows.iter().any(|row| row.awaits(name.trim()))
     }
 
     /// The workspace of Rex session `session`, called `name`. One that has
@@ -229,13 +238,11 @@ impl Workspaces {
             return row;
         }
         let name = name.trim();
-        let free = |r: &Row| r.session.is_none();
         let home = home.and_then(|id| self.index_of(id));
-        let home = home.filter(|&r| free(&self.rows[r]));
-        let named = |r: &Row| r.locked && free(r) && !name.is_empty() && r.name == name;
+        let home = home.filter(|&r| self.rows[r].session.is_none());
         let last = self.rows.len() - 1;
         let row = home
-            .or_else(|| self.rows.iter().position(named))
+            .or_else(|| self.rows.iter().position(|row| row.awaits(name)))
             .unwrap_or(last);
         self.rows[row].session = Some(session.to_owned());
         if row == last || self.rows[row].name.is_empty() {
@@ -599,11 +606,12 @@ impl Workspaces {
         }
     }
 
-    /// [`Self::take`], for good: a row left empty is no session's any more.
+    /// [`Self::take`], for good: a row left empty is no session's any more,
+    /// unless it is locked.
     fn leave(&mut self, r: usize, i: usize) {
         self.take(r, i);
         let row = &mut self.rows[r];
-        if row.windows.is_empty() {
+        if row.windows.is_empty() && !row.locked {
             row.session = None;
         }
     }
@@ -1039,7 +1047,7 @@ impl Workspaces {
 
     /// Lands after `row`'s focused window, and the view follows. The unused
     /// row makes a new workspace, to which another's only window takes that
-    /// one's name and session.
+    /// one's name and session, unless it is locked.
     pub fn move_to(&mut self, id: ToplevelId, row: usize) -> bool {
         let Some((from, i)) = self.find(id) else {
             return false;
@@ -1048,7 +1056,7 @@ impl Workspaces {
             return false;
         }
         let left = &self.rows[from];
-        if left.windows.len() == 1 && self.rows[row].unused() {
+        if left.windows.len() == 1 && !left.locked && self.rows[row].unused() {
             let (name, session) = (left.name.clone(), left.session.clone());
             (self.rows[row].name, self.rows[row].session) = (name, session);
         }
@@ -1693,23 +1701,49 @@ mod tests {
     }
 
     #[test]
-    fn a_session_s_workspace_stays_while_it_has_a_window() {
+    fn a_session_s_workspace_stays_while_it_has_a_window_or_is_locked() {
         let mut w = with(&[1]);
         w.host("s:1", "chat", Some(w.current_id()));
         w.host("s:2", "more", None);
         assert!(w.stays("s:1"));
         assert!(!w.stays("s:2"), "its windows are yet to come");
         assert!(!w.stays("s:3"), "it has no workspace");
+        w.go_to(1);
+        w.toggle_lock();
+        assert!(w.stays("s:2"));
+        w.toggle_lock();
+        assert!(!w.stays("s:2"));
     }
 
     #[test]
-    fn a_locked_workspace_left_empty_is_no_session_s_any_more() {
+    fn a_locked_workspace_left_empty_is_its_session_s_still() {
         let mut w = Workspaces::with_locked(&["mail".into()]);
         w.host("s:1", "mail", None);
+        for leave in [
+            |w: &mut Workspaces| w.remove(1),
+            |w: &mut Workspaces| assert!(w.move_to(1, 1)),
+            |w: &mut Workspaces| assert!(w.move_aside(1, 1)),
+        ] {
+            w.go_to(0);
+            w.focus(1);
+            leave(&mut w);
+            assert_eq!(sessions(&w)[..2], [Some("s:1"), None]);
+            assert_eq!(w.names()[..2], ["mail", ""]);
+            w.remove(1);
+        }
+    }
+
+    #[test]
+    fn a_session_with_nothing_open_is_awaited_only_by_the_locked_workspace_with_its_name() {
+        let mut w = Workspaces::with_locked(&["mail".into(), String::new()]);
+        w.go_to(2);
         w.focus(1);
-        w.remove(1);
-        assert_eq!(sessions(&w), [None, None]);
-        assert_eq!(w.names(), ["mail", ""]);
+        w.rename_at(2, "chat");
+        assert!(w.awaits("mail"));
+        assert!(!w.awaits("chat"), "it is not locked");
+        assert!(!w.awaits(""));
+        w.host("s:1", "mail", None);
+        assert!(!w.awaits("mail"), "it has its session");
     }
 
     #[test]

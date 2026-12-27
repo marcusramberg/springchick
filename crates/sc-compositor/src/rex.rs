@@ -372,7 +372,7 @@ impl State {
 
     /// What of the sessions is open here: each window's block, here or on
     /// its way, and an unnamed one for each asked for.
-    fn rex_open(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(crate) fn rex_open(&self) -> impl Iterator<Item = (&str, &str)> {
         let shown = self.rex_windows.values();
         let shown = shown.map(|s| (s.session.as_str(), s.block.as_str()));
         let asked = self.rex.blocks.asked().map(|session| (session, ""));
@@ -437,18 +437,19 @@ impl State {
     }
 
     /// On start, this machine's sessions come back on their own workspaces.
-    /// One with nothing to open gets none, and nothing keeps it.
+    /// One with nothing to open has none, and so nothing keeps it, unless a
+    /// locked one awaits it.
     fn rex_restored(&mut self, found: Vec<Found>) {
         self.rex.restored = true;
         for found in found {
             let Session {
                 id, name, blocks, ..
             } = &found.session;
-            let opens = *blocks > 0;
-            if self.rex.attached.contains_key(id) || (opens && !self.rex.local_terminals) {
+            let back = *blocks > 0 || self.workspaces.awaits(name);
+            if self.rex.attached.contains_key(id) || (back && !self.rex.local_terminals) {
                 continue;
             }
-            if opens {
+            if back {
                 self.workspaces.host(id, name, None);
             }
             self.attach(found, Why::Back);

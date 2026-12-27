@@ -359,10 +359,12 @@ impl State {
     }
 
     /// The first window of workspace `row` comes forward if the screen is on
-    /// that workspace, or on an empty one that is no session's.
+    /// that workspace, or on one with no window there or on its way.
     fn land(&mut self, row: usize, was: RowId) {
         let (rows, current) = self.workspaces.layout();
-        let nothing = rows[current].is_empty() && self.workspaces.session_at(current).is_none();
+        let session = self.workspaces.session_at(current);
+        let coming = self.rex_open().any(|(of, _)| Some(of) == session);
+        let nothing = rows[current].is_empty() && !coming;
         let Some(&first) = rows[row].first().filter(|_| current == row || nothing) else {
             return;
         };

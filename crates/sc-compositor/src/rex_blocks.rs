@@ -344,7 +344,7 @@ impl State {
 
     /// A new session on the server the omnibar knows as `key`
     /// ([`sc_omnibar::Host::key`]), on the workspace in view while that is
-    /// empty, else on one of its own.
+    /// empty and no session's, else on one of its own.
     pub(crate) fn rex_start_on(&mut self, key: &str) {
         let Some((host, endpoint)) = self.rex_host(key) else {
             return warn!(key, "the Rex server to start a session on is not known");
