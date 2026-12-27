@@ -3,6 +3,7 @@
 #include "BrowserPasskeysClient.h"
 #include "PasskeyUtils.h"
 #include "core/Bootstrap.h"
+#include "core/CustomData.h"
 #include "core/Database.h"
 #include "core/Entry.h"
 #include "core/EntryAttributes.h"
@@ -10,11 +11,15 @@
 #include "core/Metadata.h"
 #include "core/UrlTools.h"
 #include "crypto/Crypto.h"
+#include "crypto/Random.h"
+#include "crypto/kdf/Argon2Kdf.h"
 #include "keys/CompositeKey.h"
 #include "keys/PasswordKey.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDesktopServices>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -55,6 +60,12 @@ namespace
             const auto op = asked["op"].toString();
             if (op == "unlock") {
                 return unlock(asked["password"].toString());
+            }
+            if (op == "pin") {
+                return pin(asked["pin"].toString());
+            }
+            if (op == "set_pin") {
+                return setPin(asked["pin"].toString());
             }
             if (op == "forget") {
                 m_key.reset();
@@ -113,11 +124,82 @@ namespace
                 return error("there is no vault at " + m_vault);
             }
             QString why;
-            if (!open(key, &why)) {
+            const auto db = open(key, &why);
+            if (!db) {
                 return {{"wrong", why}};
             }
             m_key = key;
-            return {{"ok", true}};
+            return {{"ok", true}, {"pin", !pinOf(*db).isEmpty()}};
+        }
+
+        // A vault that is synced holds a PIN for each device.
+        static QString pinName()
+        {
+            // Not QSysInfo::machineUniqueId(): nixpkgs' Qt says that there is none.
+            QFile file("/etc/machine-id");
+            const auto device = file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray();
+            if (device.isEmpty()) {
+                return {};
+            }
+            const auto hash = QCryptographicHash::hash("webxy-vault pin " + device, QCryptographicHash::Sha256);
+            return "webxy-vault pin " + hash.toHex().left(32);
+        }
+
+        static QString pinOf(Database& db)
+        {
+            const auto name = pinName();
+            return name.isEmpty() ? QString() : db.metadata()->customData()->value(name);
+        }
+
+        static QByteArray hashed(const QString& pin, const QByteArray& seed)
+        {
+            Argon2Kdf kdf(Argon2Kdf::Type::Argon2id);
+            QByteArray hash;
+            const bool done = kdf.setSeed(seed) && kdf.setRounds(ARGON2_DEFAULT_ROUNDS) && kdf.transform(pin.toUtf8(), hash);
+            return done ? hash : QByteArray();
+        }
+
+        QJsonObject pin(const QString& typed) const
+        {
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            QString why;
+            const auto db = open(m_key, &why);
+            if (!db) {
+                return error(why);
+            }
+            const auto kept = pinOf(*db).split(' ');
+            if (kept.size() != 2) {
+                return {{"pin", "none"}};
+            }
+            const auto hash = hashed(typed, QByteArray::fromHex(kept[0].toLatin1()));
+            const bool right = !hash.isEmpty() && hash == QByteArray::fromHex(kept[1].toLatin1());
+            return {{"pin", right ? "right" : "wrong"}};
+        }
+
+        QJsonObject setPin(const QString& typed) const
+        {
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            const auto name = pinName();
+            if (name.isEmpty()) {
+                return error("there is no /etc/machine-id to keep a PIN for this device by");
+            }
+            const auto seed = randomGen()->randomArray(32);
+            const auto hash = hashed(typed, seed);
+            if (hash.isEmpty()) {
+                return error("the PIN could not be hashed");
+            }
+            QString why;
+            const auto db = open(m_key, &why);
+            if (!db) {
+                return error(why);
+            }
+            db->metadata()->customData()->set(name, QString::fromLatin1(seed.toHex() + ' ' + hash.toHex()));
+            const auto wrong = write(*db);
+            return wrong.isEmpty() ? QJsonObject{{"pin", "set"}} : error(wrong);
         }
 
         static bool usable(const Entry* entry, const QString& rpId)

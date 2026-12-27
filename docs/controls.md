@@ -125,12 +125,12 @@ A prompt asks in one of four ways, by its `kind`:
 | kind | the shell draws | keys |
 |---|---|---|
 | `text` (the default) | a field, dots for what is typed when `secret` | ↵ sends `answer(row, text)`, esc `cancel(row)` |
-| `number` | a field that takes digits only | the same |
+| `number` | a field that takes digits only; on a phone with no keyboard, digits to press under it | the same |
 | `compare` | `code`, large, with the question | ↵ sends `answer(row)` with no text, esc `cancel(row)` |
 | `show` | `code` to type on another device, its first `entered` digits lit | esc only |
 
 The footer names Enter `join` for a secret and `send` for other text, or
-what the prompt's `enter` says.
+what the prompt's `enter` says, and what Escape does what its `cancel` says.
 
 A code is in the model because it is there to be seen. What is typed in
 answer goes out in `answer` and never comes back in a model.

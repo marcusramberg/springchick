@@ -10,7 +10,7 @@ use sc_config::style::wash;
 use sc_config::RailIcon;
 use sc_controls_client::{Client, Event, Model};
 use sc_controls_model::{
-    manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb,
+    manifest, Manifest, Message, PromptKind, Scope, Session, ShellVerb, Status, Tone, Verb,
 };
 use sc_controls_shell::{metrics, Fit, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use sc_controls_skia::Fonts;
@@ -518,13 +518,20 @@ impl DrawerState {
         self.open.as_ref().and_then(|(id, _)| rail_icon(id))
     }
 
-    /// Whether the open drawer waits for something typed: a password.
-    pub fn asks_typing(&self) -> bool {
+    /// What the open drawer waits to have typed, such as a password.
+    fn asked_kind(&self) -> Option<PromptKind> {
         let prompt = |(id, _): &(String, Shell)| self.shown(id)?.prompt.as_ref();
         self.open
             .as_ref()
             .and_then(prompt)
-            .is_some_and(|prompt| prompt.kind.typed())
+            .map(|prompt| prompt.kind)
+    }
+
+    /// Whether the open drawer waits for something typed: a password. On a
+    /// phone digits are pressed in the drawer itself.
+    pub fn asks_typing(&self, phone: bool) -> bool {
+        self.asked_kind()
+            .is_some_and(|kind| kind.typed() && !(phone && kind == PromptKind::Number))
     }
 
     /// Opening, or its switch's knob on the way over.
@@ -1076,8 +1083,12 @@ impl State {
             self.needs_render = true;
             return true;
         }
+        // The pad's keys act on the way down: the next finger comes before
+        // the last one has gone.
+        let pressed = matches!(hit, Hit::Key(_));
         // On a phone a finger on the sheet may be about to drag its list.
-        if let (Some(finger @ DragInput::Touch(_)), true, true) = (grip, phone, hit != Hit::Outside)
+        if let (Some(finger @ DragInput::Touch(_)), true, true) =
+            (grip, phone && !pressed, hit != Hit::Outside)
         {
             self.drawer.resting = Some(Resting {
                 finger,

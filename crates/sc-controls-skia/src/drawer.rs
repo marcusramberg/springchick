@@ -3,7 +3,8 @@
 use sc_controls_model::{Shape, Tone};
 use sc_controls_shell::metrics::*;
 use sc_controls_shell::{
-    ChartBox, CodeLine, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
+    ChartBox, CodeLine, Grade, Hint, Item, Key, Layout, MeterBox, PadKey, PromptBox, QrBox, RowBox,
+    SwitchRow,
 };
 use sc_skia::{fill, rgba, stroke};
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
@@ -680,7 +681,7 @@ fn draw_qr(canvas: &Canvas, code: &QrBox, fonts: &Fonts, theme: &Theme) {
 
 fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme) {
     let rect = skia(prompt.rect);
-    let rule = Rect::from_xywh(rect.left(), rect.top(), PROMPT_RULE, rect.height());
+    let rule = Rect::from_xywh(rect.left(), rect.top(), PROMPT_RULE, prompt.rule);
     canvas.draw_rect(rule, &fill(rgba(theme.blue, 1.0)));
 
     let left = rect.left() + PROMPT_RULE + PROMPT_PAD_X;
@@ -721,6 +722,36 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
         );
         y += SMALL_LINE;
     }
+    for key in &prompt.pad {
+        draw_pad_key(canvas, key, rect, fonts, theme);
+    }
+}
+
+fn draw_pad_key(canvas: &Canvas, key: &PadKey, foot: Rect, fonts: &Fonts, theme: &Theme) {
+    let rect = skia(key.rect);
+    let (size, ink) = match key.key {
+        Key::Char(_) => (PAD_DIGIT, theme.fg),
+        Key::Escape => (TEXT, theme.fg),
+        _ => (TEXT, theme.fg_muted),
+    };
+    if key.key == Key::Escape {
+        let y = rect.top() - PAD_FOOT / 2.0;
+        let line = Rect::from_xywh(foot.left(), y, foot.width(), 1.0);
+        canvas.draw_rect(line, &fill(rgba(theme.fg, wash::HAIRLINE)));
+    } else {
+        let face = rgba(theme.fg, wash::PAD);
+        canvas.draw_rrect(rounded(rect, PAD_RADIUS), &fill(face));
+    }
+    text(
+        canvas,
+        &fonts.mono,
+        size,
+        &key.label,
+        (rect.center_x(), rect.center_y() - LINE / 2.0),
+        LINE,
+        rgba(ink, 1.0),
+        Align::Centre,
+    );
 }
 
 /// The field with the keys, a dot per character typed. Returns its foot.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock|pin
 
 springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
 in it, with a vault, a profile, a sensor and a logind made for the trial.
@@ -11,6 +11,8 @@ from pathlib import Path
 BIN, CORE, CLI, TOOLS = (Path(p).resolve() for p in sys.argv[1:5])
 HERE, OUT = Path(__file__).resolve().parent, Path(os.environ["TRIAL_OUT"])
 PASSWORD = "throwaway"
+PIN = "246810" if sys.argv[5] == "pin" else None
+PAD_AT = 1596
 home = Path(tempfile.mkdtemp(prefix="webxy-trial-"))
 run_dir = home / "run"
 run_dir.mkdir(mode=0o700)
@@ -229,7 +231,7 @@ def desk():
             "<allow receive_sender=\"*\"/></policy></busconfig>")
         start(f"bus-{name}", TOOLS / "bin/dbus-daemon", f"--config-file={home}/{name}.conf", "--nofork")
         until(f"the {name} bus", (run_dir / name).exists)
-    start("buses", TOOLS / "bin/python3", HERE / "buses.py")
+    start("buses", TOOLS / "bin/python3", HERE / "buses.py", *(["--no-sensor"] if PIN else []))
     until("the sensor", lambda: "ready" in (OUT / "buses.log").read_text())
     (home / "sway").write_text(f"output HEADLESS-1 resolution {SIZE}\ndefault_border none\nxwayland disable\n")
     start("sway", TOOLS / "bin/sway", "-c", home / "sway")
@@ -242,7 +244,7 @@ def desk():
 def vault():
     path = home / "test.kdbx"
     subprocess.run([CLI, "db-create", "-p", path], input=f"{PASSWORD}\n{PASSWORD}\n", text=True, env=env, check=True, capture_output=True)
-    agent = start("vaultd", BIN / "webxy-vaultd", "--vault", path, "--core", CORE)
+    agent = start("vaultd", BIN / "webxy-vaultd", "--vault", path, "--core", CORE, *(["--pin"] if PIN else []))
     until("the agent", (run_dir / "webxy/vault.sock").exists)
     return path, agent
 
@@ -272,7 +274,7 @@ def trial(part):
     part(path, agent, site)
     logs = "".join(p.read_text(errors="replace") for p in OUT.glob("*.log"))
     logs += "".join(p.read_text(errors="replace") for p in run_dir.glob("webxy/*.log"))
-    secrets = (PASSWORD, "PRIVATE KEY", "redden", "newden")
+    secrets = (PASSWORD, "246810", "PRIVATE KEY", "redden", "newden")
     check("no log holds a password or a private key", not any(secret in logs for secret in secrets))
 
 
@@ -498,6 +500,91 @@ def logins(path, _agent, _site):
     check("until its password is typed in the drawer", got["password"] == "newden", got)
 
 
+def digits(text):
+    """On a phone with a finger, on the pad in the drawer."""
+    time.sleep(0.8)
+    if SIZE != "1224x2700":
+        return keys(*text, "Return")
+    pad = "123456789\b0\n"
+    for digit in text + "\n":
+        row, column = divmod(pad.index(digit), 3)
+        shell(f"tap {283 + 338 * column} {PAD_AT + 192 * row}")
+        time.sleep(0.05)
+
+
+def pin(path, _agent, _site):
+    """On a device with no sensor."""
+    global step
+    keys("Return")
+    time.sleep(0.5)
+    keys("Return")
+    password(PASSWORD)
+    time.sleep(1)
+    keys("Return")
+    made = said("create")
+    check("a passkey is made after the password and a yes", made.get("right") and not made.get("error"), made)
+    time.sleep(0.8)
+    picture("30-offer")
+    digits("2468")
+    picture("31-short")
+    digits(PIN)
+    picture("32-again")
+    digits(PIN)
+    time.sleep(1.5)
+    picture("33-set")
+    step = "get"
+
+    keys("Return")
+    time.sleep(0.8)
+    picture("34-use-the-pin")
+    keys("Return")
+    picture("35-pin")
+    digits("000000")
+    time.sleep(0.8)
+    picture("36-wrong")
+    check("a wrong PIN signs nothing", heard.empty())
+    digits(PIN)
+    signs("the PIN signs, with no sensor and no password", made)
+
+    keys("Return")
+    time.sleep(0.8)
+    keys("Return")
+    for _ in range(5):
+        digits("000000")
+        time.sleep(0.5)
+    picture("37-off")
+    password(PIN)
+    time.sleep(0.8)
+    check("after five wrong ones the right PIN signs nothing", heard.empty())
+    password(PASSWORD)
+    signs("until the vault's password is typed", made)
+    time.sleep(0.8)
+    picture("38-offer-again")
+    keys("Escape")
+    time.sleep(0.5)
+    keys("Return")
+    time.sleep(0.8)
+    keys("Return")
+    digits(PIN)
+    signs("and then the PIN does again", made)
+
+    hand("AskToLock", to="org.freedesktop.login1")
+    time.sleep(6.5)
+    keys("Return")
+    time.sleep(0.8)
+    keys("Return")
+    picture("39-forgotten")
+    password(PIN)
+    time.sleep(0.8)
+    check("a vault that is shut does not open with the PIN", heard.empty())
+    password(PASSWORD)
+    time.sleep(1)
+    keys("Return")
+    signs("but with its password", made)
+    shown = subprocess.run([CLI, "show", "-q", path, "localhost (Passkey)"], input=PASSWORD + "\n", text=True, env=env, capture_output=True)
+    check("stock KeePassXC still opens the vault", shown.returncode == 0, shown.stderr)
+
+
 def lock(path, _agent, _site):
     """Waits the ten minutes out: the agent's clock is the kernel's."""
     global step
@@ -570,7 +657,7 @@ def mine():
 
 try:
     desk()
-    trial({"passkeys": passkeys, "logins": logins, "lock": lock}[sys.argv[5]])
+    trial({"passkeys": passkeys, "logins": logins, "lock": lock, "pin": pin}[sys.argv[5]])
 finally:
     for log in run_dir.glob("webxy/*.log"):
         shutil.copy(log, OUT)

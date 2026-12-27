@@ -30,6 +30,23 @@ def verified(spki, data, signature, alg, folder):
         capture_output=True).returncode == 0
 
 
+def pins(ask, home, vault, check):
+    got = ask("unlock", password=PASSWORD)
+    check("a new vault has no PIN", got == {"ok": True, "pin": False}, got)
+    check("and takes none", ask("pin", pin="246810") == {"pin": "none"})
+    check("a PIN is set", ask("set_pin", pin="246810") == {"pin": "set"})
+    for pin, want in (("246810", "right"), ("246811", "wrong"), ("", "wrong"), ("2468100", "wrong"), (PASSWORD, "wrong")):
+        got = ask("pin", pin=pin)
+        check(f"the PIN {pin or 'of nothing'} is {want}", got == {"pin": want}, got)
+    check("an unlocked vault says that it has one", ask("unlock", password=PASSWORD) == {"ok": True, "pin": True})
+    got = ask("unlock", password="246810")
+    check("the PIN is not the vault's password", "wrong" in got, got)
+    ask("set_pin", pin="135791")
+    check("a new PIN takes the old one's place", ask("pin", pin="246810") == {"pin": "wrong"} and ask("pin", pin="135791") == {"pin": "right"})
+    files = b"".join(open(os.path.join(home, f), "rb").read() for f in os.listdir(home) if f.endswith(".kdbx"))
+    check("no file says that there is a PIN", b"webxy-vault pin" not in files)
+
+
 def passwords(ask, cli, vault, check):
     def add(title, name, password, url):
         cli("add", "-q", "-u", name, "--url", url, "-p", vault, title, said=f"{PASSWORD}\n{password}\n")
@@ -140,7 +157,7 @@ def trial(alg):
         check("a shut vault finds nothing", "error" in got, got)
         got = ask("unlock", password="wrong")
         check("a wrong password does not open it", "wrong" in got and "error" in find("create", creation), got)
-        check("the password does", ask("unlock", password=PASSWORD) == {"ok": True})
+        check("the password does", ask("unlock", password=PASSWORD) == {"ok": True, "pin": False})
         for origin in ("https://evil.test", "http://login.example.org", "file:///tmp/a", "https://example.org.evil.test"):
             got = find("create", creation, origin)
             check(f"{origin} makes no passkey for {RP}", "refused" in got and "response" not in ask("finish", credential=""), got)
@@ -211,8 +228,14 @@ def trial(alg):
         if alg == "ES256":
             passwords(ask, cli, vault, check)
 
+        if alg == "ES256":
+            pins(ask, home, vault, check)
+
         ask("forget")
         check("a forgotten key opens nothing", "error" in find("get", request()))
+        for op in ("pin", "set_pin"):
+            got = ask(op, pin="246810")
+            check(f"a PIN does not either, with {op}", "error" in got, got)
         for op in ("logins", "compare", "save"):
             got = ask(op, origin=ORIGIN, name="fox", password="x")
             check(f"nor does it with {op}", "error" in got, got)

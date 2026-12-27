@@ -49,7 +49,8 @@ pub enum Said {
     Choose {
         credential: String,
     },
-    /// The vault's password is to be asked for, in springchick's drawer.
+    /// The vault's password or its PIN is to be asked for, in springchick's
+    /// drawer.
     UsePassword,
     Approve,
 }
@@ -88,6 +89,8 @@ pub enum Told {
         finger: Finger,
         /// Strange fingers since this was asked.
         misses: u32,
+        /// The vault's PIN does in the password's place.
+        pin: bool,
         typing: bool,
     },
     /// To choose the login from that is filled in.

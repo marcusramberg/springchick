@@ -1,6 +1,7 @@
 //! Whether a passkey may be used, a login filled in or saved. Pure: [`Flow::on`] takes what happened and
 //! answers what to do.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -14,6 +15,8 @@ use crate::wire::{Account, Ask, Finger, Kind, Login, Said, Told};
 pub const PATIENCE: Duration = Duration::from_secs(2 * 60);
 pub const WRONGS: u32 = 5;
 pub const PENANCE: Duration = Duration::from_secs(60);
+pub const PIN_WRONGS: u32 = 5;
+pub const PIN_DIGITS: usize = 6;
 
 pub type Client = u64;
 
@@ -38,8 +41,15 @@ pub enum Sensor {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    Unlocked,
+    /// And whether this device has a PIN in the vault.
+    Unlocked {
+        pin: bool,
+    },
     Wrong,
+    PinRight,
+    PinWrong,
+    NoPin,
+    PinSet,
     Found {
         site: String,
         name: String,
@@ -77,6 +87,8 @@ pub enum Do {
     Tell(Client, Told),
     OpenDrawer(u32),
     Unlock(Secret),
+    CheckPin(Secret),
+    SetPin(Secret),
     Find(Ask),
     Finish(String),
     Logins(String),
@@ -93,6 +105,29 @@ pub enum Do {
     StopReading,
     /// The sensor's count of misses starts again.
     FreshSensor,
+}
+
+impl Do {
+    fn is_answered(&self) -> bool {
+        match self {
+            Do::Unlock(_)
+            | Do::CheckPin(_)
+            | Do::SetPin(_)
+            | Do::Find(_)
+            | Do::Finish(_)
+            | Do::Logins(_)
+            | Do::Login { .. }
+            | Do::Compare(_)
+            | Do::Save(..) => true,
+            Do::Tell(..)
+            | Do::OpenDrawer(_)
+            | Do::Drop
+            | Do::Forget
+            | Do::Read(_)
+            | Do::StopReading
+            | Do::FreshSensor => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -154,21 +189,68 @@ struct Request {
     finger: Finger,
     misses: u32,
     typing: bool,
-    wrong: bool,
+    by_pin: bool,
+    trouble: Option<Trouble>,
     /// "save" was pressed.
     pressed: bool,
 }
 
-/// What the drawer asks the password for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    Password,
+    Pin { left: u32 },
+    PinOff,
+    NotAPin,
+    NotTheSame,
+    NotSaved,
+}
+
+/// What the password or the PIN is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Question {
-    pub id: u32,
+pub struct About {
     pub purpose: Purpose,
     /// The site, or where the request came from while the vault is shut.
     pub site: String,
     pub account: Option<String>,
-    pub wrong: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asks {
+    Password(About),
+    Pin(About),
+    NewPin { again: bool },
+}
+
+/// What the drawer asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub id: u32,
+    pub asks: Asks,
+    pub trouble: Option<Trouble>,
     pub checking: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pin {
+    Unset,
+    Set,
+    /// Until the vault's password is typed.
+    Off,
+}
+
+/// To set a PIN, once the password was typed and what it was for is done.
+#[derive(Debug)]
+struct Offer {
+    id: u32,
+    since: Now,
+    first: Option<Secret>,
+    saving: bool,
+    trouble: Option<Trouble>,
+}
+
+fn is_pin(text: &Secret) -> bool {
+    let text = text.expose();
+    text.len() >= PIN_DIGITS && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[derive(Debug)]
@@ -176,14 +258,21 @@ pub struct Flow {
     screen: Screen,
     open: bool,
     request: Option<Request>,
-    /// A core answers in order: what it says to a request that ended is
-    /// passed over by count.
-    stale: u32,
+    /// Whose answers the core owes, in order.
+    owed: VecDeque<u32>,
     wrongs: u32,
     barred_until: Option<Now>,
     /// Without use for this long, a login takes a finger or the password too.
     lock_after: Option<Duration>,
     used: Now,
+    pin: Pin,
+    pin_wrongs: u32,
+    /// This is a device with a touchscreen.
+    offers_pin: bool,
+    offer_due: bool,
+    offer: Option<Offer>,
+    /// "not now", until the agent ends.
+    declined: bool,
     reads: u32,
     asks: u32,
 }
@@ -194,11 +283,17 @@ impl Default for Flow {
             screen: Screen::Unknown,
             open: false,
             request: None,
-            stale: 0,
+            owed: VecDeque::new(),
             wrongs: 0,
             barred_until: None,
             lock_after: None,
             used: Now::ZERO,
+            pin: Pin::Unset,
+            pin_wrongs: 0,
+            offers_pin: false,
+            offer_due: false,
+            offer: None,
+            declined: false,
             reads: 0,
             asks: 0,
         }
@@ -279,6 +374,7 @@ impl Request {
                 verified: self.verified,
                 finger: self.finger,
                 misses: self.misses,
+                pin: self.by_pin,
                 typing: self.typing,
             },
             _ => Told::Working,
@@ -292,6 +388,10 @@ impl Flow {
         self.lock_after = unused;
     }
 
+    pub fn offers_pin(&mut self, yes: bool) {
+        self.offers_pin = yes;
+    }
+
     fn locked(&self, now: Now) -> bool {
         let unused = now.saturating_sub(self.used);
         self.lock_after.is_some_and(|limit| unused >= limit)
@@ -302,6 +402,13 @@ impl Flow {
         let used = |one: &Do| matches!(one, Do::Finish(_) | Do::Login { .. } | Do::Save(..));
         if out.iter().any(used) {
             self.used = now;
+        }
+        for one in out.iter().filter(|one| one.is_answered()) {
+            let whose = match one {
+                Do::SetPin(_) => self.offer.as_ref().map(|o| o.id),
+                _ => self.request.as_ref().map(|r| r.id),
+            };
+            self.owed.push_back(whose.unwrap_or_default());
         }
         out
     }
@@ -325,6 +432,15 @@ impl Flow {
                 }
             }
             Event::Typed(id, text) => self.typed(id, text, now),
+            Event::Dismissed(id) if self.offer.as_ref().is_some_and(|o| o.id == id) => {
+                self.declined = true;
+                self.offer = None;
+                Vec::new()
+            }
+            Event::NoDrawer(id) if self.offer.as_ref().is_some_and(|o| o.id == id) => {
+                self.offer = None;
+                Vec::new()
+            }
             Event::Dismissed(id) => match &mut self.request {
                 Some(request) if request.id == id && request.typing => {
                     let shut = matches!(request.stage, Stage::Locked);
@@ -335,7 +451,7 @@ impl Flow {
                     }
                     request.typing = false;
                     request.pressed &= !shut;
-                    request.wrong = false;
+                    request.trouble = None;
                     vec![request.show()]
                 }
                 _ => Vec::new(),
@@ -355,6 +471,7 @@ impl Flow {
                 if screen == Screen::Open {
                     return Vec::new();
                 }
+                self.offer = None;
                 self.end(Some((NOT_ALLOWED, "The screen is locked.", false)))
             }
             Event::Tick => self.tick(now),
@@ -362,10 +479,19 @@ impl Flow {
     }
 
     pub fn question(&self) -> Option<Question> {
+        if let Some(offer) = &self.offer {
+            return Some(Question {
+                id: offer.id,
+                asks: Asks::NewPin {
+                    again: offer.first.is_some(),
+                },
+                trouble: offer.trouble,
+                checking: offer.saving,
+            });
+        }
         let request = self.request.as_ref().filter(|r| r.typing)?;
         let account = request.accounts.iter().find(|a| a.id == request.chosen);
-        Some(Question {
-            id: request.id,
+        let about = About {
             purpose: request.want.purpose(),
             site: if request.site.is_empty() {
                 host(request.want.origin()).to_owned()
@@ -376,7 +502,15 @@ impl Flow {
                 Want::Save(_) => Some(request.name.clone()).filter(|name| !name.is_empty()),
                 _ => account.map(|a| a.name.clone()),
             },
-            wrong: request.wrong,
+        };
+        Some(Question {
+            id: request.id,
+            asks: if request.by_pin {
+                Asks::Pin(about)
+            } else {
+                Asks::Password(about)
+            },
+            trouble: request.trouble,
             checking: request.waits_for_core(),
         })
     }
@@ -384,19 +518,54 @@ impl Flow {
     /// The screen was asked to lock and nothing said that it did, so nothing
     /// will say that it is open again either.
     pub fn distrust_screen(&mut self) -> Vec<Do> {
+        self.offer = None;
         let mut out = self.end(Some((NOT_ALLOWED, "The screen is locked.", false)));
         self.open = false;
         out.push(Do::Forget);
         out
     }
 
+    /// What was asked for is done.
+    fn done(&mut self, told: Told, now: Now) -> Vec<Do> {
+        let Some(request) = self.request.take() else {
+            return Vec::new();
+        };
+        let mut out = vec![Do::Tell(request.client, told)];
+        if std::mem::take(&mut self.offer_due) && self.offers_pin && !self.declined {
+            self.asks += 1;
+            self.offer = Some(Offer {
+                id: self.asks,
+                since: now,
+                first: None,
+                saving: false,
+                trouble: None,
+            });
+            out.push(Do::OpenDrawer(self.asks));
+        }
+        out
+    }
+
+    fn typed_new_pin(&mut self, text: Secret) -> Vec<Do> {
+        let Some(offer) = self.offer.as_mut().filter(|o| !o.saving) else {
+            return Vec::new();
+        };
+        offer.trouble = None;
+        match offer.first.take() {
+            None if is_pin(&text) => offer.first = Some(text),
+            None => offer.trouble = Some(Trouble::NotAPin),
+            Some(first) if first == text => {
+                offer.saving = true;
+                return vec![Do::SetPin(text)];
+            }
+            Some(_) => offer.trouble = Some(Trouble::NotTheSame),
+        }
+        Vec::new()
+    }
+
     fn end(&mut self, why: Option<(&str, &str, bool)>) -> Vec<Do> {
         let Some(request) = self.request.take() else {
             return Vec::new();
         };
-        if request.waits_for_core() {
-            self.stale += 1;
-        }
         let mut out = vec![Do::StopReading, Do::Drop];
         if let Some((name, said, show)) = why {
             out.push(failed(request.client, name, said, show));
@@ -417,6 +586,10 @@ impl Flow {
                             It needs a systemd-logind session.";
                 return vec![failed(client, NOT_ALLOWED, said, show)];
             }
+        }
+        // A page's own offer comes up while a PIN is typed.
+        if show {
+            self.offer = None;
         }
         let mut out = Vec::new();
         if let Some(waiting) = &self.request {
@@ -446,7 +619,8 @@ impl Flow {
             finger: Finger::Off,
             misses: 0,
             typing: false,
-            wrong: false,
+            by_pin: false,
+            trouble: None,
             pressed: false,
             want,
         };
@@ -489,16 +663,24 @@ impl Flow {
             Stage::Approving if !request.verified && !request.lacks_account() => {}
             _ => return Vec::new(),
         }
+        self.offer = None;
         request.typing = true;
         request.pressed = true;
         vec![request.show(), Do::OpenDrawer(request.id)]
     }
 
     fn typed(&mut self, id: u32, text: Secret, now: Now) -> Vec<Do> {
+        if self.offer.as_ref().is_some_and(|o| o.id == id) {
+            return self.typed_new_pin(text);
+        }
         let Some(request) = &mut self.request else {
             return Vec::new();
         };
         if request.id != id || !request.typing {
+            return Vec::new();
+        }
+        if request.by_pin && !is_pin(&text) {
+            request.trouble = Some(Trouble::NotAPin);
             return Vec::new();
         }
         request.stage = match request.stage {
@@ -506,6 +688,9 @@ impl Flow {
             Stage::Approving if !request.verified => Stage::Checking,
             _ => return Vec::new(),
         };
+        if request.by_pin {
+            return vec![Do::StopReading, request.show(), Do::CheckPin(text)];
+        }
         if self.barred_until.is_some_and(|until| now < until) {
             request.stage = Stage::Locked;
             return self.end(Some((NOT_ALLOWED, BARRED, true)));
@@ -552,6 +737,7 @@ impl Flow {
             return Vec::new();
         };
         request.stage = Stage::Approving;
+        request.by_pin = self.pin == Pin::Set;
         if request.verified || request.lacks_account() || request.is_offer() {
             return vec![request.show()];
         }
@@ -562,20 +748,36 @@ impl Flow {
     }
 
     fn answered(&mut self, answer: Answer, now: Now) -> Vec<Do> {
-        let after_the_end = self.stale > 0;
-        if after_the_end {
-            self.stale -= 1;
-        }
+        let whose = self.owed.pop_front();
+        let for_offer = whose.is_some() && whose == self.offer.as_ref().map(|o| o.id);
+        let for_request = whose.is_some() && whose == self.request.as_ref().map(|r| r.id);
+        let after_the_end = !for_offer && !for_request;
         match &answer {
             // The screen may have locked since it was typed.
-            Answer::Unlocked if after_the_end => {
+            Answer::Unlocked { .. } if after_the_end => {
                 self.open = false;
                 return vec![Do::Forget];
             }
-            Answer::Unlocked => {
+            Answer::Unlocked { pin } => {
                 self.wrongs = 0;
                 self.open = true;
                 self.used = now;
+                // Whoever used up the tries may have forgotten it.
+                self.offer_due = !pin || self.pin == Pin::Off;
+                self.pin_wrongs = 0;
+                self.pin = if *pin { Pin::Set } else { Pin::Unset };
+            }
+            Answer::PinRight => self.pin_wrongs = 0,
+            Answer::PinWrong => {
+                self.pin_wrongs += 1;
+                if self.pin_wrongs >= PIN_WRONGS {
+                    self.pin = Pin::Off;
+                }
+            }
+            Answer::NoPin => self.pin = Pin::Unset,
+            Answer::PinSet => {
+                self.pin_wrongs = 0;
+                self.pin = Pin::Set;
             }
             Answer::Wrong => {
                 self.wrongs += 1;
@@ -589,29 +791,51 @@ impl Flow {
         if after_the_end {
             return Vec::new();
         }
+        if let Some(offer) = self.offer.as_mut().filter(|_| for_offer) {
+            if answer == Answer::PinSet {
+                self.offer = None;
+            } else {
+                offer.saving = false;
+                offer.trouble = Some(Trouble::NotSaved);
+            }
+            return Vec::new();
+        }
         let Some(request) = &mut self.request else {
             return Vec::new();
         };
         match (&request.stage, answer) {
-            (Stage::Unlocking, Answer::Unlocked) => {
+            (Stage::Unlocking, Answer::Unlocked { .. }) => {
                 request.verified = true;
                 request.typing = false;
                 request.stage = Stage::Finding;
                 vec![Do::FreshSensor, request.want.find()]
             }
-            (Stage::Checking, Answer::Unlocked) => {
+            (Stage::Checking, Answer::Unlocked { .. } | Answer::PinRight) => {
                 request.verified = true;
                 request.typing = false;
                 let mut out = vec![Do::FreshSensor];
                 out.extend(self.finish());
                 out
             }
+            (Stage::Checking, Answer::PinWrong) => {
+                request.trouble = Some(match self.pin {
+                    Pin::Off => Trouble::PinOff,
+                    _ => Trouble::Pin {
+                        left: PIN_WRONGS - self.pin_wrongs,
+                    },
+                });
+                self.approve()
+            }
+            (Stage::Checking, Answer::NoPin) => {
+                request.trouble = None;
+                self.approve()
+            }
             (Stage::Unlocking | Stage::Checking, Answer::Wrong) => {
                 if self.barred_until.is_some_and(|until| now < until) {
                     request.stage = Stage::Approving;
                     return self.end(Some((NOT_ALLOWED, BARRED, true)));
                 }
-                request.wrong = true;
+                request.trouble = Some(Trouble::Password);
                 if matches!(request.stage, Stage::Unlocking) {
                     request.stage = Stage::Locked;
                     return vec![request.show()];
@@ -655,19 +879,13 @@ impl Flow {
                 self.approve()
             }
             (Stage::Finding, Answer::Same) | (Stage::Finishing, Answer::Saved) => {
-                let client = request.client;
-                self.request = None;
-                vec![Do::Tell(client, Told::Saved)]
+                self.done(Told::Saved, now)
             }
             (Stage::Finishing, Answer::Login { name, password }) => {
-                let client = request.client;
-                self.request = None;
-                vec![Do::Tell(client, Told::Login { name, password })]
+                self.done(Told::Login { name, password }, now)
             }
             (Stage::Finishing, Answer::Response(response)) => {
-                let client = request.client;
-                self.request = None;
-                vec![Do::Tell(client, Told::Done { response })]
+                self.done(Told::Done { response }, now)
             }
             (_, Answer::Refused(code)) => {
                 request.stage = Stage::Approving;
@@ -718,6 +936,10 @@ impl Flow {
     }
 
     fn tick(&mut self, now: Now) -> Vec<Do> {
+        let old = |o: &Offer| !o.saving && now.saturating_sub(o.since) >= PATIENCE;
+        if self.offer.as_ref().is_some_and(old) {
+            self.offer = None;
+        }
         match &self.request {
             Some(request)
                 if matches!(request.stage, Stage::Locked | Stage::Approving)
@@ -740,6 +962,7 @@ mod tests {
     use serde_json::json;
 
     const ME: Client = 1;
+    const UNLOCKED: Answer = Answer::Unlocked { pin: false };
 
     struct Trial {
         flow: Flow,
@@ -760,7 +983,7 @@ mod tests {
             let mut trial = Self::new();
             trial.ask(Kind::Get);
             trial.password();
-            trial.on(Event::Core(Answer::Unlocked));
+            trial.on(Event::Core(UNLOCKED));
             trial.on(Event::Gone(ME));
             trial.on(found(&["a"]));
             trial
@@ -866,7 +1089,7 @@ mod tests {
         assert_eq!(finishes(&trial.password()), None);
         assert_eq!(finishes(&trial.on(Event::Core(Answer::Wrong))), None);
         trial.password();
-        let out = trial.on(Event::Core(Answer::Unlocked));
+        let out = trial.on(Event::Core(UNLOCKED));
         assert_eq!(finishes(&out), Some("a"));
     }
 
@@ -900,7 +1123,7 @@ mod tests {
         let mut trial = Trial::new();
         assert!(asks_password(&trial.ask(Kind::Get)));
         trial.password();
-        let out = trial.on(Event::Core(Answer::Unlocked));
+        let out = trial.on(Event::Core(UNLOCKED));
         assert!(out.contains(&Do::Find(ask(Kind::Get))));
         let out = trial.on(found(&["a"]));
         assert!(!out.iter().any(|d| matches!(d, Do::Read(_))));
@@ -918,14 +1141,22 @@ mod tests {
         let out = trial.on(Event::Said(ME, Said::UsePassword));
         let asked = trial.flow.question().unwrap();
         assert!(out.contains(&Do::OpenDrawer(asked.id)));
-        assert_eq!((asked.site.as_str(), asked.wrong), ("a.test", false));
-        assert_eq!(asked.account.as_deref(), Some("user a"));
+        assert_eq!(asked.trouble, None);
+        let about = About {
+            purpose: Purpose::Passkey(Kind::Get),
+            site: "a.test".into(),
+            account: Some("user a".into()),
+        };
+        assert_eq!(asked.asks, Asks::Password(about));
         trial.typed();
         assert!(trial.flow.question().unwrap().checking);
         trial.on(Event::Core(Answer::Wrong));
-        assert!(trial.flow.question().unwrap().wrong);
+        assert_eq!(
+            trial.flow.question().unwrap().trouble,
+            Some(Trouble::Password)
+        );
         trial.typed();
-        trial.on(Event::Core(Answer::Unlocked));
+        trial.on(Event::Core(UNLOCKED));
         assert_eq!(trial.flow.question(), None);
     }
 
@@ -950,7 +1181,7 @@ mod tests {
         trial.password();
         let id = trial.flow.question().unwrap().id;
         assert!(failure(&trial.on(Event::Dismissed(id))).is_some());
-        assert_eq!(finishes(&trial.on(Event::Core(Answer::Unlocked))), None);
+        assert_eq!(finishes(&trial.on(Event::Core(UNLOCKED))), None);
     }
 
     #[test]
@@ -1034,10 +1265,11 @@ mod tests {
             assert!(!out.iter().any(|d| matches!(d, Do::OpenDrawer(_))));
             let out = trial.on(Event::Said(ME, Said::UsePassword));
             assert!(out.iter().any(|d| matches!(d, Do::OpenDrawer(_))));
-            assert_eq!(trial.flow.question().unwrap().purpose, Purpose::Save);
+            let asks = trial.flow.question().unwrap().asks;
+            assert!(matches!(asks, Asks::Password(a) if a.purpose == Purpose::Save));
             trial.typed();
             assert!(trial
-                .on(Event::Core(Answer::Unlocked))
+                .on(Event::Core(UNLOCKED))
                 .contains(&Do::Compare(login())));
             assert_eq!(saves(&trial.on(answer)).is_some(), new);
         }
@@ -1151,7 +1383,7 @@ mod tests {
         trial.ask(Kind::Get);
         trial.password();
         trial.on(Event::Screen(Screen::Locked));
-        assert_eq!(trial.on(Event::Core(Answer::Unlocked)), [Do::Forget]);
+        assert_eq!(trial.on(Event::Core(UNLOCKED)), [Do::Forget]);
         trial.on(Event::Screen(Screen::Open));
         assert!(asks_password(&trial.ask(Kind::Get)));
     }
@@ -1269,7 +1501,7 @@ mod tests {
                 [Do::Tell(ME, Told::Approve { typing: false, .. })]
             ));
             trial.password();
-            let out = trial.on(Event::Core(Answer::Unlocked));
+            let out = trial.on(Event::Core(UNLOCKED));
             let done = |d: &Do| matches!(d, Do::Login { .. } | Do::Save(..));
             assert!(out.iter().any(done), "{out:?}");
         }
@@ -1282,7 +1514,7 @@ mod tests {
         trial.on(Event::Finger(read, Sensor::Off));
         assert_eq!(trial.on(Event::Said(ME, Said::Approve)), []);
         trial.password();
-        let out = trial.on(Event::Core(Answer::Unlocked));
+        let out = trial.on(Event::Core(UNLOCKED));
         assert_eq!(finishes(&out), Some("a"));
     }
 
@@ -1331,7 +1563,7 @@ mod tests {
         let mut trial = Trial::new();
         trial.ask(Kind::Get);
         trial.password();
-        trial.on(Event::Core(Answer::Unlocked));
+        trial.on(Event::Core(UNLOCKED));
         trial.on(found(&["a", "b"]));
         assert_eq!(trial.on(Event::Said(ME, Said::Approve)), []);
         assert_eq!(finishes(&trial.on(choose("b"))), Some("b"));
@@ -1349,5 +1581,248 @@ mod tests {
         assert_eq!(told, Some(NOT_ALLOWED));
         trial.ask(Kind::Create);
         assert!(failure(&trial.on(found(&[]))).is_none());
+    }
+
+    const PIN: &str = "246810";
+
+    /// Open, on a phone with a PIN, and a passkey waiting to be approved.
+    fn with_pin() -> Trial {
+        let mut trial = Trial::new();
+        trial.flow.offers_pin(true);
+        trial.ask(Kind::Get);
+        trial.password();
+        trial.on(Event::Core(Answer::Unlocked { pin: true }));
+        trial.on(Event::Gone(ME));
+        trial.on(found(&["a"]));
+        trial.waiting();
+        trial.on(Event::Said(ME, Said::UsePassword));
+        trial
+    }
+
+    /// Open, on a phone with no PIN, and its first passkey just used.
+    fn without_pin() -> (Trial, Vec<Do>) {
+        let mut trial = Trial::new();
+        trial.flow.offers_pin(true);
+        let out = opened(&mut trial, false);
+        (trial, out)
+    }
+
+    fn opened(trial: &mut Trial, pin: bool) -> Vec<Do> {
+        trial.ask(Kind::Get);
+        trial.password();
+        trial.on(Event::Core(Answer::Unlocked { pin }));
+        trial.on(found(&["a"]));
+        trial.on(Event::Said(ME, Said::Approve));
+        trial.on(Event::Core(Answer::Response(json!({}))))
+    }
+
+    fn enter(trial: &mut Trial, text: &str) -> Vec<Do> {
+        let id = trial.flow.question().map_or(0, |q| q.id);
+        trial.on(Event::Typed(id, Secret::new(text)))
+    }
+
+    fn asks_pin(trial: &Trial) -> bool {
+        let asked = trial.flow.question();
+        asked.is_some_and(|q| matches!(q.asks, Asks::Pin(_)))
+    }
+
+    fn offered(trial: &Trial) -> Option<(bool, Option<Trouble>)> {
+        match trial.flow.question()? {
+            Question {
+                asks: Asks::NewPin { again },
+                trouble,
+                ..
+            } => Some((again, trouble)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_right_pin_approves_what_the_password_would() {
+        let mut trial = with_pin();
+        assert!(asks_pin(&trial));
+        let out = enter(&mut trial, PIN);
+        assert!(out.contains(&Do::CheckPin(Secret::new(PIN))));
+        assert_eq!(finishes(&out), None);
+        let out = trial.on(Event::Core(Answer::PinRight));
+        assert_eq!(finishes(&out), Some("a"));
+    }
+
+    #[test]
+    fn a_shut_vault_never_takes_the_pin() {
+        let mut trial = with_pin();
+        trial.flow.distrust_screen();
+        trial.ask(Kind::Get);
+        trial.on(Event::Said(ME, Said::UsePassword));
+        let asked = trial.flow.question().unwrap();
+        assert!(matches!(asked.asks, Asks::Password(_)));
+        let out = enter(&mut trial, PIN);
+        assert!(out.contains(&Do::Unlock(Secret::new(PIN))));
+    }
+
+    #[test]
+    fn five_wrong_pins_over_any_requests_turn_the_pin_off_until_the_password_is_typed() {
+        let mut trial = with_pin();
+        for left in [4, 3, 2, 1] {
+            enter(&mut trial, "000000");
+            let out = trial.on(Event::Core(Answer::PinWrong));
+            assert_eq!(finishes(&out), None);
+            let trouble = trial.flow.question().unwrap().trouble;
+            assert_eq!(trouble, Some(Trouble::Pin { left }));
+            trial.on(Event::Gone(ME));
+            trial.waiting();
+            trial.on(Event::Said(ME, Said::UsePassword));
+        }
+        enter(&mut trial, "000000");
+        trial.on(Event::Core(Answer::PinWrong));
+        let asked = trial.flow.question().unwrap();
+        assert!(matches!(asked.asks, Asks::Password(_)));
+        assert_eq!(asked.trouble, Some(Trouble::PinOff));
+
+        trial.on(Event::Gone(ME));
+        trial.waiting();
+        trial.on(Event::Said(ME, Said::UsePassword));
+        assert!(!asks_pin(&trial));
+        assert!(enter(&mut trial, PIN).contains(&Do::Unlock(Secret::new(PIN))));
+        trial.on(Event::Core(Answer::Wrong));
+        assert!(!asks_pin(&trial));
+        enter(&mut trial, "typed");
+        let out = trial.on(Event::Core(Answer::Unlocked { pin: true }));
+        assert_eq!(finishes(&out), Some("a"));
+        trial.on(Event::Core(Answer::Response(json!({}))));
+        assert_eq!(offered(&trial), Some((false, None)), "it may be forgotten");
+        trial.waiting();
+        trial.on(Event::Said(ME, Said::UsePassword));
+        assert!(asks_pin(&trial));
+    }
+
+    #[test]
+    fn a_wrong_pin_counts_though_its_request_ended() {
+        let mut trial = with_pin();
+        for _ in 0..5 {
+            enter(&mut trial, "000000");
+            trial.on(Event::Gone(ME));
+            assert_eq!(trial.on(Event::Core(Answer::PinWrong)), []);
+            trial.waiting();
+            trial.on(Event::Said(ME, Said::UsePassword));
+        }
+        assert!(!asks_pin(&trial));
+    }
+
+    #[test]
+    fn what_cannot_be_a_pin_is_not_a_try() {
+        for text in ["", "24681", "24681a", "２４６８１０"] {
+            let mut trial = with_pin();
+            assert_eq!(enter(&mut trial, text), [], "{text}");
+            let asked = trial.flow.question().unwrap();
+            assert_eq!(asked.trouble, Some(Trouble::NotAPin));
+            assert!(!asked.checking && asks_pin(&trial));
+        }
+    }
+
+    #[test]
+    fn a_pin_that_is_gone_from_the_vault_gives_way_to_the_password() {
+        let mut trial = with_pin();
+        enter(&mut trial, PIN);
+        assert_eq!(finishes(&trial.on(Event::Core(Answer::NoPin))), None);
+        let asked = trial.flow.question().unwrap();
+        assert!(matches!(asked.asks, Asks::Password(_)));
+    }
+
+    #[test]
+    fn a_pin_is_offered_once_the_password_has_done_what_it_was_typed_for() {
+        let (mut trial, out) = without_pin();
+        assert!(matches!(
+            out.as_slice(),
+            [Do::Tell(ME, Told::Done { .. }), Do::OpenDrawer(_)]
+        ));
+        assert_eq!(offered(&trial), Some((false, None)));
+        assert_eq!(enter(&mut trial, PIN), []);
+        assert_eq!(offered(&trial), Some((true, None)));
+        assert_eq!(enter(&mut trial, PIN), [Do::SetPin(Secret::new(PIN))]);
+        trial.on(Event::Core(Answer::PinSet));
+        assert_eq!(trial.flow.question(), None);
+        trial.waiting();
+        trial.on(Event::Said(ME, Said::UsePassword));
+        assert!(asks_pin(&trial));
+    }
+
+    #[test]
+    fn a_new_pin_is_typed_twice_the_same_and_has_six_digits() {
+        let (mut trial, _) = without_pin();
+        enter(&mut trial, "24681");
+        assert_eq!(offered(&trial), Some((false, Some(Trouble::NotAPin))));
+        enter(&mut trial, PIN);
+        assert_eq!(enter(&mut trial, "246811"), []);
+        assert_eq!(offered(&trial), Some((false, Some(Trouble::NotTheSame))));
+        enter(&mut trial, PIN);
+        enter(&mut trial, PIN);
+        trial.on(Event::Core(Answer::Error("full".into())));
+        assert_eq!(offered(&trial), Some((false, Some(Trouble::NotSaved))));
+    }
+
+    #[test]
+    fn no_pin_is_offered_without_a_touchscreen_or_with_a_pin_or_after_not_now() {
+        let mut trial = Trial::new();
+        opened(&mut trial, false);
+        assert_eq!(offered(&trial), None);
+
+        let mut trial = Trial::new();
+        trial.flow.offers_pin(true);
+        opened(&mut trial, true);
+        assert_eq!(offered(&trial), None);
+
+        let (mut trial, _) = without_pin();
+        let id = trial.flow.question().unwrap().id;
+        trial.on(Event::Dismissed(id));
+        assert_eq!(offered(&trial), None);
+        trial.flow.distrust_screen();
+        opened(&mut trial, false);
+        assert_eq!(offered(&trial), None);
+    }
+
+    #[test]
+    fn a_pin_on_offer_gives_way_to_a_request_and_to_the_lock_and_to_time() {
+        let (mut trial, _) = without_pin();
+        trial.ask(Kind::Get);
+        assert_eq!(offered(&trial), None);
+
+        let (mut trial, _) = without_pin();
+        trial.on(Event::Screen(Screen::Locked));
+        assert_eq!(offered(&trial), None);
+
+        let (mut trial, _) = without_pin();
+        trial.now += PATIENCE;
+        trial.on(Event::Tick);
+        assert_eq!(offered(&trial), None);
+    }
+
+    #[test]
+    fn a_page_s_own_offer_leaves_the_pin_being_set() {
+        let (mut trial, _) = without_pin();
+        enter(&mut trial, PIN);
+        trial.on(Event::Said(ME, Said::Save(login())));
+        assert_eq!(enter(&mut trial, PIN), [Do::SetPin(Secret::new(PIN))]);
+        assert_eq!(offers(&trial.on(differs())), Some(true));
+        assert!(trial.flow.question().unwrap().checking);
+        trial.on(Event::Core(Answer::PinSet));
+        assert_eq!(trial.flow.question(), None);
+    }
+
+    #[test]
+    fn a_locked_vault_opens_with_the_pin_for_a_login() {
+        const LIMIT: Duration = Duration::from_secs(600);
+        let mut trial = with_pin();
+        trial.on(Event::Gone(ME));
+        trial.flow.lock_after(Some(LIMIT));
+        trial.now += LIMIT;
+        let origin = "https://a.test".to_owned();
+        trial.on(Event::Said(ME, Said::Fill { origin }));
+        trial.on(found(&["a"]));
+        trial.on(Event::Said(ME, Said::UsePassword));
+        assert!(asks_pin(&trial));
+        enter(&mut trial, PIN);
+        let out = trial.on(Event::Core(Answer::PinRight));
+        assert!(out.iter().any(|d| matches!(d, Do::Login { .. })));
     }
 }
