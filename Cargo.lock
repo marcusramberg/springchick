@@ -3081,6 +3081,7 @@ dependencies = [
  "serde_json",
  "unicode-width",
  "webxy-vault",
+ "zeroize",
 ]
 
 [[package]]
@@ -3099,7 +3100,6 @@ dependencies = [
  "skia-safe",
  "webxy-vault",
  "winit 0.30.13",
- "zeroize",
 ]
 
 [[package]]

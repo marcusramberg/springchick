@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod form;
 pub mod list;
 
 use webxy_vault::pwdxy::{Field, CLEARS};

@@ -5,7 +5,6 @@
 
 mod app;
 mod draw;
-mod form;
 mod layout;
 
 use std::os::unix::process::CommandExt;
@@ -26,8 +25,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key as Pressed, ModifiersState, NamedKey};
 use winit::window::{ImePurpose, WindowId};
 
-use app::{App, Do, Event, Key, Target};
+use app::{App, Do, Event, Target};
 use layout::{Picture, Scroll, Sheet};
+use pwdxy::form::Key;
 
 const USAGE: &str = "\
 usage: pwdxy-window [--touch]

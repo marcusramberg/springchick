@@ -1,6 +1,7 @@
 //! Where everything is, in logical px.
 
 use chrono::{Local, TimeZone};
+use pwdxy::form::{Form, NAMES, PASSWORD};
 use sc_controls_shell::metrics::*;
 use sc_controls_shell::{elide, wrap, Measure, Rect, RowBox};
 use sc_controls_skia::parts::Align;
@@ -9,7 +10,6 @@ use webxy_vault::pwdxy::{Entry, Field};
 use webxy_vault::wire::Finger;
 
 use crate::app::{choice, line, Act, App, Locked, Now, Target, View, CHOICES};
-use crate::form::{Form, NAMES, PASSWORD};
 
 /// From here on the login is beside the list.
 const WIDE: f32 = 700.0;
@@ -941,7 +941,8 @@ fn why_locked(locked: &Locked) -> &'static str {
 mod tests {
     use super::*;
     use crate::app::tests::{given, opened};
-    use crate::app::{Event, Key};
+    use crate::app::Event;
+    use pwdxy::form::Key;
     use webxy_vault::pwdxy::Told;
 
     struct Mono;

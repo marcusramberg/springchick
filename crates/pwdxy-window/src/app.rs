@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use pwdxy::form::{Edit, Form, Key, NAMES, PASSWORD};
 use pwdxy::list::{List, Took};
 use sc_config::VaultLock;
 use sc_controls_shell as shell;
@@ -10,30 +11,10 @@ use webxy_vault::pwdxy::{Deed, Entry, Field, Said, Told, Want, CLEARS, TAKEN_BAC
 use webxy_vault::secret::Secret;
 use webxy_vault::wire::Finger;
 
-use crate::form::{Edit, Form, NAMES, PASSWORD};
-
 /// Seconds since 1970.
 pub type Now = u64;
 
 pub const CHOICES: [VaultLock; 3] = [VaultLock::TenMinutes, VaultLock::Day, VaultLock::Restart];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Char(char),
-    Ctrl(char),
-    Enter,
-    Escape,
-    Tab,
-    BackTab,
-    Up,
-    Down,
-    Left,
-    Right,
-    Home,
-    End,
-    Backspace,
-    Delete,
-}
 
 /// What a key does, and a press on the word for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

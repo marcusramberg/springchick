@@ -7,6 +7,24 @@ use zeroize::Zeroizing;
 /// No reallocation leaves a copy behind before a text is longer than this.
 const ROOM: usize = 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Ctrl(char),
+    Enter,
+    Escape,
+    Tab,
+    BackTab,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+}
+
 pub struct Text {
     text: Zeroizing<String>,
     /// In bytes.
