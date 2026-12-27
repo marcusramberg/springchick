@@ -1,4 +1,5 @@
 """A logind session and a fingerprint sensor on a system bus of the trial's own."""
+import sys
 import dbus, dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
@@ -85,7 +86,7 @@ class Sensor(dbus.service.Object):
         real.Lock()
 
 
-names = [dbus.service.BusName(n, bus) for n in ("org.freedesktop.login1", "net.reactivated.Fprint")]
+names = [dbus.service.BusName(n, bus) for n in ("org.freedesktop.login1", "net.reactivated.Fprint")[:1 if "--no-sensor" in sys.argv else 2]]
 auto = Session(bus, "/org/freedesktop/login1/session/auto")
 real = Session(bus, "/org/freedesktop/login1/session/_31")
 manager = Manager(bus, "/org/freedesktop/login1")

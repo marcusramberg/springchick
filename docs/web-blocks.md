@@ -216,7 +216,7 @@ window code in it; `crates/webxy-vaultd/core/hook.cmake` adds it to KeePassXC's
 build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
 
 - KeePassXC's code tells every site that the user was verified, whatever the
-  site asked for. So every use takes a finger or the vault's password.
+  site asked for. So every use takes a finger, the vault's PIN or its password.
 - The vault's password is typed into springchick's drawer and never into webxy,
   whose messages have no place for one. The drawer is a tool of the agent's
   (`docs/controls.md`), and opens only when webxy's own drawer is told to use the
@@ -228,6 +228,12 @@ build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
 - A fingerprint sensor says yes or no and holds no key. The vault's key is in
   the core's memory from the first password until the agent ends, and is never
   written down.
+- A PIN of six digits is found in no time by whoever can try them all. So its
+  hash is in the vault itself, under this device's own name, where the vault's
+  password comes first: it does not work before that is typed after a restart. The
+  tries are counted over all requests, and after five wrong ones the PIN is off
+  until the password is typed. One is offered on a device with a touchscreen, when
+  what the password was typed for is done.
 - KeePassXC's code also says that nothing framed the page. So the scripts go
   into the top frame only.
 - The page's script can be read and changed by the page. The relay is in a

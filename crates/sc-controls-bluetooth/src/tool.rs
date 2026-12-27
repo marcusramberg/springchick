@@ -885,6 +885,7 @@ impl Tool {
                     label,
                     secret: false,
                     enter: None,
+                    cancel: None,
                     code,
                     entered,
                     error: None,

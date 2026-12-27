@@ -61,6 +61,7 @@ pub(crate) mod wash {
     /// The drawer's outline and the rule over its keys.
     pub const HAIRLINE: f32 = 0.16;
     pub const HOVER: f32 = 0.06;
+    pub const PAD: f32 = 0.08;
     pub const LIT: f32 = 0.62;
     /// On, but idle.
     pub const IDLE: f32 = 0.35;

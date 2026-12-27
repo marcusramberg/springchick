@@ -12,6 +12,8 @@ use webxy_vault::wire::{Account, Ask, Login};
 
 pub enum Op {
     Unlock(Secret),
+    CheckPin(Secret),
+    SetPin(Secret),
     Find(Ask),
     Finish(String),
     Logins(String),
@@ -33,6 +35,8 @@ impl Op {
     fn line(&self) -> String {
         let said = match self {
             Op::Unlock(password) => json!({"op": "unlock", "password": password.expose()}),
+            Op::CheckPin(pin) => json!({"op": "pin", "pin": pin.expose()}),
+            Op::SetPin(pin) => json!({"op": "set_pin", "pin": pin.expose()}),
             Op::Find(ask) => json!({
                 "op": "find", "kind": ask.kind, "origin": ask.origin, "publicKey": ask.public_key,
             }),
@@ -143,7 +147,16 @@ pub fn read(line: &str) -> Answer {
         return Answer::Saved;
     }
     if said["ok"] == true {
-        return Answer::Unlocked;
+        return Answer::Unlocked {
+            pin: said["pin"] == true,
+        };
+    }
+    match said["pin"].as_str() {
+        Some("right") => return Answer::PinRight,
+        Some("wrong") => return Answer::PinWrong,
+        Some("none") => return Answer::NoPin,
+        Some("set") => return Answer::PinSet,
+        _ => {}
     }
     Answer::Error("something unexpected".into())
 }
@@ -191,7 +204,14 @@ mod tests {
 
     #[test]
     fn what_the_core_says_is_read_and_nothing_unknown_opens_the_vault() {
-        assert_eq!(read(r#"{"ok":true}"#), Answer::Unlocked);
+        for (said, pin) in [
+            (r#"{"ok":true}"#, false),
+            (r#"{"ok":true,"pin":true}"#, true),
+        ] {
+            assert_eq!(read(said), Answer::Unlocked { pin });
+        }
+        assert_eq!(read(r#"{"pin":"right"}"#), Answer::PinRight);
+        assert_eq!(read(r#"{"pin":"wrong"}"#), Answer::PinWrong);
         assert_eq!(read(r#"{"wrong":"Invalid credentials"}"#), Answer::Wrong);
         assert_eq!(read(r#"{"refused":28}"#), Answer::Refused(28));
         assert_eq!(read(r#"{"matches":2}"#), Answer::Matches(2));
@@ -202,7 +222,14 @@ mod tests {
             read(&format!(r#"{{"entries":[{entry}]}}"#)),
             Answer::Entries(vec![one])
         );
-        for odd in ["", "{}", "[]", r#"{"ok":1}"#, r#"{"ok":"true"}"#] {
+        for odd in [
+            "",
+            "{}",
+            "[]",
+            r#"{"ok":1}"#,
+            r#"{"ok":"true"}"#,
+            r#"{"pin":true}"#,
+        ] {
             assert!(matches!(read(odd), Answer::Error(_)), "{odd}");
         }
     }

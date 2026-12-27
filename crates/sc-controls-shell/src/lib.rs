@@ -21,8 +21,8 @@ use zeroize::Zeroize;
 pub use chart::{ninths, Chart, Grade};
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    ago, metrics, ChartBox, CodeLine, Fit, Hint, Hit, Item, Layout, Measure, MeterBox, PromptBox,
-    QrBox, Rect, RowBox, StatusBlock, SwitchRow,
+    ago, metrics, ChartBox, CodeLine, Fit, Hint, Hit, Item, Layout, Measure, MeterBox, PadKey,
+    PromptBox, QrBox, Rect, RowBox, StatusBlock, SwitchRow,
 };
 pub use qr::Qr;
 
@@ -345,6 +345,7 @@ impl Shell {
         };
         let keeping = model.confirm.as_ref().filter(|c| c.seconds.is_some());
         match hit {
+            Hit::Key(key) => return self.key(model, *key),
             // While a change waits to be kept, a press on a row keeps it.
             Hit::Row(_) | Hit::Slider(_) if keeping.is_some() => {
                 if let Some(confirm) = keeping {
@@ -379,7 +380,6 @@ impl Shell {
                     verb: v.id.clone(),
                 }));
             }
-            Hit::Key(key) => return self.key(model, *key),
             Hit::Inside => {}
             Hit::Outside => {
                 out.messages = self.close(model);
@@ -644,7 +644,7 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
             false => vec![(ENTER.into(), enter.into()), ("esc".into(), esc.into())],
         };
         if let Some(enter) = &prompt.enter {
-            return pair(enter, "cancel");
+            return pair(enter, prompt.cancel.as_deref().unwrap_or("cancel"));
         }
         return match prompt.kind {
             // A password joins a network; anything else typed is sent.
@@ -1135,14 +1135,14 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_may_name_what_enter_does() {
+    fn a_prompt_may_name_what_its_keys_do() {
         let mut m = fixtures::model(1);
         m.prompt = Some(sc_controls_model::Prompt {
             enter: Some("sign in".into()),
+            cancel: Some("not now".into()),
             ..fixtures::prompt("a", None)
         });
-        let enter = (ENTER.to_string(), "sign in".to_string());
-        assert!(footer(&m, None).contains(&enter));
+        assert_eq!(keys_of(&m), ["↵ sign in", "esc not now"]);
     }
 
     #[test]

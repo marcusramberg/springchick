@@ -344,6 +344,9 @@ pub struct Prompt {
     /// What Enter does, as the footer names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<String>,
+    /// And what Escape does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<String>,
     /// What to compare, or to type on the other device: `482 913`. A code
     /// is there to be seen; what is typed in answer never comes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -68,14 +68,14 @@ impl Request {
         Do::Reply(self.client, told)
     }
 
-    pub(super) fn about(&self, want: &Want) -> About {
-        match want {
-            Want::Pwdxy(peer, wish) if peer.face == Face::Terminal => About::Terminal {
+    pub(super) fn who(&self) -> Who {
+        match &self.want {
+            Want::Pwdxy(peer, wish) if peer.face == Face::Terminal => Who::Terminal {
                 entry: self.name.clone(),
                 want: wish.clone(),
                 by: peer.by.clone(),
             },
-            _ => About::Window,
+            _ => Who::Window,
         }
     }
 }
@@ -128,6 +128,10 @@ impl Flow {
             return out;
         }
         let verified = open && (!terminal || is_free(&wish));
+        // The window's own asking goes on while a PIN is chosen in the drawer.
+        if terminal && !verified {
+            self.offer = None;
+        }
         let name = match &wish {
             Wish::To { entry, .. } => entry.clone(),
             Wish::Add(fields) => fields.title.clone().unwrap_or_default(),
@@ -169,6 +173,9 @@ impl Flow {
 
     /// The one before this question took it along: it is opened again.
     pub(super) fn drawer_is_gone(&mut self, id: u32) -> Vec<Do> {
+        if self.offer.as_ref().is_some_and(|o| o.id == id) {
+            return vec![Do::OpenDrawer(id)];
+        }
         match &mut self.request {
             Some(request) if request.id == id && !request.waits_for_core() => {
                 if !request.is_terminal() {
@@ -216,10 +223,10 @@ impl Flow {
         let deed = request.is_terminal_deed();
         let ask = match wish.clone() {
             Wish::Open => {
-                let client = request.client;
-                self.request = None;
                 self.unlocked(now);
-                return vec![Do::StopReading, Do::Reply(client, Reply::Opened)];
+                let mut out = vec![Do::StopReading];
+                out.extend(self.done(now, |client| Do::Reply(client, Reply::Opened)));
+                return out;
             }
             Wish::List => Do::List,
             Wish::Add(fields) => Do::Add(fields),
@@ -243,47 +250,48 @@ impl Flow {
         let Some(request) = &mut self.request else {
             return Vec::new();
         };
-        let client = request.client;
         let deed = match &request.want {
             Want::Pwdxy(_, Wish::To { deed, .. }) => Some(deed.clone()),
             _ => None,
         };
-        let done = match (&request.stage, answer) {
+        match (&request.stage, answer) {
             (Stage::Finding, Answer::Looked(entry)) => {
                 (request.chosen, request.name) = (entry.id, entry.title);
-                return match request.verified {
+                match request.verified {
                     true => self.finish(now),
                     false => self.approve(),
-                };
+                }
             }
             (Stage::Finding, Answer::Matches(count)) => {
                 request.matches = Some(count);
                 // A locked vault does not say what it lacks until it is asked for.
                 let tells = request.verified || !self.locked(now);
-                return match tells {
+                match tells {
                     true => self.finish(now),
                     false => self.approve(),
-                };
+                }
+            }
+            (Stage::Finishing, Answer::Given { text, left }) => {
+                self.done(now, |client| match deed {
+                    Some(Deed::Copy(field)) => Do::Copy(client, text, field),
+                    _ => Do::Reply(client, Reply::Given { text, left }),
+                })
             }
             (Stage::Finishing, Answer::Entries(entries)) => {
-                Do::Reply(client, Reply::Entries(entries))
+                self.done(now, |client| Do::Reply(client, Reply::Entries(entries)))
             }
-            (Stage::Finishing, Answer::Given { text, left }) => match deed {
-                Some(Deed::Copy(field)) => Do::Copy(client, text, field),
-                _ => Do::Reply(client, Reply::Given { text, left }),
-            },
             (Stage::Finishing, Answer::Generated(text)) => {
-                Do::Reply(client, Reply::Generated(text))
+                self.done(now, |client| Do::Reply(client, Reply::Generated(text)))
             }
-            (Stage::Finishing, Answer::Done) => Do::Reply(client, Reply::Done),
+            (Stage::Finishing, Answer::Done) => {
+                self.done(now, |client| Do::Reply(client, Reply::Done))
+            }
             _ => {
                 request.stage = Stage::Approving;
                 let said = "The vault did not answer as asked.";
-                return self.end(Some((NOT_ALLOWED, said, true)));
+                self.end(Some((NOT_ALLOWED, said, true)))
             }
-        };
-        self.request = None;
-        vec![done]
+        }
     }
 }
 
@@ -298,6 +306,7 @@ pub fn copied(field: Field) -> Reply {
 mod tests {
     use super::*;
 
+    const UNLOCKED: Answer = Answer::Unlocked { pin: false };
     const WINDOW: Client = 7;
     const TERMINAL: Client = 8;
     const WEBXY: Client = 9;
@@ -330,7 +339,7 @@ mod tests {
             trial.want(WINDOW, Wish::Open);
             trial.on(Event::Asked(WINDOW, Said::UsePassword));
             trial.typed();
-            let out = trial.on(Event::Core(Answer::Unlocked));
+            let out = trial.on(Event::Core(UNLOCKED));
             assert!(out.contains(&Do::Reply(WINDOW, Reply::Opened)), "{out:?}");
             trial
         }
@@ -346,6 +355,10 @@ mod tests {
         fn typed(&mut self) -> Vec<Do> {
             let id = self.flow.question().map_or(0, |q| q.id);
             self.on(Event::Typed(id, Secret::new("typed")))
+        }
+
+        fn asks_password(&self) -> bool {
+            matches!(self.flow.question().unwrap().asks, Asks::Password(_))
         }
 
         /// The drawer comes up, and a finger that is known touches the sensor.
@@ -516,11 +529,16 @@ mod tests {
         assert!(out.contains(&Do::OpenDrawer(question.id)));
         assert_eq!(read(&out), None);
         assert_eq!(
-            question.about,
-            About::Terminal {
-                entry: "Havn Forge".into(),
-                want: to("forge", Deed::Copy(Field::Password)),
-                by: "fish in foot".into(),
+            question.asks,
+            Asks::Finger {
+                who: Who::Terminal {
+                    entry: "Havn Forge".into(),
+                    want: to("forge", Deed::Copy(Field::Password)),
+                    by: "fish in foot".into(),
+                },
+                finger: Finger::Off,
+                misses: 0,
+                pin: false,
             }
         );
         assert_eq!(trial.on(Event::Drawer(question.id + 1)), []);
@@ -574,17 +592,20 @@ mod tests {
             trial.on(looked());
             let id = trial.flow.question().unwrap().id;
             let read = read(&trial.on(Event::Drawer(id))).unwrap();
-            assert!(trial.flow.question().unwrap().finger.is_some());
+            assert!(!trial.asks_password());
             trial.on(match picked {
                 true => Event::PickedPassword(id),
                 false => Event::Finger(read, Sensor::Off),
             });
-            assert_eq!(trial.flow.question().unwrap().finger, None);
+            assert!(trial.asks_password());
             trial.typed();
             assert!(!acts(&trial.on(Event::Core(Answer::Wrong))));
-            assert!(trial.flow.question().unwrap().wrong);
+            assert_eq!(
+                trial.flow.question().unwrap().trouble,
+                Some(Trouble::Password)
+            );
             trial.typed();
-            assert!(acts(&trial.on(Event::Core(Answer::Unlocked))));
+            assert!(acts(&trial.on(Event::Core(UNLOCKED))));
         }
     }
 
@@ -628,7 +649,7 @@ mod tests {
         let mut trial = Trial::new();
         trial.want(TERMINAL, to("forge", Deed::Show(Field::Password)));
         trial.typed();
-        trial.on(Event::Core(Answer::Unlocked));
+        trial.on(Event::Core(UNLOCKED));
         assert!(acts(&trial.on(looked())));
         trial.on(given());
         assert_eq!(failure(&trial.want(WINDOW, Wish::List)), Some(LOCKED));
@@ -765,5 +786,47 @@ mod tests {
         }
         assert_eq!(copied(Field::Password), Reply::Copied { clears: Some(30) });
         assert_eq!(copied(Field::Username), Reply::Copied { clears: None });
+    }
+
+    #[test]
+    fn with_no_sensor_the_vaults_pin_approves_one_deed_at_a_time() {
+        let mut trial = Trial::new();
+        trial.want(TERMINAL, to("forge", Deed::Delete));
+        trial.typed();
+        trial.on(Event::Core(Answer::Unlocked { pin: true }));
+        trial.on(looked());
+        trial.on(Event::Core(Answer::Done));
+        for _ in 0..2 {
+            trial.want(TERMINAL, to("forge", Deed::Show(Field::Password)));
+            trial.on(looked());
+            let id = trial.flow.question().unwrap().id;
+            let read = read(&trial.on(Event::Drawer(id))).unwrap();
+            trial.on(Event::Finger(read, Sensor::Off));
+            let asks = trial.flow.question().unwrap().asks;
+            assert!(matches!(asks, Asks::Pin(Who::Terminal { .. })), "{asks:?}");
+            assert!(!acts(&trial.on(Event::Typed(id, Secret::new("246810")))));
+            assert!(acts(&trial.on(Event::Core(Answer::PinRight))));
+            trial.on(given());
+        }
+        assert_eq!(failure(&trial.want(WINDOW, Wish::List)), Some(LOCKED));
+    }
+
+    #[test]
+    fn the_window_lists_on_while_a_pin_is_chosen_in_the_drawer() {
+        let mut trial = Trial::new();
+        trial.flow.offers_pin(true);
+        trial.want(WINDOW, Wish::Open);
+        trial.on(Event::Asked(WINDOW, Said::UsePassword));
+        trial.typed();
+        trial.on(Event::Core(UNLOCKED));
+        let chooses = |trial: &Trial| {
+            let asks = trial.flow.question().map(|q| q.asks);
+            matches!(asks, Some(Asks::NewPin { .. }))
+        };
+        assert!(chooses(&trial));
+        let id = trial.flow.question().unwrap().id;
+        assert_eq!(trial.on(Event::DrawerGone(id)), [Do::OpenDrawer(id)]);
+        assert!(trial.want(WINDOW, Wish::List).contains(&Do::List));
+        assert!(chooses(&trial));
     }
 }

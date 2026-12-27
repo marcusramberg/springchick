@@ -8,7 +8,7 @@ use sc_controls_model::{
     ExposeSecret, Model, Prompt, PromptKind, Row, Scope, SecretString, Section, Status, Tone, Verb,
 };
 use sc_controls_server::{Publisher, Server, Tool};
-use webxy_vault::flow::{About, Event, Purpose, Question};
+use webxy_vault::flow::{About, Asks, Event, Purpose, Question, Trouble, Who};
 use webxy_vault::names::{plain, short_host, site_host};
 use webxy_vault::pwdxy::{Deed, Fields, Want};
 use webxy_vault::secret::Secret;
@@ -30,14 +30,15 @@ struct Words {
     name: String,
     sub: String,
     /// What the finger is for.
-    label: String,
-    password: &'static str,
+    finger: String,
+    /// And the password or the PIN, where that is not plain.
+    typed: Option<String>,
     enter: &'static str,
 }
 
-fn webxy(purpose: Purpose, site: &str, account: Option<&str>) -> Words {
-    let name = account.map(plain);
-    let (doing, enter) = match (purpose, &name) {
+fn webxy(about: &About) -> Words {
+    let name = about.account.as_deref().map(plain);
+    let (doing, enter) = match (about.purpose, &name) {
         (Purpose::Passkey(Kind::Get), Some(name)) => (format!("sign in as {name}"), "sign in"),
         (Purpose::Passkey(Kind::Get), None) => ("sign in".into(), "sign in"),
         (Purpose::Passkey(Kind::Create), None) => ("make a passkey".into(), "make passkey"),
@@ -47,10 +48,10 @@ fn webxy(purpose: Purpose, site: &str, account: Option<&str>) -> Words {
         (Purpose::Save, None) => ("save the password".into(), "save"),
     };
     Words {
-        name: short_host(site, ROOM),
+        name: short_host(&about.site, ROOM),
         sub: format!("webxy: {doing}"),
-        label: String::new(),
-        password: "Vault password",
+        finger: String::new(),
+        typed: None,
         enter,
     }
 }
@@ -70,17 +71,19 @@ fn changes(fields: &Fields) -> String {
 }
 
 fn terminal(entry: &str, want: &Want, by: &str) -> Words {
-    let (deed, asks): (&'static str, String) = match want {
+    let mut typed = "for a terminal".to_owned();
+    let (deed, finger): (&'static str, String) = match want {
         Want::To { deed, .. } => match deed {
             Deed::Show(field) | Deed::Copy(field) => {
                 let deed = match deed {
                     Deed::Copy(_) => "copy",
                     _ => "show",
                 };
-                (deed, format!("a terminal asks for this {}", field))
+                (deed, format!("a terminal asks for this {field}"))
             }
             Deed::Change(fields) => {
                 let changes = changes(fields);
+                typed = format!("for a terminal to change {changes}");
                 ("change", format!("a terminal asks to change {changes}"))
             }
             Deed::Delete => ("delete", "a terminal asks to delete this login".into()),
@@ -96,8 +99,8 @@ fn terminal(entry: &str, want: &Want, by: &str) -> Words {
             entry => plain(entry),
         },
         sub: format!("{deed} · started by {}", plain(by)),
-        label: asks,
-        password: "vault password, for a terminal",
+        finger,
+        typed: Some(typed),
         enter: deed,
     }
 }
@@ -111,6 +114,35 @@ fn wrong_finger(finger: Finger, misses: u32) -> Option<String> {
     }
 }
 
+fn trouble(what: Trouble) -> String {
+    match what {
+        Trouble::Password => "That password is wrong.".into(),
+        Trouble::Pin { left: 1 } => "That PIN is wrong. 1 try left.".into(),
+        Trouble::Pin { left } => format!("That PIN is wrong. {left} tries left."),
+        Trouble::PinOff => {
+            "That PIN is wrong, and off after five tries. The vault password turns it on again."
+                .into()
+        }
+        Trouble::NotAPin => "A PIN has six digits or more.".into(),
+        Trouble::NotTheSame => "The two were not the same. Choose it again.".into(),
+        Trouble::NotSaved => "The vault did not save it. Try again.".into(),
+    }
+}
+
+fn words(who: &Who) -> Words {
+    match who {
+        Who::Webxy(about) => webxy(about),
+        Who::Window => Words {
+            name: "Passwords".into(),
+            sub: "open the vault".into(),
+            finger: String::new(),
+            typed: None,
+            enter: "unlock",
+        },
+        Who::Terminal { entry, want, by } => terminal(entry, want, by),
+    }
+}
+
 /// springchick closes a drawer whose tool has nothing to show.
 pub fn model(question: Option<&Question>) -> Model<()> {
     let Some(asked) = question else {
@@ -119,49 +151,78 @@ pub fn model(question: Option<&Question>) -> Model<()> {
             ..Model::absent(TITLE, "nothing is asking for the vault's password")
         };
     };
-    let row = asked.id.to_string();
-    let words = match &asked.about {
-        About::Webxy {
-            purpose,
-            site,
-            account,
-        } => webxy(*purpose, site, account.as_deref()),
-        About::Window => Words {
-            name: "Passwords".into(),
-            sub: "open the vault".into(),
-            label: String::new(),
-            password: "Vault password",
-            enter: "unlock",
+    let typed = |what: &str, words: &Words| Prompt {
+        label: match &words.typed {
+            Some(why) => format!("{what}, {why}"),
+            None => what.into(),
         },
-        About::Terminal { entry, want, by } => terminal(entry, want, by),
+        secret: true,
+        enter: Some(words.enter.into()),
+        error: asked.trouble.map(trouble),
+        ..Prompt::default()
     };
-    let prompt = match asked.finger {
-        Some((finger, misses)) => Prompt {
-            row: row.clone(),
-            kind: PromptKind::Finger,
-            label: words.label,
-            code: Some("Touch the sensor".into()),
-            error: wrong_finger(finger, misses),
-            ..Prompt::default()
-        },
-        None => Prompt {
-            row: row.clone(),
-            label: words.password.into(),
-            secret: true,
-            enter: Some(words.enter.into()),
-            error: asked.wrong.then(|| "That password is wrong.".into()),
-            ..Prompt::default()
-        },
+    let mut verbs = Vec::new();
+    let (words, prompt) = match &asked.asks {
+        Asks::Password(who) => {
+            let words = words(who);
+            let prompt = typed("Vault password", &words);
+            (words, prompt)
+        }
+        Asks::Pin(who) => {
+            let words = words(who);
+            let prompt = Prompt {
+                kind: PromptKind::Number,
+                ..typed("PIN", &words)
+            };
+            (words, prompt)
+        }
+        Asks::Finger {
+            who,
+            finger,
+            misses,
+            pin,
+        } => {
+            let words = words(who);
+            let other = match pin {
+                true => "use the PIN",
+                false => "use the password",
+            };
+            verbs.push(Verb::new(PASSWORD, "p", other, Scope::Row));
+            let prompt = Prompt {
+                kind: PromptKind::Finger,
+                label: words.finger.clone(),
+                code: Some("Touch the sensor".into()),
+                error: wrong_finger(*finger, *misses),
+                ..Prompt::default()
+            };
+            (words, prompt)
+        }
+        Asks::NewPin { again } => {
+            let (label, enter) = match again {
+                false => ("six digits or more", "next"),
+                true => ("the same once more", "set PIN"),
+            };
+            let words = Words {
+                name: "Set a PIN for this device".into(),
+                sub: "in place of the vault password".into(),
+                finger: String::new(),
+                typed: None,
+                enter,
+            };
+            let prompt = Prompt {
+                kind: PromptKind::Number,
+                cancel: Some("not now".into()),
+                ..typed(label, &words)
+            };
+            (words, prompt)
+        }
     };
-    let verbs = match asked.finger {
-        Some(_) => vec![Verb::new(PASSWORD, "p", "use the password", Scope::Row)],
-        None => Vec::new(),
-    };
+    let id = asked.id.to_string();
     Model {
         title: TITLE.into(),
         sections: vec![Section {
             rows: vec![Row {
-                id: row,
+                id: id.clone(),
                 name: words.name,
                 sub: Some(words.sub),
                 verbs: verbs.iter().map(|verb| verb.id.clone()).collect(),
@@ -170,7 +231,7 @@ pub fn model(question: Option<&Question>) -> Model<()> {
             ..Section::default()
         }],
         verbs,
-        prompt: (!asked.checking).then_some(prompt),
+        prompt: (!asked.checking).then_some(Prompt { row: id, ..prompt }),
         status: asked
             .checking
             .then(|| Status::new("checking…", Some(Tone::Progress))),
@@ -287,26 +348,37 @@ mod tests {
     fn asked() -> Question {
         Question {
             id: 7,
-            about: About::Webxy {
-                purpose: Purpose::Passkey(Kind::Get),
-                site: "a.test".into(),
-                account: Some("fox".into()),
-            },
-            wrong: false,
+            asks: Asks::Password(Who::Webxy(about())),
+            trouble: None,
             checking: false,
-            finger: None,
+        }
+    }
+
+    fn about() -> About {
+        About {
+            purpose: Purpose::Passkey(Kind::Get),
+            site: "a.test".into(),
+            account: Some("fox".into()),
         }
     }
 
     fn by_terminal(want: Want) -> Question {
         Question {
-            about: About::Terminal {
-                entry: "Havn Forge".into(),
-                want,
-                by: "fish in foot".into(),
+            asks: Asks::Finger {
+                who: who(want),
+                finger: Finger::Reading,
+                misses: 0,
+                pin: false,
             },
-            finger: Some((Finger::Reading, 0)),
             ..asked()
+        }
+    }
+
+    fn who(want: Want) -> Who {
+        Who::Terminal {
+            entry: "Havn Forge".into(),
+            want,
+            by: "fish in foot".into(),
         }
     }
 
@@ -327,20 +399,27 @@ mod tests {
         assert_eq!(shown.verbs[0].label, "use the password");
 
         let missed = Question {
-            finger: Some((Finger::Missed, 1)),
-            ..by_terminal(to(Deed::Delete))
+            asks: Asks::Finger {
+                who: who(to(Deed::Delete)),
+                finger: Finger::Missed,
+                misses: 1,
+                pin: true,
+            },
+            ..asked()
         };
-        let prompt = model(Some(&missed)).prompt.unwrap();
+        let shown = model(Some(&missed));
+        assert_eq!(shown.verbs[0].label, "use the PIN");
+        let prompt = shown.prompt.unwrap();
         assert_eq!(prompt.error.as_deref(), Some("Not this finger · 1 try"));
 
         let typing = Question {
-            finger: None,
-            ..by_terminal(to(Deed::Show(Field::Code)))
+            asks: Asks::Password(who(to(Deed::Show(Field::Code)))),
+            ..asked()
         };
         let shown = model(Some(&typing));
         let prompt = shown.prompt.unwrap();
         assert!(prompt.secret && shown.verbs.is_empty());
-        assert_eq!(prompt.label, "vault password, for a terminal");
+        assert_eq!(prompt.label, "Vault password, for a terminal");
         assert_eq!(prompt.enter.as_deref(), Some("show"));
     }
 
@@ -351,22 +430,42 @@ mod tests {
             site: Some("https://bank.example@evil.test/".into()),
             ..Fields::default()
         };
-        let shown = model(Some(&by_terminal(to(Deed::Change(fields)))));
-        let label = shown.prompt.unwrap().label;
+        let change = to(Deed::Change(fields));
+        let label = |asks| {
+            let shown = model(Some(&Question { asks, ..asked() }));
+            shown.prompt.unwrap().label
+        };
         assert_eq!(
-            label,
+            model(Some(&by_terminal(change.clone())))
+                .prompt
+                .unwrap()
+                .label,
             "a terminal asks to change its password, its site to evil.test"
+        );
+        assert_eq!(
+            label(Asks::Pin(who(change))),
+            "PIN, for a terminal to change its password, its site to evil.test"
         );
     }
 
     #[test]
     fn the_drawer_says_who_asks_and_for_what() {
-        let shown = model(Some(&asked()));
-        let row = shown.rows().next().unwrap();
-        assert_eq!(row.name, "a.test");
-        assert_eq!(row.sub.as_deref(), Some("webxy: sign in as fox"));
-        let prompt = shown.prompt.unwrap();
-        assert!(prompt.secret && prompt.row == "7" && prompt.error.is_none());
+        for (asks, kind, label) in [
+            (
+                Asks::Password(Who::Webxy(about())),
+                PromptKind::Text,
+                "Vault password",
+            ),
+            (Asks::Pin(Who::Webxy(about())), PromptKind::Number, "PIN"),
+        ] {
+            let shown = model(Some(&Question { asks, ..asked() }));
+            let row = shown.rows().next().unwrap();
+            assert_eq!(row.name, "a.test");
+            assert_eq!(row.sub.as_deref(), Some("webxy: sign in as fox"));
+            let prompt = shown.prompt.unwrap();
+            assert_eq!((prompt.kind, prompt.label.as_str()), (kind, label));
+            assert!(prompt.secret && prompt.row == "7" && prompt.error.is_none());
+        }
     }
 
     #[test]

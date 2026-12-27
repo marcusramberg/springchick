@@ -181,8 +181,13 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             verified,
             finger,
             misses,
+            pin,
             typing,
         } => {
+            let use_it = |key| match pin {
+                true => act(key, "use the PIN", Does::Say(Said::UsePassword)),
+                false => use_password(key),
+            };
             let short = short_host(site, HOST);
             let account = accounts.iter().find(|a| a.id == *chosen);
             if (what, account) == (&Purpose::Passkey(Kind::Get), None) {
@@ -245,8 +250,14 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             let (prompt, first) = if *verified {
                 (None, act(Key::Enter, yes, Does::Say(Said::Approve)))
             } else if *typing || *finger == Finger::Off {
-                let prompt = typed_elsewhere("it needs the vault password", *typing);
-                (Some(prompt), use_password(Key::Enter))
+                let prompt = typed_elsewhere(
+                    match pin {
+                        true => "it needs the vault's PIN",
+                        false => "it needs the vault password",
+                    },
+                    *typing,
+                );
+                (Some(prompt), use_it(Key::Enter))
             } else {
                 let tries = if *misses == 1 { "try" } else { "tries" };
                 let prompt = Prompt {
@@ -259,7 +270,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                         _ => None,
                     },
                 };
-                (Some(prompt), use_password(Key::P))
+                (Some(prompt), use_it(Key::P))
             };
             Drawer {
                 title,
@@ -818,6 +829,7 @@ mod tests {
             verified: false,
             finger,
             misses: 4,
+            pin: false,
             typing,
         };
         drawer(&told).unwrap()
@@ -876,6 +888,31 @@ mod tests {
             false,
         );
         assert_eq!((shown.rows.len(), shown.rows[0].name.as_str()), (1, "hen"));
+    }
+
+    #[test]
+    fn a_device_with_a_pin_is_asked_for_the_pin() {
+        for (finger, key) in [(Finger::Off, Key::Enter), (Finger::Reading, Key::P)] {
+            let told = Told::Approve {
+                what: Purpose::Passkey(Kind::Get),
+                site: "a.test".into(),
+                accounts: vec![Account {
+                    id: "fox".into(),
+                    name: "fox".into(),
+                    title: String::new(),
+                }],
+                chosen: "fox".into(),
+                name: String::new(),
+                verified: false,
+                finger,
+                misses: 0,
+                pin: true,
+                typing: false,
+            };
+            let shown = drawer(&told).unwrap();
+            let act = shown.acts.iter().find(|act| act.key == key).unwrap();
+            assert_eq!(act.label, "use the PIN", "{finger:?}");
+        }
     }
 
     #[test]

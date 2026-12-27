@@ -6,6 +6,7 @@ mod core;
 mod door;
 mod drawer;
 mod screen;
+mod touch;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -27,13 +28,14 @@ use webxy_vault::{pwdxy, wire};
 const USAGE: &str = "\
 webxy-vaultd: keeps a KeePassXC vault for webxy and pwdxy
 
-  webxy-vaultd --vault FILE.kdbx [--core PROGRAM]
+  webxy-vaultd --vault FILE.kdbx [--core PROGRAM] [--pin]
 
   --vault    the vault to use
   --core     the program that opens it (default: webxy-vault-core beside this one)
+  --pin      offer to set a PIN without a touchscreen too
 
 springchick's drawer asks for the vault's password the first time it is needed.
-After that, a fingerprint or the password approves.
+After that, a fingerprint, a PIN or the password approves.
 ";
 
 const TICK: Duration = Duration::from_secs(1);
@@ -49,20 +51,34 @@ enum Input {
     CoreEnded,
 }
 
-fn args() -> Result<(PathBuf, Option<PathBuf>), String> {
-    let (mut vault, mut core) = (None, None);
+struct Args {
+    vault: PathBuf,
+    core: Option<PathBuf>,
+    pin: bool,
+}
+
+fn args() -> Result<Args, String> {
+    let (mut vault, mut core, mut pin) = (None, None, false);
     let mut given = std::env::args_os().skip(1);
     while let Some(name) = given.next() {
         let slot = match name.to_str() {
             Some("--vault") => &mut vault,
             Some("--core") => &mut core,
+            Some("--pin") => {
+                pin = true;
+                continue;
+            }
             Some("--help" | "-h") => return Err(String::new()),
             _ => return Err(format!("{} is not an option", name.to_string_lossy())),
         };
         let value = given.next().ok_or("an option is missing its value")?;
         *slot = Some(PathBuf::from(value));
     }
-    Ok((vault.ok_or("--vault is missing")?, core))
+    Ok(Args {
+        vault: vault.ok_or("--vault is missing")?,
+        core,
+        pin,
+    })
 }
 
 struct Sensors {
@@ -109,7 +125,7 @@ fn tell(clients: &HashMap<Client, UnixStream>, client: Client, told: &impl Seria
     }
 }
 
-fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
+fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
     let agent = std::env::current_exe().map_err(|e| format!("/proc/self/exe: {e}"))?;
     let core = core.unwrap_or_else(|| agent.with_file_name("webxy-vault-core"));
     let vault = vault
@@ -232,12 +248,15 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                     Event::Gone(client) => {
                         clients.remove(&client);
                     }
-                    Event::Said(..) | Event::Asked(..) => match sc_config::try_load() {
-                        Ok(config) => flow.lock_after(config.vault_lock.after()),
-                        Err(why) => eprintln!(
-                            "webxy-vaultd: the config was not read, and the lock stays as it was: {why}"
-                        ),
-                    },
+                    Event::Said(..) | Event::Asked(..) => {
+                        flow.offers_pin(pin || touch::has_touchscreen());
+                        match sc_config::try_load() {
+                            Ok(config) => flow.lock_after(config.vault_lock.after()),
+                            Err(why) => eprintln!(
+                                "webxy-vaultd: the config was not read, and the lock stays as it was: {why}"
+                            ),
+                        }
+                    }
                     _ => {}
                 }
                 todo.extend(flow.on(event, now));
@@ -292,6 +311,8 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                     continue;
                 }
                 Do::Unlock(password) => core::Op::Unlock(password),
+                Do::CheckPin(pin) => core::Op::CheckPin(pin),
+                Do::SetPin(pin) => core::Op::SetPin(pin),
                 Do::Find(ask) => core::Op::Find(ask),
                 Do::Finish(credential) => core::Op::Finish(credential),
                 Do::Logins(origin) => core::Op::Logins(origin),
@@ -314,7 +335,7 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let (vault, core) = match args() {
+    let given = match args() {
         Ok(given) => given,
         Err(why) if why.is_empty() => {
             print!("{USAGE}");
@@ -330,7 +351,7 @@ fn main() -> ExitCode {
         eprintln!("webxy-vaultd: its memory cannot be shut to other programs: {why}");
         return ExitCode::FAILURE;
     }
-    match serve(vault, core) {
+    match serve(given) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("webxy-vaultd: {why}");
