@@ -112,11 +112,21 @@ pub fn follows(program: &str, ids: &Ids) -> Vec<String> {
     with(rex(program, ids), &["events", "--all", "--json"])
 }
 
-pub fn forwards(program: &str, ids: &Ids, port: u16, on: Option<u16>) -> Vec<String> {
+pub fn sessions(program: &str, ids: &Ids) -> Vec<String> {
+    with(rex(program, ids), &["ls", "--quiet", "--short=false"])
+}
+
+pub fn forwards(
+    program: &str,
+    ids: &Ids,
+    session: &str,
+    port: u16,
+    on: Option<u16>,
+) -> Vec<String> {
     let on = on.map(|port| format!("--port={port}"));
     let mut open = vec!["forward", "open", "--url-only"];
     open.extend(on.as_deref());
-    open.extend(["--session", &ids.block]);
+    open.extend(["--session", session]);
     with(
         with(rex(program, ids), &open),
         &[&format!("127.0.0.1:{port}")],
@@ -663,12 +673,16 @@ mod tests {
             follows("rex", &ids(None)),
             ["rex", "--autostart=false", "events", "--all", "--json"]
         );
+        assert_eq!(
+            sessions("rex", &ids(None)),
+            ["rex", "--autostart=false", "ls", "--quiet", "--short=false"]
+        );
     }
 
     #[test]
     fn a_forward_goes_to_the_proxys_port_on_the_servers_loopback() {
         assert_eq!(
-            forwards("rex", &ids(Some("https://box:7443")), 7298, None),
+            forwards("rex", &ids(Some("https://box:7443")), BLOCK, 7298, None),
             [
                 "rex",
                 "-S",
@@ -682,7 +696,7 @@ mod tests {
                 "127.0.0.1:7298"
             ]
         );
-        let again = forwards("rex", &ids(None), 7298, Some(41000));
+        let again = forwards("rex", &ids(None), "session:1", 7298, Some(41000));
         assert_eq!(
             again[2..],
             [
@@ -691,7 +705,7 @@ mod tests {
                 "--url-only",
                 "--port=41000",
                 "--session",
-                BLOCK,
+                "session:1",
                 "127.0.0.1:7298"
             ]
         );

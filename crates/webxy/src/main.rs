@@ -708,7 +708,6 @@ struct Desk {
     storage: String,
     engine: String,
     way: Way,
-    last: Option<Arc<link::Rex>>,
 }
 
 impl Desk {
@@ -735,9 +734,7 @@ impl Desk {
     }
 
     fn mend(&mut self, proxy: &Proxy) {
-        let open = self.windows.values().filter_map(|w| w.block.as_ref());
-        let pages = open.map(|block| &*block.rex).chain(self.last.as_deref());
-        match self.way.mend(proxy, pages) {
+        match self.way.mend(proxy) {
             Ok(false) => {}
             Ok(true) => {
                 note!("webxy: the way to the proxy is open again");
@@ -1014,7 +1011,6 @@ impl Desk {
             if let Some(reporter) = reporter {
                 reporter.close();
                 self.done.push(reporter);
-                self.last = Some(rex);
             }
         }
         Some(asker)
@@ -1094,17 +1090,13 @@ impl Way {
         self.forward.as_mut().is_some_and(link::Forward::gone)
     }
 
-    fn mend<'a>(
-        &mut self,
-        proxy: &Proxy,
-        pages: impl Iterator<Item = &'a link::Rex>,
-    ) -> Result<bool, String> {
+    fn mend(&mut self, proxy: &Proxy) -> Result<bool, String> {
         if let Some(forward) = self.forward.as_mut() {
             if !forward.gone() {
                 return Ok(false);
             }
             note!("webxy: the forward to the proxy ended; opening it again");
-            forward.reopen(pages)?;
+            forward.reopen()?;
         } else if let Some(dir) = &self.local {
             if TcpStream::connect(LOCAL).is_ok() {
                 return Ok(false);
@@ -1315,7 +1307,6 @@ fn serve(
         storage: String::new(),
         engine: engine_notice,
         way,
-        last: None,
     };
     if notice.is_some() || !desk.engine.is_empty() {
         desk.say_storage(notice.unwrap_or_default());
@@ -2525,7 +2516,6 @@ mod tests {
             storage: String::new(),
             engine: String::new(),
             way: Way::default(),
-            last: None,
         };
         (desk, told)
     }
@@ -2922,39 +2912,22 @@ mod tests {
     }
 
     #[test]
-    fn a_forward_is_opened_again_for_a_page_with_a_window_or_else_for_the_one_that_closed_last() {
+    fn a_closed_way_is_said_in_the_windows_until_it_is_open_again() {
         let (mut pages, _stub) = Pages::opened("way");
-        let one = pages.ids.block.clone();
-        let two = one.replace("950e", "950f");
-        pages.ids.block.clone_from(&two);
-        let _other = pages.asks();
-        pages.hears_an_answer();
-        pages.told();
-        let end = |id| Msg::Said(wire::Said::End { id });
-
-        pages.says("port", "41000");
-        pages.says("ends", "");
-        let forward = link::Forward::open(&pages.desk.rex, 7298, None).unwrap();
-        pages.desk.way.forward = Some(forward);
-        let (proxy, _asks) = stand_in(vec![says(200, ""), says(200, ""), says(200, "")]);
-        let opens_it = |pages: &mut Pages| {
-            link::tests::until("the forward ends", || pages.desk.way.forward_ended());
-            pages.says("told", "");
-            pages.desk.mend(&proxy);
-            let told = std::fs::read_to_string(pages.dir.join("told")).unwrap();
-            told.lines().last().unwrap().to_owned()
-        };
-        assert_eq!(opens_it(&mut pages), format!("forward {one}"));
-        pages.says("gone", &one);
-        assert_eq!(opens_it(&mut pages), format!("forward {two}"));
-        pages.says("gone", "");
-        pages.desk.take(end(2));
-        assert_eq!(opens_it(&mut pages), format!("forward {one}"));
+        let (proxy, _asks) = stand_in(vec![says(200, "")]);
+        pages.desk.way = ended(&proxy, &pages.desk.rex, &pages.dir);
+        pages.desk.mend(&proxy);
+        let said = pages.told();
+        assert!(
+            matches!(&said, Some(wire::Told::Storage { text }) if text.contains("no session")),
+            "{said:?}"
+        );
+        pages.says("sessions", "session:there");
+        pages.desk.mend(&proxy);
+        let text = String::new();
+        assert_eq!(pages.told(), Some(wire::Told::Storage { text }));
+        pages.desk.mend(&proxy);
         pages.is_told_nothing();
-        pages.desk.take(end(1));
-        assert_eq!(opens_it(&mut pages), format!("forward {one}"));
-        assert!(pages.desk.way.closed.contains("not answering"));
-        pages.told();
         pages.ends();
     }
 
@@ -3064,6 +3037,22 @@ mod tests {
 
     fn says(status: u16, text: &str) -> Canned {
         Canned::Answers(status, Vec::new(), text.as_bytes().to_vec())
+    }
+
+    /// A way by a forward that ended with its page's session.
+    fn ended(proxy: &Proxy, rex: &link::Rex, dir: &Path) -> Way {
+        let port = proxy.address.rsplit(':').next().unwrap();
+        for (file, text) in [("port", port), ("ends", "")] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let mut way = Way {
+            forward: Some(link::Forward::open(rex, 7298, None).unwrap()),
+            ..Way::default()
+        };
+        link::tests::until("the forward ends", || way.forward_ended());
+        std::fs::remove_file(dir.join("ends")).unwrap();
+        std::fs::write(dir.join("gone"), &rex.ids.block).unwrap();
+        way
     }
 
     fn stand_in(canned: Vec<Canned>) -> (Proxy, Receiver<(String, Vec<u8>)>) {

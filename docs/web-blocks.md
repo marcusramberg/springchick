@@ -418,10 +418,10 @@ ever given to it.
 - A server reached over a Unix socket is this machine's and its proxy is
   reached at its address. Any other server is another machine's: the host
   carries a free port of this machine to the proxy's with `rex forward
-  open --session BLOCK`. Rex keeps a forward in the session that has the
-  block then, and ends it with that session. So the host opens it again for
-  the first of its windows' blocks that is still there, or else for the
-  block whose window closed last.
+  open`. Rex keeps a forward in a session and ends it with that one, but
+  the way to the proxy is the server's: the host opens it in the session of
+  the page it was started for or, once that page is gone, in any that `rex
+  ls` lists.
 - The window opens on the block's `state`: the address and, when the
   engine can read them, back and forward. What it browses to it tells the
   block with `report`, at most twice a second and off its main loop, with

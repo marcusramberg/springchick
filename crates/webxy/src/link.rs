@@ -57,15 +57,7 @@ impl From<Fail> for String {
     }
 }
 
-/// `rex` finds the session that has a block and then asks it: a block that is
-/// moved in between is not found, and is when it is asked for again.
-fn found<T>(ask: impl Fn() -> Result<T, Fail>) -> Result<T, Fail> {
-    match ask() {
-        Err(fail) if fail.gone => ask(),
-        answer => answer,
-    }
-}
-
+#[derive(Clone)]
 pub struct Rex {
     program: String,
     pub ids: Ids,
@@ -86,9 +78,8 @@ impl Rex {
 
     pub fn like(&self, ids: Ids) -> Self {
         Rex {
-            program: self.program.clone(),
             ids,
-            trust: self.trust.clone(),
+            ..self.clone()
         }
     }
 
@@ -106,8 +97,13 @@ impl Rex {
         command
     }
 
+    /// `rex` finds the session that has a block and then asks it: a block that is
+    /// moved in between is not found, and is when it is asked for again.
     fn run(&self, line: &[String], input: Option<&str>) -> Result<String, Fail> {
-        found(|| self.run_once(line, input))
+        match self.run_once(line, input) {
+            Err(fail) if fail.gone => self.run_once(line, input),
+            answer => answer,
+        }
     }
 
     fn run_once(&self, line: &[String], input: Option<&str>) -> Result<String, Fail> {
@@ -178,6 +174,7 @@ impl Rex {
 }
 
 pub struct Forward {
+    rex: Rex,
     child: Child,
     port: u16,
     pub address: String,
@@ -199,12 +196,28 @@ fn stop(child: &mut Child) -> Option<i32> {
 }
 
 impl Forward {
-    pub fn open(rex: &Rex, port: u16, on: Option<u16>) -> Result<Forward, Fail> {
-        found(|| Forward::start(rex, port, on))
+    /// Rex ends a forward with its session. The page's own comes first: a listed
+    /// one may have lost its last window, and end while the page loads.
+    pub fn open(rex: &Rex, port: u16, on: Option<u16>) -> Result<Forward, String> {
+        if let Some(opened) = Forward::start(rex, &rex.ids.block, port, on)? {
+            return Ok(opened);
+        }
+        let listed = rex.run(&block::sessions(&rex.program, &rex.ids), None)?;
+        for session in listed.lines() {
+            if let Some(opened) = Forward::start(rex, session, port, on)? {
+                return Ok(opened);
+            }
+        }
+        Err("no session is left on its server to reach it through".to_owned())
     }
 
-    fn start(rex: &Rex, port: u16, on: Option<u16>) -> Result<Forward, Fail> {
-        let line = block::forwards(&rex.program, &rex.ids, port, on);
+    fn start(
+        rex: &Rex,
+        session: &str,
+        port: u16,
+        on: Option<u16>,
+    ) -> Result<Option<Forward>, String> {
+        let line = block::forwards(&rex.program, &rex.ids, session, port, on);
         let mut child = rex
             .command(&line)
             .stdin(Stdio::null())
@@ -222,18 +235,17 @@ impl Forward {
         }
         let first = hears.recv_timeout(FORWARD_STARTS).ok();
         match first.as_deref().and_then(block::forwarded) {
-            Some(address) => Ok(Forward {
+            Some(address) => Ok(Some(Forward {
+                rex: rex.clone(),
                 child,
                 port,
                 address,
-            }),
-            None => Err(Fail {
-                gone: stop(&mut child) == Some(NOT_FOUND),
-                why: format!(
-                    "no forward to the proxy on the block's server (port {port} there): \
-                     rex forward did not say where it listens"
-                ),
-            }),
+            })),
+            None if stop(&mut child) == Some(NOT_FOUND) => Ok(None),
+            None => Err(format!(
+                "no forward to the proxy on the block's server (port {port} there): \
+                 rex forward did not say where it listens"
+            )),
         }
     }
 
@@ -241,12 +253,9 @@ impl Forward {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub fn reopen<'a>(&mut self, pages: impl Iterator<Item = &'a Rex>) -> Result<(), String> {
+    pub fn reopen(&mut self) -> Result<(), String> {
         let on = block::loopback(&self.address);
-        let opened = pages
-            .map(|page| Forward::open(page, self.port, on))
-            .find(|opened| !matches!(opened, Err(fail) if fail.gone));
-        let opened = opened.ok_or("no page is left on its server to open the forward for")??;
+        let opened = Forward::open(&self.rex, self.port, on)?;
         if opened.address != self.address {
             return Err(format!(
                 "the forward to the proxy came back on {}, not on {}",
@@ -609,14 +618,11 @@ pub(crate) mod tests {
     fn a_block_that_is_between_two_sessions_when_it_is_asked_for_is_not_gone() {
         let (rex, dir) = stand_in("between");
         let says = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
-        says("port", "41000");
         says("answer", r#"{"url":"https://a.example/","revision":3}"#);
         says("between", "");
         assert_eq!(rex.state().unwrap().revision, 3);
         says("between", "");
         rex.tell("report", "{}").unwrap();
-        says("between", "");
-        Forward::open(&rex, 7298, None).unwrap();
         assert!(!dir.join("between").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -640,14 +646,14 @@ pub(crate) mod tests {
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
         std::fs::write(dir.join("port"), "42000").unwrap();
-        forward.reopen(std::iter::once(&rex)).unwrap();
+        forward.reopen().unwrap();
         assert!(!forward.gone());
         assert_eq!(forward.address, "127.0.0.1:41000");
 
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
         std::fs::write(dir.join("moves"), "").unwrap();
-        let why = forward.reopen(std::iter::once(&rex)).unwrap_err();
+        let why = forward.reopen().unwrap_err();
         assert!(why.contains("127.0.0.1:41001"), "{why}");
         assert!(forward.gone());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -666,42 +672,32 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_forward_is_opened_again_by_the_first_page_that_is_there() {
-        let (first, dir) = stand_in("pages");
+    fn a_forward_is_opened_in_its_pages_session_or_else_in_any_its_server_has() {
+        let (rex, dir) = stand_in("sessions");
+        let own = &rex.ids.block;
         let says = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
-        let told = || std::fs::read_to_string(dir.join("told")).unwrap();
-        let page = |n: u32| {
-            let block = format!("block:0f8fad5b-d9cb-469f-a165-70867728950{n}");
-            first.like(Ids {
-                block,
-                ..first.ids.clone()
-            })
+        let opens = || {
+            says("told", "");
+            let opened = Forward::open(&rex, 7298, None).map(|forward| forward.address.clone());
+            (opened, std::fs::read_to_string(dir.join("told")).unwrap())
         };
-        let (gone, there, another) = (page(1), page(2), page(3));
-        let pages = || [&gone, &there, &another].into_iter();
-        let asked = |page: &Rex| format!("forward {}\n", page.ids.block);
+        let address = || Ok("127.0.0.1:41000".to_owned());
+        let asks_its_own = format!("forward {own}\n");
         says("port", "41000");
-        says("ends", "");
-        let mut forward = Forward::open(&gone, 7298, None).unwrap();
-        assert!(ended(&mut forward));
-        std::fs::remove_file(dir.join("ends")).unwrap();
+        says("sessions", "session:ended\nsession:there\nsession:other\n");
+        assert_eq!(opens(), (address(), asks_its_own.clone()));
 
-        says("gone", &gone.ids.block);
-        says("told", "");
-        forward.reopen(pages()).unwrap();
-        assert_eq!(told(), asked(&gone).repeat(2) + &asked(&there));
-        assert!(!forward.gone());
-        forward.child.kill().unwrap();
-        assert!(ended(&mut forward));
+        says("gone", &format!("{own}\nsession:ended"));
+        let told = asks_its_own.clone() + "ls\nforward session:ended\nforward session:there\n";
+        assert_eq!(opens(), (address(), told));
+
+        says("sessions", "session:ended\n");
+        assert!(opens().0.unwrap_err().contains("no session"));
 
         says("away", "");
-        says("told", "");
-        forward.reopen(pages()).unwrap_err();
-        assert_eq!(told(), asked(&gone), "a server that is away is asked once");
-        std::fs::remove_file(dir.join("away")).unwrap();
-
-        let why = forward.reopen(std::iter::once(&gone)).unwrap_err();
-        assert!(why.contains("no page"), "{why}");
+        let (away, told) = opens();
+        assert!(!away.unwrap_err().contains("no session"));
+        assert_eq!(told, asks_its_own);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
