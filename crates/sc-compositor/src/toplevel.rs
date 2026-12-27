@@ -709,12 +709,10 @@ impl State {
 
     /// Keeps the locked workspaces for the next start, once they changed.
     pub(crate) fn save_workspace_locks(&mut self) {
-        if !self.workspaces.take_locks_changed() {
-            return;
-        }
-        let names = self.workspaces.locked_names();
-        if names != self.model.locked_workspaces {
-            self.model.locked_workspaces = names;
+        let (names, sessions) = self.workspaces.locked();
+        let model = &mut self.model;
+        if names != model.locked_workspaces || sessions != model.locked_sessions {
+            (model.locked_workspaces, model.locked_sessions) = (names, sessions);
             self.save_model();
         }
     }

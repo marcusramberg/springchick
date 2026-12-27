@@ -120,8 +120,6 @@ pub enum Ask {
 pub enum Why {
     /// Its session was attached here.
     Attached,
-    /// Its session came back on start.
-    Back,
     /// It was made elsewhere: by a program in terminal `by`, where that is
     /// known.
     Made { by: Option<String> },
@@ -138,11 +136,7 @@ pub enum Said {
 #[derive(Debug)]
 pub enum Event {
     /// Open the session's blocks.
-    Attach {
-        id: String,
-        about: Attached,
-        why: Why,
-    },
+    Attach { id: String, about: Attached },
     /// A watch was started for the server, at `clock` by the wall.
     Watching { endpoint: String, clock: String },
     /// The server answered a beat, this fast.
@@ -152,7 +146,7 @@ pub enum Event {
         clock: String,
     },
     /// The followed sessions as the server has them.
-    Seen { endpoint: String, seen: Seen },
+    Seen { endpoint: String, seen: Box<Seen> },
     /// The label asked for the session went to its server, or failed to.
     Labelled { endpoint: String, session: String },
     /// The session asked to end did, or why not.
@@ -328,7 +322,7 @@ impl Sessions {
 
     fn take(&mut self, event: Event, open: &[(String, String)], now: Instant) -> Vec<Effect> {
         match event {
-            Event::Attach { id, about, why } => self.attach(&id, about, why),
+            Event::Attach { id, about } => self.attach(&id, about),
             Event::Watching { endpoint, clock } => {
                 let watch = Watched {
                     asked: Vec::new(),
@@ -350,7 +344,7 @@ impl Sessions {
                 }
                 Vec::new()
             }
-            Event::Seen { endpoint, seen } => self.seen(&endpoint, seen, open, now),
+            Event::Seen { endpoint, seen } => self.seen(&endpoint, *seen, open, now),
             Event::Labelled { endpoint, session } => {
                 let session = self.attached.get_mut(&session);
                 if let Some(session) = session.filter(|s| s.endpoint == endpoint) {
@@ -429,11 +423,12 @@ impl Sessions {
         self.moving.contains_key(&key)
     }
 
-    /// Whether the session's workspace is still that session's.
+    /// Whether the session's workspace is still that session's, or is to be
+    /// once the session is attached.
     pub fn holds(&self, id: &str, now: Instant) -> bool {
         let closing = |at: Instant| now.saturating_duration_since(at) < CLOSING;
-        let about = self.attached.get(id);
-        about.is_some_and(|about| about.ended.is_none_or(closing))
+        let ended = self.attached.get(id).and_then(|about| about.ended);
+        ended.is_none_or(closing)
     }
 
     /// Whether the session has the block, as its server told last.
@@ -480,7 +475,7 @@ impl Sessions {
         known.collect()
     }
 
-    fn attach(&mut self, id: &str, about: Attached, why: Why) -> Vec<Effect> {
+    fn attach(&mut self, id: &str, about: Attached) -> Vec<Effect> {
         let known = self.attached.get(id);
         if known.is_some_and(|known| known.ended.is_none()) {
             return Vec::new();
@@ -495,7 +490,7 @@ impl Sessions {
         effects.extend(blocks.map(|block| Effect::Open {
             session: id.to_owned(),
             block: block.id,
-            why: why.clone(),
+            why: Why::Attached,
         }));
         effects
     }
@@ -1086,8 +1081,8 @@ mod tests {
         }
 
         fn attach(&mut self, id: &str, about: Attached) -> Vec<Effect> {
-            let (id, why) = (id.to_owned(), Why::Attached);
-            self.take(Event::Attach { id, about, why })
+            let id = id.to_owned();
+            self.take(Event::Attach { id, about })
         }
 
         /// An app's window that became a block of the session here.
@@ -1114,7 +1109,7 @@ mod tests {
             sessions: &[(&str, &[&str])],
             elsewhere: &[(&str, &str)],
         ) -> Vec<Effect> {
-            let mut seen = Seen::default();
+            let mut seen = Box::<Seen>::default();
             for (id, blocks) in sessions {
                 seen.sessions.push(((*id).to_owned(), Some(Vec::new())));
                 let homes = blocks.iter().map(|b| ((*b).to_owned(), (*id).to_owned()));
@@ -1132,7 +1127,7 @@ mod tests {
 
         /// The session as its server has it, `closed` closed there since.
         fn shows(&mut self, id: &str, blocks: Vec<Block>, closed: &[&str]) -> Vec<Effect> {
-            let mut seen = Seen::default();
+            let mut seen = Box::<Seen>::default();
             seen.sessions.push((id.to_owned(), Some(Vec::new())));
             let homes = blocks.iter().map(|b| (b.id.clone(), id.to_owned()));
             seen.homes.extend(homes);
@@ -1144,7 +1139,7 @@ mod tests {
 
         /// The session is gone from its server, `closed` closed first.
         fn gone(&mut self, id: &str, closed: &[&str]) -> Vec<Effect> {
-            let mut seen = Seen::default();
+            let mut seen = Box::<Seen>::default();
             seen.sessions.push((id.to_owned(), None));
             seen.closed.extend(closed.iter().map(|b| (*b).to_owned()));
             let endpoint = FOX.to_owned();
@@ -1326,7 +1321,6 @@ mod tests {
         let attach = || Event::Attach {
             id: A.into(),
             about: about("one", FOX, &["block:1"]),
-            why: Why::Attached,
         };
         sessions.transition(attach(), &[], now);
         let watching = Event::Watching {
@@ -1339,7 +1333,7 @@ mod tests {
             sessions.transition(Event::Detach(A.into()), &open, now),
             [shut(A, "block:1"), follow(FOX, &[])]
         );
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         seen.blocks
             .insert(A.to_owned(), vec![block("block:1"), block("block:9")]);
         let seen = Event::Seen {
@@ -1363,7 +1357,7 @@ mod tests {
         let mut desk = desk();
         let now = desk.now;
         assert!(desk.sessions.holds(A, now));
-        assert!(!desk.sessions.holds("session:none", now));
+        assert!(desk.sessions.holds("session:awaited", now));
         let open = desk.open.clone();
         desk.sessions.transition(ended(A), &open, now);
         assert!(desk.sessions.holds(A, now));
@@ -1376,11 +1370,7 @@ mod tests {
         let mut sessions = Sessions::default();
         let id = A.to_owned();
         let about = about("one", FOX, &["block:1"]);
-        let attach = Event::Attach {
-            id,
-            about,
-            why: Why::Attached,
-        };
+        let attach = Event::Attach { id, about };
         let now = Instant::now();
         sessions.transition(attach, &[], now);
         assert_eq!(
@@ -1519,7 +1509,7 @@ mod tests {
             app: "claude".into(),
             ..Program::default()
         };
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         seen.programs.insert("block:1".into(), claude.clone());
         let tell = |seen| Event::Seen {
             endpoint: FOX.into(),
@@ -1529,7 +1519,7 @@ mod tests {
         assert_eq!(desk.sessions.program(A, "block:1"), Some(&claude));
         assert_eq!(desk.sessions.program(A, "block:2"), None);
         assert_eq!(desk.sessions.program("session:none", "block:1"), None);
-        desk.take(tell(Seen::default()));
+        desk.take(tell(Box::default()));
         assert_eq!(desk.sessions.program(A, "block:1"), None);
     }
 
@@ -1588,7 +1578,7 @@ mod tests {
     fn a_session_ended_elsewhere_is_said_once_and_followed_no_more() {
         let mut desk = desk();
         let gone = || {
-            let mut seen = Seen::default();
+            let mut seen = Box::<Seen>::default();
             seen.sessions.push((A.to_owned(), None));
             Event::Seen {
                 endpoint: FOX.into(),
@@ -1612,7 +1602,7 @@ mod tests {
         };
         desk.open.push((A.into(), "block:maps".into()));
         desk.attach(A, apps);
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         seen.sessions.push((A.to_owned(), None));
         let endpoint = SOCK.to_owned();
         let effects = desk.take(Event::Seen { endpoint, seen });
@@ -1628,7 +1618,7 @@ mod tests {
     #[test]
     fn who_else_is_on_a_session_is_kept_as_its_watch_tells() {
         let mut desk = desk();
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         seen.sessions
             .push((A.to_owned(), Some(vec!["studio".into()])));
         let seen = Event::Seen {
@@ -1817,7 +1807,7 @@ mod tests {
     #[test]
     fn a_block_made_elsewhere_says_which_terminal_made_it() {
         let mut desk = desk();
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         let blocks = vec![block("block:1"), block("block:2"), block("block:run")];
         seen.blocks.insert(A.to_owned(), blocks);
         for id in ["block:1", "block:2", "block:run"] {
@@ -1919,7 +1909,7 @@ mod tests {
         let mut desk = desk();
         let all = vec![block("block:1"), block("block:2"), page("block:p")];
         desk.shows(A, all, &[]);
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         let left = vec![block("block:1"), block("block:2")];
         seen.homes
             .extend(left.iter().map(|b| (b.id.clone(), A.into())));
@@ -1933,7 +1923,7 @@ mod tests {
     }
 
     fn labelled(desk: &mut Desk, id: &str, label: &str) -> Vec<Effect> {
-        let mut seen = Seen::default();
+        let mut seen = Box::<Seen>::default();
         seen.labels.insert(id.to_owned(), label.to_owned());
         let endpoint = FOX.to_owned();
         desk.take(Event::Seen { endpoint, seen })
@@ -2090,7 +2080,6 @@ mod tests {
         let attach = Event::Attach {
             id: A.into(),
             about: about("one", FOX, &["block:1"]),
-            why: Why::Attached,
         };
         sessions.transition(attach, &[], now);
         let ask_move = move_block(A, "block:1", B);

@@ -784,7 +784,7 @@ impl State {
         let first_run = model.frecency.apps.is_empty();
         reconcile_catalog(&mut model, &app_catalog, first_run);
         let folders = build_folders(&entries, &model);
-        let workspaces = Workspaces::with_locked(&model.locked_workspaces);
+        let workspaces = Workspaces::with_locked(&model.locked_workspaces, &model.locked_sessions);
 
         // +1 for the library page.
         let page_count = model.pages.len().max(1) + 1;

@@ -97,9 +97,11 @@ pub struct ShellModel {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub scales: std::collections::BTreeMap<String, f64>,
     /// The locked workspaces' names, top to bottom; empty when unnamed.
-    /// They come back empty on start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_workspaces: Vec<String>,
+    /// The id of the Rex session each of them is; empty for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_sessions: Vec<String>,
 }
 
 /// Occupants shift toward `from`, else the nearest gap. Returns what fell off.

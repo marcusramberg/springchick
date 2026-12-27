@@ -146,14 +146,14 @@ fn forgettable<'a>(hosts: &'a [Host], entry: &str) -> Result<&'a Host, String> {
     }
 }
 
-pub(crate) fn dial(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
+fn dial(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
     let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
     link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
     Control::open(link, "springchick", None)
 }
 
 /// A connection to `endpoint` that joins no session, and what it listed.
-fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Error> {
+pub(crate) fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Error> {
     let mut control = dial(endpoint)?;
     let (all, _) = verbs::attach_all(&mut control)?;
     Ok((control, all))
@@ -165,7 +165,7 @@ fn opening(blocks: &[Block]) -> usize {
 }
 
 /// Session `id` as its `view` shows it.
-fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found {
+pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found {
     let blocks = sc_rex::view::blocks(view);
     Found {
         session: Session {

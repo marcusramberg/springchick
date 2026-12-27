@@ -44,10 +44,10 @@ pub(crate) enum RexNews {
     Searched(u64),
     /// This machine's sessions, once its server is first reached.
     Restored(Vec<Found>),
-    /// The session made for the workspace.
+    /// The session the workspace is, or one made for it.
     Founded {
         row: RowId,
-        founded: Result<String, Unmade>,
+        founded: Result<Found, Unmade>,
     },
     /// The block asked for as `ask`.
     Made {
@@ -266,7 +266,7 @@ impl State {
                     why,
                 } => {
                     let opening = match why {
-                        Why::Attached | Why::Back => Opening::WithSession,
+                        Why::Attached => Opening::WithSession,
                         Why::Made { by } => self.opening_of_made(&session, by),
                     };
                     self.rex_open_block(&session, &block, opening);
@@ -312,13 +312,15 @@ impl State {
         }
         let open = |session: &str| self.rex_open().any(|(of, _)| of == session);
         let stays = |session: &str| self.workspaces.stays(session);
-        for session in self.rex.attached.unkept(open, stays) {
-            self.rex_take_at(Event::Left(session), now);
-        }
+        let left = self.rex.attached.unkept(open, stays);
         let attached = &self.rex.attached;
+        let holds = |s: &str| attached.holds(s, now) && !left.iter().any(|left| left == s);
         let was = (self.workspaces.current_id(), self.workspaces.layout().1);
-        if self.workspaces.keep_sessions(|s| attached.holds(s, now)) {
+        if self.workspaces.keep_sessions(holds) {
             self.rows_went(was);
+        }
+        for session in left {
+            self.rex_take_at(Event::Left(session), now);
         }
     }
 
@@ -340,7 +342,6 @@ impl State {
             }
             Told::Seen(seen) => {
                 self.web_ports(&endpoint, &seen.ports);
-                let seen = *seen;
                 Event::Seen { endpoint, seen }
             }
             Told::Labelled(session) => Event::Labelled { endpoint, session },
@@ -440,52 +441,51 @@ impl State {
         self.rex.term.coming.push(coming);
     }
 
-    /// On start, this machine's sessions come back on their own workspaces.
-    /// One with nothing to open has none, and so nothing keeps it, unless a
-    /// locked one awaits it.
+    /// What this machine's server has on start comes back, and a locked
+    /// workspace is not a session that it lacks.
     fn rex_restored(&mut self, found: Vec<Found>) {
         self.rex.restored = true;
-        if !self.rex.local_terminals {
-            return;
-        }
-        for found in found {
-            let Session {
-                id, name, blocks, ..
-            } = &found.session;
-            if self.rex.attached.contains_key(id) {
-                continue;
-            }
-            if *blocks > 0 || self.workspaces.awaits(name) {
-                self.workspaces.host(id, name, None);
-            }
-            self.attach(found, Why::Back);
+        let attached = &self.rex.attached;
+        let has = |id: &str| found.iter().any(|f| f.session.id == id);
+        let there = |id: &str| attached.contains_key(id) || has(id);
+        self.workspaces.keep_sessions(there);
+        if self.rex.local_terminals {
+            found.into_iter().for_each(|f| self.attach(f, None));
         }
     }
 
-    /// Opens a session the search found on a workspace of its own.
+    /// Opens a session the search found, and goes there.
     pub(crate) fn attach_session(&mut self, id: &str) {
         let mut found = self.rex.servers.found.iter();
         let Some(found) = found.find(|f| f.session.id == id).cloned() else {
             return warn!(id, "the Rex session to attach is not one the search found");
         };
-        let Session { id, name, .. } = &found.session;
-        let row = self.workspaces.host(id, name, None);
-        self.attach(found, Why::Attached);
-        self.workspace_go(row);
+        self.attach(found, None);
+        if let Some(row) = self.workspaces.row_of_session(id) {
+            self.workspace_go(row);
+        }
     }
 
-    fn attach(&mut self, found: Found, why: Why) {
+    /// Opens the session, unless it is open, on workspace `home` or the one that
+    /// awaits it, else on the last. With nothing to open it gets no other than
+    /// one that awaits it, and ends without.
+    pub(crate) fn attach(&mut self, found: Found, home: Option<RowId>) {
         let Found {
             session,
             endpoint,
             blocks,
         } = found;
-        let about = Attached::new(session.name, session.host, endpoint, blocks);
-        self.rex_take(Event::Attach {
-            id: session.id,
-            about,
-            why,
-        });
+        let Session { id, name, host, .. } = session;
+        let known = self.rex.attached.get(&id);
+        if known.is_some_and(|known| known.ended.is_none()) {
+            return;
+        }
+        let awaited = home.is_some() || self.workspaces.awaits(&id, &name).is_some();
+        if session.blocks > 0 || awaited {
+            self.workspaces.host(&id, &name, home);
+        }
+        let about = Attached::new(name, host, endpoint, blocks);
+        self.rex_take(Event::Attach { id, about });
         self.needs_render = true;
     }
 

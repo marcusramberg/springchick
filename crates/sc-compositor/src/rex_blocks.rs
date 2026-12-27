@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use sc_rex::place::{self, Row, Shown, Want};
 use sc_rex::proto::{wayland::WINDOW, web::PAGE};
-use sc_rex::sessions::{Attached, Event, Why, HERE};
+use sc_rex::sessions::{Event, HERE};
 use sc_rex::verbs::{self, Unmade};
 use sc_rex::view::{Block, Kind};
 use sc_rex::wayland::{self, Desktop};
@@ -23,7 +23,7 @@ use crate::layer_shell;
 use crate::notices::Said;
 use crate::opening::Opening;
 use crate::rex::RexNews;
-use crate::rex_hosts::dial;
+use crate::rex_hosts::{self, reader, Found};
 use crate::rex_watch::{Ask, Make};
 use crate::state::State;
 use crate::ui_state::ToplevelId;
@@ -104,10 +104,13 @@ struct Making {
     session: Option<String>,
 }
 
-/// A session being made for a workspace, as that was called then.
+/// A session being looked for or made for a workspace: the one that is
+/// `known`, or one called as the workspace was then.
+#[derive(Clone)]
 struct Founding {
     endpoint: String,
     host: String,
+    known: Option<String>,
     name: String,
     needs: Option<&'static str>,
 }
@@ -182,19 +185,24 @@ fn desktop_env(display: Option<&str>) -> Value {
     env
 }
 
-/// A session with no window on the server at `endpoint`, called `name` or as
-/// the server likes. None is made there if it lacks the flavor it `needs`.
-fn found(endpoint: &str, name: &str, needs: Option<&str>) -> Result<String, Unmade> {
-    let mut control = dial(endpoint)?;
-    if let Some(flavor) = needs {
-        if !verbs::makes(&mut control, flavor)? {
+/// The session `known`, or when its server has none such a new one with no
+/// window. None is made there if it lacks the flavor it `needs`.
+fn found(asked: &Founding) -> Result<Found, Unmade> {
+    let (mut control, all) = reader(&asked.endpoint)?;
+    let there = |id: &&String| verbs::sessions(&all).any(|(there, _)| there == **id);
+    let (id, view) = match (asked.known.as_ref().filter(there), asked.needs) {
+        (Some(id), _) => (id.clone(), verbs::view(&mut control, id)?.0),
+        (None, Some(flavor)) if !verbs::makes(&mut control, flavor)? => {
             return Err(Unmade::NoCreator);
         }
-    }
-    let name = Some(name).filter(|name| !name.is_empty());
-    let id = verbs::create(&mut control, name)?;
+        (None, _) => {
+            let name = Some(asked.name.as_str()).filter(|name| !name.is_empty());
+            let id = verbs::create(&mut control, name)?;
+            (id, json!({"label": name}))
+        }
+    };
     control.close();
-    Ok(id)
+    Ok(rex_hosts::found(&asked.host, &asked.endpoint, &id, &view))
 }
 
 /// A page's address, or webxy's own for an empty one.
@@ -379,7 +387,9 @@ impl State {
             self.workspaces.layout().1
         });
         let id = making.row;
-        let Some(session) = self.workspaces.session_at(row).map(str::to_owned) else {
+        let session = self.workspaces.session_at(row).map(str::to_owned);
+        let here = session.and_then(|id| Some((self.rex.attached.get(&id)?, id)));
+        let Some((about, session)) = here else {
             if self.rex.blocks.founding.contains_key(&id) {
                 return;
             }
@@ -388,9 +398,6 @@ impl State {
                 Some(here) => self.found_session(id, here, HERE.to_owned(), needs),
                 None => self.unmade(ask, HERE, Unmade::Away),
             };
-        };
-        let Some(about) = self.rex.attached.get(&session) else {
-            return;
         };
         // Its windows are closing: another session takes the workspace then.
         if about.ended.is_some() {
@@ -417,8 +424,9 @@ impl State {
         watch.is_some_and(|watch| watch.ask(Ask::Make(make)).is_ok())
     }
 
-    /// Has a session made for workspace `row` on the server at `endpoint`,
-    /// the one called `host`, unless one is on its way.
+    /// Has the session of workspace `row` looked for, or one made for it, on
+    /// the server at `endpoint`, the one called `host`, unless that is on its
+    /// way.
     fn found_session(
         &mut self,
         row: RowId,
@@ -430,17 +438,17 @@ impl State {
         let Some(at) = at.filter(|_| !self.rex.blocks.founding.contains_key(&row)) else {
             return;
         };
-        let name = self.workspaces.names().swap_remove(at);
-        let (on, called, news) = (endpoint.clone(), name.clone(), self.rex.teller());
         let founding = Founding {
             endpoint,
             host,
-            name,
+            known: self.workspaces.session_at(at).map(str::to_owned),
+            name: self.workspaces.names().swap_remove(at),
             needs,
         };
+        let (asked, news) = (founding.clone(), self.rex.teller());
         self.rex.blocks.founding.insert(row, founding);
         let make = move || {
-            let founded = catch_unwind(|| found(&on, &called, needs));
+            let founded = catch_unwind(|| found(&asked));
             let wrong = |_| Err(Unmade::Refused("making it went wrong".into()));
             let founded = founded.unwrap_or_else(wrong);
             let _ = news.send(RexNews::Founded { row, founded });
@@ -453,38 +461,25 @@ impl State {
         }
     }
 
-    /// The session made for workspace `row` is that workspace's, if it still
-    /// has none.
-    pub(crate) fn rex_founded(&mut self, row: RowId, founded: Result<String, Unmade>) {
+    /// The session found or made for workspace `row` is that workspace's,
+    /// unless it has one here by now.
+    pub(crate) fn rex_founded(&mut self, row: RowId, founded: Result<Found, Unmade>) {
         let Some(founding) = self.rex.blocks.founding.remove(&row) else {
             return;
         };
         self.needs_render = true;
-        let id = match founded {
-            Ok(id) => id,
+        let found = match founded {
+            Ok(found) => found,
             Err(why) => return self.unfounded(row, &founding, why),
         };
         self.rex.blocks.said.remove(NO_SERVER);
         let at = self.workspaces.index_of(row);
-        let at = at.filter(|at| self.workspaces.session_at(*at).is_none());
+        let at = at.filter(|at| self.rex_at(*at).is_none());
         let name = at.map(|at| self.workspaces.names().swap_remove(at));
-        if let Some(name) = &name {
-            self.workspaces.host(&id, name, Some(row));
-        }
-        let Founding {
-            endpoint,
-            host,
-            name: asked,
-            ..
-        } = founding;
-        let about = Attached::new(asked.clone(), host, endpoint, Vec::new());
-        self.rex_take(Event::Attach {
-            id: id.clone(),
-            about,
-            why: Why::Attached,
-        });
-        if let Some(label) = name.filter(|name| *name != asked) {
-            self.rex_take(Event::Relabel { session: id, label });
+        self.attach(found, at.map(|_| row));
+        let renamed = name.filter(|name| *name != founding.name);
+        if let Some((at, name)) = self.workspaces.index_of(row).zip(renamed) {
+            self.rename_workspace(at, &name);
         }
     }
 
@@ -813,7 +808,73 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use sc_rex::proto::terminal::CREATOR;
+
     use super::*;
+
+    /// What comes of `session:mail` on a server that has the sessions `has`
+    /// and hangs up when it is asked `hangs_up`, and what it was asked.
+    fn look(has: &'static [&str], hangs_up: &'static str) -> (Result<Found, Unmade>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        let serve = move || {
+            let mut asked = Vec::new();
+            sc_rex::fake::serve(server.accept().unwrap().0, |msg| {
+                let method = msg["method"].as_str().unwrap();
+                asked.push(method.to_owned());
+                let listed = |id| json!({"session_id": id, "label": "mail"});
+                let block = json!({"block_id": "block:1", "creator_name": CREATOR});
+                let window = json!({"window_id": "window:1", "layers": [{"blocks": [block]}]});
+                let answer = match method {
+                    "session.attach_all" => {
+                        json!({"sessions": has.iter().map(listed).collect::<Vec<_>>()})
+                    }
+                    "session.view" => json!({"label": "post", "windows": [window]}),
+                    _ => json!({"session_id": "session:new"}),
+                };
+                (method != hangs_up).then(|| json!({"payload": answer}))
+            });
+            asked
+        };
+        let asked = std::thread::spawn(serve);
+        let founding = Founding {
+            endpoint: socket.to_str().unwrap().to_owned(),
+            host: HERE.to_owned(),
+            known: Some("session:mail".to_owned()),
+            name: "mail".to_owned(),
+            needs: None,
+        };
+        (found(&founding), asked.join().unwrap())
+    }
+
+    #[test]
+    fn the_session_a_workspace_is_comes_with_its_blocks_as_its_server_has_it() {
+        let (found, asked) = look(&["session:twin", "session:mail"], "");
+        let Found {
+            session, blocks, ..
+        } = found.unwrap();
+        assert_eq!(session.id, "session:mail");
+        assert_eq!(session.name, "post");
+        assert_eq!(blocks[0].id, "block:1");
+        assert_eq!(asked, ["session.attach_all", "session.view"]);
+    }
+
+    #[test]
+    fn a_session_is_made_only_once_the_server_says_that_it_lacks_the_one_known() {
+        let (found, asked) = look(&["session:twin"], "");
+        let made = found.unwrap();
+        assert_eq!(made.session.id, "session:new");
+        assert_eq!(made.session.name, "mail");
+        assert_eq!(asked, ["session.attach_all", "session.create"]);
+        for hangs_up in ["session.attach_all", "session.view"] {
+            let (found, asked) = look(&["session:mail"], hangs_up);
+            assert_eq!(found.err(), Some(Unmade::Away));
+            assert_eq!(asked.last().unwrap(), hangs_up);
+        }
+    }
 
     #[test]
     fn only_a_shell_on_this_machine_is_told_of_the_desktop() {

@@ -134,9 +134,6 @@ pub struct Workspaces {
     recent: Vec<ToplevelId>,
     /// Where each window that is gone was: its workspace, and its place there.
     left: HashMap<ToplevelId, (RowId, usize)>,
-    /// A locked workspace was locked, unlocked, renamed or moved since
-    /// [`Self::take_locks_changed`].
-    locks_changed: bool,
 }
 
 /// Where a wide view `scroll` (its left edge) goes to show the column at
@@ -177,16 +174,16 @@ impl Workspaces {
             kept: HashSet::new(),
             recent: Vec::new(),
             left: HashMap::new(),
-            locks_changed: false,
         }
     }
 
-    /// Locked empty workspaces called `names`, top to bottom, then the
-    /// empty last one; the view on the first.
-    pub fn with_locked(names: &[String]) -> Self {
+    /// Locked empty workspaces, top to bottom, then the empty last one; the
+    /// view on the first. Each has its place in [`Self::locked`]'s two lists.
+    pub fn with_locked(names: &[String], sessions: &[String]) -> Self {
         let mut w = Self::new();
-        let locked = names.iter().map(|name| Row {
+        let locked = names.iter().enumerate().map(|(i, name)| Row {
             name: name.trim().to_string(),
+            session: sessions.get(i).filter(|id| !id.is_empty()).cloned(),
             locked: true,
             ..Row::new()
         });
@@ -200,7 +197,7 @@ impl Workspaces {
         let row = &mut self.rows[self.current];
         row.locked = !row.locked;
         let locked = row.locked;
-        self.locks_changed = true;
+        self.let_go(self.current);
         self.normalize();
         locked
     }
@@ -210,10 +207,12 @@ impl Workspaces {
         self.rows.iter().map(|r| r.locked).collect()
     }
 
-    /// The locked workspaces' names, top to bottom; empty when unnamed.
-    pub fn locked_names(&self) -> Vec<String> {
+    /// The locked workspaces' names, and the sessions they are, top to
+    /// bottom; empty for none.
+    pub fn locked(&self) -> (Vec<String>, Vec<String>) {
         let locked = self.rows.iter().filter(|r| r.locked);
-        locked.map(|r| r.name.clone()).collect()
+        let of = |r: &Row| (r.name.clone(), r.session.clone().unwrap_or_default());
+        locked.map(of).unzip()
     }
 
     /// The Rex session `row` is.
@@ -234,28 +233,21 @@ impl Workspaces {
         row.is_some_and(|row| row.locked || !row.windows.is_empty())
     }
 
-    /// Whether a locked workspace has no session, and takes the one `name`.
-    pub fn awaits(&self, name: &str) -> bool {
-        self.rows.iter().any(|row| row.awaits(name.trim()))
+    /// The workspace that is Rex session `session`, else the locked one with
+    /// its `name` that is no session.
+    pub fn awaits(&self, session: &str, name: &str) -> Option<usize> {
+        let named = || self.rows.iter().position(|row| row.awaits(name.trim()));
+        self.row_of_session(session).or_else(named)
     }
 
-    /// The workspace of Rex session `session`, called `name`. One that has
-    /// none gets `home` while that is no other session's, else the locked
-    /// one with its name, as a session comes back on start, else the last;
-    /// an unnamed workspace takes its name. The view stays where it is.
+    /// The workspace of Rex session `session`, which takes its `name`: `home`,
+    /// else the one that awaits it, else the last. The view stays where it is.
     pub fn host(&mut self, session: &str, name: &str, home: Option<RowId>) -> usize {
-        if let Some(row) = self.row_of_session(session) {
-            return row;
-        }
-        let name = name.trim();
-        let home = home.and_then(|id| self.index_of(id));
-        let home = home.filter(|&r| self.rows[r].session.is_none());
-        let last = self.rows.len() - 1;
-        let row = home
-            .or_else(|| self.rows.iter().position(|row| row.awaits(name)))
-            .unwrap_or(last);
+        let home = home.and_then(|home| self.index_of(home));
+        let row = home.or_else(|| self.awaits(session, name));
+        let row = row.unwrap_or(self.rows.len() - 1);
         self.rows[row].session = Some(session.to_owned());
-        if row == last || self.rows[row].name.is_empty() {
+        if !name.trim().is_empty() {
             self.rename_at(row, name);
         }
         self.normalize();
@@ -273,10 +265,6 @@ impl Workspaces {
             self.normalize();
         }
         left
-    }
-
-    pub fn take_locks_changed(&mut self) -> bool {
-        std::mem::take(&mut self.locks_changed)
     }
 
     /// `id` was just used: it goes to the front of [`Self::recent`].
@@ -604,10 +592,14 @@ impl Workspaces {
         }
     }
 
-    /// [`Self::take`], for good: a row left empty is no session's any more,
-    /// unless it is locked.
+    /// [`Self::take`], for good.
     fn leave(&mut self, r: usize, i: usize) {
         self.take(r, i);
+        self.let_go(r);
+    }
+
+    /// A row left empty is no session's any more, unless it is locked.
+    fn let_go(&mut self, r: usize) {
         let row = &mut self.rows[r];
         if row.windows.is_empty() && !row.locked {
             row.session = None;
@@ -642,7 +634,6 @@ impl Workspaces {
     pub fn rename_at(&mut self, row: usize, name: &str) {
         if let Some(r) = self.rows.get_mut(row) {
             r.name = name.trim().to_string();
-            self.locks_changed |= r.locked;
         }
         self.forget_left_name();
     }
@@ -1115,7 +1106,6 @@ impl Workspaces {
         if to == row || row >= last || to >= last {
             return false;
         }
-        self.locks_changed |= self.rows[row].locked || self.rows[to].locked;
         self.rows.swap(row, to);
         if self.current == row {
             self.current = to;
@@ -1670,28 +1660,54 @@ mod tests {
     }
 
     #[test]
-    fn locked_workspaces_come_back_empty_with_their_names() {
+    fn a_locked_workspace_comes_back_empty_with_its_name_as_the_session_it_was() {
         let mut w = with(&[1, 2]);
         w.move_focused(1, open);
-        w.rename_at(1, "mail");
         w.toggle_lock();
+        w.host("s:1", "mail", Some(w.current_id()));
         w.go_to(0);
         w.toggle_lock();
-        assert!(w.take_locks_changed());
-        assert!(!w.take_locks_changed());
         w.move_row(0, 1);
-        assert!(w.take_locks_changed());
-        let names = w.locked_names();
-        assert_eq!(names, ["mail", ""]);
-        let w = Workspaces::with_locked(&names);
+        let (names, ids) = w.locked();
+        let w = Workspaces::with_locked(&names, &ids);
         assert_eq!(w.names(), ["mail", "", ""]);
+        assert_eq!(sessions(&w), [Some("s:1"), None, None]);
         assert_eq!(w.locks(), [true, true, false]);
         assert_eq!(w.describe(), "* /  / ");
     }
 
     #[test]
-    fn a_session_comes_back_into_the_locked_workspace_with_its_name() {
-        let mut w = Workspaces::with_locked(&["mail".into(), String::new(), "work".into()]);
+    fn a_locked_workspace_s_session_is_kept_from_when_it_has_one_until_it_has_none() {
+        let mut w = with(&[1]);
+        w.host("s:1", "mail", Some(w.current_id()));
+        assert_eq!(w.locked(), (vec![], vec![]));
+        w.toggle_lock();
+        assert_eq!(w.locked(), (vec!["mail".into()], vec!["s:1".into()]));
+        w.keep_sessions(|_| false);
+        assert_eq!(w.locked(), (vec!["mail".into()], vec![String::new()]));
+    }
+
+    #[test]
+    fn a_locked_workspace_takes_its_own_session_back_and_no_other_of_its_name() {
+        let mut w = Workspaces::with_locked(&["mail".into()], &["s:1".into()]);
+        assert_eq!(w.awaits("s:2", "mail"), None);
+        assert_eq!(w.host("s:2", "mail", None), 1);
+        assert_eq!(w.awaits("s:1", "post"), Some(0));
+        assert_eq!(w.host("s:1", "post", None), 0);
+        assert_eq!(w.names(), ["post", "mail", ""], "as the server has it");
+    }
+
+    #[test]
+    fn an_empty_workspace_unlocked_before_its_session_is_back_goes() {
+        let mut w = Workspaces::with_locked(&["mail".into()], &["s:1".into()]);
+        w.toggle_lock();
+        assert_eq!(sessions(&w), [None]);
+    }
+
+    #[test]
+    fn a_session_comes_into_the_locked_workspace_with_its_name_that_is_no_session() {
+        let names = ["mail".into(), String::new(), "work".into()];
+        let mut w = Workspaces::with_locked(&names, &[]);
         assert_eq!(w.host("s:1", "work", None), 2);
         assert_eq!(w.host("s:2", "work", None), 3, "that one is taken");
         assert_eq!(w.names(), ["mail", "", "work", "work", ""]);
@@ -1701,7 +1717,7 @@ mod tests {
 
     #[test]
     fn a_session_with_no_locked_workspace_takes_the_last() {
-        let mut w = Workspaces::with_locked(&["mail".into(), String::new()]);
+        let mut w = Workspaces::with_locked(&["mail".into(), String::new()], &[]);
         assert_eq!(w.host("s:1", " chat ", None), 2);
         let unnamed = w.host("s:2", "", None);
         assert_eq!(unnamed, 3, "it matches no unnamed locked one");
@@ -1714,23 +1730,26 @@ mod tests {
     }
 
     #[test]
-    fn a_session_takes_the_workspace_it_was_started_on_unless_that_is_another_s() {
+    fn a_session_takes_the_workspace_it_was_started_on() {
         let mut w = with(&[1]);
         let home = Some(w.current_id());
         w.go_to(1);
         assert_eq!(w.host("s:1", "chat", home), 0, "with its windows");
-        assert_eq!(w.host("s:2", "more", home), 1, "one of its own");
+        assert_eq!(w.host("s:2", "more", None), 1);
         assert_eq!(w.names(), ["chat", "more", ""]);
         assert_eq!(w.row_of_session("s:2"), Some(1));
         assert_eq!(w.row_of_session("s:3"), None);
     }
 
     #[test]
-    fn a_workspace_with_a_name_keeps_it_when_it_becomes_a_session() {
-        let mut w = Workspaces::with_locked(&["work".into()]);
+    fn a_workspace_is_called_what_its_session_is_unless_that_has_no_name() {
+        let mut w = with(&[1]);
+        w.rename_at(0, "work");
         let work = Some(w.current_id());
-        assert_eq!(w.host("s:1", "chat", work), 0);
+        w.host("s:1", "", work);
         assert_eq!(w.names(), ["work", ""]);
+        w.host("s:1", "chat", work);
+        assert_eq!(w.names(), ["chat", ""]);
     }
 
     #[test]
@@ -1777,8 +1796,7 @@ mod tests {
 
     #[test]
     fn a_locked_workspace_left_empty_is_its_session_s_still() {
-        let mut w = Workspaces::with_locked(&["mail".into()]);
-        w.host("s:1", "mail", None);
+        let mut w = Workspaces::with_locked(&["mail".into()], &["s:1".into()]);
         for leave in [
             |w: &mut Workspaces| w.remove(1),
             |w: &mut Workspaces| assert!(w.move_to(1, 1)),
@@ -1795,15 +1813,13 @@ mod tests {
 
     #[test]
     fn a_session_with_nothing_open_is_awaited_only_by_the_locked_workspace_with_its_name() {
-        let mut w = Workspaces::with_locked(&["mail".into(), String::new()]);
+        let mut w = Workspaces::with_locked(&["mail".into(), String::new()], &[]);
         w.go_to(2);
         w.focus(1);
         w.rename_at(2, "chat");
-        assert!(w.awaits("mail"));
-        assert!(!w.awaits("chat"), "it is not locked");
-        assert!(!w.awaits(""));
-        w.host("s:1", "mail", None);
-        assert!(!w.awaits("mail"), "it has its session");
+        assert_eq!(w.awaits("s:1", "mail"), Some(0));
+        assert_eq!(w.awaits("s:1", "chat"), None, "it is not locked");
+        assert_eq!(w.awaits("s:1", ""), None);
     }
 
     #[test]
@@ -1828,19 +1844,17 @@ mod tests {
 
     #[test]
     fn a_window_moved_into_an_empty_locked_workspace_leaves_its_name() {
-        let mut w = Workspaces::with_locked(&["mail".into()]);
+        let mut w = Workspaces::with_locked(&["mail".into()], &[]);
         w.go_to(1);
         w.focus(1);
         w.rename_at(1, "work");
-        w.take_locks_changed();
         assert!(w.move_focused(-1, open));
         assert_eq!(w.names(), ["mail", ""]);
-        assert!(!w.take_locks_changed());
     }
 
     #[test]
     fn a_workspace_is_found_by_id_while_it_is_there() {
-        let mut w = Workspaces::with_locked(&["mail".into()]);
+        let mut w = Workspaces::with_locked(&["mail".into()], &[]);
         let mail = w.current_id();
         w.focus(1);
         w.remove(1);

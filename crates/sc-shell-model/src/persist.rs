@@ -94,6 +94,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_the_locked_workspaces_names_alone_loads_and_their_sessions_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        std::fs::write(&path, "locked_workspaces = [\"mail\", \"\"]\n").unwrap();
+        let mut m = load(&path).unwrap();
+        assert_eq!(m.locked_workspaces, ["mail", ""]);
+        assert!(m.locked_sessions.is_empty());
+        m.locked_sessions = vec!["session:a".into(), String::new()];
+        save(&m, &path).unwrap();
+        assert_eq!(load(&path).unwrap(), m);
+    }
+
+    #[test]
     fn an_older_file_s_rex_hosts_are_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.toml");
