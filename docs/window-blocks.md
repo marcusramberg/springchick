@@ -133,5 +133,8 @@ alone.
 - The block does not carry the window's size, its fullscreen or urgent state,
   its process or its command.
 - Another client can close a window through its block, but not focus it.
+- An app other than `webxy` whose one process opens all its windows opens a
+  new one beside its last, whoever asked. Run with the answer to
+  `springchick token` as `XDG_ACTIVATION_TOKEN`, it opens where the table says.
 - Windows of apps do not come back after a restart, not even as something to
   start them from.
