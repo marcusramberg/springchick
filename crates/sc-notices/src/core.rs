@@ -1,7 +1,7 @@
 //! What happens to notices, without the bus or the socket: each call says
 //! what clients hear and what apps are told.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::store::Store;
 use crate::{Event, Item, Kind, Op, DEFAULT_ACTION};
@@ -14,9 +14,20 @@ pub const BY_CALL: u32 = 3;
 /// What an app hears on the bus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Signal {
-    Token { id: u32, token: String },
-    Action { id: u32, key: String },
-    Closed { id: u32, reason: u32 },
+    /// Sent `to` one app, not to all: who has it can take the focus.
+    Token {
+        id: u32,
+        token: String,
+        to: String,
+    },
+    Action {
+        id: u32,
+        key: String,
+    },
+    Closed {
+        id: u32,
+        reason: u32,
+    },
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -27,8 +38,9 @@ pub struct Out {
 
 pub struct Notices {
     store: Store,
-    /// Sent since the daemon started: their apps can still hear.
-    live: HashSet<u32>,
+    /// Sent since the daemon started: their apps, by their names on the bus,
+    /// can still hear.
+    live: HashMap<u32, String>,
     /// The last id from before the daemon started.
     earlier: u32,
 }
@@ -38,13 +50,13 @@ impl Notices {
         let earlier = store.last_id();
         Notices {
             store,
-            live: HashSet::new(),
+            live: HashMap::new(),
             earlier,
         }
     }
 
     fn with_live(&self, mut item: Item) -> Item {
-        item.live = self.live.contains(&item.id);
+        item.live = self.live.contains_key(&item.id);
         item.earlier = item.id <= self.earlier;
         item
     }
@@ -60,13 +72,15 @@ impl Notices {
         }
     }
 
-    /// An app sent one, maybe to replace one of its own: the id it gets.
-    pub fn notify(&mut self, mut item: Item, replaces: u32) -> (u32, Out) {
+    /// The app `from` sent one, maybe to replace one of its own: the id it
+    /// gets.
+    pub fn notify(&mut self, mut item: Item, replaces: u32, from: &str) -> (u32, Out) {
         let mut out = Out::default();
         item.kind = Kind::Notification;
-        if replaces != 0 && self.live.contains(&replaces) {
+        if replaces != 0 && self.live.contains_key(&replaces) {
             item.id = replaces;
             if self.store.replace(&item) {
+                self.live.insert(replaces, from.to_owned());
                 // Under its old id, but news all the same: unread, announced.
                 let item = self.store.get(replaces).map(|i| self.with_live(i));
                 out.events.extend(item.map(|item| Event::Added { item }));
@@ -76,7 +90,7 @@ impl Notices {
         item.read = false;
         self.store.insert(&mut item);
         let id = item.id;
-        self.live.insert(id);
+        self.live.insert(id, from.to_owned());
         out.events.push(Event::Added {
             item: self.with_live(item),
         });
@@ -143,7 +157,7 @@ impl Notices {
     /// to take: apps close theirs once their action ran.
     pub fn close(&mut self, id: u32) -> Out {
         let mut out = Out::default();
-        let kept = id > self.earlier && !self.live.contains(&id);
+        let kept = id > self.earlier && !self.live.contains_key(&id);
         let gone = if kept {
             Vec::new()
         } else {
@@ -175,13 +189,13 @@ impl Notices {
                 let Some(item) = self.store.get(id) else {
                     return out;
                 };
-                if !self.live.contains(&id) {
+                let Some(to) = self.live.get(&id).cloned() else {
                     // Its app can't hear any more: opening it reads it.
                     return self.op(Op::Read { ids: vec![id] });
-                }
+                };
                 let key = action.unwrap_or_else(|| DEFAULT_ACTION.into());
                 if item.actions.iter().any(|(k, _)| *k == key) {
-                    let token = token.map(|token| Signal::Token { id, token });
+                    let token = token.map(|token| Signal::Token { id, token, to });
                     out.signals.extend(token);
                     out.signals.push(Signal::Action { id, key });
                 }
@@ -227,7 +241,7 @@ impl Notices {
             return;
         }
         for &id in &gone {
-            if self.live.remove(&id) {
+            if self.live.remove(&id).is_some() {
                 out.signals.push(Signal::Closed { id, reason });
             }
         }
@@ -259,6 +273,8 @@ mod tests {
     use super::*;
     use crate::store::tests::note;
 
+    const APP: &str = ":1.7";
+
     fn added(out: &Out) -> &Item {
         match &out.events[0] {
             Event::Added { item } => item,
@@ -269,7 +285,7 @@ mod tests {
     #[test]
     fn a_new_one_is_added_live() {
         let mut n = Notices::new(Store::memory());
-        let (id, out) = n.notify(note("a"), 0);
+        let (id, out) = n.notify(note("a"), 0, APP);
         assert_eq!(id, 1);
         assert!(added(&out).live);
         assert!(out.signals.is_empty());
@@ -278,11 +294,11 @@ mod tests {
     #[test]
     fn a_replacement_keeps_its_id_and_is_announced_unread() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         n.op(Op::Read { ids: vec![id] });
         let mut b = note("b");
         b.at = 9;
-        let (again, out) = n.notify(b, id);
+        let (again, out) = n.notify(b, id, APP);
         assert_eq!(again, id);
         assert_eq!(out.events.len(), 1);
         let item = added(&out);
@@ -294,9 +310,9 @@ mod tests {
     #[test]
     fn replacing_one_from_an_earlier_session_adds_a_new_one() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         n.live.clear();
-        let (new, out) = n.notify(note("b"), id);
+        let (new, out) = n.notify(note("b"), id, APP);
         assert_ne!(new, id);
         assert_eq!(added(&out).title, "b");
     }
@@ -304,7 +320,7 @@ mod tests {
     #[test]
     fn opening_runs_the_default_action_and_closes_it() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         let out = n.op(Op::Open {
             id,
             action: None,
@@ -330,7 +346,7 @@ mod tests {
     #[test]
     fn an_action_comes_just_after_the_token_of_the_press_that_ran_it() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         let out = n.op(Op::Open {
             id,
             action: None,
@@ -342,7 +358,8 @@ mod tests {
             [
                 Signal::Token {
                     id,
-                    token: "pressed".into()
+                    token: "pressed".into(),
+                    to: APP.into()
                 },
                 Signal::Action {
                     id,
@@ -353,9 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn a_token_goes_to_the_app_that_sent_the_notice_last() {
+        let mut n = Notices::new(Store::memory());
+        let (id, _) = n.notify(note("a"), 0, APP);
+        n.notify(note("again, on a new connection"), id, ":1.8");
+        let out = n.op(Op::Open {
+            id,
+            action: None,
+            keep: true,
+            token: Some("pressed".into()),
+        });
+        let theirs = |s: &Signal| matches!(s, Signal::Token { to, .. } if to == ":1.8");
+        assert!(theirs(&out.signals[0]), "{:?}", out.signals);
+    }
+
+    #[test]
     fn an_action_it_never_offered_is_not_sent() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         let out = n.op(Op::Open {
             id,
             action: Some("reply".into()),
@@ -374,7 +406,7 @@ mod tests {
     #[test]
     fn one_from_an_earlier_session_is_only_read_when_opened() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         n.live.clear();
         let out = n.op(Op::Open {
             id,
@@ -392,7 +424,7 @@ mod tests {
     #[test]
     fn opening_with_keep_runs_it_and_keeps_it_read() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         let out = n.op(Op::Open {
             id,
             action: None,
@@ -409,7 +441,7 @@ mod tests {
     #[test]
     fn one_kept_stays_when_its_app_closes_it() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         n.op(Op::Open {
             id,
             action: None,
@@ -433,7 +465,7 @@ mod tests {
         let mut store = Store::memory();
         store.insert(&mut note("old"));
         let mut n = Notices::new(store);
-        let (new, _) = n.notify(note("new"), 0);
+        let (new, _) = n.notify(note("new"), 0, APP);
         assert_eq!(n.close(1).events, [Event::Removed { ids: vec![1] }]);
         assert_eq!(n.close(new).events, [Event::Removed { ids: vec![new] }]);
     }
@@ -441,9 +473,9 @@ mod tests {
     #[test]
     fn a_replacement_comes_first_in_the_snapshot() {
         let mut n = Notices::new(Store::memory());
-        let (a, _) = n.notify(note("a"), 0);
-        n.notify(note("b"), 0);
-        n.notify(note("a again"), a);
+        let (a, _) = n.notify(note("a"), 0, APP);
+        n.notify(note("b"), 0, APP);
+        n.notify(note("a again"), a, APP);
         let Event::Snapshot { items } = n.snapshot() else {
             panic!()
         };
@@ -456,7 +488,7 @@ mod tests {
         let mut store = Store::memory();
         store.insert(&mut note("old"));
         let mut n = Notices::new(store);
-        n.notify(note("new"), 0);
+        n.notify(note("new"), 0, APP);
         let Event::Snapshot { items } = n.snapshot() else {
             panic!()
         };
@@ -540,9 +572,9 @@ mod tests {
     #[test]
     fn dismissing_tells_only_live_apps() {
         let mut n = Notices::new(Store::memory());
-        let (old, _) = n.notify(note("old"), 0);
+        let (old, _) = n.notify(note("old"), 0, APP);
         n.live.clear();
-        let (new, _) = n.notify(note("new"), 0);
+        let (new, _) = n.notify(note("new"), 0, APP);
         let out = n.op(Op::Dismiss {
             ids: vec![old, new],
         });
@@ -578,7 +610,7 @@ mod tests {
     #[test]
     fn reading_twice_says_it_once() {
         let mut n = Notices::new(Store::memory());
-        let (id, _) = n.notify(note("a"), 0);
+        let (id, _) = n.notify(note("a"), 0, APP);
         assert_eq!(n.op(Op::Read { ids: vec![id] }).events.len(), 1);
         assert!(n.op(Op::Read { ids: vec![id] }).events.is_empty());
     }

@@ -72,8 +72,11 @@ impl Bus {
 fn emit(bus: &LocalConnection, signals: &[Signal]) {
     for s in signals {
         let m = match s {
-            Signal::Token { id, token } => Message::new_signal(PATH, NAME, "ActivationToken")
-                .map(|m| m.append2(*id, token.as_str())),
+            Signal::Token { id, token, to } => Message::new_signal(PATH, NAME, "ActivationToken")
+                .map(|mut m| {
+                    m.set_destination(Some(to.as_str().into()));
+                    m.append2(*id, token.as_str())
+                }),
             Signal::Action { id, key } => Message::new_signal(PATH, NAME, "ActionInvoked")
                 .map(|m| m.append2(*id, key.as_str())),
             Signal::Closed { id, reason } => Message::new_signal(PATH, NAME, "NotificationClosed")
@@ -119,11 +122,11 @@ pub fn serve(
                     .append3("sc-notices", "springchick", env!("CARGO_PKG_VERSION"))
                     .append1("1.2"),
                 (NAME, "Notify") => match notification(&msg) {
-                    Some((mut item, replaces)) => {
-                        item.pid = msg.sender().and_then(|s| sender_pid(bus, &s));
+                    Some((mut item, replaces, from)) => {
+                        item.pid = sender_pid(bus, &from);
                         let up = |pid| sc_env::ancestors(pid, 16);
                         item.parents = item.pid.map(up).unwrap_or_default();
-                        let (id, out) = notices.borrow_mut().notify(item, replaces);
+                        let (id, out) = notices.borrow_mut().notify(item, replaces, &from);
                         emit(bus, &out.signals);
                         outbox.borrow_mut().extend(out.events);
                         msg.method_return().append1(id)
@@ -175,8 +178,9 @@ fn capped(s: &str, chars: usize) -> String {
     s.chars().take(chars).collect()
 }
 
-/// Reads a `Notify` call, and the id it replaces.
-fn notification(msg: &Message) -> Option<(Item, u32)> {
+/// Reads a `Notify` call: the id it replaces, and who sent it.
+fn notification(msg: &Message) -> Option<(Item, u32, String)> {
+    let from = msg.sender()?.to_string();
     let mut args = msg.iter_init();
     let app_name: String = args.read().ok()?;
     let replaces: u32 = args.read().ok()?;
@@ -230,7 +234,7 @@ fn notification(msg: &Message) -> Option<(Item, u32)> {
         path: None,
         thumb: false,
     };
-    Some((item, replaces))
+    Some((item, replaces, from))
 }
 
 /// It ends up in a line of springchick's IPC, which takes any verb.
