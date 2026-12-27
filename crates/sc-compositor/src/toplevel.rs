@@ -222,7 +222,7 @@ impl State {
                 if let Some(program) = sc_env::which(&command.argv[0], std::env::var_os) {
                     command.argv[0] = program.to_string_lossy().into_owned();
                 }
-                let app = crate::rex::App {
+                let app = crate::rex_blocks::App {
                     id: app_id.to_string(),
                     argv: command.argv,
                     cwd: command.cwd,

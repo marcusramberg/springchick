@@ -145,7 +145,7 @@ pub(crate) struct FramePrep {
     pub recents: Option<crate::recents::RecentsView>,
     /// While the rail is shown.
     pub rail: Option<crate::columns::Rail>,
-    pub rex_view: Option<crate::rex::RexView>,
+    pub rex_view: Option<crate::rex_view::RexView>,
     pub web_bands: Vec<crate::web::BandView>,
     /// With its alpha.
     pub minimap_view: Option<(crate::minimap::Minimap, f32)>,
