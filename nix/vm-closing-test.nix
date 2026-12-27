@@ -37,6 +37,16 @@ mkSessionsTest {
         close("red")
         stays(["two", "other"])
 
+    with subtest("a terminal goes when its program ends, and stays to be read if that failed at once"):
+        terminal("ending")
+        type_in("ending", "exit 3")
+        stays(["two", "other"])
+        fails = shlex.quote("printf '\\033]2;failed\\007went wrong'; exit 3")
+        opened("failed", lambda: rex(f"run -s {block('two')} -- sh -c {fails}"))
+        stays(["two", "other", "failed"])
+        close("failed")
+        stays(["two", "other"])
+
     with subtest("so is what a taskbar closes"):
         terminal("listed")
         tester("WAYLAND_DISPLAY=springchick-0 wlrctl toplevel close title:listed")

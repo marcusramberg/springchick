@@ -93,6 +93,11 @@ pub enum Request {
         block: String,
         text: String,
     },
+    /// The block's program ended.
+    Exited {
+        block: String,
+        code: i64,
+    },
     /// The payload for `client.reply`.
     Reply(Value),
     Stopped {
@@ -203,6 +208,9 @@ struct Block {
     /// only keep their order with one in flight.
     unwritten: String,
     writing: Option<String>,
+    /// The question whether the server still has the terminal, and the code
+    /// its program ended with.
+    ended: Option<(String, i64)>,
 }
 
 struct Live {
@@ -300,6 +308,7 @@ impl State {
                         stream: Stream::Closed,
                         unwritten: String::new(),
                         writing: None,
+                        ended: None,
                     },
                 );
                 if self.live.is_some() {
@@ -362,6 +371,15 @@ impl State {
                 {
                     b.unwritten.push_str(&text);
                     self.write_more(&block);
+                }
+            }
+            Request::Exited { block, code } => {
+                if let Some(b) = self.blocks.get(&block) {
+                    let asked = json!({"session_id": b.session, "block_ids": [block]});
+                    let id = self.send("session.own_block", asked);
+                    if let Some(b) = self.blocks.get_mut(&block) {
+                        b.ended = id.map(|id| (id, code));
+                    }
                 }
             }
             Request::Reply(reply) => {
@@ -435,8 +453,8 @@ impl State {
     }
 
     fn on_message(&mut self, msg: Incoming) {
-        let id = match msg {
-            Incoming::Response { id, .. } => id,
+        let (id, refused) = match msg {
+            Incoming::Response { id, result, .. } => (id, result.is_err()),
             Incoming::Event { mut payload, .. } => {
                 if payload["type"] == "client_perform_requested" {
                     let _ = self.events.send(Event::Asked {
@@ -448,16 +466,22 @@ impl State {
             }
             _ => return,
         };
-        let wrote = self
-            .blocks
-            .iter()
-            .find(|(_, b)| b.writing.as_ref() == Some(&id))
-            .map(|(block, _)| block.clone());
-        if let Some(block) = wrote {
-            if let Some(b) = self.blocks.get_mut(&block) {
-                b.writing = None;
-            }
-            self.write_more(&block);
+        let awaits = |b: &Block| {
+            let ended = b.ended.as_ref().map(|(asked, _)| asked);
+            [b.writing.as_ref(), ended].contains(&Some(&id))
+        };
+        let Some((block, b)) = self.blocks.iter_mut().find(|(_, b)| awaits(b)) else {
+            return;
+        };
+        let block = block.clone();
+        if b.writing.take_if(|asked| *asked == id).is_some() {
+            return self.write_more(&block);
+        }
+        if let (Some((_, code)), true) = (b.ended.take(), refused) {
+            self.close_stream(&block);
+            self.blocks.remove(&block);
+            let why = Why::Exited(code);
+            let _ = self.events.send(Event::Closed { block, why });
         }
     }
 
@@ -473,7 +497,7 @@ impl State {
             Some(data) => Stream::Parked(data),
             None => Stream::Closed,
         };
-        if self.live.is_some() {
+        if self.live.is_some() && b.ended.is_none() {
             self.open(block);
         }
     }
@@ -496,7 +520,7 @@ impl State {
         self.handle.remove(live.source);
         for (id, b) in &mut self.blocks {
             b.unwritten.clear();
-            b.writing = None;
+            (b.writing, b.ended) = (None, None);
             // The data connection goes the way of the control one. Its reader
             // hands the stream back as `Stopped`.
             if let Stream::Open { hangup, .. } = &b.stream {
@@ -703,7 +727,8 @@ impl State {
     /// Waits for the answers still due, which a blocking call would discard.
     fn settle(&mut self) -> Result<(), Error> {
         let started = Instant::now();
-        while self.blocks.values().any(|b| b.writing.is_some()) {
+        let due = |b: &Block| b.writing.is_some() || b.ended.is_some();
+        while self.blocks.values().any(due) {
             let Some(live) = &mut self.live else {
                 return Ok(());
             };
@@ -1354,6 +1379,46 @@ mod tests {
         peer.refuse(&id);
         let _data = rex.opens(&mut peer, "session:3", "block:1", true);
         assert_eq!(client.told(), "block:1 up");
+    }
+
+    fn ended(client: &Client) {
+        let block = "block:1".to_owned();
+        client.server.send(Request::Exited { block, code: 3 });
+    }
+
+    #[test]
+    fn a_terminal_closes_when_its_program_ends_and_its_server_lets_it_go() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+
+        ended(&client);
+        let (id, _) = peer.expect("session.own_block");
+        data.close(None).unwrap();
+        assert_eq!(shown(&pieces), "then");
+        client.mark(&mut peer, "it is not looked for");
+        peer.refuse(&id);
+        assert_eq!(client.told(), "block:1 closed Exited(3)");
+    }
+
+    #[test]
+    fn a_terminal_its_server_keeps_stays_when_its_program_ended() {
+        let (rex, client) = start();
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let mut data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+
+        ended(&client);
+        peer.take("session.own_block");
+        client.mark(&mut peer, "it is there");
+        data.close(None).unwrap();
+        assert_eq!(shown(&pieces), "then");
+        peer.expect("session.own_block");
     }
 
     #[test]

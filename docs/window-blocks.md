@@ -108,6 +108,9 @@ alone.
 
 - A window you close takes its block along: a terminal's shell ends with it.
   A server that is away is told when it is back, if springchick still runs.
+- A terminal closes when its program ends. Its server keeps one that failed
+  within a quarter of a second, or was started with `rex run --keep-open`: the
+  window stays, with what was said in it, until you close it.
 - A block closed on the server closes its window. An app may refuse, to ask
   about unsaved work: the window stays and gets a new block.
 - A session with no block left ends after two seconds, if it was open on this
