@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use webxy_vault::flow::Peer;
-use webxy_vault::pwdxy::Face;
 
 use crate::asker;
 
@@ -57,18 +55,21 @@ pub fn listen(runtime: &Path) -> Result<UnixListener, String> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Caller {
     Webxy,
-    Pwdxy(Peer),
+    /// And what started it.
+    Terminal(String),
+    /// It only asks for the agent to start one: whoever started this one
+    /// could have put code of their own into it.
+    Window,
 }
 
 fn caller(exe: &Path, agent: &Path, by: impl FnOnce() -> String) -> Option<Caller> {
     if is_client(exe, agent, &WEBXY) {
         return Some(Caller::Webxy);
     }
-    let face = [(Face::Terminal, &TERMINAL), (Face::Window, &WINDOW)]
-        .into_iter()
-        .find(|(_, names)| is_client(exe, agent, *names))?
-        .0;
-    Some(Caller::Pwdxy(Peer { face, by: by() }))
+    if is_client(exe, agent, &TERMINAL) {
+        return Some(Caller::Terminal(by()));
+    }
+    is_client(exe, agent, &WINDOW).then_some(Caller::Window)
 }
 
 fn exe_of(stream: &UnixStream) -> io::Result<(u32, PathBuf)> {
@@ -83,7 +84,7 @@ fn exe_of(stream: &UnixStream) -> io::Result<(u32, PathBuf)> {
     ))
 }
 
-fn bounded(stream: &UnixStream) -> Result<(), String> {
+pub fn bounded(stream: &UnixStream) -> Result<(), String> {
     stream
         .set_write_timeout(Some(WRITE))
         .map_err(|e| e.to_string())
@@ -140,19 +141,15 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_is_told_from_the_window_by_its_program_and_not_by_its_word() {
+    fn a_caller_is_known_by_its_program_and_no_caller_has_the_window_s_freedom() {
         let agent = Path::new("/nix/store/a/bin/webxy-vaultd");
-        let face = |exe: &str| match caller(Path::new(exe), agent, String::new) {
-            Some(Caller::Pwdxy(peer)) => Some(peer.face),
-            _ => None,
-        };
-        assert_eq!(face("/nix/store/a/bin/pwdxy"), Some(Face::Terminal));
-        assert_eq!(face("/nix/store/a/bin/pwdxy-window"), Some(Face::Window));
-        assert_eq!(
-            face("/nix/store/a/bin/.pwdxy-window-wrapped"),
-            Some(Face::Window)
-        );
-        assert_eq!(face("/nix/store/b/bin/pwdxy-window"), None);
-        assert_eq!(face("/nix/store/a/bin/webxy"), None);
+        let who = |exe: &str| caller(Path::new(exe), agent, || "fish".into());
+        let terminal = Some(Caller::Terminal("fish".into()));
+        assert_eq!(who("/nix/store/a/bin/pwdxy"), terminal);
+        assert_eq!(who("/nix/store/a/bin/pwdxy-window"), Some(Caller::Window));
+        let wrapped = who("/nix/store/a/bin/.pwdxy-window-wrapped");
+        assert_eq!(wrapped, Some(Caller::Window));
+        assert_eq!(who("/nix/store/b/bin/pwdxy-window"), None);
+        assert_eq!(who("/nix/store/a/bin/webxy"), Some(Caller::Webxy));
     }
 }

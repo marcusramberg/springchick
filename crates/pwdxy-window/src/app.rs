@@ -51,10 +51,7 @@ pub enum Event {
     Key(Key),
     Press(Target),
     Focus(bool),
-    Config {
-        lock: VaultLock,
-        fixed: bool,
-    },
+    Lock(VaultLock),
     LineCopied(Result<(), String>),
     /// About to be drawn.
     Seen,
@@ -144,8 +141,6 @@ pub struct App {
     pub view: View,
     pub list: List,
     pub lock: VaultLock,
-    /// The config file cannot be written by whoever runs this.
-    pub fixed: bool,
     shown: Option<Secret>,
     code: Option<Code>,
     /// And until when it is worth saying.
@@ -192,13 +187,12 @@ fn closed() -> View {
 }
 
 impl App {
-    pub fn new(vault: String, lock: VaultLock, fixed: bool) -> Self {
+    pub fn new(vault: String, lock: VaultLock) -> Self {
         Self {
             vault,
             view: closed(),
             list: List::default(),
             lock,
-            fixed,
             shown: None,
             code: None,
             status: None,
@@ -249,9 +243,6 @@ impl App {
                 ),
             },
             View::Delete => "KeePassXC can bring it back from the recycle bin".into(),
-            View::Settings(_) if self.fixed => {
-                "config.toml is read-only on this machine, so the choice is made there".into()
-            }
             View::Settings(_) => "the choice is made in config.toml".into(),
         }
     }
@@ -286,8 +277,8 @@ impl App {
                 self.focused = focused;
                 self.mind_the_sensor()
             }
-            Event::Config { lock, fixed } => {
-                (self.lock, self.fixed) = (lock, fixed);
+            Event::Lock(lock) => {
+                self.lock = lock;
                 Vec::new()
             }
             Event::LineCopied(done) => {
@@ -675,7 +666,7 @@ pub mod tests {
     }
 
     pub fn opened() -> App {
-        let mut app = App::new("~/ada.kdbx".into(), VaultLock::Day, true);
+        let mut app = App::new("~/ada.kdbx".into(), VaultLock::Day);
         app.on(Event::Focus(true), 0);
         app.on(Event::Told(LOCKED), 0);
         app.on(Event::Told(Told::Opened), 0);
@@ -707,7 +698,7 @@ pub mod tests {
 
     #[test]
     fn it_asks_for_the_finger_only_while_it_has_the_keys() {
-        let mut app = App::new(String::new(), VaultLock::Day, true);
+        let mut app = App::new(String::new(), VaultLock::Day);
         let open = Do::Say(Said::Want(Want::Open));
         assert_eq!(app.on(Event::Focus(true), 0), std::slice::from_ref(&open));
         told(&mut app, LOCKED);
@@ -875,13 +866,11 @@ pub mod tests {
 
     #[test]
     fn the_config_file_is_never_written_and_its_line_is_copied() {
-        for fixed in [true, false] {
-            let mut app = opened();
-            app.fixed = fixed;
-            press(&mut app, ",k");
-            let line = Do::CopyLine("lock_after = \"10m\"".into());
-            assert_eq!(app.on(Event::Key(Key::Enter), 0), [line]);
-        }
+        let mut app = opened();
+        press(&mut app, ",k");
+        assert_eq!(app.status(), "the choice is made in config.toml");
+        let line = Do::CopyLine("lock_after = \"10m\"".into());
+        assert_eq!(app.on(Event::Key(Key::Enter), 0), [line]);
     }
 
     #[test]

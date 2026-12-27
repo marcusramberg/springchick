@@ -3090,11 +3090,13 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "pwdxy",
+ "rustix 1.1.4",
  "sc-clipboard",
  "sc-config",
  "sc-controls-shell",
  "sc-controls-skia",
  "sc-env",
+ "sc-ipc",
  "sc-skia",
  "sc-window",
  "skia-safe",

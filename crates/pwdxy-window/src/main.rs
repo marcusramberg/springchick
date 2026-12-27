@@ -1,5 +1,5 @@
-//! The vault's logins in a window. The agent knows this program by its place
-//! beside it, and lets it show a password without asking for a finger.
+//! The vault's logins in a window. The agent starts it, and lets it show a
+//! password without asking for a finger.
 
 #![forbid(unsafe_code)]
 
@@ -7,15 +7,18 @@ mod app;
 mod draw;
 mod layout;
 
+use std::fs::File;
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pwdxy::agent::{self, Agent};
-use sc_config::VaultLock;
 use sc_controls_skia::{Fonts, Theme};
 use sc_window::{Attributes, Gfx};
-use webxy_vault::pwdxy::Told;
+use webxy_vault::pwdxy::{Opens, Told, NO_CODE};
 use webxy_vault::secret::Secret;
 use winit::application::ApplicationHandler;
 use winit::event::{
@@ -32,10 +35,13 @@ use pwdxy::form::Key;
 const USAGE: &str = "\
 usage: pwdxy-window [--touch]
 
-The password vault's logins, in a window.
+The password vault's logins, in a window. webxy-vaultd starts the window, with
+--connected and a connection to itself as standard input.
 
   --touch    as on a phone, when the window is narrow: large rows, and words
              to press in place of keys (default: with a touchscreen)";
+const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+const CONNECTED: &str = "--connected";
 const WINDOW: (u32, u32) = (480, 640);
 /// A finger moves this far before it scrolls, in logical px.
 const SLOP: f32 = 8.0;
@@ -51,6 +57,8 @@ struct Finger {
 
 struct Window {
     app: App,
+    /// Until the window is there.
+    connection: Option<Result<UnixStream, String>>,
     agent: Option<Agent>,
     proxy: EventLoopProxy<Option<Told>>,
     gfx: Option<Gfx>,
@@ -89,11 +97,18 @@ fn theme(theme: &sc_config::Theme) -> Theme {
     }
 }
 
-/// When the vault locks, and whether the file that says so is read-only.
-fn config() -> (VaultLock, bool) {
-    let writable = |path| std::fs::OpenOptions::new().append(true).open(path).is_ok();
-    let fixed = sc_config::path().is_some_and(|path| !writable(path));
-    (sc_config::load().vault_lock, fixed)
+/// The agent's connection. It is no longer standard input afterwards, or
+/// every program this one starts would have it.
+fn connection() -> io::Result<UnixStream> {
+    let given = io::stdin().as_fd().try_clone_to_owned()?;
+    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+    Ok(given.into())
+}
+
+/// The window this was started from: springchick says, or the launch did.
+fn token() -> Option<String> {
+    let given = || std::env::var(TOKEN).ok();
+    sc_ipc::query("token").or_else(given)
 }
 
 fn with_home(vault: &str) -> String {
@@ -156,7 +171,7 @@ impl Window {
                     Do::Restart => {
                         self.agent = None;
                         let why = Command::new("/proc/self/exe")
-                            .args(std::env::args_os().skip(1))
+                            .args(std::env::args_os().skip(1).filter(|arg| arg != CONNECTED))
                             .exec();
                         eprintln!("pwdxy-window: it could not start again: {why}");
                         el.exit();
@@ -172,8 +187,14 @@ impl Window {
     fn browse(&mut self, page: &str) {
         self.browsers
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-        let beside = std::env::current_exe().map(|exe| exe.with_file_name("webxy"));
-        match beside.and_then(|webxy| Command::new(webxy).arg(page).spawn()) {
+        let started = std::env::current_exe().and_then(|exe| {
+            let mut webxy = Command::new(exe.with_file_name("webxy"));
+            for (own, _) in NO_CODE.into_iter().chain([(TOKEN, "")]) {
+                webxy.env_remove(own);
+            }
+            webxy.arg(page).spawn()
+        });
+        match started {
             Ok(child) => self.browsers.push(child),
             Err(why) => eprintln!("pwdxy-window: webxy did not start: {why}"),
         }
@@ -291,12 +312,14 @@ impl ApplicationHandler<Option<Told>> for Window {
         let each = move |told| {
             let _ = proxy.send_event(told);
         };
-        match agent::connect(each) {
-            Ok(agent) => {
+        let connection = self.connection.take();
+        match connection.map(|to| to.and_then(|to| agent::over(to, each))) {
+            Some(Ok(agent)) => {
                 self.app.vault = with_home(&agent.vault);
                 self.agent = Some(agent);
             }
-            Err(why) => self.on(el, Event::Gone(why)),
+            Some(Err(why)) => self.on(el, Event::Gone(why)),
+            None => {}
         }
     }
 
@@ -327,8 +350,7 @@ impl ApplicationHandler<Option<Told>> for Window {
             WindowEvent::RedrawRequested => self.draw(el),
             WindowEvent::Focused(focused) => {
                 if focused {
-                    let (lock, fixed) = config();
-                    self.on(el, Event::Config { lock, fixed });
+                    self.on(el, Event::Lock(sc_config::load().vault_lock));
                 }
                 self.on(el, Event::Focus(focused));
             }
@@ -366,10 +388,11 @@ impl ApplicationHandler<Option<Told>> for Window {
 }
 
 fn main() -> ExitCode {
-    let mut touch = sc_env::has_touchscreen();
+    let (mut touch, mut connected) = (false, false);
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--touch" => touch = true,
+            CONNECTED => connected = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -380,6 +403,16 @@ fn main() -> ExitCode {
             }
         }
     }
+    let connection = match connected {
+        true => agent::shut_memory().and_then(|()| connection().map_err(|e| e.to_string())),
+        false => {
+            let token = token();
+            match agent::open_window(&Opens { token, touch }) {
+                Ok(()) => return ExitCode::SUCCESS,
+                Err(why) => Err(why),
+            }
+        }
+    };
     let el = match EventLoop::<Option<Told>>::with_user_event().build() {
         Ok(el) => el,
         Err(why) => {
@@ -387,20 +420,21 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (lock, fixed) = config();
+    let config = sc_config::load();
     let mut window = Window {
-        app: App::new(String::new(), lock, fixed),
+        app: App::new(String::new(), config.vault_lock),
+        connection: Some(connection),
         agent: None,
         proxy: el.create_proxy(),
         gfx: None,
         fonts: Fonts::system(),
-        theme: theme(&sc_config::load().theme),
+        theme: theme(&config.theme),
         picture: Picture::default(),
         scroll: Scroll {
             at: 0.0,
             follow: true,
         },
-        touch,
+        touch: touch || sc_env::has_touchscreen(),
         modifiers: ModifiersState::default(),
         cursor: (0.0, 0.0),
         finger: None,

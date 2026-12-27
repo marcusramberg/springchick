@@ -140,6 +140,28 @@ pub enum Said {
     Lock,
 }
 
+/// Keeps GL in the window from code in the user's own folders: Vulkan's layers
+/// and drivers, and shaders that Mesa has compiled.
+pub const NO_CODE: [(&str, &str); 3] = [
+    ("VK_LOADER_LAYERS_DISABLE", "~all~"),
+    (
+        "VK_DRIVER_FILES",
+        "/etc/vulkan/icd.d:/run/opengl-driver/share/vulkan/icd.d:/usr/local/share/vulkan/icd.d:/usr/share/vulkan/icd.d",
+    ),
+    ("MESA_SHADER_CACHE_DISABLE", "true"),
+];
+
+/// All that a window says that the agent did not start: that it wants one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opens {
+    /// Names the window it was asked for in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub touch: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Told {
@@ -197,6 +219,16 @@ mod tests {
         let entry = r#"{"id":"1","title":"a","name":"b","site":"c","code":30,"changed":7,"password":"swordfish"}"#;
         let entry: Entry = serde_json::from_str(entry).unwrap();
         assert!(!line(&Told::Entries(vec![entry])).contains("swordfish"));
+    }
+
+    #[test]
+    fn a_window_the_agent_did_not_start_can_only_ask_for_one() {
+        let show = line(&Said::Want(Want::List));
+        assert!(serde_json::from_str::<Opens>(&show).is_err());
+        assert_eq!(
+            serde_json::from_str::<Opens>("{}").ok(),
+            Some(Opens::default())
+        );
     }
 
     #[test]

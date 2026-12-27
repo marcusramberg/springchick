@@ -5,11 +5,12 @@ mod core;
 mod door;
 mod drawer;
 mod screen;
+mod window;
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
@@ -20,7 +21,7 @@ use rustix::time::{clock_gettime, ClockId};
 use sc_fingerprint::verify;
 use screen::Heard;
 use serde::Serialize;
-use webxy_vault::flow::{copied, Client, Do, Event, Flow, Now, Screen, Sensor};
+use webxy_vault::flow::{copied, Client, Do, Event, Flow, Now, Peer, Screen, Sensor};
 use webxy_vault::{pwdxy, wire};
 
 const USAGE: &str = "\
@@ -42,6 +43,7 @@ const DOUBT: Duration = Duration::from_secs(5);
 
 enum Input {
     Came(UnixStream),
+    Opens(UnixStream, pwdxy::Opens),
     Flow(Event),
     /// It opened, or closed.
     Drawer(bool),
@@ -123,6 +125,22 @@ fn tell(clients: &HashMap<Client, UnixStream>, client: Client, told: &impl Seria
     }
 }
 
+fn welcome(stream: &UnixStream, vault: &Path) {
+    let vault = vault.to_string_lossy().into_owned();
+    let _ = { stream }.write_all(wire::line(&pwdxy::Told::Welcome { vault }).as_bytes());
+}
+
+fn hear_pwdxy(stream: UnixStream, client: Client, peer: Peer, back: Sender<Input>) {
+    thread::spawn(move || {
+        let send = |event| {
+            let _ = back.send(Input::Flow(event));
+        };
+        send(Event::Came(client, peer));
+        door::hear(stream, |said| send(Event::Asked(client, said)));
+        send(Event::Gone(client));
+    });
+}
+
 fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
     let agent = std::env::current_exe().map_err(|e| format!("/proc/self/exe: {e}"))?;
     let core = core.unwrap_or_else(|| agent.with_file_name("webxy-vault-core"));
@@ -189,36 +207,63 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
             Some(Input::Came(stream)) => {
                 match door::admit(&stream, &agent).and_then(|caller| {
                     let hears = stream.try_clone().map_err(|e| e.to_string())?;
-                    last += 1;
-                    Ok((last, hears, caller))
+                    Ok((hears, caller))
                 }) {
-                    Ok((client, hears, caller)) => {
-                        let welcome = pwdxy::Told::Welcome {
-                            vault: vault.to_string_lossy().into_owned(),
-                        };
-                        if matches!(caller, door::Caller::Pwdxy(_)) {
-                            let _ = (&stream).write_all(wire::line(&welcome).as_bytes());
-                        }
-                        clients.insert(client, stream);
-                        let back = tx.clone();
-                        thread::spawn(move || {
-                            let send = |event| {
-                                let _ = back.send(Input::Flow(event));
-                            };
-                            match caller {
-                                door::Caller::Webxy => {
+                    Ok((hears, caller)) => {
+                        last += 1;
+                        let (client, back) = (last, tx.clone());
+                        match caller {
+                            door::Caller::Webxy => {
+                                clients.insert(client, stream);
+                                thread::spawn(move || {
+                                    let send = |event| {
+                                        let _ = back.send(Input::Flow(event));
+                                    };
                                     door::hear(hears, |said| send(Event::Said(client, said)));
-                                }
-                                door::Caller::Pwdxy(peer) => {
-                                    send(Event::Came(client, peer));
-                                    door::hear(hears, |said| send(Event::Asked(client, said)));
-                                }
+                                    send(Event::Gone(client));
+                                });
                             }
-                            send(Event::Gone(client));
-                        });
+                            door::Caller::Terminal(by) => {
+                                welcome(&stream, &vault);
+                                clients.insert(client, stream);
+                                let face = pwdxy::Face::Terminal;
+                                hear_pwdxy(hears, client, Peer { face, by }, back);
+                            }
+                            door::Caller::Window => {
+                                welcome(&stream, &vault);
+                                thread::spawn(move || {
+                                    door::hear(hears, |opens| {
+                                        if let Ok(stream) = stream.try_clone() {
+                                            let _ = back.send(Input::Opens(stream, opens));
+                                        }
+                                    });
+                                });
+                            }
+                        }
                     }
                     Err(why) => eprintln!("webxy-vaultd: turned away: {why}"),
                 }
+            }
+            Some(Input::Opens(mut asker, opens)) => {
+                let started = window::start(&agent, &opens).and_then(|stream| {
+                    let hears = stream.try_clone()?;
+                    door::bounded(&stream).map_err(std::io::Error::other)?;
+                    Ok((stream, hears))
+                });
+                let told = match started {
+                    Ok((stream, hears)) => {
+                        last += 1;
+                        welcome(&stream, &vault);
+                        clients.insert(last, stream);
+                        let (face, by) = (pwdxy::Face::Window, String::new());
+                        hear_pwdxy(hears, last, Peer { face, by }, tx.clone());
+                        pwdxy::Told::Done
+                    }
+                    Err(why) => pwdxy::Told::Failed {
+                        said: format!("the window did not start: {why}"),
+                    },
+                };
+                let _ = asker.write_all(wire::line(&told).as_bytes());
             }
             Some(Input::Screen(heard)) => {
                 doubt = (heard == Heard::AskedToLock).then(|| now + DOUBT);

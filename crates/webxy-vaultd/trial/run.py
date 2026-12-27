@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock|pin|terminal|tui|clipboard|window|window-locks
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock|pin|terminal|tui|clipboard|window|window-locks|window-starts|blocks
 
 springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
-in it, with a vault, a profile, a sensor and a logind made for the trial.
+in it, with a vault, a profile, a sensor and a logind made for the trial. The
+part `blocks` has a Rex server too, and wants a rex in TOOLS.
 $TRIAL_SIZE is springchick's size, and the pictures go to $TRIAL_OUT."""
 import urllib.parse
-import base64, hashlib, http.server, json, os, queue, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import array, base64, hashlib, http.server, json, os, queue, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 BIN, CORE, CLI, TOOLS = (Path(p).resolve() for p in sys.argv[1:5])
@@ -40,7 +41,7 @@ env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), XDG_STATE_HOME=str(home
            DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={run_dir}/system", DBUS_SESSION_BUS_ADDRESS=f"unix:path={run_dir}/session",
            WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman", GSK_RENDERER="cairo",
            LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1")
-results, started = [], []
+results, started, windows = [], [], set()
 
 
 def check(what, ok, detail=""):
@@ -870,8 +871,12 @@ def typed(text):
     keys(*({" ": "space", "-": "minus", ".": "period", ",": "comma", "/": "slash"}.get(c, c) for c in text))
 
 
-def alive(child):
-    return child.poll() is None
+def shown():
+    """The windows that agents have started."""
+    agents = [str(c.pid) for c in started if "webxy-vaultd" in str(c.args[0])]
+    found = subprocess.run(["pgrep", "-P", ",".join(agents), "pwdxy-window"], capture_output=True, text=True).stdout
+    windows.update(map(int, found.split()))
+    return sorted(pid for pid in windows if Path(f"/proc/{pid}").exists())
 
 
 ON_PHONE = ["--touch"] if SIZE == "1224x2700" else []
@@ -879,7 +884,8 @@ ON_PHONE = ["--touch"] if SIZE == "1224x2700" else []
 
 def windowed(path, bin_on=True):
     stocked(path, bin_on)
-    app = start("window", BIN / "pwdxy-window", *ON_PHONE)
+    start("window", BIN / "pwdxy-window", *ON_PHONE)
+    app, = until("the window", shown)
     time.sleep(2)
     picture("50-shut")
     keys("Return")
@@ -978,7 +984,7 @@ def window_locks(path):
     picture("53-no-bin")
     check("with the recycle bin off nothing is deleted", "Havn Forge" in keepassxc("ls", path).splitlines())
     keys("s")
-    memory = Path(f"/proc/{app.pid}/mem")
+    memory = Path(f"/proc/{app}/mem")
     try:
         with open(memory, "rb"):
             read = True
@@ -991,7 +997,7 @@ def window_locks(path):
     picture("63-locked")
     touch("verify-no-match")
     picture("64-strange")
-    check("a strange finger leaves it locked", alive(app))
+    check("a strange finger leaves it locked", shown() == [app])
     touch("verify-match")
     time.sleep(1)
     picture("65-open-again")
@@ -1014,6 +1020,7 @@ def window_locks(path):
     start("vaultd-2", BIN / "webxy-vaultd", "--vault", path, "--core", CORE)
     time.sleep(1.5)
     keys("Return")
+    until("another window in its place", lambda: shown() and app not in shown())
     time.sleep(2)
     picture("68-started-again")
     keys("Return")
@@ -1028,11 +1035,122 @@ def window_locks(path):
     keys("Return")
     password(PASSWORD)
     time.sleep(1)
-    check("the window is still there", alive(app))
+    check("the window is still there", len(shown()) == 1)
     hand("AskToLock", to="org.freedesktop.login1")
     time.sleep(1)
     picture("70-screen-locked")
     quiet()
+
+
+def ls(what, *args):
+    return subprocess.run([TOOLS / "bin/rex", *what.split(), *args], env=env, capture_output=True, text=True, timeout=10).stdout
+
+
+def window_starts(path):
+    windowed(path)
+    app, = shown()
+    # Stopped, so that it looks only once the program has become the window.
+    agent = next(c for c in started if "webxy-vaultd" in str(c.args[0]))
+    agent.send_signal(signal.SIGSTOP)
+    ours, its = socket.socketpair()
+    child = os.fork()
+    if not child:
+        to = socket.socket(socket.AF_UNIX)
+        to.connect(str(run_dir / "webxy/vault.sock"))
+        its.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [to.fileno()]))])
+        # It finds no agent to ask, and stays.
+        os.execve(BIN / "pwdxy-window", ["pwdxy-window"], {**env, "XDG_RUNTIME_DIR": str(home), "WAYLAND_DISPLAY": str(run_dir / env["WAYLAND_DISPLAY"])})
+    _, [(_, _, passed)], *_ = ours.recvmsg(1, socket.CMSG_SPACE(4))
+    until("it is the window", lambda: "pwdxy-window" in Path(f"/proc/{child}/comm").read_text())
+    agent.send_signal(signal.SIGCONT)
+    with socket.socket(fileno=array.array("i", passed)[0]) as to:
+        to.settimeout(3)
+        to.sendall(b'{"want":{"to":{"entry":"Router","deed":{"show":"password"}}}}\n')
+        got = b""
+        try:
+            while more := to.recv(4000):
+                got += more
+        except ConnectionResetError:
+            pass
+    os.kill(child, signal.SIGTERM)
+    os.waitpid(child, 0)
+    check("a program that became the window is let in and given nothing", b"welcome" in got and got.count(b"\n") == 1, got)
+    check("nor is a window started for it", shown() == [app], shown())
+
+    own = {**env, "LD_PRELOAD": "/nowhere/theirs.so", "WAYLAND_DISPLAY": "theirs"}
+    asker = subprocess.run([BIN / "pwdxy-window"], env=own, capture_output=True, text=True, timeout=10)
+    check("another program's library is loaded into its own", "theirs.so" in asker.stderr and asker.returncode == 0, asker)
+    until("the window", lambda: len(shown()) == 2)
+    time.sleep(2)
+    check("and not into the window that the agent starts", "theirs" not in (OUT / "vaultd.log").read_text())
+    check("which is on the agent's display and not on theirs", shell("windows").count("Passwords") == 2, shell("windows"))
+    quiet()
+
+
+def blocks(_path):
+    """Beside a Rex server of the trial's own."""
+    def rows():
+        """Left to right, and the focused one: a window is known by its title."""
+        names = {}
+        for row in shell("windows").removeprefix("ok ").split(" | "):
+            at, _, _, title = row.split(" ", 3)
+            names[at.lstrip("*")] = title
+            if at.startswith("*"):
+                names["*"] = title
+        return [names.get(at) for at in re.findall(r"\d+", shell("workspaces").split("*", 1)[1].split("/")[0])], names["*"]
+
+    def focus(title):
+        row = next(r for r in shell("windows").removeprefix("ok ").split(" | ") if r.endswith(f" {title}"))
+        shell(f"focus {row.split()[0].lstrip('*')}")
+        time.sleep(0.5)
+
+    def opened(title, front):
+        until("the window", lambda: len(shown()) == 1 and "Passwords" in rows()[0])
+        time.sleep(1)
+        now, focused = rows()
+        beside = now.index("Passwords") == now.index(title) + 1
+        check(f"opened from {title} it is right of it{' and in front' if front else ', and stays behind'}",
+              beside and (focused == "Passwords") == front, (now, focused))
+
+    def closed():
+        block = next(line.split() for line in ls("block ls -s", session).splitlines() if "Passwords" in line)
+        ls("block close", next(word for word in block if re.fullmatch("[0-9a-f]{6}", word)))
+        until("the window closes", lambda: not shown() and "Passwords" not in rows()[0])
+
+    start("termxy", BIN / "termxy")
+    start("foot", TOOLS / "bin/foot", "--config=/dev/null", "--title=foot", "sh")
+    session = until("a session", lambda: re.findall("([0-9a-f]{6})$", ls("session ls"), re.M))[0]
+    for name, says in (("terminal", ""), ("agent", "\\033]7501;state=working:app=claude-code\\033\\\\")):
+        ls("run -s", session, "--shell=none", "--label", name, "--", "sh", "-c", f"printf '\\033]0;{name}\\007{says}'; exec sh")
+        until(name, lambda: name in rows()[0])
+    time.sleep(1)
+
+    open_it = [BIN / "springchick", "open", "pwdxy-window"]
+    focus("foot")
+    subprocess.run(open_it, env=env, timeout=5)
+    opened("foot", True)
+    picture("80-blocks")
+    listed = ls("block ls -s", session)
+    check("it is a block in the workspace's session, called Passwords",
+          re.search("com.fjordxy.wayland.window +Passwords", listed), listed)
+    one = shown()
+    focus("terminal")
+    subprocess.run(open_it, env=env, timeout=5)
+    until("opening it again raises it", lambda: rows()[1] == "Passwords", 5)
+    check("and starts no other", shown() == one, shown())
+    closed()
+    check("closing the block closes the window", True)
+
+    focus("terminal")
+    typed("pwdxy-window")
+    keys("Return")
+    opened("terminal", True)
+    closed()
+    focus("foot")
+    agent = next(line.split() for line in ls("block ls -s", session).splitlines() if " agent " in line)
+    ls("send -b", next(word for word in agent if re.fullmatch("[0-9a-f]{6}", word)), "pwdxy-window\n")
+    opened("agent", False)
+    picture("81-agent")
 
 
 def mine():
@@ -1048,10 +1166,22 @@ def mine():
 
 
 try:
+    if sys.argv[5] == "blocks":
+        env["REX_SERVER"] = f"unix://{run_dir}/rex.sock"
+        (home / "init.lua").write_text(f'package.path = "{HERE.parents[1]}/sc-rex/share/?.lua;" .. package.path\n'
+                                       'rex.plugin { name = "wayland", module = "wayland" }\n')
+        applications = home / "share/applications"
+        applications.mkdir()
+        (applications / "pwdxy-window.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName=Passwords\nExec={BIN}/pwdxy-window\n")
+        (stubs / "rex").unlink()
+        (stubs / "rex").symlink_to(TOOLS / "bin/rex")
+        start("rex", TOOLS / "bin/rex", "server", "run", "--listen", env["REX_SERVER"], "--state-dir", home / "rex", "--config", home / "init.lua")
+        until("the Rex server", (run_dir / "rex.sock").exists)
     desk()
-    if part := {"terminal": terminal, "tui": tui, "clipboard": clipboard, "window": window, "window-locks": window_locks}.get(sys.argv[5]):
+    if part := {"terminal": terminal, "tui": tui, "clipboard": clipboard, "window": window, "window-locks": window_locks, "window-starts": window_starts, "blocks": blocks}.get(sys.argv[5]):
         path = vault()[0]
-        filled(path) if part not in (window, window_locks) else None
+        filled(path) if part not in (window, window_locks, window_starts, blocks) else None
         part(path)
     else:
         trial({"passkeys": passkeys, "logins": logins, "lock": lock, "pin": pin}[sys.argv[5]])
@@ -1059,7 +1189,7 @@ finally:
     for log in run_dir.glob("webxy/*.log"):
         shutil.copy(log, OUT)
     for how in (signal.SIGTERM, signal.SIGKILL):
-        for pid in {*mine(), *(c.pid for c in started if c.poll() is None)}:
+        for pid in {*mine(), *shown(), *(c.pid for c in started if c.poll() is None)}:
             try:
                 os.kill(pid, how)
             except OSError:

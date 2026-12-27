@@ -284,9 +284,15 @@ after it, a list in the terminal, and for the Passwords window
 - Any program can run a command. So a terminal gets a finger's worth at a time:
   one login and one deed, asked for in the Vault drawer. Only names come freely,
   while the vault is open. The window needs no finger then.
-- The agent tells the two apart by the program at the other end of the socket,
-  which has to be the one beside the agent. What a client says of itself counts for
-  nothing.
+- The agent starts the window itself, when somebody opens it, and hands it a
+  connection made for it. A `pwdxy-window` that anything else started asks the
+  agent for one and ends, whatever it says of itself: whoever started it could
+  have put a library into it, or have become it after connecting.
+- The window's environment is the agent's own. From whoever asks it gets one
+  thing, the activation token, by which springchick knows where it was opened
+  (`docs/window-blocks.md`); `REX_BLOCK` would say nothing, as springchick cannot
+  read the environment of a program that has shut its memory. GL in the window
+  takes no layer, driver or compiled shader from the user's folders.
 - The drawer says which program ran the command, from `/proc`. A program can
   choose its own name, so that helps to recognise a request and proves nothing.
 - A copied password is offered with `x-kde-passwordManagerHint`, which clipboard
@@ -299,18 +305,16 @@ after it, a list in the terminal, and for the Passwords window
 
 What this does not stop, from a program that runs as the user:
 
-- `LD_PRELOAD` puts a library into `pwdxy-window`, and the agent sees the right
-  program. With the vault open, a library made for it was given a password and
-  nobody was asked. A program can also trace the window before it has closed
-  itself to that, or connect and then become the window. `webxy`'s logins are open
-  to the same.
+- `LD_PRELOAD` puts a library into `webxy`, and the agent sees the right program:
+  the logins of a site are open to it while the vault is.
+- Where every program may trace another (`kernel.yama.ptrace_scope` is 0), one
+  can trace the window in the moment before it has shut its memory.
+- Whoever can restart the agent in an environment of their own has the agent, and
+  the password that is typed next.
 - springchick's control socket presses keys, in the Passwords window too.
 - What is copied can be read by every program that reads the clipboard, and what
   is shown by every program that takes a picture of the screen.
 - A program can ask again and again, and so keep the drawer busy.
-
-If the agent started the window itself, with an environment of its own making, and
-handed it the connection, the first of these would end. That is not built.
 
 Tried and left: the password in webxy's own drawer, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a
