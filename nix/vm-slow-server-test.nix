@@ -1,0 +1,185 @@
+# A Rex server that answers late, or for a while not at all: once it does,
+# every window there is has one block, and what was closed has none.
+#
+# Run:  nix build .#checks.x86_64-linux.vm-slow-server -L
+{
+  self,
+  pkgs,
+  rex,
+}:
+
+let
+  inherit (import ./sessions-support.nix { inherit self pkgs rex; }) mkSessionsTest;
+
+  # Between the desktop and the server. What the server says is held back from
+  # USR1 to USR2, and what it is asked from HUP to USR2. After ALRM it takes four
+  # seconds, twice, to say what a session it has listed looks like.
+  pipe = pkgs.writers.writePython3 "pipe" { } ''
+    import asyncio
+    import os
+    import signal
+
+    SOCK = os.environ["XDG_RUNTIME_DIR"] + "/rex/server.sock"
+    REAL = SOCK + ".real"
+    slow = 0
+
+
+    def slower():
+        global slow
+        slow = 2
+
+
+    async def main():
+        answers, asks = asyncio.Event(), asyncio.Event()
+
+        def both():
+            answers.set()
+            asks.set()
+
+        both()
+        loop = asyncio.get_running_loop()
+        loop.add_signal_handler(signal.SIGUSR1, answers.clear)
+        loop.add_signal_handler(signal.SIGHUP, asks.clear)
+        loop.add_signal_handler(signal.SIGUSR2, both)
+        loop.add_signal_handler(signal.SIGALRM, slower)
+
+        async def pump(come, go, let):
+            global slow
+            listed = False
+            try:
+                while data := await come.read(65536):
+                    await let.wait()
+                    if slow and listed and b'"layers"' in data:
+                        slow -= 1
+                        await asyncio.sleep(4)
+                    listed = listed or b'"sessions"' in data
+                    go.write(data)
+                    await go.drain()
+            except OSError:
+                pass
+            go.close()
+
+        async def serve(come, go):
+            real_come, real_go = await asyncio.open_unix_connection(REAL)
+            await asyncio.gather(
+                pump(come, real_go, asks), pump(real_come, go, answers)
+            )
+
+        os.rename(SOCK, REAL)
+        server = await asyncio.start_unix_server(serve, SOCK)
+        os.chmod(SOCK, 0o600)
+        await server.serve_forever()
+
+
+    asyncio.run(main())
+  '';
+in
+mkSessionsTest {
+  name = "springchick-slow-server";
+
+  extraMachineConfig.systemd.user.services = {
+    pipe = {
+      after = [ "rex.service" ];
+      serviceConfig = {
+        ExecStart = pipe;
+        ExecStartPost = "${pkgs.runtimeShell} -c 'until [ -S %t/rex/server.sock.real ] && [ -S %t/rex/server.sock ]; do sleep 0.1; done'";
+      };
+    };
+    springchick = {
+      wants = [ "pipe.service" ];
+      after = [ "pipe.service" ];
+    };
+  };
+
+  testScript = ''
+    SERVER = "unix:///run/user/1000/rex/server.sock.real"
+
+    with subtest("a block the server was late to say it made is the window's, and the only one"):
+        terminal("shell")
+        signal("pipe", "USR1")
+        desktop("open red")
+        wait("its window", lambda: workspaces() == [["shell", "red"]])
+        time.sleep(4)
+        signal("pipe", "USR2")
+        stays(["shell", "red"], seconds=8)
+        close("red")
+        stays(["shell"])
+
+    with subtest("a page it was too late to say it made is closed again"):
+        signal("pipe", "USR1")
+        desktop(f"page {SITE}/one.html || true")
+        wait("the server made it", lambda: len(ids()) == 2)
+        time.sleep(4)
+        signal("pipe", "USR2")
+        stays(["shell"], seconds=8)
+
+    with subtest("a title that changes while the block is being made is the block's too"):
+        signal("rex", "STOP")
+        background("foot --title=early sh -c 'sleep 0.5; printf \"\\033]2;late\\007\"; sleep 6000'")
+        wait("its title", lambda: workspaces() == [["shell", "late"]], 1.5)
+        signal("rex", "CONT")
+        stays(["shell", "late"])
+
+    with subtest("what was closed while the server was silent is gone when it answers"):
+        page("one")
+        signal("rex", "STOP")
+        close("one")
+        wait("its window is gone", lambda: workspaces() == [["shell", "late"]])
+        time.sleep(4)
+        signal("rex", "CONT")
+        stays(["shell", "late"])
+
+    with subtest("an app carried on before the server has answered has one block, where it is"):
+        terminal("other")
+        carry("other", "down")
+        focus("shell")
+        app("red")
+        signal("pipe", "USR1")
+        carry("red", "down", "down")
+        time.sleep(1)
+        signal("pipe", "USR2")
+        stays(["shell", "late"], ["other"], ["red"], seconds=8)
+        close("red")
+
+    with subtest("a terminal closed just as another client moves it is gone all the same"):
+        focus("shell")
+        terminal("moved")
+        agree(2)
+        here, there = block("shell"), block("other")
+        windows = json.loads(rex(f"window ls -s {here} --json"))["windows"]
+        its = next(w["window_id"] for w in windows if block("moved") in json.dumps(w))
+        focus("moved")
+        signal("pipe", "HUP")
+        move = f"rex -S {SERVER} --autostart=false window move {its} -s {here} --to {there}"
+        tester(f"springchick run close-app; {move}")
+        signal("pipe", "USR2")
+        stays(["shell", "late"], ["other"], seconds=8)
+        close("other")
+
+    with subtest("also when nothing is left open"):
+        close("late")
+        stays(["shell"])
+        signal("rex", "STOP")
+        close("shell")
+        wait("no window", lambda: workspaces() == [])
+        time.sleep(4)
+        signal("rex", "CONT")
+        stays()
+
+    with subtest("all is back though it is slow to say what there is, and what is asked for meanwhile goes where it belongs"):
+        terminal("hall")
+        terminal("letters")
+        carry("letters", "down")
+        agree(2)
+        desktop("rename mail")
+        desktop("run workspace-lock")
+        signal("pipe", "ALRM")
+        machine.succeed("systemctl --user -M tester@.host restart springchick.service")
+        desktop_is_up()
+        desktop("go mail")
+        terminal("early")
+        stays(["letters", "early"], ["hall"], seconds=8)
+
+    nothing_crashed()
+  '';
+}
