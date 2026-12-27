@@ -157,6 +157,8 @@ pub enum Told {
         typing: bool,
         /// Its PIN does in the password's place.
         pin: bool,
+        /// It would, but for too many wrong ones.
+        pin_off: bool,
     },
     /// To a terminal, for which the drawer asks.
     Asking {

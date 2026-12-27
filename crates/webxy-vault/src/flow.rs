@@ -253,6 +253,7 @@ struct Request {
     misses: u32,
     typing: bool,
     by_pin: bool,
+    pin_off: bool,
     trouble: Option<Trouble>,
     /// "save" was pressed.
     pressed: bool,
@@ -791,6 +792,7 @@ impl Flow {
             misses: 0,
             typing: false,
             by_pin: false,
+            pin_off: self.pin == Pin::Off,
             trouble: None,
             pressed: false,
             matches: None,
@@ -899,6 +901,7 @@ impl Flow {
         };
         request.stage = Stage::Approving;
         request.by_pin = self.pin == Pin::Set;
+        request.pin_off = self.pin == Pin::Off;
         if request.verified || request.lacks_account() || request.is_offer() {
             return vec![request.show()];
         }

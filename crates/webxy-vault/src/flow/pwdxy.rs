@@ -61,6 +61,7 @@ impl Request {
                 misses: self.misses,
                 typing: self.typing,
                 pin: self.by_pin,
+                pin_off: self.pin_off,
             },
             _ => Reply::Asking {
                 password: self.typing,
@@ -810,6 +811,28 @@ mod tests {
             trial.on(given());
         }
         assert_eq!(failure(&trial.want(WINDOW, Wish::List)), Some(LOCKED));
+    }
+
+    #[test]
+    fn the_window_is_told_that_five_wrong_pins_turned_it_off() {
+        let mut trial = Trial::unlocked();
+        trial.flow.pin = Pin::Set;
+        trial.on(Event::Asked(WINDOW, Said::Lock));
+        trial.want(WINDOW, Wish::Open);
+        trial.on(Event::Asked(WINDOW, Said::UsePassword));
+        let mut told = Vec::new();
+        for _ in 0..PIN_WRONGS {
+            let id = trial.flow.question().unwrap().id;
+            trial.on(Event::Typed(id, Secret::new("000000")));
+            told = trial.on(Event::Core(Answer::PinWrong));
+        }
+        let off = |d: &Do| {
+            let Do::Reply(WINDOW, Reply::Locked { pin, pin_off, .. }) = d else {
+                return false;
+            };
+            *pin_off && !pin
+        };
+        assert!(told.iter().any(off), "{told:?}");
     }
 
     #[test]

@@ -974,10 +974,19 @@ def window_locks(path):
     keys("Return")
     password(PASSWORD)
     time.sleep(1)
+    keys("l")
+    for _ in range(5):
+        touch("verify-no-match")
+    time.sleep(1)
+    check("five strange fingers and the sensor is let go", not hand("Reads"))
+    picture("69-sensor-off")
+    keys("Return")
+    password(PASSWORD)
+    time.sleep(1)
     check("the window is still there", alive(app))
     hand("AskToLock", to="org.freedesktop.login1")
     time.sleep(1)
-    picture("69-screen-locked")
+    picture("70-screen-locked")
     quiet()
 
 

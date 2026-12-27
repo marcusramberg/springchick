@@ -750,7 +750,7 @@ impl<'a> Column<'a> {
     }
 
     fn lock(&mut self, locked: &Locked) {
-        self.says("locked", Face::Small, Ink::Muted);
+        self.says(why_locked(locked), Face::Small, Ink::Muted);
         self.y += LABEL_GAP + PROMPT_GAP;
         let other = if locked.pin { "PIN" } else { "vault password" };
         let top = self.y;
@@ -878,18 +878,22 @@ impl<'a> Column<'a> {
         };
         self.out.pieces.push(Piece::Fill(rule, Ink::Hairline));
         let y = bar + (PHONE_BAR - FINGER) / 2.0;
-        let words: &[(&str, Act)] = match &app.view {
-            View::Gone(_) => &[("try again", Act::Unlock)],
+        let words: &[(&str, Act, Ink)] = match &app.view {
+            View::Gone(_) => &[("try again", Act::Unlock, Ink::Fg)],
             View::Locked(Locked { typing: true, .. }) => &[],
-            View::Locked(Locked { pin: true, .. }) => &[("use the PIN", Act::Unlock)],
-            View::Locked(_) => &[("use the vault password", Act::Unlock)],
-            View::Logins => &[("new", Act::New), ("lock", Act::Lock)],
-            View::Form(_) => &[("leave", Act::Leave), ("save", Act::Save)],
-            View::Settings(_) => &[("back", Act::Leave)],
+            View::Locked(Locked { shut: true, .. }) => &[("unlock", Act::Unlock, Ink::Primary)],
+            View::Locked(Locked { pin: true, .. }) => &[("use the PIN", Act::Unlock, Ink::Fg)],
+            View::Locked(_) => &[("use the vault password", Act::Unlock, Ink::Fg)],
+            View::Logins => &[("new", Act::New, Ink::Fg), ("lock", Act::Lock, Ink::Fg)],
+            View::Form(_) => &[
+                ("leave", Act::Leave, Ink::Fg),
+                ("save", Act::Save, Ink::Primary),
+            ],
+            View::Settings(_) => &[("back", Act::Leave, Ink::Fg)],
         };
         let mut right = self.x + self.w;
-        for (says, act) in words.iter().rev() {
-            right = self.word(says, *act, right, y, Ink::Fg) - PROMPT_GAP;
+        for (says, act, ink) in words.iter().rev() {
+            right = self.word(says, *act, right, y, *ink) - PROMPT_GAP;
         }
         if let View::Logins = app.view {
             let rect = Rect {
@@ -916,6 +920,21 @@ fn broken(measure: &dyn Measure, text: &str, w: f32) -> Vec<String> {
         }
     }
     lines
+}
+
+fn why_locked(locked: &Locked) -> &'static str {
+    match locked {
+        Locked { shut: true, .. } => "vault password, once. The finger and PIN work after it",
+        Locked { pin_off: true, .. } => "the PIN is off until you type the vault password",
+        // With no misses there may be no sensor at all.
+        Locked {
+            finger: Finger::Off,
+            misses: 1..,
+            pin: false,
+            ..
+        } => "the sensor is off until you type the vault password",
+        _ => "locked",
+    }
 }
 
 #[cfg(test)]
@@ -1096,6 +1115,25 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_window_says_why_no_finger_or_pin_opens_it() {
+        let locked = |shut, misses, pin_off| {
+            why_locked(&Locked {
+                waits: true,
+                shut,
+                finger: Finger::Off,
+                misses,
+                typing: false,
+                pin: false,
+                pin_off,
+            })
+        };
+        assert!(locked(true, 0, false).starts_with("vault password, once."));
+        assert!(locked(false, 5, false).starts_with("the sensor is off until"));
+        assert!(locked(false, 5, true).starts_with("the PIN is off until"));
+        assert_eq!(locked(false, 0, false), "locked");
+    }
+
+    #[test]
     fn a_vault_no_finger_opens_does_not_ask_for_one() {
         let locked = |shut, finger, pin| {
             let mut app = opened();
@@ -1106,6 +1144,7 @@ mod tests {
                 misses: 1,
                 typing: false,
                 pin,
+                pin_off: false,
             };
             app.on(Event::Told(told), 0);
             let picture = picture(&app, COLUMN, false);

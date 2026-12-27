@@ -126,6 +126,7 @@ pub struct Locked {
     pub misses: u32,
     pub typing: bool,
     pub pin: bool,
+    pub pin_off: bool,
 }
 
 pub enum View {
@@ -191,6 +192,7 @@ fn closed() -> View {
         misses: 0,
         typing: false,
         pin: false,
+        pin_off: false,
     })
 }
 
@@ -332,6 +334,7 @@ impl App {
                 misses,
                 typing,
                 pin,
+                pin_off,
             } => {
                 self.status = None;
                 self.view = View::Locked(Locked {
@@ -341,6 +344,7 @@ impl App {
                     misses,
                     typing,
                     pin,
+                    pin_off,
                 });
                 return match self.focused {
                     true => Vec::new(),
@@ -661,6 +665,7 @@ pub mod tests {
         misses: 0,
         typing: false,
         pin: false,
+        pin_off: false,
     };
 
     pub fn entries() -> Vec<Entry> {
