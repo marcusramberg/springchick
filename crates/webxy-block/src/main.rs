@@ -47,25 +47,12 @@ impl Out {
         Self::log(&mut inner.1, "RECV", line);
     }
 
-    fn write(&self, message: &Value, secret: bool) {
+    fn send(&self, message: &Value) {
         let mut line = message.to_string();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if secret {
-            let id = &message["id"];
-            Self::log(
-                &mut inner.1,
-                "SEND",
-                &format!("(the answer to {id}, which holds the token)"),
-            );
-        } else {
-            Self::log(&mut inner.1, "SEND", &line);
-        }
+        Self::log(&mut inner.1, "SEND", &line);
         line.push('\n');
         let _ = inner.0.write_all(line.as_bytes());
-    }
-
-    fn send(&self, message: &Value) {
-        self.write(message, false);
     }
 
     fn answer(&self, id: &Value, answer: Result<Value, Refusal>) {
@@ -124,12 +111,12 @@ impl Plugin {
                 Ok(reach) => {
                     let result = json!({
                         "address": reach.address,
-                        "token": reach.token,
+                        "state": reach.state,
                         "pin": reach.pin,
                         "ca_pem": reach.ca_pem,
                         "profile": reach.profile,
                     });
-                    out.write(&protocol::reply(&id, result), true);
+                    out.send(&protocol::reply(&id, result));
                 }
                 Err(why) => out.answer(&id, Err(Refusal::internal(why))),
             }
@@ -351,20 +338,6 @@ mod tests {
         Out {
             inner: Mutex::new((sent, Some(log))),
         }
-    }
-
-    #[test]
-    fn an_answer_that_holds_the_token_is_sent_and_not_logged() {
-        let dir = folder("secret");
-        let out = out(&dir);
-        let answer = protocol::reply(&json!(4), json!({"token": "abcdef"}));
-        out.write(&answer, true);
-        let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
-        assert_eq!(sent, format!("{answer}\n"));
-        let log = std::fs::read_to_string(dir.join("log")).unwrap();
-        assert!(log.contains("the answer to 4"), "{log}");
-        assert!(!log.contains("abcdef"), "{log}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

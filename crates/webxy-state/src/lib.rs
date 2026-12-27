@@ -3,10 +3,12 @@
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const TOKEN: &str = "token";
 pub const PIN: &str = "pin";
 pub const AUTHORITY: &str = "ca.pem";
+pub const DEVICES: &str = "devices";
 
 pub const LISTEN: &str = "127.0.0.1:7298";
 
@@ -46,6 +48,42 @@ pub fn hex64(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A device lets itself in by writing this file, over Rex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub seal: String,
+    pub added: u64,
+}
+
+impl Device {
+    pub fn new(seal: String, now: SystemTime) -> Self {
+        let added = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        Self { seal, added }
+    }
+
+    pub fn line(&self) -> String {
+        format!("{} {}\n", self.seal, self.added)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let (seal, added) = line(text).split_once(' ')?;
+        // A year of five digits is past what a clock can be asked to show.
+        let added = added.parse().ok().filter(|at| *at < 253_402_300_800)?;
+        hex64(seal).then(|| Self {
+            seal: seal.to_owned(),
+            added,
+        })
+    }
+}
+
+pub fn device_name(host: &str, seal: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let host: String = host.trim().chars().map(plain).take(40).collect();
+    let host = host.trim_matches('-');
+    let host = if host.is_empty() { "device" } else { host };
+    format!("{host}-{}", seal.get(..6).unwrap_or(seal))
+}
+
 pub fn line(text: &str) -> &str {
     text.trim_end_matches(['\n', '\r'])
 }
@@ -57,6 +95,32 @@ pub fn certificate(pem: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_is_read_back_as_it_was_written_and_from_nothing_else() {
+        let seal = "0123456789abcdef".repeat(4);
+        let device = Device::new(seal.clone(), UNIX_EPOCH + std::time::Duration::from_secs(7));
+        assert_eq!(device.line(), format!("{seal} 7\n"));
+        assert_eq!(Device::parse(&device.line()), Some(device));
+        for wrong in [
+            "",
+            &seal,
+            &format!("{} 7", &seal[1..]),
+            &format!("{seal} x"),
+        ] {
+            assert_eq!(Device::parse(wrong), None, "{wrong}");
+        }
+        assert_eq!(Device::parse(&format!("{seal} {}", u64::MAX)), None);
+    }
+
+    #[test]
+    fn a_devices_name_is_a_file_name_whatever_its_machine_is_called() {
+        let seal = "0123456789abcdef".repeat(4);
+        assert_eq!(device_name("phone\n", &seal), "phone-012345");
+        assert_eq!(device_name("../Åse's PC", &seal), "se-s-PC-012345");
+        assert_eq!(device_name("", &seal), "device-012345");
+        assert!(profile_ok(&device_name(&"a".repeat(300), &seal)));
+    }
 
     fn os(text: &str) -> Option<OsString> {
         Some(OsString::from(text))

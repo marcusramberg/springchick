@@ -52,8 +52,8 @@ runs the engine and draws the page.
 ```bash
 webxy example.com                          # the profile is this machine's
 ssh -N -L 7298:127.0.0.1:7298 SERVER &     # from another machine
-WEBXY_TOKEN=$(ssh SERVER cat .local/state/webxy/token) \
-  WEBXY_PIN=$(ssh SERVER cat .local/state/webxy/pin) webxy example.com
+ssh SERVER webxy-proxy device add laptop   # once: prints WEBXY_TOKEN and WEBXY_PIN
+WEBXY_TOKEN=… WEBXY_PIN=… webxy example.com
 ```
 
 With no `--proxy` and no `$WEBXY_PROXY`, `webxy` uses `127.0.0.1:7298` and,
@@ -66,8 +66,26 @@ the port.
 Log in on one machine, open the site on the other, and it is logged in.
 
 Anyone the proxy lets in is logged in as its owner on every site, so it
-asks for a token: 64 hex digits it makes on first run and keeps in
-`token` in its state folder, readable by its owner only.
+asks for a token of 64 hex digits. The one in `token` in its state folder,
+made on first run and readable by its owner only, is for windows on its own
+machine. Every other machine has a token of its own:
+
+```bash
+webxy-proxy device ls             # each machine, when it was added and last seen
+webxy-proxy device remove laptop  # its token opens nothing, and what it has open is cut off
+```
+
+A machine that opens a block of the server's adds itself the first time. It
+makes the token, keeps it in `servers/PIN` in its own state folder, and puts
+the SHA-256 of it in `devices/NAME` in the proxy's with `rex cp`. So no
+token leaves the machine it is for, and nothing is run on the server. One
+that was removed does not add itself again: its windows say which file to
+delete first. Who may use Rex on the server can add any machine, so shutting
+a lost one out for good takes its access to Rex too.
+
+The first proxy with devices makes a new `token` once, since other machines
+were given the old one. Windows that are open then are refused until they are
+opened again.
 
 The token is said to the proxy and to nothing else that may listen where
 the proxy did. The proxy answers on its port with TLS, under a certificate
@@ -76,9 +94,9 @@ folder). That certificate signs nothing and answers for no site; it is not
 the authority below. Its SHA-256 is the proxy's pin, 64 hex digits in
 `pin` beside the token. A window knows the pin before it connects, from
 where it has the token and never from what listens: `webxy` reads both
-files when the proxy is this machine's, a block gives both, and from
-another machine both are given, with `--token` and `--pin` or `$WEBXY_TOKEN`
-and `$WEBXY_PIN`. A token with no pin is refused, and said. Each connection
+files when the proxy is this machine's, a block gives the pin, and from
+another machine without Rex both are given, with `--token` and `--pin` or
+`$WEBXY_TOKEN` and `$WEBXY_PIN`. A token with no pin is refused, and said. Each connection
 is opened so: the certificate with that pin answers the handshake, which
 only the holder of its key can, and then the first line says who is asking
 and the token (`webxy WINDOW TOKEN`). Every request on the connection is
@@ -264,8 +282,6 @@ Weighed and left:
   travels whole and unpacked into memory each time.
 - Open tabs and history are not kept on the server for a plain window; one
   window is one page. A block's window keeps its page in its block (below).
-- One token lets every client in, and is never changed: a token for each
-  client machine, which the proxy could take back, is not there.
 - The relay listens on `127.0.0.1`, where any user of the machine can
   connect. Without its secret they are answered 407, but the port is not
   the owner's alone as a socket in a folder would be; the engine takes no
@@ -370,16 +386,16 @@ rex block close BLOCK
 - `navigate` is anyone's: it stores the address, forgets the title, keeps
   the session, and sends `navigate_asked {url, revision}`, which the window
   follows, and `state_changed`. Asked for the address it has, it asks again.
-- `proxy` answers `address`, `token`, `pin`, `ca_pem` and `profile`. If
+- `proxy` answers `address`, `state`, `pin`, `ca_pem` and `profile`. If
   nothing listens on the address it starts `webxy-proxy` (the one beside
   `webxy-block`, else from the server's `PATH`) with the settings' `--listen`
   and `--profile`, in a process group of its own, its output in `proxy.log`
-  in the plugin's state folder, and waits up to five seconds. The token, the
-  pin and `ca.pem` are read from the proxy's state folder, which is the same
+  in the plugin's state folder, and waits up to five seconds. `state` is the
+  proxy's state folder, where the pin and `ca.pem` are read. It is the same
   for both since the proxy inherits the plugin's environment, and the plugin
-  the server's. The plugin says nothing to what listens: the window, given
-  the pin, says the token only to the proxy. The proxy outlives the plugin
-  and the server.
+  the server's. No token is answered: the window has its own ("Webxy", above),
+  and says it only to what answers with the pin. The proxy outlives the
+  plugin and the server.
 
 Each page is written to `block_<uuid>.json` in the plugin's state folder
 (the `state_dir` of the server's hello:
@@ -569,8 +585,6 @@ Limits, plainly:
   windows.
 - The proxy outlives the plugin, the server and springchick. Nothing stops
   it.
-- Whoever may call a block's methods gets the profile's token from `proxy`:
-  any client of the session.
 - A token that comes later than the quarter second finds its window already
   placed as nobody's. Its page is then given up on as one that showed no
   window, and comes back when the session is attached again.
@@ -586,12 +600,13 @@ Limits, plainly:
   the forward.
 - A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
   work with ones from after: the plugin's answer has no pin for the window,
-  or the proxy answers in the clear and is told nothing. Update the three
-  together on each machine.
+  or the proxy answers in the clear and is told nothing. The same goes for
+  ones from before each machine had its own token. Update the three together
+  on each machine.
 - A block's file stays if its session is deleted while the plugin is not
   running.
 - `WEBXY_BLOCK_LOG=FILE` in the plugin's `env` logs every line read and
-  sent, cut at 2000 bytes, without the answers that hold the token.
+  sent, cut at 2000 bytes.
 - Run against rex 1.0.2 (API revision 47) and 1.1.0-preview.1. 1.0.2 drops
   the flavor's `ui` (`["com.fjordxy.web"]`); 1.1.0 passes it to clients.
 - The plugin protocol has no public description; this follows what the two

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use webxy_state::{profile_ok, AUTHORITY as CERT, HEX64, NO_CERTIFICATE, PIN, PROFILE_NAME, TOKEN};
+use webxy_state::{
+    profile_ok, AUTHORITY as CERT, DEVICES, HEX64, NO_CERTIFICATE, PIN, PROFILE_NAME,
+};
 
 const LOG: &str = "proxy.log";
 const START: Duration = Duration::from_secs(5);
@@ -78,7 +80,7 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reach {
     pub address: String,
-    pub token: String,
+    pub state: String,
     pub pin: String,
     pub ca_pem: String,
     pub profile: String,
@@ -158,27 +160,19 @@ pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
         start(settings, log_dir)?;
     }
     let dir = webxy_state::dir();
-    let kept = |name: &str, what: &str| {
-        let path = dir.join(name);
-        fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                let text = webxy_state::line(&text);
-                match webxy_state::hex64(text) {
-                    true => Ok(text.to_owned()),
-                    false => Err(format!("it is not {HEX64}")),
-                }
-            })
-            .map_err(|why| {
-                format!(
-                    "the proxy's {what} at {}: {why}. The proxy on {address} keeps its state \
-                     elsewhere, is older than this plugin, or something else listens there",
-                    path.display()
-                )
-            })
-    };
-    let token = kept(TOKEN, "token")?;
-    let pin = kept(PIN, "pin")?;
+    if !dir.join(DEVICES).is_dir() {
+        return Err(format!(
+            "{} has no {DEVICES} folder. The proxy on {address} keeps its state elsewhere, or is \
+             older than this plugin: stop it, and it is started again",
+            dir.display()
+        ));
+    }
+    let path = dir.join(PIN);
+    let pin = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pin = webxy_state::line(&pin).to_owned();
+    if !webxy_state::hex64(&pin) {
+        return Err(format!("{} is not {HEX64}", path.display()));
+    }
     let path = dir.join(CERT);
     let ca_pem = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !webxy_state::certificate(&ca_pem) {
@@ -186,7 +180,7 @@ pub fn reach(settings: &Settings, log_dir: &Path) -> Result<Reach, String> {
     }
     Ok(Reach {
         address: address.to_string(),
-        token,
+        state: dir.display().to_string(),
         pin,
         ca_pem,
         profile: settings.profile.clone(),

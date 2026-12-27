@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -109,6 +110,12 @@ impl Rex {
 
     pub fn state(&self) -> Result<Page, String> {
         self.ask("state").and_then(|answer| block::state(&answer))
+    }
+
+    pub fn copy(&self, from: &Path, to: &str) -> Result<(), String> {
+        let from = from.to_str().ok_or("a path that is not text")?;
+        self.run(&block::copies(&self.program, &self.ids, from, to), None)
+            .map(drop)
     }
 
     fn tell(&self, method: &str, args: &str) -> Result<String, String> {

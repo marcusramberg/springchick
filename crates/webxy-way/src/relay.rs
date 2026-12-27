@@ -47,9 +47,7 @@ impl Relay {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
-        let mut random = [0u8; 32];
-        aws_lc_rs::rand::fill(&mut random).map_err(|_| io::Error::other("no random bytes"))?;
-        let secret: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let secret = crate::secret()?;
         let shared = Arc::new(Shared {
             way,
             secret: secret.clone(),

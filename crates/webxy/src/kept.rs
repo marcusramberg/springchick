@@ -71,6 +71,7 @@ fn refusal(status: u16, text: &str) -> String {
 pub enum Beat {
     Held,
     Lost(String),
+    Refused,
     Silent(String),
 }
 
@@ -78,10 +79,14 @@ pub fn beat(answer: Result<(u16, String), String>) -> Beat {
     match answer {
         Ok((200, _)) => Beat::Held,
         Ok((409, text)) => Beat::Lost(text),
+        Ok((407, _)) => Beat::Refused,
         Ok((status, text)) => Beat::Silent(format!("it answered {status} {}", text.trim())),
         Err(why) => Beat::Silent(why),
     }
 }
+
+pub const SHUT_OUT: &str =
+    "The proxy no longer lets this machine in, so pages do not load. Close webxy's windows here and open one again.";
 
 pub const UNKEPT: &str = "What sites store in this window is no longer kept.";
 
@@ -200,6 +205,7 @@ mod tests {
     fn a_beat_tells_a_lost_hold_from_a_proxy_that_is_not_there() {
         assert_eq!(beat(Ok((200, "ok".into()))), Beat::Held);
         assert_eq!(beat(Ok((409, "stale".into()))), Beat::Lost("stale".into()));
+        assert_eq!(beat(Ok((407, "not the token".into()))), Beat::Refused);
         assert!(matches!(beat(Ok((502, String::new()))), Beat::Silent(_)));
         assert!(matches!(beat(Err("timed out".into())), Beat::Silent(_)));
     }

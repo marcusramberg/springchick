@@ -22,7 +22,7 @@ pub fn load_or_make(dir: &Path) -> io::Result<String> {
             Ok(token.to_owned())
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let token = hex(&random::<32>()?);
+            let token = webxy_way::secret()?;
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -33,6 +33,14 @@ pub fn load_or_make(dir: &Path) -> io::Result<String> {
             Ok(token)
         }
         Err(err) => Err(err),
+    }
+}
+
+/// Other machines were given this token before each had one of its own.
+pub fn renew(dir: &Path) -> io::Result<String> {
+    match fs::remove_file(dir.join(TOKEN)) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => load_or_make(dir),
     }
 }
 

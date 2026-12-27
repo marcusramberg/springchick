@@ -5,6 +5,7 @@
 
 mod block;
 mod chrome;
+mod device;
 mod folder;
 mod host;
 mod kept;
@@ -48,13 +49,11 @@ One machine at a time has what sites store.
   --proxy    the profile's webxy-proxy (default: $WEBXY_PROXY, or
              127.0.0.1:7298). With neither given, a proxy is started on this
              machine if none runs here, and left running.
-  --token    the proxy's secret (default: $WEBXY_TOKEN, or this machine's own
-             proxy's): the file webxy/token under the state folder
-             (~/.local/state) of the proxy's machine. Prefer $WEBXY_TOKEN:
-             other users can read a command line.
-  --pin      the proxy's pin (default: $WEBXY_PIN, or this machine's own
-             proxy's): the file webxy/pin beside the token. Give it whenever
-             you give the token.
+  --token    this machine's token for a proxy on another one (default:
+             $WEBXY_TOKEN). `webxy-proxy device add NAME` there prints it.
+             Prefer $WEBXY_TOKEN: other users can read a command line.
+  --pin      that proxy's pin (default: $WEBXY_PIN), printed with the token.
+             Give it whenever you give the token.
   --take     take the site storage from a window that has it on another
              machine. What that window stored since it opened is lost.
   --block    be the window of this web block of a Rex session. Needs
@@ -277,9 +276,8 @@ fn pair(
             Ok(Some((token, pin)))
         }
         (Some(_), None) => Err(format!(
-            "a token for the proxy at {address} and no pin. A proxy keeps both under its \
-             machine's state folder (~/.local/state/webxy/token and \
-             ~/.local/state/webxy/pin); give the pin with $WEBXY_PIN or --pin"
+            "a token for the proxy at {address} and no pin. `webxy-proxy device add NAME` on \
+             its machine prints both; give the pin with $WEBXY_PIN or --pin"
         )),
         (None, Some(_)) => Err(format!(
             "a pin for the proxy at {address} and no token; give the token with \
@@ -315,9 +313,9 @@ fn secret(args: &Args, started: bool) -> Result<Secret, String> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Err(format!(
-        "no token and pin for the proxy at {}. A proxy keeps them in webxy/token and \
-         webxy/pin under its machine's state folder (~/.local/state); give them with \
-         $WEBXY_TOKEN and $WEBXY_PIN, or --token and --pin (they are not in {})",
+        "no token and pin for the proxy at {}. If it is on another machine, run \
+         `webxy-proxy device add NAME` there and give what it prints with $WEBXY_TOKEN and \
+         $WEBXY_PIN. This machine's own are not in {}",
         args.proxy,
         dir.display()
     ))
@@ -1112,21 +1110,34 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     };
     let rex = link::Rex::new(ids.clone());
     let reach = block::proxy(&rex.ask("proxy")?)?;
-    let (address, forward) = match block::route(ids.server.as_deref()) {
-        block::Route::Direct => (reach.address.clone(), None),
+    let here = webxy_state::dir();
+    let (token, address, forward) = match block::route(ids.server.as_deref()) {
+        block::Route::Direct => {
+            let path = Path::new(&reach.state).join(webxy_state::TOKEN);
+            let kept = std::fs::read_to_string(&path).ok();
+            let token = kept.and_then(|text| remote::token(&text));
+            let token = token.ok_or(format!("{} is not {HEX64}", path.display()))?;
+            (token, reach.address.clone(), None)
+        }
         block::Route::Forward => {
+            let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+            let token = device::token(&here, &reach, &host, |from, to| rex.copy(from, to))?;
             let (forward, address) = link::Forward::open(rex.like(ids.clone()), reach.port)?;
-            (address, Some(forward))
+            (token, address, Some(forward))
         }
     };
     let proxy = Proxy {
         address,
         pin: reach.pin,
         window: holder(),
-        token: reach.token,
+        token,
     };
     let pem = proxy
         .meet()
+        .map_err(|why| match forward {
+            Some(_) if why.contains(remote::REFUSED) => device::shut_out(&here, &reach),
+            _ => why,
+        })
         .and_then(|()| certificate(reach.ca_pem, "the block's answer"));
     match pem {
         Ok(pem) => Ok((proxy, pem, rex, forward)),
@@ -1426,11 +1437,16 @@ fn wait(
                         }
                     }
                 }
-                let Some(version) = held.filter(|_| beat && !desk.lost) else {
+                if !beat {
                     return glib::ControlFlow::Continue;
+                }
+                let hold = held.filter(|_| !desk.lost);
+                let hold = hold.map(|version| format!("/storage/hold?base={version}"));
+                let (method, path) = match &hold {
+                    Some(path) => ("POST", path.as_str()),
+                    None => ("GET", "/"),
                 };
-                let path = format!("/storage/hold?base={version}");
-                let answer = proxy.ask("POST", &path, &[], HOLD_PATIENCE);
+                let answer = proxy.ask(method, path, &[], HOLD_PATIENCE);
                 match kept::beat(answer.map(|answer| (answer.status, answer.text()))) {
                     kept::Beat::Held => desk.say_way(String::new()),
                     kept::Beat::Lost(answer) => {
@@ -1438,6 +1454,10 @@ fn wait(
                         note!("webxy: {text}");
                         desk.say_storage(text);
                         desk.lost = true;
+                    }
+                    kept::Beat::Refused => {
+                        note!("webxy: {}", remote::REFUSED);
+                        desk.say_way(kept::SHUT_OUT.to_owned());
                     }
                     kept::Beat::Silent(why) => {
                         note!("webxy: the proxy did not answer: {why}");
@@ -1505,7 +1525,7 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
         key,
         request,
         host: host_args(args),
-        // A block's host has the token from the block and from nowhere else.
+        // A block's host has no use for another proxy's token.
         environment: vec![(TOKEN, None), (PIN, None), ("WEBXY_PROXY", None)],
         take: false,
     })
