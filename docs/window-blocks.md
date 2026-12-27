@@ -43,43 +43,44 @@ rex block close BLOCK                      # closes the window
 
 ## Where a window opens
 
-Right of the window it comes from. Whether it comes forward depends on who
-opened it:
+A window opens beside the window it was asked from. When it is there, it comes
+forward if you are still where you were, and never if an agent asked.
 
-| opened | right of | comes forward |
+| asked for | opens right of | comes forward |
 |---|---|---|
-| from the omnibar, Home or a key | the focused window (left of it with Shift+Enter) | yes |
-| by a program in the window you are in: a command you typed, a link you followed | that window | yes |
-| by a program in a window you are not in | that window | no |
-| by an agent, wherever you are | the agent's terminal | no |
-| by you, from a link in an agent's terminal, clicked or approved | that terminal | yes |
-| on the server, by a program in a terminal (`rex run`) | that terminal | as above |
-| on the server, by nobody known | the agent at work in the session, else where the session has it | no |
+| by you, in the omnibar, at Home or with a key | the window you are in (left of it with Shift+Enter) | if you are still in it |
+| by you, with a link in an app or an agent's terminal, pressed or approved | that window | if you are still in it |
+| by a program, such as a command you typed, or `rex run` on this machine's server | the window it runs in | if you are in it |
+| by an agent | its terminal | no |
+| on a server, by nobody known | the agent at work in the session, else where the session has it | no |
+| otherwise by nobody known: a service, an app that dropped its token | the window you are in | yes |
 
 A block that is part of a split (`rex split`) opens where the split has it.
-
 What does not come forward leaves the workspace, the focus and an open omnibar
 alone.
 
-- The window it comes from is the one its activation token names, else one of
-  its process's own or its nearest parent's, else the terminal or page whose
-  `REX_BLOCK` its process has. A token that comes after its window still moves
-  it, for five seconds, but never takes away a window already seen in front.
-- What you launch opens one window: the one with the launch's token or from
-  its process, else, as an app that runs already may drop the token, the first
-  of that app. The app's next window is its own.
+- A window is from the one its activation token names, else one of its
+  process's own or its nearest parent's, else the terminal or page whose
+  `REX_BLOCK` its process has, or its nearest parent with one. A token that
+  comes after its window still moves it, for five seconds, but never takes away
+  a window already seen in front.
+- What you launch opens one window: within two minutes the one with its token
+  or from its process, or within ten seconds the first of that app, as an app
+  that runs already may drop the token. The app's next window is its own.
 - You are still in a window while what is in front came from it less than five
-  seconds ago, so two programs run by one command line both come forward.
-- What comes from a window that is not on a workspace yet opens as if it came
-  from where that one does. What comes from one that has closed comes forward
-  if it would have when its token was made, as after `rex open URL; exit`, and
-  else opens beside where that one came from.
+  seconds ago, unless you opened that yourself since. So two programs run by
+  one command line both come forward.
+- When the window it was asked from has closed, it opens where that one was, or
+  beside yours if the workspace is gone too. It comes forward if you were there
+  as it was asked, as after `rex open URL; exit`. A window that has yet to come
+  counts as the one it is from.
 - An agent is a terminal whose program reports, with the Program Status
   Protocol (OSC 7501), that it is one of `sc_controls_agents::APPS`. It is one
-  for as long as that process runs. On another machine the process can't be
-  looked up, and it is one while it says it is working or waits for an answer.
-- `springchick open` raises the app's window only for the person: asked from
-  an agent's terminal, one that is open stays where it is.
+  for as long as that process runs, and what it asked for stays an agent's. On
+  another machine the process can't be looked up, and it is one while it says
+  it is working or waits for an answer.
+- `springchick open` raises the window of an app that is open if a new one
+  would come forward, and else leaves it where it is.
 
 ## Workspaces and sessions
 
@@ -135,7 +136,7 @@ alone.
 
 | file | holds |
 |---|---|
-| `opening.rs` | Where a window opens and whether it comes forward. Everything that opens a window gives it an `Opening`, and `State::place` is the only code that acts on one. |
+| `opening.rs` | Where a window opens and whether it comes forward. Everything that opens a window gives it an `Opening`, which says who asked and from where, and `State::place` judges it once the window is there. |
 | `rex_blocks.rs` | Asks for the sessions and blocks that `wants` finds missing, and for new terminals and pages. |
 | `rex.rs` | Turns what `sessions.rs` decides into windows and workspaces, and tells it what happens to them. |
 | `rex_watch.rs` | The thread that talks to one server. |
@@ -150,8 +151,16 @@ alone.
 - The block does not carry the window's size, its fullscreen or urgent state,
   its process or its command.
 - Another client can close a window through its block, but not focus it.
-- An app other than `webxy` whose one process opens all its windows opens a
-  new one beside its last, whoever asked. Run with the answer to
-  `springchick token` as `XDG_ACTIVATION_TOKEN`, it opens where the table says.
+- An app other than `webxy` whose one process opens all its windows, asked
+  without a token, opens a new one beside its last and may take the focus,
+  whoever asked. Two launches of one such app may be taken for each other. With
+  a token it opens where the table says:
+
+  ```bash
+  XDG_ACTIVATION_TOKEN=$(springchick token | cut -d' ' -f2) APP
+  ```
+
+- A program that first opens a window once its terminal has closed
+  (`foot & disown; exit`) opens it behind.
 - Windows of apps do not come back after a restart, not even as something to
   start them from.
