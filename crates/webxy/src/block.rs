@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use webxy_state::{HEX64, NO_CERTIFICATE};
 
@@ -179,16 +177,6 @@ pub fn opener(block: bool, springchick: bool) -> Opener {
     } else {
         Opener::Host
     }
-}
-
-/// The same rule as `socket_path` in `sc-ipc`.
-pub fn springchick_socket(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    let named = |name: &str| var(name).filter(|value| !value.is_empty());
-    if let Some(path) = named("SPRINGCHICK_IPC_SOCK").or_else(|| named("SPRINGCHICK_DEBUG_SOCK")) {
-        return path.into();
-    }
-    let runtime = named("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
-    PathBuf::from(runtime).join("springchick-ipc.sock")
 }
 
 pub fn loopback(address: &str) -> Option<u16> {
@@ -633,29 +621,6 @@ mod tests {
         assert_eq!(opener(false, true), Opener::Host);
         assert_eq!(opener(true, false), Opener::Host);
         assert_eq!(opener(true, true), Opener::Shell);
-    }
-
-    #[test]
-    fn a_springchick_is_looked_for_where_its_clients_look() {
-        let at = |set: &[(&str, &str)]| {
-            springchick_socket(|name| {
-                let found = set.iter().find(|(known, _)| *known == name);
-                found.map(|(_, value)| OsString::from(value))
-            })
-        };
-        let run = ("XDG_RUNTIME_DIR", "/run/user/1000");
-        let there = PathBuf::from("/run/user/1000/springchick-ipc.sock");
-        assert_eq!(at(&[run]), there);
-        assert_eq!(
-            at(&[run, ("SPRINGCHICK_IPC_SOCK", "/a/b.sock")]),
-            PathBuf::from("/a/b.sock")
-        );
-        assert_eq!(
-            at(&[run, ("SPRINGCHICK_DEBUG_SOCK", "/c.sock")]),
-            PathBuf::from("/c.sock")
-        );
-        assert_eq!(at(&[run, ("SPRINGCHICK_IPC_SOCK", "")]), there);
-        assert_eq!(at(&[]), PathBuf::from("/tmp/springchick-ipc.sock"));
     }
 
     #[test]

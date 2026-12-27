@@ -1451,31 +1451,36 @@ fn wait(
     main_loop.run();
 }
 
-/// GDK takes the variables out of the environment as its library is loaded,
-/// so they are read from `/proc/self/environ`.
-fn launch_token(started_with: &[u8]) -> String {
-    let given = |name: &str| {
-        started_with
-            .split(|byte| *byte == 0)
-            .filter_map(|var| std::str::from_utf8(var).ok())
-            .find_map(|var| var.strip_prefix(name)?.strip_prefix('='))
-            .filter(|token| !token.is_empty())
-    };
-    host::LAUNCH
-        .iter()
-        .find_map(|name| given(name))
+/// GDK takes a launch's variables out of the environment as its library is
+/// loaded, so `environ` is `/proc/self/environ`.
+fn started_with<'a>(environ: &'a [u8], name: &str) -> Option<&'a str> {
+    environ
+        .split(|byte| *byte == 0)
+        .filter_map(|var| std::str::from_utf8(var).ok())
+        .find_map(|var| var.strip_prefix(name)?.strip_prefix('='))
+        .filter(|value| !value.is_empty())
+}
+
+fn token(environ: &[u8], springchick: impl FnOnce() -> Option<String>) -> String {
+    let mut launch = host::LAUNCH.iter();
+    let given = launch.find_map(|name| started_with(environ, name));
+    // A token is good only with the compositor that made it.
+    let on_springchick = started_with(environ, "WAYLAND_DISPLAY")
+        .is_none_or(|display| display.contains("springchick-"));
+    given
+        .map(str::to_owned)
+        .or_else(|| on_springchick.then(springchick)?)
         .unwrap_or_default()
-        .to_owned()
 }
 
 fn springchick_answers() -> bool {
-    UnixStream::connect(block::springchick_socket(|name| std::env::var_os(name))).is_ok()
+    UnixStream::connect(sc_ipc::socket_path()).is_ok()
 }
 
 fn asked(args: &Args) -> Result<host::Asked, String> {
-    let started_with = std::fs::read("/proc/self/environ").unwrap_or_default();
+    let environ = std::fs::read("/proc/self/environ").unwrap_or_default();
     let request = wire::Request {
-        token: launch_token(&started_with),
+        token: token(&environ, || sc_ipc::query("token")),
         address: args.address.clone(),
         block: args.block.clone(),
         springchick: args.block.is_some() && springchick_answers(),
@@ -2401,18 +2406,37 @@ mod tests {
 
     #[test]
     fn the_launchs_token_is_read_from_what_the_process_was_started_with() {
+        let launch = |environ: &[u8]| token(environ, || None);
         let both = b"HOME=/home/fox\0DESKTOP_STARTUP_ID=old\0XDG_ACTIVATION_TOKEN=tok =\"odd\"\0";
-        assert_eq!(launch_token(both), "tok =\"odd\"");
-        assert_eq!(launch_token(b"DESKTOP_STARTUP_ID=sn-7\0A=b\0"), "sn-7");
+        assert_eq!(launch(both), "tok =\"odd\"");
+        assert_eq!(launch(b"DESKTOP_STARTUP_ID=sn-7\0A=b\0"), "sn-7");
         assert_eq!(
-            launch_token(b"XDG_ACTIVATION_TOKEN=\0DESKTOP_STARTUP_ID=sn-7\0"),
+            launch(b"XDG_ACTIVATION_TOKEN=\0DESKTOP_STARTUP_ID=sn-7\0"),
             "sn-7"
         );
         assert_eq!(
-            launch_token(b"MY_XDG_ACTIVATION_TOKEN=x\0XDG_ACTIVATION_TOKENS=y\0"),
+            launch(b"MY_XDG_ACTIVATION_TOKEN=x\0XDG_ACTIVATION_TOKENS=y\0"),
             ""
         );
-        assert_eq!(launch_token(b""), "");
+        assert_eq!(launch(b""), "");
+    }
+
+    #[test]
+    fn a_webxy_that_was_given_no_token_has_springchick_say_where_it_was_run() {
+        let asked = || Some("theirs".to_owned());
+        let shell = b"WAYLAND_DISPLAY=springchick-1\0REX_BLOCK=block:7\0";
+        assert_eq!(token(shell, asked), "theirs");
+        assert_eq!(token(b"REX_BLOCK=block:7\0", asked), "theirs");
+        assert_eq!(token(b"XDG_ACTIVATION_TOKEN=ours\0", asked), "ours");
+    }
+
+    #[test]
+    fn on_another_compositor_no_springchick_is_asked() {
+        for display in ["wayland-0", "/run/user/1000/wayland-1"] {
+            let environ = format!("WAYLAND_DISPLAY={display}\0");
+            let asked = || panic!("asked on {display}");
+            assert_eq!(token(environ.as_bytes(), asked), "");
+        }
     }
 
     #[test]

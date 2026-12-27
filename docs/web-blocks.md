@@ -437,9 +437,9 @@ it.
   springchick answers on its socket (`$SPRINGCHICK_IPC_SOCK`, else
   `$XDG_RUNTIME_DIR/springchick-ipc.sock`). If Rex refuses, the window says so
   under its address field and nothing opens.
-- A shell that started it gave it `XDG_ACTIVATION_TOKEN`. The `webxy` that
-  was run reads it from what it was started with and the host presents the
-  new window with it, which is how a compositor knows whose window it is
+- The host presents a new window with the token the `webxy` that was run
+  sends along: `XDG_ACTIVATION_TOKEN`, else under springchick the answer to
+  `springchick token`. That is how a compositor knows whose window it is
   among the windows of the one drawing process. GTK presents the window
   first with a token of its own making when the process has the focus.
 
