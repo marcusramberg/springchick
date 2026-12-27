@@ -1,0 +1,97 @@
+//! What webxy and the agent say to each other, a line of JSON each. One
+//! connection carries one request, and closing it takes the request back.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Create,
+    Get,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub kind: Kind,
+    pub origin: String,
+    pub public_key: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Said {
+    Ask(Ask),
+    Choose {
+        credential: String,
+    },
+    /// The vault's password is to be asked for, in springchick's drawer.
+    UsePassword,
+    Approve,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Finger {
+    Off,
+    Reading,
+    Missed,
+    Unclear,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Told {
+    Unlock {
+        origin: String,
+        typing: bool,
+    },
+    Approve {
+        kind: Kind,
+        site: String,
+        accounts: Vec<Account>,
+        chosen: String,
+        name: String,
+        verified: bool,
+        finger: Finger,
+        typing: bool,
+    },
+    Working,
+    Done {
+        response: Value,
+    },
+    Failed {
+        name: String,
+        said: String,
+        show: bool,
+    },
+}
+
+pub fn line<T: Serialize>(said: &T) -> String {
+    let mut line = serde_json::to_string(said).unwrap_or_default();
+    line.push('\n');
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_one_line_and_reads_back() {
+        let said = Said::Ask(Ask {
+            kind: Kind::Get,
+            origin: "https://a.test".into(),
+            public_key: serde_json::json!({"challenge": "a\nb"}),
+        });
+        let line = line(&said);
+        assert_eq!(line.matches('\n').count(), 1);
+        assert_eq!(serde_json::from_str::<Said>(&line).unwrap(), said);
+    }
+}

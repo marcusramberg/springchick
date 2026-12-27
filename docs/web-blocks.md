@@ -207,6 +207,64 @@ folder until the next host of the profile on that machine puts it back, and
 is lost if another machine puts its storage back first or the machine
 restarts.
 
+### Passkeys
+
+WebKitGTK has no WebAuthn. Where `webxy-vaultd` runs as a window opens, pages
+get a `navigator.credentials` of webxy's, and the passkeys live in a KeePassXC
+vault. `webxy-vault-core` is KeePassXC 2.7.12's own code, unmodified, with no
+window code in it; `crates/webxy-vaultd/core/hook.cmake` adds it to KeePassXC's
+build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
+
+- KeePassXC's code tells every site that the user was verified, whatever the
+  site asked for. So every use takes a finger or the vault's password.
+- The vault's password is typed into springchick's drawer and never into webxy,
+  whose messages have no place for one. The drawer is a tool of the agent's
+  (`docs/controls.md`), and opens only when the strip's button is pressed.
+- fprintd tells every program of a match, whoever asked for the finger, and lets
+  one program at a time hold the sensor. So `sc-fingerprint` counts nothing that
+  came before its own claim, or the finger that opens the lock screen would
+  approve the next passkey, and it waits for its turn when the sensor is held.
+- A fingerprint sensor says yes or no and holds no key. The vault's key is in
+  the core's memory from the first password until the agent ends, and is never
+  written down.
+- KeePassXC's code also says that nothing framed the page. So the scripts go
+  into the top frame only.
+- The page's script can be read and changed by the page. The relay is in a
+  script world of its own, and only that world has the message handler. webxy
+  compares the origin it gives with the address the window shows.
+- The agent goes by logind's `LockedHint`, which springchick sets. After
+  logind's `Lock` signal the key is forgotten when five seconds go by without
+  the hint.
+- The agent turns away programs that are not the `webxy` beside it, and from the
+  drawer those that are not the `springchick` beside it. Neither
+  the agent nor the core can be read by another program of the user. A program that
+  runs as the user can still start webxy, or draw a window that looks like it:
+  this is no wall against malware in the user's own session.
+
+Tried and left: the password in webxy's own strip, as webxy runs the pages;
+KeePassXC's browser protocol, as the approval would be a
+KeePassXC window; and a vault of our own in Rust, as its format and its
+cryptography would be ours to get right.
+
+To try it, with a vault made for it:
+
+```bash
+cmake -S <keepassxc 2.7.12 source> -B build \
+  -DCMAKE_PROJECT_KeePassXC_INCLUDE=$PWD/crates/webxy-vaultd/core/hook.cmake
+make -C build webxy-vault-core
+webxy-vaultd --vault test.kdbx --core <the built webxy-vault-core>
+```
+
+`crates/webxy-vaultd/core/check.py` tries the core alone, and
+`crates/webxy-vaultd/trial/run.py` the whole of it, springchick and `sc-lock`
+too, in a hidden sway with a sensor and a logind that are made up. springchick
+finds the drawer by `crates/webxy-vaultd/share/vault.toml`, in
+`springchick/controls` of a data directory.
+
+Not there yet: a package and a service, passkeys offered in a form's fields
+(conditional mediation, which pages are told is missing), passkeys in frames,
+and filling or saving passwords.
+
 ### What comes from outside, and what was weighed and left
 
 The code's comments do not repeat this document. What its tests cannot

@@ -28,6 +28,8 @@ members = [
   "crates/webxy-proxy",
   "crates/webxy",
   "crates/webxy-block",
+  "crates/webxy-vault",
+  "crates/webxy-vaultd",
   "crates/sc-osk",
   "crates/sc-notices",
   "crates/sc-status",

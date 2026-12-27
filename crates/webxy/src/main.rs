@@ -10,6 +10,7 @@ mod host;
 mod kept;
 mod link;
 mod notes;
+mod passkeys;
 mod private;
 mod remote;
 mod wire;
@@ -1891,7 +1892,10 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     let Some((app, network, context, near)) = set else {
         return say(&wire::Said::End { id });
     };
+    let passkeys = passkeys::Panel::new(&sc_config::load().theme);
+    let scripts = webkit::UserContentManager::new();
     let view = webkit::WebView::builder()
+        .user_content_manager(&scripts)
         .network_session(&network)
         .web_context(&context)
         .vexpand(true)
@@ -1946,6 +1950,8 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     let label = gtk::Label::builder().wrap(true).xalign(0.0).build();
     label.add_css_class("webxy-notice");
     column.append(&label);
+    column.append(passkeys.widget());
+    passkeys::install(id, &scripts, &view, passkeys);
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2144,6 +2150,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     );
     window.add_controller(keys);
     window.connect_close_request(move |_| {
+        passkeys::closed(id);
         farewell(id);
         glib::Propagation::Proceed
     });

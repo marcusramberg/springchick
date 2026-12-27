@@ -5378,12 +5378,14 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "sc-config",
+ "sc-fingerprint",
  "sc-omnibar",
  "serde",
  "serde_json",
  "tar",
  "webkit6",
  "webxy-state",
+ "webxy-vault",
  "webxy-way",
 ]
 
@@ -5418,6 +5420,29 @@ dependencies = [
 [[package]]
 name = "webxy-state"
 version = "0.1.0"
+
+[[package]]
+name = "webxy-vault"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "webxy-vaultd"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "rustix 1.1.4",
+ "sc-controls-model",
+ "sc-controls-server",
+ "sc-fingerprint",
+ "sc-ipc",
+ "serde_json",
+ "webxy-vault",
+]
 
 [[package]]
 name = "webxy-way"

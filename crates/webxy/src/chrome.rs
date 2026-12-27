@@ -13,6 +13,7 @@ const ICON: i32 = 16;
 const STROKE: f64 = 2.0;
 const HOVER: f32 = 0.027;
 const BORDER: f32 = 0.08;
+const EDGE: f32 = 0.15;
 const SELECTION: f32 = 0.35;
 const PAPER: u32 = 0xff_ffff;
 
@@ -65,6 +66,8 @@ pub fn css(theme: &Theme) -> String {
     let accent = hex(theme.accent);
     let hover = hex(mix(theme.surface, theme.foreground, HOVER));
     let border = hex(mix(theme.surface, theme.foreground, BORDER));
+    let edge = hex(mix(theme.surface, theme.foreground, EDGE));
+    let danger = hex(theme.danger);
     let selection = washed(theme.accent, SELECTION);
     let corner = radius::WINDOW;
     // GTK's `min-height` leaves out the border.
@@ -151,6 +154,52 @@ label.webxy-notice {{
   color: {muted};
   font-family: \"IBM Plex Mono\", monospace;
   font-size: 12px;
+}}
+.webxy-strip {{
+  padding: 6px {END}px 14px 14px;
+  font-family: \"IBM Plex Mono\", monospace;
+  font-size: 13px;
+}}
+.webxy-strip-picture {{
+  color: {foreground};
+}}
+.webxy-strip-picture.finger {{
+  color: {accent};
+}}
+.webxy-strip-picture.missed {{
+  color: {danger};
+}}
+button.webxy-strip-button {{
+  min-height: {field}px;
+  padding: 0 12px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: {corner}px;
+  box-shadow: none;
+  outline: 0 solid transparent;
+  color: {foreground};
+  font-weight: normal;
+  transition: none;
+}}
+button.webxy-strip-button:hover {{
+  background: {hover};
+}}
+button.webxy-strip-button.plain {{
+  background: {hover};
+  border-color: {edge};
+}}
+button.webxy-strip-button.plain:hover {{
+  border-color: {accent};
+}}
+button.webxy-strip-button.yes {{
+  background: {accent};
+  border-color: {accent};
+  color: {background};
+  font-weight: 500;
+}}
+button.webxy-strip-button:focus-visible {{
+  outline: 2px solid {accent};
+  outline-offset: 1px;
 }}
 .webxy-page {{
   background: {surface};

@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><title>trial</title>
+<style>body{font:16px sans-serif;margin:3em} button{font-size:18px;padding:.5em 1em}</style>
+<h1>Trial site</h1><button id="go" autofocus>Go</button><pre id="out"></pre>
+<script>
+const text = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+const post = (said) => { out.textContent = JSON.stringify(said).slice(0, 300); return fetch("/said", {method: "POST", body: JSON.stringify(said)}); };
+let made = null;
+go.onclick = async () => {
+  const challenge = random(32), step = await (await fetch("/step")).text(), kind = step === "create" ? "create" : "get";
+  try {
+    if (kind === "create") {
+      const c = await navigator.credentials.create({publicKey: {challenge, rp: {name: "Trial"}, user: {id: random(16), name: made ? "second" : "tester", displayName: "Tester"},
+        pubKeyCredParams: [{type: "public-key", alg: -7}], extensions: {credProps: true}}});
+      made ??= c.rawId;
+      await post({kind, challenge: text(challenge), id: c.id, client: text(c.response.clientDataJSON), key: text(c.response.getPublicKey()),
+        auth: text(c.response.getAuthenticatorData()), right: c instanceof PublicKeyCredential, transports: c.response.getTransports()});
+    } else {
+      const c = await navigator.credentials.get({publicKey: {challenge, allowCredentials: step === "any" ? [] : [{type: "public-key", id: made}]}});
+      await post({kind, challenge: text(challenge), id: c.id, client: text(c.response.clientDataJSON), auth: text(c.response.authenticatorData), signature: text(c.response.signature)});
+    }
+  } catch (e) { await post({kind, error: e.name, said: e.message}); }
+};
+go.onfocus = () => { if (document.hasFocus() && !window.told) { window.told = true; post({kind: "focus"}); } };
+window.onfocus = () => { go.focus(); go.onfocus(); };
+window.reach = () => ({handlers: Object.keys(window.webkit?.messageHandlers ?? {}), has: !!window.webkit?.messageHandlers?.passkeys});
+post({kind: "open", reach: window.reach(), focus: document.hasFocus()});
+</script>

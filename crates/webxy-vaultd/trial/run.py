@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS
+
+springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
+in it, with a vault, a profile, a sensor and a logind made for the trial.
+$TRIAL_SIZE is springchick's size, and the pictures go to $TRIAL_OUT."""
+import base64, hashlib, http.server, json, os, queue, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+BIN, CORE, CLI, TOOLS = (Path(p).resolve() for p in sys.argv[1:5])
+HERE, OUT = Path(__file__).resolve().parent, Path(os.environ["TRIAL_OUT"])
+PASSWORD = "throwaway"
+home = Path(tempfile.mkdtemp(prefix="webxy-trial-"))
+run_dir = home / "run"
+run_dir.mkdir(mode=0o700)
+OUT.mkdir(exist_ok=True)
+SIZE = os.environ.get("TRIAL_SIZE", "1280x800")
+# Nothing of the user's own is found by springchick: no Rex, no tailnet.
+stubs = home / "stubs"
+stubs.mkdir()
+for name, body in (("systemd-run", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'), ("tailscale", "exit 1"), ("rex", "exit 1")):
+    (stubs / name).write_text(f"#!{shutil.which('sh')}\n{body}\n")
+    (stubs / name).chmod(0o755)
+(home / "config/springchick").mkdir(parents=True)
+(home / "config/springchick/config.toml").write_text('[main]\nlocker = "sc-lock"\n')
+controls = home / "share/springchick/controls"
+controls.mkdir(parents=True)
+shutil.copy(HERE.parent / "share/vault.toml", controls)
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith(("REX_", "WEBXY_", "WAYLAND_", "DBUS_", "SPRINGCHICK_")) and k not in ("DISPLAY", "SWAYSOCK")}
+env.update(PATH=":".join(map(str, (stubs, BIN, TOOLS / "bin", Path(shutil.which("env")).parent, Path(shutil.which("sh")).parent))),
+           XDG_DATA_DIRS=str(home / "share"), XDG_CONFIG_DIRS=str(home / "none"), REX_RUNTIME_DIR=str(run_dir / "rex"), REX_SERVER=f"unix://{run_dir}/no-rex.sock",
+           SPRINGCHICK_BACKEND="winit", SPRINGCHICK_WINIT_SIZE=SIZE)
+env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), XDG_STATE_HOME=str(home / "state"),
+           XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
+           DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={run_dir}/system", DBUS_SESSION_BUS_ADDRESS=f"unix:path={run_dir}/session",
+           WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman", GSK_RENDERER="cairo",
+           LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1")
+results, started = [], []
+
+
+def check(what, ok, detail=""):
+    results.append(bool(ok))
+    print("ok  " if ok else "FAIL", what, "" if ok else f"[{detail}]", flush=True)
+
+
+def start(name, *args):
+    log = open(OUT / f"{name}.log", "w")
+    child = subprocess.Popen([str(a) for a in args], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+    started.append(child)
+    return child
+
+
+def until(what, test, patience=15):
+    end = time.monotonic() + patience
+    while time.monotonic() < end:
+        got = test()
+        if got:
+            return got
+        time.sleep(0.05)
+    print("the page last heard", list(heard.queue), flush=True)
+    picture("stuck")
+    raise SystemExit(f"never happened: {what}")
+
+
+def tool(name, *args):
+    return subprocess.run([str(TOOLS / "bin" / name), *map(str, args)], env=env, capture_output=True, text=True, timeout=15)
+
+
+def hand(method, *args, path="/net/reactivated/Fprint/Device/0", to="net.reactivated.Fprint", face="trial.Hand"):
+    got = tool("dbus-send", "--system", "--print-reply", f"--dest={to}", path, f"{face}.{method}", *args)
+    return "true" in got.stdout
+
+
+def touch(result):
+    return until(f"the sensor reads ({result})", lambda: hand("Touch", f"string:{result}"))
+
+
+def hint(on):
+    """logind's word alone, with springchick's screen left as it is."""
+    hand("SetLockedHint", f"boolean:{str(on).lower()}", path="/org/freedesktop/login1/session/auto",
+         to="org.freedesktop.login1", face="org.freedesktop.login1.Session")
+    time.sleep(0.3)
+
+
+def hinted():
+    return hand("Get", "string:org.freedesktop.login1.Session", "string:LockedHint",
+                path="/org/freedesktop/login1/session/_31", to="org.freedesktop.login1",
+                face="org.freedesktop.DBus.Properties")
+
+
+def shell(line):
+    with socket.socket(socket.AF_UNIX) as to:
+        to.settimeout(15)
+        to.connect(str(run_dir / "springchick-ipc.sock"))
+        to.sendall(f"{line}\n".encode())
+        said = to.makefile().readline().strip()
+    if not said.startswith("ok"):
+        raise SystemExit(f"springchick: {line}: {said}")
+    return said
+
+
+def picture(name):
+    time.sleep(0.5)
+    tool("grim", OUT / f"{name}.png")
+
+
+def keys(*names):
+    time.sleep(0.25)
+    for name in names:
+        shell(f"key {name}")
+
+
+def password(text):
+    time.sleep(0.6)
+    keys(*text, "Return")
+
+
+def raw(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+heard = queue.Queue()
+step = "create"
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(step.encode() if self.path == "/step" else (HERE / "page.html").read_bytes())
+
+    def do_POST(self):
+        heard.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+def said(kind, patience=15):
+    try:
+        got = heard.get(timeout=patience)
+    except queue.Empty:
+        picture("stuck")
+        raise SystemExit(f"the page never said: {kind}")
+    if got["kind"] != kind:
+        raise SystemExit(f"the page said {got} and not {kind}")
+    return got
+
+
+def verified(made, got):
+    for name, body in (("k", raw(made["key"])), ("d", raw(got["auth"]) + hashlib.sha256(raw(got["client"])).digest()),
+                       ("s", raw(got["signature"]))):
+        (home / name).write_bytes(body)
+    return subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", home / "k", "-rawin",
+                           "-digest", "sha256", "-in", home / "d", "-sigfile", home / "s"], capture_output=True).returncode == 0
+
+
+def signs(what, made):
+    got = said("get")
+    ok = "error" not in got and verified(made, got) and json.loads(raw(got["client"]))["challenge"] == got["challenge"]
+    check(what, ok, got)
+
+
+def free():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def desk():
+    for name in ("system", "session"):
+        (home / f"{name}.conf").write_text(
+            '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" '
+            '"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd"><busconfig>'
+            f"<type>{name}</type><listen>unix:path={run_dir}/{name}</listen><auth>EXTERNAL</auth>"
+            '<policy context="default"><allow send_destination="*" eavesdrop="false"/><allow own="*"/><allow user="*"/>'
+            "<allow receive_sender=\"*\"/></policy></busconfig>")
+        start(f"bus-{name}", TOOLS / "bin/dbus-daemon", f"--config-file={home}/{name}.conf", "--nofork")
+        until(f"the {name} bus", (run_dir / name).exists)
+    start("buses", TOOLS / "bin/python3", HERE / "buses.py")
+    until("the sensor", lambda: "ready" in (OUT / "buses.log").read_text())
+    (home / "sway").write_text(f"output HEADLESS-1 resolution {SIZE}\ndefault_border none\nxwayland disable\n")
+    start("sway", TOOLS / "bin/sway", "-c", home / "sway")
+    env["WAYLAND_DISPLAY"] = until("sway", lambda: next((p.name for p in run_dir.glob("wayland-?")), None))
+    start("springchick", BIN / "springchick")
+    until("springchick", (run_dir / "springchick-ipc.sock").exists, 30)
+    env["WAYLAND_DISPLAY"] = until("its display", lambda: next((p.name for p in run_dir.glob("springchick-?")), None))
+
+
+def vault():
+    path = home / "test.kdbx"
+    subprocess.run([CLI, "db-create", "-p", path], input=f"{PASSWORD}\n{PASSWORD}\n", text=True, env=env, check=True, capture_output=True)
+    agent = start("vaultd", BIN / "webxy-vaultd", "--vault", path, "--core", CORE)
+    until("the agent", (run_dir / "webxy/vault.sock").exists)
+    return path, agent
+
+
+def browse(url):
+    port = free()
+    start("proxy", BIN / "webxy-proxy", "--listen", f"127.0.0.1:{port}")
+    state = home / "state/webxy"
+    until("the proxy", lambda: all((state / n).exists() for n in ("token", "pin", "ca.pem")))
+    env.update(WEBXY_TOKEN=(state / "token").read_text().strip(), WEBXY_PIN=(state / "pin").read_text().strip())
+    return start("webxy", BIN / "webxy", "--proxy", f"127.0.0.1:{port}", url)
+
+
+def trial():
+    global step
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    path, agent = vault()
+    browse(f"http://localhost:{site.server_port}/")
+    opened = said("open", 30)
+    check("the page cannot reach the agent's handler", not opened["reach"]["has"], opened)
+
+    for _ in range(6):
+        if heard.empty():
+            keys("Tab")
+            time.sleep(0.3)
+    said("focus", 5)
+    keys("Return")
+    picture("1-unlock")
+    keys("Return")
+    password("wrong")
+    picture("2-wrong")
+    password(PASSWORD)
+    time.sleep(1)
+    picture("3-approve-create")
+    keys("Return")
+    made = said("create")
+    check("a passkey is made after the password and a yes", made.get("right") and not made.get("error"), made)
+    client = json.loads(raw(made["client"]))
+    check("it is for the page's own origin and challenge",
+          (client["origin"], client["challenge"]) == (f"http://localhost:{site.server_port}", made["challenge"]), client)
+    check("its authenticator data carries the credential", raw(made["id"]) in raw(made["auth"]), made)
+    step = "get"
+
+    keys("Return")
+    until("a finger is read", lambda: hand("Touch", "string:verify-retry-scan"))
+    picture("4-finger")
+    touch("verify-match")
+    signs("a finger signs, with no password typed", made)
+
+    keys("Return")
+    touch("verify-no-match")
+    picture("5-missed")
+    check("a strange finger signs nothing", heard.empty())
+    touch("verify-match")
+    signs("and the right one after it does", made)
+
+    keys("Return")
+    touch("verify-no-match")
+    keys("Left")
+    keys("Return")
+    picture("6-fallback")
+    password(PASSWORD)
+    signs("the password signs in the finger's place", made)
+
+    keys("Return")
+    touch("verify-no-match")
+    keys("Left", "Return")
+    time.sleep(0.8)
+    keys(*"wro", "Escape")
+    picture("6a-put-away")
+    check("putting the drawer away signs nothing", heard.empty())
+    touch("verify-match")
+    signs("and leaves the finger to sign", made)
+
+    keys("Return")
+    touch("verify-no-match")
+    shell("run toggle-fullscreen")
+    time.sleep(0.6)
+    keys("Left", "Return")
+    got = said("get")
+    picture("6c-fullscreen")
+    check("with no room for the drawer the request ends", got.get("error") == "NotAllowedError", got)
+    shell("run toggle-fullscreen")
+    time.sleep(0.6)
+
+    keys("Return")
+    picture("7-to-cancel")
+    keys("Escape")
+    got = said("get")
+    check("Escape cancels", got.get("error") == "NotAllowedError", got)
+
+    keys("Return")
+    touch("verify-no-match")
+    shell("run lock")
+    until("springchick tells logind that it locked", hinted)
+    got = said("get")
+    check("locking the screen ends a waiting request", got.get("error") == "NotAllowedError", got)
+    picture("6b-locked")
+    touch("verify-match")
+    until("and that it is open again", lambda: not hinted())
+    check("a finger that opens the screen signs nothing", heard.empty())
+    hint(True)
+    keys("Return")
+    got = said("get")
+    check("a locked screen refuses at once", got.get("error") == "NotAllowedError", got)
+    hint(False)
+    keys("Return")
+    time.sleep(1.5)
+    check("the finger that opened the screen does not sign afterwards either", heard.empty())
+    touch("verify-match")
+    signs("an open screen needs a finger and not the vault's password again", made)
+
+    with socket.socket(socket.AF_UNIX) as stranger:
+        stranger.settimeout(3)
+        stranger.connect(str(run_dir / "webxy/vault.sock"))
+        try:
+            stranger.sendall(b'{"ask":{"kind":"get","origin":"https://a.test","public_key":{}}}\n')
+            answer = stranger.recv(100)
+        except (BrokenPipeError, ConnectionResetError):
+            answer = b""
+    check("a program that is not webxy is turned away", answer == b"", answer)
+    core = subprocess.run(["pgrep", "-P", str(agent.pid)], capture_output=True, text=True).stdout.split()
+    for name, pid in (("agent", agent.pid), ("core", *core)):
+        try:
+            open(f"/proc/{pid}/mem", "rb").close()
+            shut = False
+        except PermissionError:
+            shut = True
+        check(f"no other program reads the {name}'s memory", shut)
+
+    hand("AskToLock")
+    time.sleep(6.5)
+    keys("Return")
+    picture("8-forgotten")
+    keys("Return")
+    check("a lock nothing confirmed asks for the password again", heard.empty())
+    password(PASSWORD)
+    time.sleep(1)
+    keys("Return")
+    signs("and the password opens it", made)
+
+    step = "create"
+    keys("Return")
+    touch("verify-match")
+    second = said("create")
+    step = "any"
+    keys("Return")
+    picture("9-accounts")
+    check("no finger is read before an account is chosen", not hand("Touch", "string:verify-match"))
+    keys("Left")
+    keys("Return")
+    picture("10-chosen")
+    touch("verify-match")
+    got = said("get")
+    signer = {made["id"]: made, second.get("id"): second}.get(got.get("id"))
+    check("the account that was chosen signs", signer and verified(signer, got), got)
+
+    shown = subprocess.run([CLI, "show", "-q", "-a", "KPEX_PASSKEY_CREDENTIAL_ID", path, "localhost (Passkey)"],
+                           input=PASSWORD + "\n", text=True, env=env, capture_output=True)
+    check("stock KeePassXC finds the passkey in the vault", shown.stdout.strip() == made["id"], shown.stderr)
+    logs = "".join(p.read_text(errors="replace") for p in OUT.glob("*.log"))
+    logs += "".join(p.read_text(errors="replace") for p in run_dir.glob("webxy/*.log"))
+    with socket.socket(socket.AF_UNIX) as stranger:
+        stranger.settimeout(3)
+        stranger.connect(str(run_dir / "springchick/controls/vault.sock"))
+        try:
+            stranger.sendall(b'{"id":1,"call":"subscribe"}\n')
+            answer = stranger.recv(100)
+        except (BrokenPipeError, ConnectionResetError):
+            answer = b""
+    check("and one that is not springchick hears nothing of the drawer", answer == b"", answer)
+    check("no log holds the password or a private key", PASSWORD not in logs and "PRIVATE KEY" not in logs)
+
+
+def mine():
+    """The trial's processes, known by the runtime folder made for it."""
+    mark = f"XDG_RUNTIME_DIR={run_dir}".encode()
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and int(entry.name) != os.getpid():
+            try:
+                if mark in (entry / "environ").read_bytes().split(b"\0"):
+                    yield int(entry.name)
+            except OSError:
+                pass
+
+
+try:
+    desk()
+    trial()
+finally:
+    for log in run_dir.glob("webxy/*.log"):
+        shutil.copy(log, OUT)
+    for how in (signal.SIGTERM, signal.SIGKILL):
+        for pid in {*mine(), *(c.pid for c in started if c.poll() is None)}:
+            try:
+                os.kill(pid, how)
+            except OSError:
+                pass
+        time.sleep(1)
+    shutil.rmtree(home, ignore_errors=True)
+print(f"{sum(results)} of {len(results)} passed")
+sys.exit(not all(results))
