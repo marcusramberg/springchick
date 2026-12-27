@@ -65,9 +65,6 @@ pub(crate) enum By {
     Press,
     /// A program.
     Program,
-    /// A program, while a launch of the person's still waits for a window
-    /// and may have come to this one.
-    Launch,
 }
 
 /// Whether the person, with window `front` in front, is in `origin`: the two
@@ -88,7 +85,6 @@ fn forward(by: By, in_front: bool, agent: bool) -> bool {
     match by {
         By::Press => in_front,
         By::Program => in_front && !agent,
-        By::Launch => !agent,
     }
 }
 
@@ -422,7 +418,7 @@ impl State {
             }
             return false;
         }
-        info!(toplevel = id, ?to, "moved to where its token has it");
+        info!(toplevel = id, ?to, "moved to where it was to open");
         tl.opening = to;
         if awaiting {
             return true;
@@ -462,7 +458,6 @@ mod tests {
     fn what_an_agent_opens_never_comes_forward() {
         assert!(!forward(By::Program, true, AGENT));
         assert!(!forward(By::Program, false, AGENT));
-        assert!(!forward(By::Launch, true, AGENT));
     }
 
     #[test]
@@ -540,11 +535,6 @@ mod tests {
         let from = |id: ToplevelId| Some(if id == 7 { 9 } else { 7 });
         assert!(!is_in(3, Some(9), from));
         assert!(!is_in(3, Some(7), from));
-    }
-
-    #[test]
-    fn a_window_that_may_be_the_person_s_launch_comes_forward() {
-        assert!(forward(By::Launch, false, PERSON));
     }
 
     #[test]

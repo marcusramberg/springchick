@@ -284,8 +284,7 @@ impl State {
     }
 
     /// Activation token for this surface first, then process ancestry (which
-    /// survives wrappers that drop the token), then a launch handed off to
-    /// the running app the window's client is. Removing the entry stops the
+    /// survives wrappers that drop the token). Removing the entry stops the
     /// pulse and prevents a second window claiming it.
     ///
     /// A window of the process that draws every web page is its token's
@@ -294,18 +293,10 @@ impl State {
     fn claim_launch(&mut self, surface: &WlSurface) -> Option<Launching> {
         let claim = self.launch_claim(surface, true);
         self.pending_activation.remove(surface);
-        if let provenance::Claim::Launch(i) = claim {
-            return Some(self.launching.remove(i));
+        match claim {
+            provenance::Claim::Launch(i) => Some(self.launching.remove(i)),
+            _ => None,
         }
-        let Origin::Window(origin) = self.origin_of(surface) else {
-            return None;
-        };
-        let app_id = &self.toplevels.get(origin)?.as_ref()?.app_id;
-        let i = self.launching.iter_mut().position(|l| {
-            &l.app_id == app_id
-                && provenance::Child::of(&mut l.child) == provenance::Child::HandedOff
-        })?;
-        Some(self.launching.remove(i))
     }
 
     /// Reaps failed launches and gives up on those [`provenance::over`] says
@@ -340,12 +331,12 @@ impl State {
         }
         // Back to front so earlier indices stay valid.
         for i in done.into_iter().rev() {
-            self.give_up_launch(i);
+            self.end_launch(i);
         }
     }
 
     /// Forgets the token too, so the pool doesn't grow all session.
-    fn give_up_launch(&mut self, i: usize) {
+    pub(crate) fn end_launch(&mut self, i: usize) {
         let l = self.launching.remove(i);
         self.forget_token(&l.token);
         self.children.push(l.child);
@@ -440,12 +431,8 @@ impl State {
             (Some(coming), _) => coming.opening,
             (_, Some(launch)) => launch.opening,
             _ => named.unwrap_or_else(|| {
-                let by = match self.launching.iter().any(Launching::pulsing) {
-                    true => By::Launch,
-                    false => By::Program,
-                };
                 let origin = self.origin_of(surface.wl_surface());
-                self.opening_from(origin, by, self.in_front())
+                self.opening_from(origin, By::Program, self.in_front())
             }),
         };
         let id = self.toplevels.len();
@@ -958,15 +945,34 @@ impl State {
         {
             return;
         }
-        if new_id.is_empty() || !self.app_catalog.contains_key(&new_id) {
+        let says = self.app_catalog.contains_key(&new_id).then_some(new_id);
+        let launch = self.launch_by_app(id, says.as_deref());
+        let launched = launch.map(|i| self.launching[i].app_id.clone());
+        let Some(app_id) = launched.or(says) else {
             return;
-        }
+        };
         if let Some(tl) = self.toplevels[id].as_mut() {
-            tl.app_id = new_id.clone();
+            tl.app_id = app_id.clone();
         }
-        info!(toplevel = id, app_id = %new_id, "toplevel app_id resolved");
-        self.record_launch(&new_id);
-        self.ui.retag_app(id, &new_id);
+        info!(toplevel = id, %app_id, "toplevel app_id resolved");
+        self.record_launch(&app_id);
+        self.ui.retag_app(id, &app_id);
+        if let Some(i) = launch {
+            let opening = self.launching[i].opening;
+            self.end_launch(i);
+            self.reopen(id, opening);
+        }
+    }
+
+    /// The launch that window `id` is for by its app ([`provenance::app_of`]).
+    fn launch_by_app(&self, id: ToplevelId, says: Option<&str>) -> Option<usize> {
+        let shown = |id: ToplevelId| self.toplevels.get(id)?.as_ref();
+        let client = |tl: &AppToplevel| tl.surface.wl_surface().client();
+        let tl = shown(id)?;
+        let from = tl.opening.origin().and_then(shown);
+        let from = from.map(|from| (from.app_id.as_str(), client(from) == client(tl)));
+        let app = provenance::app_of(says, from)?;
+        self.launching.iter().position(|l| l.app_id == app)
     }
 
     pub(crate) fn record_launch(&mut self, app_id: &str) {

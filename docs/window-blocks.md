@@ -65,6 +65,9 @@ alone.
   its process's own or its nearest parent's, else the terminal or page whose
   `REX_BLOCK` its process has. A token that comes after its window still moves
   it, for five seconds, but never takes away a window already seen in front.
+- What you launch opens one window: the one with the launch's token or from
+  its process, else, as an app that runs already may drop the token, the first
+  of that app. The app's next window is its own.
 - You are still in a window while what is in front came from it less than five
   seconds ago, so two programs run by one command line both come forward.
 - What comes from a window that is not on a workspace yet opens as if it came

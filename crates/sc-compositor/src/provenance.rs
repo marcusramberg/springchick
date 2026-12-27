@@ -1,7 +1,8 @@
 //! Which launch a mapped toplevel belongs to, and which window it came
 //! from. The client `app_id` is useless for this (`Terminal=true` apps
 //! report `foot`, PWAs report the runner), so we match the xdg-activation
-//! token, then the client's process ancestry.
+//! token, then the client's process ancestry, and go by the app only when
+//! neither says ([`app_of`]).
 
 /// Covers `foot -e sh -c 'exec app'` (three links); short enough that an
 /// unrelated client can't reach a launch through the session leader.
@@ -37,6 +38,18 @@ pub fn claim(token: Option<usize>, ancestor: Option<usize>, shared: bool, waited
         (None, false, _) => ancestor.map_or(Claim::Unclaimed, Claim::Launch),
         (None, true, false) => Claim::Wait,
         (None, true, true) => Claim::Unclaimed,
+    }
+}
+
+/// The app whose launch a window with no token is for. LibreOffice and Waydroid
+/// open a launch's window from the process that runs already, and drop its
+/// token. The window `says` it is an app the catalog has, if any, and came
+/// `from` a window of an app, of the same process or not.
+pub fn app_of<'a>(says: Option<&'a str>, from: Option<(&'a str, bool)>) -> Option<&'a str> {
+    match from {
+        Some((_, false)) => None,
+        Some((app, true)) => says.or(Some(app)),
+        None => says,
     }
 }
 
@@ -172,6 +185,20 @@ mod tests {
         assert_eq!(claim(None, Some(0), true, true), Claim::Unclaimed);
         assert_eq!(claim(None, None, true, true), Claim::Unclaimed);
         assert_eq!(claim(Some(0), Some(0), true, true), Claim::Launch(0));
+    }
+
+    #[test]
+    fn a_running_process_opens_the_window_of_the_app_it_says_or_of_the_one_it_was() {
+        let last = Some(("writer", true));
+        assert_eq!(app_of(Some("calc"), last), Some("calc"));
+        assert_eq!(app_of(None, last), Some("writer"));
+        assert_eq!(app_of(Some("calc"), None), Some("calc"));
+        assert_eq!(app_of(None, None), None);
+    }
+
+    #[test]
+    fn a_window_opened_from_another_app_s_is_no_launch_s_whatever_it_says_it_is() {
+        assert_eq!(app_of(Some("calc"), Some(("rex", false))), None);
     }
 
     #[test]

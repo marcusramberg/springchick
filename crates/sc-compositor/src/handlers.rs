@@ -447,7 +447,13 @@ impl XdgActivationHandler for State {
             self.pending_activation.insert(surface, token);
             return;
         };
-        if let Some(to) = self.token_opening(&token, &token_data, Some(id)) {
+        let opening = self.token_opening(&token, &token_data, Some(id));
+        // What the app opens after its launch's window is its own.
+        let mut launches = self.launching.iter();
+        if let Some(i) = launches.position(|l| l.token == token.as_str()) {
+            self.end_launch(i);
+        }
+        if let Some(to) = opening {
             if self.reopen(id, to) {
                 return;
             }
