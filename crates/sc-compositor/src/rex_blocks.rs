@@ -389,6 +389,9 @@ impl State {
         });
         let id = making.row;
         let Some(session) = self.workspaces.session_at(row).map(str::to_owned) else {
+            if self.rex.blocks.founding.contains_key(&id) {
+                return;
+            }
             let needs = making.what.needs();
             return match self.rex_here() {
                 Some(here) => self.found_session(id, here, HERE.to_owned(), needs),
