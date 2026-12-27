@@ -16,9 +16,9 @@
 #   events         prints the contents of `events`, and stays with `stay`.
 #
 # What stays does for a minute, should a test fail before it ends it.
-# With `away`, no server answers. A block named in `gone` is not found. With
-# `refuse`, a call fails with that file's words. With `slow`, it takes that
-# many seconds to answer.
+# With `away`, no server answers. A block named in `gone` is not found; with
+# `between`, none is, once. With `refuse`, a call fails with that file's words.
+# With `slow`, it takes that many seconds to answer.
 
 dir= block= asked= what= words=
 while [ $# -gt 0 ]; do
@@ -40,7 +40,7 @@ if [ -e "$dir/away" ]; then
   echo "Error: no Rex server is running at $dir" >&2
   exit 4
 fi
-if [ -n "$block" ] && grep -qsxF "$block" "$dir/gone"; then
+if [ -n "$block" ] && { rm "$dir/between" 2>/dev/null || grep -qsxF "$block" "$dir/gone"; }; then
   echo "Error: block target \"$block\" not found" >&2
   exit 3
 fi

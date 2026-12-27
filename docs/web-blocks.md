@@ -431,9 +431,9 @@ ever given to it.
 - The host asks for a block's `state` when Rex says that the block closed or
   was made (a move is both), and for that of every block of a server when a
   session there ends or the stream has held for five seconds. The window of a
-  block that is nowhere closes; any other goes where its block was asked to
-  go. Only the last answer counts, and a server or a plugin that gives none
-  closes no window.
+  block that `rex` does not find, asked twice, closes; any other goes where
+  its block was asked to go. Only the last answer counts, and a server or a
+  plugin that gives none closes no window.
 - Ctrl+N, or a link that asks for a new window, makes a page in a window of
   its own, so the new window is a block too and is kept with the session.
   Under springchick the host runs `springchick page`, with the page's block as

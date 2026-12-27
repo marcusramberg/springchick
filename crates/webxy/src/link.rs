@@ -57,6 +57,15 @@ impl From<Fail> for String {
     }
 }
 
+/// `rex` finds the session that has a block and then asks it: a block that is
+/// moved in between is not found, and is when it is asked for again.
+fn found<T>(ask: impl Fn() -> Result<T, Fail>) -> Result<T, Fail> {
+    match ask() {
+        Err(fail) if fail.gone => ask(),
+        answer => answer,
+    }
+}
+
 pub struct Rex {
     program: String,
     pub ids: Ids,
@@ -98,6 +107,10 @@ impl Rex {
     }
 
     fn run(&self, line: &[String], input: Option<&str>) -> Result<String, Fail> {
+        found(|| self.run_once(line, input))
+    }
+
+    fn run_once(&self, line: &[String], input: Option<&str>) -> Result<String, Fail> {
         let program = &line[0];
         let mut child = self
             .command(line)
@@ -187,6 +200,10 @@ fn stop(child: &mut Child) -> Option<i32> {
 
 impl Forward {
     pub fn open(rex: &Rex, port: u16, on: Option<u16>) -> Result<Forward, Fail> {
+        found(|| Forward::start(rex, port, on))
+    }
+
+    fn start(rex: &Rex, port: u16, on: Option<u16>) -> Result<Forward, Fail> {
         let line = block::forwards(&rex.program, &rex.ids, port, on);
         let mut child = rex
             .command(&line)
@@ -586,6 +603,22 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_block_that_is_between_two_sessions_when_it_is_asked_for_is_not_gone() {
+        let (rex, dir) = stand_in("between");
+        let says = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        says("port", "41000");
+        says("answer", r#"{"url":"https://a.example/","revision":3}"#);
+        says("between", "");
+        assert_eq!(rex.state().unwrap().revision, 3);
+        says("between", "");
+        rex.tell("report", "{}").unwrap();
+        says("between", "");
+        Forward::open(&rex, 7298, None).unwrap();
+        assert!(!dir.join("between").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn ended(forward: &mut Forward) -> bool {
         let until = Instant::now() + Duration::from_secs(10);
         while !forward.gone() && Instant::now() < until {
@@ -654,7 +687,7 @@ pub(crate) mod tests {
         says("gone", &gone.ids.block);
         says("told", "");
         forward.reopen(pages()).unwrap();
-        assert_eq!(told(), asked(&gone) + &asked(&there));
+        assert_eq!(told(), asked(&gone).repeat(2) + &asked(&there));
         assert!(!forward.gone());
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
