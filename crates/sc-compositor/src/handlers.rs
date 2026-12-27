@@ -436,7 +436,7 @@ impl XdgActivationHandler for State {
     fn request_activation(
         &mut self,
         token: XdgActivationToken,
-        token_data: XdgActivationTokenData,
+        _: XdgActivationTokenData,
         surface: WlSurface,
     ) {
         if self.page_token_came(&surface, token.as_str()) {
@@ -449,11 +449,9 @@ impl XdgActivationHandler for State {
             self.pending_activation.insert(surface, token);
             return;
         };
-        let opening = token_data.user_data.get::<Opening>().cloned();
-        // What the app opens after its launch's window is its own.
+        let opening = self.spend(token.as_str());
         let mut launches = self.launching.iter();
         if let Some(i) = launches.position(|l| l.token == token.as_str()) {
-            self.forget_token(token.as_str());
             self.end_launch(i);
         }
         if let Some(Opening::Asked(asked)) = opening {

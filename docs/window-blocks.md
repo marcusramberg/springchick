@@ -61,9 +61,9 @@ alone.
 
 - A window is from the one its activation token names, else one of its
   process's own or its nearest parent's, else the terminal or page whose
-  `REX_BLOCK` its process has, or its nearest parent with one. A token that
-  comes after its window still moves it, for five seconds, but never takes away
-  a window already seen in front.
+  `REX_BLOCK` its process has, or its nearest parent with one. A token is for
+  one window, within two minutes. One that comes after its window still moves
+  it, for five seconds, but never takes away a window already seen in front.
 - What you launch opens one window: within two minutes the one with its token
   or from its process, or within ten seconds the first of that app, as an app
   that runs already may drop the token. The app's next window is its own.

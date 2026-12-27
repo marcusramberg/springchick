@@ -277,14 +277,16 @@ impl State {
         last.map(|(id, _)| id)
     }
 
-    /// How what is opened with a token is to open, when the token says.
-    pub(crate) fn signed(&self, token: &str) -> Option<Opening> {
+    /// How the one window a token is for is to open, when the token says.
+    pub(crate) fn spend(&mut self, token: &str) -> Option<Opening> {
         let token = XdgActivationToken::from(token.to_owned());
         let data = self.xdg_activation_state.data_for_token(&token)?;
-        data.user_data.get::<Opening>().cloned()
+        let opening = data.user_data.get::<Opening>().cloned();
+        self.xdg_activation_state.remove_token(&token);
+        opening
     }
 
-    /// A token for `XDG_ACTIVATION_TOKEN`: what is opened with it opens so.
+    /// A token for `XDG_ACTIVATION_TOKEN`: the window opened with it opens so.
     pub(crate) fn token_for(&mut self, opening: Opening) -> String {
         let data = XdgActivationTokenData::default();
         data.user_data.insert_if_missing_threadsafe(|| opening);

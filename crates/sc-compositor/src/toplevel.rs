@@ -10,7 +10,6 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
 use smithay::wayland::text_input::TextInputSeat;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
-use smithay::wayland::xdg_activation::XdgActivationToken;
 
 use sc_shell_model::persist;
 
@@ -363,11 +362,6 @@ impl State {
         provenance::origin(&chain, &windows, block)
     }
 
-    pub(crate) fn forget_token(&mut self, token: &str) {
-        self.xdg_activation_state
-            .remove_token(&XdgActivationToken::from(token.to_string()));
-    }
-
     pub(crate) fn register_toplevel(&mut self, surface: ToplevelSurface) -> ToplevelId {
         let wl_app_id = smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
             states
@@ -390,7 +384,7 @@ impl State {
         let token = claimed.as_ref().map(|l| l.token.clone()).or(presented);
         let opening = match &coming {
             Some(coming) => Some(coming.opening.clone()),
-            None => token.and_then(|token| self.signed(&token)),
+            None => token.and_then(|token| self.spend(&token)),
         };
         let opening = opening.unwrap_or_else(|| {
             let origin = self.origin_of(surface.wl_surface());
@@ -408,7 +402,6 @@ impl State {
                 app_id = %l.app_id, wl_app_id = %wl_app_id,
                 "toplevel attributed to launch"
             );
-            self.forget_token(&l.token);
             self.children.push(l.child);
             l.app_id
         });
@@ -921,8 +914,7 @@ impl State {
         self.ui.retag_app(id, &app_id);
         if let Some(i) = launch {
             let token = self.launching[i].token.clone();
-            let opening = self.signed(&token);
-            self.forget_token(&token);
+            let opening = self.spend(&token);
             self.end_launch(i);
             if let Some(Opening::Asked(asked)) = opening {
                 self.reopen(id, asked);
