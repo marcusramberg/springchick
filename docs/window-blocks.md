@@ -92,6 +92,7 @@ alone.
 ## Closing
 
 - A window you close takes its block along: a terminal's shell ends with it.
+  A server that is away is told when it is back, if springchick still runs.
 - A block closed on the server closes its window. An app may refuse, to ask
   about unsaved work: the window stays and gets a new block.
 - A session with no window left ends after two seconds.

@@ -345,8 +345,9 @@ struct Watcher {
 }
 
 impl Watcher {
-    /// Lasts until every handle is dropped and the sessions it followed last
-    /// have a window, or ended. A silent server is rejoined on each beat.
+    /// Lasts until every handle is dropped, nothing is owed, and the sessions
+    /// it followed last have a window, or ended. A silent server is rejoined
+    /// on each beat.
     fn run(mut self, asked: &Receiver<Ask>, wake: &UnixStream) {
         let mut beat = Instant::now();
         let mut closing = false;
@@ -374,12 +375,9 @@ impl Watcher {
                     }
                 }
             }
-            if closing && self.server.is_none() {
-                return;
-            }
             self.hear(due);
             let next = self.server.as_ref().and_then(|j| j.sessions.next());
-            if closing && next.is_none() {
+            if closing && next.is_none() && self.owed.is_empty() {
                 break;
             }
             let socket = self.server.as_ref().map(|joined| &joined.socket);
@@ -582,4 +580,44 @@ fn wait(socket: Option<&OwnedFd>, wake: Option<&UnixStream>, until: Instant) {
         tv_nsec: left.subsec_nanos().into(),
     };
     let _ = poll(&mut fds, Some(&timeout));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn a_watch_let_go_ends_only_once_it_owes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let dialled_and_hung_up_on = || {
+            let start = Instant::now();
+            while server.accept().is_err() {
+                if start.elapsed() > link::BEAT * 2 {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            true
+        };
+        let watch = || {
+            let (news, told) = calloop::channel::channel();
+            let watch = Watch::start(socket.to_str().unwrap(), 1, news).unwrap();
+            (watch, told)
+        };
+        let (idle, told) = watch();
+        drop(idle);
+        assert!(dialled_and_hung_up_on());
+        assert!(told.recv().is_err(), "it ended");
+        let (owing, _told) = watch();
+        let close = sessions::Ask::Close("block:1".into());
+        owing.ask(Ask::Session(close)).unwrap();
+        drop(owing);
+        assert!(dialled_and_hung_up_on());
+        assert!(dialled_and_hung_up_on(), "it dials again");
+    }
 }
