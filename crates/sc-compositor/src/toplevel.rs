@@ -405,9 +405,9 @@ impl State {
 
     /// The window to open beside for what comes from window `id`. One that has
     /// yet to come is nowhere, so the one it is from stands in.
-    fn beside(&self, id: ToplevelId) -> Option<ToplevelId> {
+    pub(crate) fn beside(&self, id: ToplevelId) -> Option<ToplevelId> {
         match self.awaiting_buffer.contains(&id) {
-            true => self.toplevels.get(id)?.as_ref()?.opening.origin(),
+            true => self.opened_from(id),
             false => Some(id),
         }
     }

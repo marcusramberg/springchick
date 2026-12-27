@@ -68,7 +68,9 @@ alone.
 - You are still in a window while what is in front came from it less than five
   seconds ago, so two programs run by one command line both come forward.
 - What comes from a window that is not on a workspace yet opens as if it came
-  from where that one does.
+  from where that one does. What comes from one that has closed comes forward
+  if it would have when its token was made, as after `rex open URL; exit`, and
+  else opens beside where that one came from.
 - An agent is a terminal whose program reports, with the Program Status
   Protocol (OSC 7501), that it is one of `sc_controls_agents::APPS`. It is one
   for as long as that process runs. On another machine the process can't be

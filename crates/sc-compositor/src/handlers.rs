@@ -422,8 +422,7 @@ impl XdgActivationHandler for State {
             && (focused == data.client_id || pip_pressed == data.client_id);
         let made_in = data.surface.as_ref().and_then(|s| self.toplevel_id(s));
         if let Some(id) = made_in {
-            data.user_data
-                .insert_if_missing_threadsafe(|| Origin::Window(id));
+            self.sign(&data, Origin::Window(self.beside(id).unwrap_or(id)));
         }
         let ok = heard(made_in.filter(|id| !self.pip(*id)), in_use);
         if !ok {

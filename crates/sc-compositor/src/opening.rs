@@ -22,7 +22,6 @@ use crate::workspaces::RowId;
 /// it came from.
 const JUST_OPENED: Duration = Duration::from_secs(5);
 
-/// How long a token is good for.
 pub(crate) const TOKEN_LIFE: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,13 +99,21 @@ pub(crate) fn heard(made_in: Option<ToplevelId>, in_use: bool) -> bool {
     made_in.is_some() || in_use
 }
 
-/// Where a token was made, if it says, and who by.
-fn made(data: &XdgActivationTokenData) -> Option<(Origin, By)> {
-    let by = match data.serial {
-        Some(_) => By::Press,
-        None => By::Program,
-    };
-    Some((data.user_data.get::<Origin>()?.clone(), by))
+/// What a token says of what it opens: where that is from, who by, and how
+/// it was to open `then`, as the token was made.
+struct Made {
+    origin: Origin,
+    by: By,
+    then: Opening,
+}
+
+/// How what comes from a window that is gone opens: as it was to while that
+/// was there, with the window that one was `from` in its place.
+fn outlived(then: Opening, from: impl Fn(ToplevelId) -> Option<ToplevelId>) -> Opening {
+    match then {
+        Opening::Behind(gone) => Opening::Behind(from(gone).unwrap_or(gone)),
+        then => then,
+    }
 }
 
 /// Whether the program that said so of itself is still there: by its
@@ -170,13 +177,9 @@ impl State {
         by: By,
         front: Option<ToplevelId>,
     ) -> Opening {
-        let origin = match origin {
-            Origin::Unknown => return Opening::FRONT,
-            Origin::Window(window) => Some(window),
-            Origin::Block(block) => self.beside_block(&block),
-        };
-        let Some(origin) = origin else {
+        let Some(origin) = self.shown(&origin) else {
             let focused = self.workspaces.focused();
+            let focused = focused.filter(|_| origin != Origin::Unknown);
             return focused.map_or(Opening::FRONT, Opening::Behind);
         };
         let in_front = is_in(origin, front, |id| self.came_from(id)) || self.pip(origin);
@@ -186,6 +189,15 @@ impl State {
                 from: Some(origin),
             },
             false => Opening::Behind(origin),
+        }
+    }
+
+    /// The window that `origin` is, while there is one.
+    fn shown(&self, origin: &Origin) -> Option<ToplevelId> {
+        match origin {
+            Origin::Unknown => None,
+            Origin::Window(id) => self.toplevels.get(*id)?.as_ref().map(|_| *id),
+            Origin::Block(block) => self.beside_block(block),
         }
     }
 
@@ -223,6 +235,10 @@ impl State {
             }
             _ => front,
         }
+    }
+
+    pub(crate) fn opened_from(&self, id: ToplevelId) -> Option<ToplevelId> {
+        self.toplevels.get(id)?.as_ref()?.opening.origin()
     }
 
     /// The window that window `id` just came forward from.
@@ -273,16 +289,31 @@ impl State {
         if let Some(launch) = launches.find(|l| l.token == token.as_str()) {
             return Some(launch.opening);
         }
-        let (origin, by) = made(data)?;
+        let made = data.user_data.get::<Made>()?;
+        let Some(origin) = self.shown(&made.origin) else {
+            return Some(made.then);
+        };
         let front = id.map_or(self.in_front(), |id| self.in_front_but_for(id));
-        Some(self.opening_from(origin, by, front))
+        Some(self.opening_from(Origin::Window(origin), made.by, front))
+    }
+
+    /// Has a token say that what it opens is from `origin`.
+    pub(crate) fn sign(&self, data: &XdgActivationTokenData, origin: Origin) {
+        let by = match data.serial {
+            Some(_) => By::Press,
+            None => By::Program,
+        };
+        let then = self.opening_from(origin.clone(), by, self.in_front());
+        let then = outlived(then, |id| self.opened_from(id));
+        data.user_data
+            .insert_if_missing_threadsafe(|| Made { origin, by, then });
     }
 
     /// A token for `XDG_ACTIVATION_TOKEN`: what is opened with it is from
     /// `origin`.
     pub(crate) fn token_from(&mut self, origin: Origin) -> String {
         let data = XdgActivationTokenData::default();
-        data.user_data.insert_if_missing_threadsafe(|| origin);
+        self.sign(&data, origin);
         let (token, _) = self.xdg_activation_state.create_external_token(data);
         token.as_str().to_owned()
     }
@@ -453,19 +484,22 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_made_where_it_says_whatever_became_of_that_window() {
-        let data = XdgActivationTokenData::default();
-        assert_eq!(made(&data), None);
-        data.user_data.insert_if_missing(|| Origin::Window(3));
-        assert_eq!(data.surface, None);
-        assert_eq!(made(&data), Some((Origin::Window(3), By::Program)));
-    }
-
-    #[test]
     fn a_launch_s_token_is_good_for_as_long_as_its_window_is_waited_for() {
         assert!(TOKEN_LIFE > provenance::PULSE);
         assert!(TOKEN_LIFE > sc_rex::page::PATIENCE);
         assert!(TOKEN_LIFE > sc_web::browser::PATIENCE);
+    }
+
+    #[test]
+    fn what_comes_from_a_window_that_is_gone_opens_as_it_was_to_beside_where_that_one_was_from() {
+        let from = |id| (id == 4).then_some(1);
+        let front = Opening::Front {
+            left_of: None,
+            from: Some(4),
+        };
+        assert_eq!(outlived(front, from), front);
+        assert_eq!(outlived(Opening::Behind(4), from), Opening::Behind(1));
+        assert_eq!(outlived(Opening::Behind(3), from), Opening::Behind(3));
     }
 
     #[test]
