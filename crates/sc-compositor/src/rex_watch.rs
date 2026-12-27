@@ -27,15 +27,20 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum Ask {
     Session(sessions::Ask),
-    /// Make the block in the session, unless `until` is past. Always
-    /// answered, with [`RexNews::Made`]. Where there is no `until`, an answer
-    /// that was lost is asked for until it comes.
-    Make {
-        ask: u64,
-        session: String,
-        block: Value,
-        until: Option<Instant>,
-    },
+    /// Always answered, with [`RexNews::Made`].
+    Make(Make),
+}
+
+/// A block to make in a session.
+pub(crate) struct Make {
+    /// Who asked, until they are told.
+    pub ask: Option<u64>,
+    pub key: String,
+    pub session: String,
+    pub block: Value,
+    /// When whoever asked does without it, unless the answer is lost before.
+    /// With none they wait until the server says.
+    pub until: Option<Instant>,
 }
 
 /// What a watch tells. A failure comes as the words to say.
@@ -68,6 +73,12 @@ impl Teller {
             told,
         });
     }
+
+    fn made(&self, ask: Option<u64>, made: Result<String, Error>) {
+        if let Some(ask) = ask {
+            let _ = self.news.send(RexNews::Made { ask, made });
+        }
+    }
 }
 
 /// The thread's handle. Dropped, the thread does what it was asked and ends.
@@ -82,10 +93,10 @@ pub(crate) struct Watch {
 impl Watch {
     pub(crate) fn start(
         endpoint: &str,
+        here: bool,
         id: u64,
         news: calloop::channel::Sender<RexNews>,
     ) -> Option<Watch> {
-        let here = sc_rex::remote(endpoint).is_none();
         let started = || {
             let (wake, woken) = UnixStream::pair()?;
             wake.set_nonblocking(true)?;
@@ -346,13 +357,13 @@ struct Watcher {
     /// server, once.
     sweep: Option<Instant>,
     /// The blocks a server that was lost since may have made.
-    unanswered: Vec<Ask>,
+    unanswered: Vec<Make>,
 }
 
 impl Watcher {
-    /// Lasts until every handle is dropped, nothing is owed, and the sessions
-    /// it followed last have a window, or ended. A silent server is rejoined
-    /// on each beat.
+    /// Lasts until every handle is dropped, nothing is owed or unanswered, and
+    /// the sessions it followed last have a window, or ended. A silent server
+    /// is rejoined on each beat.
     fn run(mut self, asked: &Receiver<Ask>, wake: &UnixStream) {
         let mut beat = Instant::now();
         let mut closing = false;
@@ -382,7 +393,8 @@ impl Watcher {
             }
             self.hear(due);
             let next = self.server.as_ref().and_then(|j| j.sessions.next());
-            if closing && next.is_none() && self.owed.is_empty() {
+            let done = self.owed.is_empty() && self.unanswered.is_empty();
+            if closing && next.is_none() && done {
                 break;
             }
             let socket = self.server.as_ref().map(|joined| &joined.socket);
@@ -423,8 +435,8 @@ impl Watcher {
         joined.take(Input::Watch(&self.following));
         joined.take(Input::Listed { list: &list, seq });
         self.server = Some(joined);
-        while let Some(ask) = self.unanswered.pop_if(|_| self.server.is_some()) {
-            self.take(ask);
+        while let Some(make) = self.unanswered.pop_if(|_| self.server.is_some()) {
+            self.make(make);
         }
     }
 
@@ -470,27 +482,39 @@ impl Watcher {
                     self.told.tell(told);
                 }
             }
-            Ask::Make {
-                ask: number,
-                ref session,
-                ref block,
-                until,
-            } => {
-                let (key, sent) = (DESKTOP.key(number), self.server.is_some());
-                let made = match until.is_none_or(|until| Instant::now() < until) {
-                    true => self.call(|c| verbs::make_block(c, &key, session, block)),
-                    false => Err(away()),
-                };
-                if until.is_none() && sent && self.server.is_none() {
-                    return self.unanswered.push(ask);
+            Ask::Make(make) => {
+                let late = make.until.is_some_and(|until| until <= Instant::now());
+                match late || self.server.is_none() {
+                    true => self.told.made(make.ask, Err(away())),
+                    false => self.make(make),
                 }
-                if let (Ok(block), Some(joined)) = (&made, &mut self.server) {
-                    joined.take(Input::Made { id: session, block });
-                }
-                let made = RexNews::Made { ask: number, made };
-                let _ = self.told.news.send(made);
             }
         }
+    }
+
+    /// Has the server make the block, or say that it did when it was asked
+    /// before. One that nobody waits for any more is closed.
+    fn make(&mut self, mut make: Make) {
+        let made = self.call(|c| verbs::make_block(c, &make.key, &make.session, &make.block));
+        let Some(joined) = &mut self.server else {
+            let waits = make.until.is_none();
+            if !waits {
+                self.told.made(make.ask.take(), made);
+            }
+            // On another machine somebody may be using it by the next answer.
+            if waits || self.here {
+                self.unanswered.push(make);
+            }
+            return;
+        };
+        if let Ok(block) = &made {
+            let id = &make.session;
+            joined.take(Input::Made { id, block });
+            if make.ask.is_none() {
+                self.owed.insert(block.clone(), None);
+            }
+        }
+        self.told.made(make.ask, made);
     }
 
     fn session(&mut self, ask: sessions::Ask) -> Option<Told> {
@@ -597,6 +621,7 @@ fn wait(socket: Option<&OwnedFd>, wake: Option<&UnixStream>, until: Instant) {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
+    use std::path::Path;
 
     use serde_json::json;
 
@@ -620,7 +645,7 @@ mod tests {
         };
         let watch = || {
             let (news, told) = calloop::channel::channel();
-            let watch = Watch::start(socket.to_str().unwrap(), 1, news).unwrap();
+            let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
             (watch, told)
         };
         let (idle, told) = watch();
@@ -635,42 +660,85 @@ mod tests {
         assert!(dialled_and_hung_up_on(), "it dials again");
     }
 
-    #[test]
-    fn a_block_whose_answer_was_lost_is_asked_for_again_as_the_same_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("rex.sock");
+    /// The server hangs up, the first time, in place of saying that it made
+    /// `block:1`.
+    fn ask_a_slow_server(
+        dir: &Path,
+        here: bool,
+        until: Option<Instant>,
+    ) -> (Watch, calloop::channel::Channel<RexNews>, Receiver<Value>) {
+        let socket = dir.join("rex.sock");
         let server = UnixListener::bind(&socket).unwrap();
         let (tell, asked) = channel();
         std::thread::spawn(move || {
             let mut lost = true;
             for stream in server.incoming() {
                 sc_rex::fake::serve(stream.unwrap(), |msg| {
+                    let _ = tell.send(msg.clone());
                     let make = msg["method"] == "session.new_window";
-                    if make {
-                        tell.send(msg["payload"].clone()).unwrap();
-                    }
                     let first = make && std::mem::take(&mut lost);
                     (!first).then(|| json!({"payload": {"block_ids": ["block:1"]}}))
                 });
             }
         });
         let (news, told) = calloop::channel::channel();
-        let watch = Watch::start(socket.to_str().unwrap(), 1, news).unwrap();
-        let make = Ask::Make {
-            ask: 7,
+        let watch = Watch::start(socket.to_str().unwrap(), here, 1, news).unwrap();
+        let make = Make {
+            ask: Some(7),
+            key: "key".into(),
             session: "session:a".into(),
             block: json!({"label": "Oslo"}),
-            until: None,
+            until,
         };
-        watch.ask(make).unwrap();
-        let made = std::iter::from_fn(|| told.recv().ok()).find_map(|news| match news {
+        watch.ask(Ask::Make(make)).unwrap();
+        (watch, told, asked)
+    }
+
+    /// The next answer to an ask, `None` when the watch ends without one.
+    fn made(told: &calloop::channel::Channel<RexNews>) -> Option<(u64, Option<String>)> {
+        std::iter::from_fn(|| told.recv().ok()).find_map(|news| match news {
             RexNews::Made { ask, made } => Some((ask, made.ok())),
             _ => None,
-        });
-        assert_eq!(made, Some((7, Some("block:1".to_owned()))));
-        let asked: Vec<Value> = asked.try_iter().collect();
+        })
+    }
+
+    fn asked_to(asked: &Receiver<Value>, method: &str) -> Vec<Value> {
+        let calls = asked.try_iter().filter(|call| call["method"] == method);
+        calls.map(|call| call["payload"].clone()).collect()
+    }
+
+    #[test]
+    fn a_block_whose_answer_was_lost_is_asked_for_again_as_the_same_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_watch, told, asked) = ask_a_slow_server(dir.path(), true, None);
+        assert_eq!(made(&told), Some((7, Some("block:1".to_owned()))));
+        let asked = asked_to(&asked, "session.new_window");
         assert_eq!(asked.len(), 2);
         assert_eq!(asked[0], asked[1]);
-        assert!(asked[0]["idempotency_key"].is_string());
+        assert_eq!(asked[0]["idempotency_key"], "key");
+    }
+
+    #[test]
+    fn a_block_whoever_asked_did_without_is_closed_when_the_server_says_it_was_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        let (watch, told, asked) = ask_a_slow_server(dir.path(), true, Some(until));
+        assert_eq!(made(&told), Some((7, None)));
+        drop(watch);
+        assert_eq!(made(&told), None, "they are told once");
+        let closed = asked_to(&asked, "block.close");
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0]["block_id"], "block:1");
+    }
+
+    #[test]
+    fn a_block_whoever_asked_did_without_is_never_closed_on_another_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        let (watch, told, asked) = ask_a_slow_server(dir.path(), false, Some(until));
+        assert_eq!(made(&told), Some((7, None)));
+        drop(watch);
+        assert_eq!(made(&told), None);
+        assert!(asked_to(&asked, "block.close").is_empty());
     }
 }

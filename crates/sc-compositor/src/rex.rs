@@ -240,7 +240,8 @@ impl State {
             match effect {
                 Effect::Watch(endpoint) => {
                     let (id, news) = (self.rex.number(), self.rex.teller());
-                    if let Some(watch) = Watch::start(&endpoint, id, news) {
+                    let here = sc_rex::remote(&endpoint).is_none();
+                    if let Some(watch) = Watch::start(&endpoint, here, id, news) {
                         self.rex.watches.insert(endpoint.clone(), watch);
                         let clock = clock();
                         self.rex_take(Event::Watching { endpoint, clock });

@@ -24,7 +24,7 @@ use crate::notices::Said;
 use crate::opening::Opening;
 use crate::rex::RexNews;
 use crate::rex_hosts::dial;
-use crate::rex_watch::Ask;
+use crate::rex_watch::{Ask, Make};
 use crate::state::State;
 use crate::ui_state::ToplevelId;
 use crate::workspaces::RowId;
@@ -408,31 +408,23 @@ impl State {
         }
         let (endpoint, host) = (about.endpoint.clone(), about.host.clone());
         let elsewhere = matches!(making.what, What::App(_)) && host != HERE;
-        let block = making.what.block(&endpoint);
-        making.session = Some(session.clone());
-        let until = Some(Instant::now() + ANSWER);
-        if elsewhere || !self.ask_for(ask, &endpoint, session, block, until) {
+        let make = Make {
+            ask: Some(ask),
+            key: DESKTOP.key(ask),
+            session: session.clone(),
+            block: making.what.block(&endpoint),
+            until: Some(Instant::now() + ANSWER),
+        };
+        making.session = Some(session);
+        if elsewhere || !self.ask_for(&endpoint, make) {
             self.unmade(ask, &host, Unmade::Away);
         }
     }
 
     /// False with no watch on the server to ask.
-    fn ask_for(
-        &self,
-        ask: u64,
-        endpoint: &str,
-        session: String,
-        block: Value,
-        until: Option<Instant>,
-    ) -> bool {
-        let make = Ask::Make {
-            ask,
-            session,
-            block,
-            until,
-        };
+    fn ask_for(&self, endpoint: &str, make: Make) -> bool {
         let watch = self.rex.watches.get(endpoint);
-        watch.is_some_and(|watch| watch.ask(make).is_ok())
+        watch.is_some_and(|watch| watch.ask(Ask::Make(make)).is_ok())
     }
 
     /// Has a session made for workspace `row` on the server at `endpoint`,
@@ -798,9 +790,15 @@ impl State {
         let Some(endpoint) = endpoint.filter(|on| !blocks.lets_be(on, now)) else {
             return;
         };
-        let block = DESKTOP.block(self.window_app(id), &self.toplevel_title(id));
         let ask = self.rex.number();
-        if self.ask_for(ask, &endpoint, session.clone(), block, None) {
+        let make = Make {
+            ask: Some(ask),
+            key: DESKTOP.key(ask),
+            session: session.clone(),
+            block: DESKTOP.block(self.window_app(id), &self.toplevel_title(id)),
+            until: None,
+        };
+        if self.ask_for(&endpoint, make) {
             let asked = (id, session, self.window_label(id));
             self.rex.blocks.windows.insert(ask, asked);
         }

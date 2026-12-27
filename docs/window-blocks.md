@@ -91,6 +91,10 @@ alone.
   can go anywhere, and gets a new block there.
 - A window gets one block, from a slow server too: when the answer is lost the
   same block is asked for again, and the server gives the one it made.
+- A new terminal or page is not waited for that long: a plain one opens, or you
+  are told that there is none. One that this machine's server made all the same
+  is closed. One on another machine opens when it comes: somebody there may be
+  using it.
 - Windows go in the same order on the server as on the workspace, and windows
   stacked in a column are a split in the vertical direction.
 - On a workspace that is another machine's session, the titles of the windows
