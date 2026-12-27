@@ -670,7 +670,6 @@ impl Sessions {
         shut.collect()
     }
 
-    /// An app may refuse to close, so its block waits for its window.
     fn close_by_hand(&self, session: &str, block: String) -> Vec<Effect> {
         let about = self.attached.get(session).filter(|a| a.ended.is_none());
         let shown = about.filter(|a| a.block(&block).is_some_and(|b| b.kind.portable()));
@@ -1412,10 +1411,7 @@ mod tests {
         let mut desk = desk();
         desk.app(B, "block:maps");
         assert_eq!(desk.blocks(B), ["block:3", "block:maps"]);
-        assert!(
-            desk.close_by_hand(B, "block:maps").is_empty(),
-            "it may refuse"
-        );
+        assert!(desk.close_by_hand(B, "block:maps").is_empty());
         assert_eq!(desk.closed("block:maps"), [close("block:maps")]);
         assert_eq!(desk.blocks(B), ["block:3"]);
         desk.app(B, "block:gimp");

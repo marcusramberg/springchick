@@ -114,8 +114,9 @@ alone.
 - A terminal closes when its program ends. Its server keeps one that failed
   within a quarter of a second, or was started with `rex run --keep-open`: the
   window stays, with what was said in it, until you close it.
-- A block closed on the server closes its window. An app may refuse, to ask
-  about unsaved work: the window stays and gets a new block.
+- A block closed on the server closes its window. An app's window stays and gets
+  a new block if the app refuses, to ask about unsaved work, or if springchick
+  had no connection to the server just then.
 - A session with no block left ends after two seconds, if it was open on this
   desktop and its workspace is not locked. One that is empty when springchick
   starts ends too, on this machine's server, unless a locked workspace is it. A

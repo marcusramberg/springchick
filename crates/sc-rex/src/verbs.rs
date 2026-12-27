@@ -318,8 +318,6 @@ fn new_window_for<S: Transport>(
     let holder = holder.ok_or(protocol("no block in the new window"))?;
     let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": holder});
     let moved = control.call("session.move_block", ask);
-    // The placeholder goes whether the block came or not; alone, it takes
-    // the window with it.
     let closed = close_block(control, session, &holder);
     moved?;
     closed?;
