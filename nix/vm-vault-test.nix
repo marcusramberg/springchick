@@ -40,8 +40,8 @@ mkTest {
         machine.succeed(f"test -S {RUN}/{sock}")
         said = machine.succeed(tester(f"echo \"{asked}\" | timeout 5 socat -t3 - UNIX-CONNECT:{RUN}/{sock} || true"))
         assert said.strip() == "", f"{sock} answered a stranger: {said}"
-    log = machine.succeed("journalctl -b _SYSTEMD_USER_UNIT=webxy-vaultd.service")
-    assert log.count("turned away") == 2, log
+    journal = machine.succeed("journalctl -b _SYSTEMD_USER_UNIT=webxy-vaultd.service")
+    assert journal.count("turned away") == 2, journal
 
     # springchick itself is no stranger: it holds the drawer's socket open.
     IPC = f"SPRINGCHICK_IPC_SOCK={RUN}/springchick-ipc.sock springchick"
