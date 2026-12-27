@@ -358,7 +358,7 @@ impl State {
                 self.spawn_instance(
                     &app,
                     crate::ui_state::ZoomOrigin::icon((w / 2.0, h / 2.0)),
-                    sc_omnibar::Side::Right,
+                    crate::opening::Opening::FRONT,
                 );
             }
             _ => {}

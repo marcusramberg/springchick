@@ -900,7 +900,8 @@ impl Desk {
         let opener = block::opener(true, block.springchick);
         let (rex, hears) = (block.rex.clone(), self.hears.clone());
         std::thread::spawn(move || {
-            let _ = hears.send(Msg::Added(from, opener, rex.add(url.as_deref())));
+            let made = rex.add(url.as_deref(), opener);
+            let _ = hears.send(Msg::Added(from, opener, made));
         });
     }
 

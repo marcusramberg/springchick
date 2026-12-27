@@ -1,6 +1,7 @@
-//! Which launch a mapped toplevel belongs to, and which window it came from. The client `app_id` is useless
-//! for this (`Terminal=true` apps report `foot`, PWAs report the runner), so
-//! we match the xdg-activation token, then the client's process ancestry.
+//! Which launch a mapped toplevel belongs to, and which window it came
+//! from. The client `app_id` is useless for this (`Terminal=true` apps
+//! report `foot`, PWAs report the runner), so we match the xdg-activation
+//! token, then the client's process ancestry.
 
 /// Covers `foot -e sh -c 'exec app'` (three links); short enough that an
 /// unrelated client can't reach a launch through the session leader.
@@ -44,16 +45,36 @@ pub fn awaited<'a>(mut launches: impl Iterator<Item = &'a str>, token: &str) -> 
     launches.any(|launch| launch == token)
 }
 
-/// The window a client's new window came from, among `windows` (each with
-/// its client's pid, the one to prefer first): one of the client's own,
-/// else the Rex block's its environment names, else the nearest ancestor's.
-/// `chain` is [`ancestry`] of the client.
-pub fn origin(chain: &[u32], windows: &[(usize, u32)], rex_block: Option<usize>) -> Option<usize> {
+/// Where a process's new window came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Unknown,
+    Window(usize),
+    /// A Rex block that has no window here.
+    Elsewhere,
+}
+
+/// The processes at the start of `chain` ([`ancestry`]) that run in the same
+/// Rex block as its first, by the block `of` each. With none, all of them.
+pub fn inside(mut chain: Vec<u32>, of: impl Fn(u32) -> Option<String>) -> Vec<u32> {
+    if let Some(block) = chain.first().and_then(|pid| of(*pid)) {
+        let left = |pid: &u32| of(*pid).as_deref() != Some(&block);
+        let left = chain.iter().position(left);
+        chain.truncate(left.unwrap_or(chain.len()));
+    }
+    chain
+}
+
+/// Among `windows`, each with its client's pid and the one to prefer first:
+/// one of the client itself, else its nearest ancestor's in `chain`
+/// ([`inside`]), else that of the Rex `block` they run in.
+pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<Option<usize>>) -> Origin {
     let of = |pid: &u32| windows.iter().find(|(_, p)| p == pid).map(|(w, _)| *w);
-    let (own, parents) = chain.split_first()?;
-    of(own)
-        .or(rex_block)
-        .or_else(|| parents.iter().find_map(of))
+    match (chain.iter().find_map(of), block) {
+        (Some(window), _) | (None, Some(Some(window))) => Origin::Window(window),
+        (None, Some(None)) => Origin::Elsewhere,
+        (None, None) => Origin::Unknown,
+    }
 }
 
 /// The Rex block a process's environment (`/proc/<pid>/environ`) names.
@@ -65,22 +86,17 @@ pub fn rex_block(environ: &[u8]) -> Option<&str> {
         .filter(|v| !v.is_empty())
 }
 
-/// How long after it opens a window may still move to the origin its token
-/// names.
-pub const REHOME: std::time::Duration = std::time::Duration::from_secs(5);
+pub fn is_running(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
 
-/// A window opened `age` ago beside `guess`, its client's own window, whose
-/// token then names `origin`: `Some` of what it joins right of, behind, or
-/// `None` to come forward, when it is to move; `forward` while the user is
-/// in `origin`.
-pub fn rehome(
-    guess: Option<usize>,
-    origin: usize,
-    age: std::time::Duration,
-    forward: bool,
-) -> Option<Option<usize>> {
-    let moves = guess.is_some_and(|g| g != origin) && age <= REHOME;
-    moves.then(|| (!forward).then_some(origin))
+/// The Rex block process `pid` runs in. The desktop's own, when it was
+/// started in one, is every launched app's too and says nothing.
+pub fn block_of(pid: u32) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let ours = std::env::var("REX_BLOCK").ok();
+    let block = rex_block(&environ).filter(|block| Some(*block) != ours.as_deref())?;
+    Some(block.to_owned())
 }
 
 /// How long a launch's icon pulses for a window that hasn't come.
@@ -160,13 +176,38 @@ mod tests {
     }
 
     #[test]
-    fn a_client_s_own_window_comes_before_its_block_and_parents() {
+    fn a_window_comes_from_its_own_client_s_then_the_nearest_parent_s() {
         let windows = [(1, 300), (2, 400), (3, 400)];
-        assert_eq!(origin(&[400, 300], &windows, Some(7)), Some(2));
-        assert_eq!(origin(&[500, 300], &windows, Some(7)), Some(7));
-        assert_eq!(origin(&[500, 600, 300], &windows, None), Some(1));
-        assert_eq!(origin(&[500, 600], &windows, None), None);
-        assert_eq!(origin(&[], &windows, Some(7)), None);
+        assert_eq!(origin(&[400, 300], &windows, None), Origin::Window(2));
+        assert_eq!(origin(&[500, 600, 300], &windows, None), Origin::Window(1));
+        assert_eq!(origin(&[500, 600], &windows, None), Origin::Unknown);
+        assert_eq!(origin(&[], &windows, None), Origin::Unknown);
+    }
+
+    #[test]
+    fn a_window_from_a_block_s_shell_comes_from_the_block_s_window_or_from_elsewhere() {
+        let windows = [(1, 300)];
+        let shown = Some(Some(7));
+        assert_eq!(origin(&[500], &windows, shown), Origin::Window(7));
+        assert_eq!(origin(&[500], &windows, Some(None)), Origin::Elsewhere);
+        assert_eq!(
+            origin(&[500, 300], &windows, shown),
+            Origin::Window(1),
+            "an editor started in the block has terminals of its own"
+        );
+    }
+
+    #[test]
+    fn a_process_s_parents_count_as_far_as_its_block_goes() {
+        let of = |pid: u32| match pid {
+            500 | 400 => Some("block:a".to_owned()),
+            300 => Some("block:b".to_owned()),
+            _ => None,
+        };
+        assert_eq!(inside(vec![500, 400, 300, 1], of), [500, 400]);
+        assert_eq!(inside(vec![500, 400], of), [500, 400]);
+        assert_eq!(inside(vec![200, 400, 1], of), [200, 400, 1], "in no block");
+        assert!(inside(Vec::new(), of).is_empty());
     }
 
     #[test]
@@ -207,15 +248,5 @@ mod tests {
     #[test]
     fn no_launches_matches_nothing() {
         assert_eq!(match_ancestry(&[], &[400, 300]), None);
-    }
-
-    #[test]
-    fn a_window_beside_its_own_client_s_moves_to_the_origin_its_token_names() {
-        let soon = std::time::Duration::from_millis(300);
-        assert_eq!(rehome(Some(37), 41, soon, true), Some(None));
-        assert_eq!(rehome(Some(37), 41, soon, false), Some(Some(41)));
-        assert_eq!(rehome(Some(41), 41, soon, true), None, "already there");
-        assert_eq!(rehome(None, 41, soon, true), None, "not placed by a guess");
-        assert_eq!(rehome(Some(37), 41, REHOME * 2, true), None, "long open");
     }
 }

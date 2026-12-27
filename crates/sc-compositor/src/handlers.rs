@@ -53,6 +53,7 @@ use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
 
 use tracing::{debug, info, warn};
 
+use crate::opening::Opening;
 use crate::state::{ClientState, State};
 
 impl CompositorHandler for State {
@@ -432,33 +433,29 @@ impl XdgActivationHandler for State {
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        // A mapped window is raised, unless the window the token was made in
-        // is no longer the one the user is in. Otherwise the token is
-        // identity: it names the launch or the origin. The surface may not be
-        // registered yet, so park it for `register_toplevel`.
         if self.page_token_came(&surface, token.as_str()) {
             return;
         }
-        let origin = token_data
-            .surface
-            .as_ref()
-            .and_then(|s| self.toplevel_id(s));
-        if let (Some(origin), Some(id)) = (origin, self.toplevel_id(&surface)) {
-            if self.rehome(id, origin) {
+        // The surface may not be registered yet, which is when the token
+        // says where it opens.
+        let Some(id) = self.toplevel_id(&surface) else {
+            let token = token.as_str().to_string();
+            self.pending_activation.insert(surface, token);
+            return;
+        };
+        if let Some((origin, to)) = self.token_opening(&token, &token_data, Some(id)) {
+            if self.reopen(id, origin, to) {
+                return;
+            }
+            if let Opening::Behind(origin) = to {
+                debug!(target: "springchick::debug", id, origin, "activation left behind");
                 return;
             }
         }
-        let behind = origin.is_some_and(|o| !self.comes_forward_from(o));
-        if let (true, Some(origin), Some(id)) = (behind, origin, self.toplevel_id(&surface)) {
-            debug!(target: "springchick::debug", "activation left behind: its origin isn't in front");
-            self.send_behind(id, origin);
-            return;
+        // A picture-in-picture panel is already over everything.
+        if !self.is_pip(&surface) {
+            self.raise_toplevel_activated(id);
         }
-        if self.raise_activated_surface(&surface) {
-            return;
-        }
-        self.pending_activation
-            .insert(surface, token.as_str().to_string());
     }
 }
 

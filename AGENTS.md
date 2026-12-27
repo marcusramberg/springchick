@@ -39,6 +39,8 @@ Build the check matching `builtins.currentSystem`: cross-building runs rustc und
 
 ## Architecture
 
+Every window on a workspace is a block of a Rex session, and the workspace is that session. `docs/window-blocks.md` has the rules for where a window opens and what closes it, and says which file keeps which.
+
 Push logic into pure crates (no GPU, no Wayland deps) and unit-test it there. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`, and beside them `crates/termxy` (the terminal) and `crates/webxy`, `crates/webxy-proxy`, `crates/webxy-way`, `crates/webxy-state` and `crates/webxy-block` (the browser whose profile lives on a server, `docs/web-blocks.md`); the names say what they hold.
 
 In `sc-compositor`:
@@ -47,6 +49,7 @@ In `sc-compositor`:
 - `ui_state.rs` is a pure state machine: `transition(&mut state, event) -> Effect`. Side effects are returned, never performed there.
 - `scene.rs` is pure: `compute_scene(state, output_size) -> Scene`.
 - `render.rs` is shared render path for both backends (`winit_backend.rs`, `drm_backend.rs`).
+- `opening.rs` decides where a new window goes and whether it takes the focus. Code that opens a window passes an `Opening`, and never places or raises the window itself.
 
 Every crate is `#![forbid(unsafe_code)]` by default.
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::block::{self, Event, Ids, Known, Pace, Page, Report};
+use crate::block::{self, Event, Ids, Known, Opener, Pace, Page, Report};
 use crate::notes::note;
 
 const TRUST: [&str; 2] = ["NIX_SSL_CERT_FILE", "SSL_CERT_FILE"];
@@ -65,6 +65,8 @@ impl Rex {
     fn command(&self, line: &[String]) -> Command {
         let mut command = Command::new(&line[0]);
         command.args(&line[1..]);
+        // As from a shell in the block: what it opens comes beside it.
+        command.env("REX_BLOCK", &self.ids.block);
         for (name, value) in &self.trust {
             match value {
                 Some(value) => command.env(name, value),
@@ -113,10 +115,18 @@ impl Rex {
         self.run(&block::tells(&self.program, &self.ids, method), Some(args))
     }
 
-    pub fn add(&self, url: Option<&str>) -> Result<Ids, String> {
-        let made = self
-            .run(&block::adds(&self.program, &self.ids, url), None)
-            .and_then(|answer| block::added(&answer));
+    pub fn add(&self, url: Option<&str>, opener: Opener) -> Result<Ids, String> {
+        let by_rex = || {
+            let answer = self.run(&block::adds(&self.program, &self.ids, url), None)?;
+            block::added(&answer)
+        };
+        let made = match opener {
+            Opener::Shell => match self.run(&block::opens(url), None) {
+                Ok(answer) => block::opened(&answer),
+                Err(_) => by_rex(),
+            },
+            Opener::Host => by_rex(),
+        };
         match made {
             Ok(block) => Ok(Ids {
                 block,
@@ -482,6 +492,45 @@ pub(crate) mod tests {
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args[0], "--autostart=false");
         assert!(!set.iter().any(|(name, _)| *name == "WEBXY_TOKEN"));
+    }
+
+    #[test]
+    fn what_a_page_runs_says_it_is_from_the_page_s_block() {
+        let (rex, dir) = stand_in("identity");
+        let command = rex.command(&block::opens(None));
+        let block = Some(rex.ids.block.as_ref());
+        assert!(command
+            .get_envs()
+            .any(|set| set == ("REX_BLOCK".as_ref(), block)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_page_is_made_once_and_by_rex_only_when_springchick_made_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut rex, dir) = stand_in("adds");
+        let path = std::env::var("PATH").unwrap();
+        rex.trust = vec![("PATH", Some(format!("{}:{path}", dir.display()).into()))];
+        let made = |by: &str| format!("block:{by}f8fad5b-d9cb-469f-a165-70867728950e");
+        let answer = format!(r#"{{"block_ids": ["{}"]}}"#, made("2"));
+        std::fs::write(dir.join("answer"), answer).unwrap();
+        let springchick = |does: &str| {
+            let program = dir.join("springchick");
+            std::fs::write(&program, format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        let asked = || std::fs::read_to_string(dir.join("told")).unwrap_or_default();
+
+        springchick(&format!("echo ok {}", made("1")));
+        assert_eq!(rex.add(None, Opener::Shell).unwrap().block, made("1"));
+        springchick("echo ok");
+        assert!(rex.add(None, Opener::Shell).is_err());
+        assert_eq!(asked(), "", "it may have made one");
+
+        springchick("exit 1");
+        assert_eq!(rex.add(None, Opener::Shell).unwrap().block, made("2"));
+        assert_eq!(asked().lines().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     pub(crate) fn stand_in(name: &str) -> (Rex, std::path::PathBuf) {

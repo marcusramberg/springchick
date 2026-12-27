@@ -1,9 +1,91 @@
-//! Where a block's window goes among the workspaces, and which windows may
-//! join it there. Pure: rows are workspaces, each its windows left to right.
+//! Which session's block each window is, and where a block's window goes in
+//! its workspace. Pure: rows are workspaces, each one session.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::sessions::{Window, HERE};
+use crate::sessions::Window;
+use crate::view::Kind;
+
+/// The block a window shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub session: String,
+    pub block: String,
+    pub kind: Kind,
+}
+
+/// A workspace: the session it is, if any yet, and its windows.
+pub struct Row<'a> {
+    pub session: Option<&'a str>,
+    pub windows: &'a [Window],
+}
+
+/// What a workspace lacks for all its windows to be one session's blocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// A session for workspace `row`, on the server of session `with`, whose
+    /// blocks went there; on this machine's with none.
+    Session { row: usize, with: Option<String> },
+    /// A block for the window, in the session.
+    Block(Window, String),
+    /// The window's block, moved into the session.
+    Move(Window, String),
+    /// The window rid of its block, which is another workspace's or was lost.
+    Drop(Window),
+}
+
+/// What `rows` want, whose windows show `shown`. `held` says whether the
+/// block is still where that says it is.
+pub fn wants(
+    rows: &[Row],
+    shown: &HashMap<Window, Shown>,
+    held: impl Fn(&Shown) -> bool,
+) -> Vec<Want> {
+    let mut wants = Vec::new();
+    let mut placed = HashSet::new();
+    for (at, row) in rows.iter().enumerate() {
+        let (mut with, mut lacks) = (None, false);
+        for &window in row.windows {
+            placed.insert(window);
+            let session = row.session.map(str::to_owned);
+            let Some(shows) = shown.get(&window) else {
+                lacks = true;
+                wants.extend(session.map(|session| Want::Block(window, session)));
+                continue;
+            };
+            let home = row.session == Some(shows.session.as_str());
+            match (shows.kind.portable(), held(shows)) {
+                (false, held) if !home || !held => {
+                    lacks = true;
+                    wants.push(Want::Drop(window));
+                    wants.extend(session.map(|session| Want::Block(window, session)));
+                }
+                (true, true) if !home => {
+                    lacks = true;
+                    with.get_or_insert_with(|| shows.session.clone());
+                    wants.extend(session.map(|session| Want::Move(window, session)));
+                }
+                _ => {}
+            }
+        }
+        if lacks && row.session.is_none() {
+            wants.push(Want::Session { row: at, with });
+        }
+    }
+    let loose =
+        |(window, shows): &(&Window, &Shown)| !shows.kind.portable() && !placed.contains(*window);
+    let mut loose: Vec<Window> = shown.iter().filter(loose).map(|(w, _)| *w).collect();
+    loose.sort_unstable();
+    wants.extend(loose.into_iter().map(Want::Drop));
+    wants
+}
+
+/// Whether a window may go to a workspace. Each is given by its server: the
+/// one that keeps the window's block, for a block that stays with it, and
+/// the one of the workspace's session.
+pub fn may_go(window: Option<&str>, workspace: Option<&str>) -> bool {
+    window.is_none() || workspace.is_none() || window == workspace
+}
 
 /// Where `mine` goes among its session's blocks already in the row
 /// (`(column, block)`, left to right) so the row reads in `order`. `None`
@@ -18,81 +100,106 @@ pub fn block_slot(order: &[String], mine: &str, siblings: &[(usize, &str)]) -> O
     }
 }
 
-/// Whether one of `windows` is in `remote`, other machines' blocks.
-pub fn is_remote_workspace(windows: &[Window], remote: &HashSet<Window>) -> bool {
-    windows.iter().any(|w| remote.contains(w))
-}
-
-/// Where a window that is no block opens: in view, unless that is remote.
-pub fn local_opening(rows: &[&[Window]], current: usize, remote: &HashSet<Window>) -> usize {
-    if is_remote_workspace(rows[current], remote) {
-        rows.len() - 1
-    } else {
-        current
-    }
-}
-
-/// The `blocks` on another machine; an unknown session counts as this one's.
-pub fn remote_blocks<'a>(
-    blocks: &HashMap<Window, (String, String)>,
-    host_of: impl Fn(&str) -> Option<&'a str>,
-) -> HashSet<Window> {
-    blocks
-        .iter()
-        .filter(|(_, (s, _))| host_of(s).is_some_and(|h| h != HERE))
-        .map(|(w, _)| *w)
-        .collect()
-}
-
-/// Whether window `id` may be moved to a workspace of `windows`: a block
-/// stays on its session's, and no other window joins a remote one.
-pub fn may_move_to(
-    id: Window,
-    windows: &[Window],
-    blocks: &HashMap<Window, (String, String)>,
-    remote: &HashSet<Window>,
-) -> bool {
-    !blocks.contains_key(&id) && !is_remote_workspace(windows, remote)
-}
-
-/// Whether window `id` keeps a session on `host` off its workspace: a block
-/// does, as no workspace holds two sessions, and any window keeps out a
-/// remote one, whose workspace holds only its blocks.
-pub fn shuts_out(id: Window, host: &str, blocks: &HashMap<Window, (String, String)>) -> bool {
-    host != HERE || blocks.contains_key(&id)
-}
-
-/// The nearest workspace `dy` away from `current` that holds another session
-/// on `mine`'s server and none of `mine`'s blocks, and that session.
-pub fn block_target<'a>(
-    rows: &[&[Window]],
-    current: usize,
-    dy: i32,
-    mine: &str,
-    session_of: impl Fn(Window) -> Option<(&'a str, &'a str)>,
-) -> Option<(usize, &'a str)> {
-    let (_, endpoint) = rows[current].iter().find_map(|w| {
-        let (s, e) = session_of(*w)?;
-        (s == mine).then_some((s, e))
-    })?;
-    let target = |row: usize| {
-        let sessions: Vec<(&str, &str)> = rows[row].iter().filter_map(|w| session_of(*w)).collect();
-        if sessions.iter().any(|(s, _)| *s == mine) {
-            return None;
-        }
-        let (to, _) = sessions.into_iter().find(|(_, e)| *e == endpoint)?;
-        Some((row, to))
-    };
-    match dy.signum() {
-        1 => (current + 1..rows.len()).find_map(target),
-        -1 => (0..current).rev().find_map(target),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shows(session: &str, kind: Kind) -> Shown {
+        Shown {
+            session: session.into(),
+            block: "block:1".into(),
+            kind,
+        }
+    }
+
+    fn row<'a>(session: Option<&'a str>, windows: &'a [Window]) -> Row<'a> {
+        Row { session, windows }
+    }
+
+    #[test]
+    fn a_window_with_no_block_gets_one_in_its_workspace_s_session() {
+        let rows = [row(Some("a"), &[1, 2]), row(None, &[3])];
+        let shown = HashMap::from([(1, shows("a", Kind::Terminal))]);
+        let session = Want::Session { row: 1, with: None };
+        assert_eq!(
+            wants(&rows, &shown, |_| true),
+            [Want::Block(2, "a".into()), session]
+        );
+    }
+
+    #[test]
+    fn a_workspace_whose_windows_are_all_its_session_s_blocks_wants_nothing() {
+        let shown = HashMap::from([
+            (1, shows("a", Kind::Terminal)),
+            (2, shows("a", Kind::Web)),
+            (3, shows("a", Kind::Wayland)),
+        ]);
+        let rows = [row(Some("a"), &[1, 2, 3]), row(None, &[])];
+        assert!(wants(&rows, &shown, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_block_follows_its_window_to_another_workspace_and_a_wayland_one_is_made_anew() {
+        let shown = HashMap::from([
+            (1, shows("a", Kind::Terminal)),
+            (3, shows("a", Kind::Wayland)),
+        ]);
+        assert_eq!(
+            wants(&[row(Some("b"), &[1, 3])], &shown, |_| true),
+            [
+                Want::Move(1, "b".into()),
+                Want::Drop(3),
+                Want::Block(3, "b".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_workspace_s_session_is_on_the_server_of_the_blocks_that_went_there() {
+        let shown = HashMap::from([(2, shows("a", Kind::Web)), (3, shows("b", Kind::Wayland))]);
+        let with = Some("a".to_owned());
+        assert_eq!(
+            wants(&[row(None, &[3, 2])], &shown, |_| true),
+            [Want::Drop(3), Want::Session { row: 0, with }]
+        );
+    }
+
+    #[test]
+    fn a_block_its_session_lost_is_made_anew_only_where_the_window_lives_without_it() {
+        let shown = HashMap::from([
+            (1, shows("a", Kind::Terminal)),
+            (2, shows("a", Kind::Web)),
+            (3, shows("a", Kind::Wayland)),
+        ]);
+        let rows = [row(Some("a"), &[1, 2, 3])];
+        let anew = [Want::Drop(3), Want::Block(3, "a".into())];
+        assert_eq!(wants(&rows, &shown, |_| false), anew);
+    }
+
+    #[test]
+    fn no_session_is_made_for_a_terminal_whose_block_is_gone() {
+        let shown = HashMap::from([(1, shows("a", Kind::Terminal))]);
+        assert!(wants(&[row(None, &[1])], &shown, |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_window_on_no_workspace_has_no_block_unless_it_is_the_block_s_own() {
+        let shown = HashMap::from([
+            (1, shows("a", Kind::Terminal)),
+            (4, shows("a", Kind::Wayland)),
+            (3, shows("a", Kind::Wayland)),
+        ]);
+        assert_eq!(wants(&[], &shown, |_| true), [Want::Drop(3), Want::Drop(4)]);
+    }
+
+    #[test]
+    fn a_terminal_goes_only_where_its_server_can_keep_it_and_an_app_s_window_anywhere() {
+        assert!(may_go(Some("fox"), Some("fox")));
+        assert!(may_go(Some("fox"), None));
+        assert!(!may_go(Some("fox"), Some("here")));
+        assert!(may_go(None, Some("fox")));
+        assert!(may_go(None, None));
+    }
 
     #[test]
     fn a_block_lands_where_the_session_has_it() {
@@ -105,87 +212,5 @@ mod tests {
         // Between two, behind a window that is no block of the session.
         assert_eq!(block_slot(&order, "b", &[(0, "a"), (2, "d")]), Some(2));
         assert_eq!(block_slot(&order, "zzz", &[(0, "a")]), None);
-    }
-
-    #[test]
-    fn a_workspace_with_a_remote_block_on_it_is_a_remote_session_s() {
-        let remote = HashSet::from([4]);
-        assert!(is_remote_workspace(&[4], &remote));
-        assert!(is_remote_workspace(&[1, 4], &remote));
-        assert!(!is_remote_workspace(&[1, 2], &remote));
-        assert!(!is_remote_workspace(&[], &remote));
-        assert!(!is_remote_workspace(&[4], &HashSet::new()));
-    }
-
-    #[test]
-    fn a_window_launched_on_a_remote_session_s_workspace_opens_on_a_new_one() {
-        let remote = HashSet::from([4]);
-        let rows: [&[Window]; 4] = [&[1], &[4, 5], &[2], &[]];
-        assert_eq!(local_opening(&rows, 0, &remote), 0);
-        assert_eq!(local_opening(&rows, 1, &remote), 3);
-        assert_eq!(local_opening(&rows, 3, &remote), 3);
-        assert_eq!(local_opening(&rows, 1, &HashSet::new()), 1);
-    }
-
-    #[test]
-    fn only_a_window_that_is_no_block_moves_and_never_onto_a_remote_session_s_workspace() {
-        let blocks = HashMap::from([
-            (4, ("session:fox".to_owned(), "b".to_owned())),
-            (6, ("session:local".to_owned(), "c".to_owned())),
-        ]);
-        let remote = HashSet::from([4]);
-        assert!(may_move_to(1, &[2], &blocks, &remote));
-        assert!(may_move_to(1, &[], &blocks, &remote));
-        assert!(may_move_to(1, &[6], &blocks, &remote));
-        assert!(!may_move_to(1, &[4], &blocks, &remote));
-        assert!(!may_move_to(1, &[5, 4], &blocks, &remote));
-        assert!(!may_move_to(4, &[2], &blocks, &remote));
-        assert!(!may_move_to(6, &[], &blocks, &remote));
-    }
-
-    #[test]
-    fn a_session_here_joins_windows_that_are_no_blocks_and_a_remote_one_joins_none() {
-        let blocks = HashMap::from([(4, ("session:local".to_owned(), "b".to_owned()))]);
-        assert!(!shuts_out(1, HERE, &blocks));
-        assert!(shuts_out(4, HERE, &blocks));
-        assert!(shuts_out(1, "fox", &blocks));
-        assert!(shuts_out(4, "fox", &blocks));
-    }
-
-    #[test]
-    fn only_blocks_of_a_session_on_another_machine_are_remote() {
-        let blocks = HashMap::from([
-            (4, ("session:fox".to_owned(), "b".to_owned())),
-            (6, ("session:local".to_owned(), "c".to_owned())),
-            (7, ("session:unknown".to_owned(), "d".to_owned())),
-        ]);
-        let hosts = HashMap::from([("session:fox", "fox"), ("session:local", HERE)]);
-        let remote = remote_blocks(&blocks, |s| hosts.get(s).copied());
-        assert_eq!(remote, HashSet::from([4]));
-    }
-
-    #[test]
-    fn a_block_moves_to_the_nearest_other_session_on_its_server() {
-        let rows: Vec<&[Window]> = vec![&[10], &[20], &[30], &[40], &[41, 50], &[51], &[]];
-        let session_of = |w: Window| match w {
-            10 => Some(("b", "here")),
-            30 => Some(("r", "fox")),
-            40 | 41 => Some(("a", "here")),
-            50 | 51 => Some(("c", "here")),
-            _ => None,
-        };
-        assert_eq!(block_target(&rows, 3, -1, "a", session_of), Some((0, "b")));
-        assert_eq!(
-            block_target(&rows, 3, 1, "a", session_of),
-            Some((5, "c")),
-            "past a row it shares"
-        );
-        assert_eq!(block_target(&rows, 0, -1, "b", session_of), None);
-        assert_eq!(block_target(&rows, 2, 1, "r", session_of), None);
-        assert_eq!(
-            block_target(&rows, 1, 1, "a", session_of),
-            None,
-            "no block of it in view"
-        );
     }
 }

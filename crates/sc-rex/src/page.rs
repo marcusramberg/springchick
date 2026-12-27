@@ -1,7 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::proto::web::{CREATOR, PAGE};
-use crate::Error;
+use crate::proto::web::PAGE;
 
 pub const PROGRAM: &str = "webxy";
 
@@ -47,20 +46,6 @@ pub fn block(url: &str) -> Value {
     json!({"flavor": PAGE, "label": LABEL, "options": {"url": url}})
 }
 
-/// A server with no creator for the flavor answers `not_found`.
-pub fn refused(e: &Error) -> String {
-    match e {
-        Error::Rpc(e) if e.code == "not_found" => {
-            format!("the Rex server has no {CREATOR} creator: its web plugin is not declared")
-        }
-        Error::Rpc(e) if e.code == "session_not_found" => {
-            "the Rex server no longer holds the session".to_owned()
-        }
-        Error::Rpc(e) => e.message.clone(),
-        _ => "the Rex server is not answering".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,7 +56,6 @@ mod tests {
         assert!(!is_browser("librewolf"));
         assert!(!is_browser("org.gnome.Epiphany"));
     }
-    use crate::proto::RpcError;
 
     const SOCK: &str = "/run/user/1000/rex/server.sock";
 
@@ -131,24 +115,5 @@ mod tests {
             json!({"flavor": "com.fjordxy.web.page", "label": "web",
                 "options": {"url": "https://example.org/"}})
         );
-    }
-
-    #[test]
-    fn a_server_without_the_creator_is_said_plainly() {
-        let rpc = |code: &str| {
-            Error::Rpc(RpcError {
-                code: code.into(),
-                message: "the server's own words".into(),
-                status: 404,
-            })
-        };
-        assert_eq!(
-            refused(&rpc("not_found")),
-            "the Rex server has no com.fjordxy.web creator: its web plugin is not declared"
-        );
-        assert_eq!(refused(&rpc("conflict")), "the server's own words");
-        assert!(refused(&rpc("session_not_found")).contains("session"));
-        let io = Error::Io(std::io::ErrorKind::TimedOut.into());
-        assert_eq!(refused(&io), "the Rex server is not answering");
     }
 }

@@ -1,24 +1,52 @@
-//! Makes sessions, and terminals and pages in them.
+//! Every window a block of its workspace's session. A workspace gets its
+//! session when it first needs one. A block for a window that is open, or
+//! for something new to show, is asked of that session's server, and a block
+//! follows its window when it goes to another workspace ([`place::wants`]).
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::catch_unwind;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::SyncSender;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
-use sc_rex::place::{may_move_to, shuts_out};
-use sc_rex::sessions::{Attached, HERE};
-use sc_rex::verbs::{self};
+use sc_rex::place::{self, Row, Shown, Want};
+use sc_rex::proto::{wayland::WINDOW, web::PAGE};
+use sc_rex::sessions::{Attached, Event, Why, HERE};
+use sc_rex::verbs::{self, Unmade};
+use sc_rex::view::{Block, Kind};
+use sc_rex::wayland::{self, Desktop};
 use serde_json::{json, Value};
 use tracing::{debug, warn};
 
+use crate::layer_shell;
 use crate::notices::Said;
-use crate::rex::*;
-use crate::rex_hosts::*;
-use crate::rex_watch::*;
+use crate::opening::Opening;
+use crate::rex::RexNews;
+use crate::rex_hosts::dial;
+use crate::rex_watch::Ask;
 use crate::state::State;
 use crate::ui_state::ToplevelId;
 use crate::workspaces::RowId;
 
-/// What a new block runs.
+/// What a new terminal runs.
 const SHELL: &str = "com.superlogical.terminal.shell";
+
+/// None is made later: whoever asked was told then that there is none.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// How long a server that made no block for a window is let be: one that
+/// refused, and one that was away.
+const REFUSED: Duration = Duration::from_secs(60);
+const AWAY: Duration = Duration::from_secs(2);
+
+/// How long a window whose block was closed has to close before it is taken
+/// to stay open, and gets another.
+const CLOSES: Duration = Duration::from_secs(3);
+
+const NO_SERVER: &str = "no Rex server here · a plain terminal";
+
+static DESKTOP: LazyLock<Desktop> = LazyLock::new(Desktop::here);
 
 /// A terminal app from the catalog, to run in a block of its own labelled
 /// with its id, so a launch finds the block again ([`State::rex_app_window`]).
@@ -26,55 +54,88 @@ const SHELL: &str = "com.superlogical.terminal.shell";
 pub(crate) struct App {
     pub id: String,
     pub argv: Vec<String>,
-    pub cwd: Option<std::path::PathBuf>,
+    pub cwd: Option<PathBuf>,
 }
 
-/// A session being made for the terminal key, the omnibar or an app.
-pub(crate) struct Creating {
-    /// Runs instead when no session comes: the terminal key's own command.
-    pub(crate) cmd: Option<String>,
-    /// The app it is made for, launched outside Rex when no session comes.
-    pub(crate) app: Option<String>,
-    /// The workspace it was asked on, when that was empty.
-    pub(crate) home: Option<RowId>,
-    /// The server's label.
-    pub(crate) host: String,
+/// Something new to show in a block.
+pub(crate) enum What {
+    /// A shell. `cmd` runs in its place when no block comes of it: the
+    /// terminal key's own command.
+    Shell {
+        cmd: Option<String>,
+    },
+    App(App),
+    /// A web page. `reply` hears how it went; without one the browser opens
+    /// a page that no block comes of.
+    Page {
+        url: String,
+        reply: Option<SyncSender<String>>,
+    },
 }
 
-/// How making a session went.
-pub(crate) enum Created {
-    Session(Found),
-    /// Nothing answered as a Rex server.
-    NoServer(String),
-    /// The server gave no session to open; one it made was ended again.
-    Failed(String),
-}
-
-/// A new session on the server at `endpoint`, the one called `host`, with
-/// one shell block, and labelled `label` or by the server.
-fn create_session(host: &str, endpoint: &str, label: Option<&str>, app: Option<&App>) -> Created {
-    let mut control = match reader(endpoint) {
-        Ok((control, _)) => control,
-        Err(e) => return Created::NoServer(e.to_string()),
-    };
-    let id = match verbs::create(&mut control, label, Some(shell_block(endpoint, app))) {
-        Ok(id) => id,
-        Err(e) => return Created::Failed(e.to_string()),
-    };
-    let view = verbs::view(&mut control, &id);
-    let shown = match &view {
-        Ok((view, _)) => found(host, endpoint, &id, view).ok_or("it has no terminal".into()),
-        Err(e) => Err(e.to_string()),
-    };
-    if shown.is_err() {
-        if let Err(e) = verbs::end(&mut control, &id) {
-            warn!(%e, id, "a Rex session made here could not be ended");
+impl What {
+    fn kind(&self) -> Kind {
+        match self {
+            What::Shell { .. } | What::App(_) => Kind::Terminal,
+            What::Page { .. } => Kind::Web,
         }
     }
-    control.close();
-    match shown {
-        Ok(found) => Created::Session(found),
-        Err(why) => Created::Failed(why),
+
+    /// The flavor a server may not have.
+    fn needs(&self) -> Option<&'static str> {
+        (self.kind() == Kind::Web).then_some(PAGE)
+    }
+
+    fn block(&self, endpoint: &str) -> Value {
+        match self {
+            What::Shell { .. } => shell_block(endpoint, None),
+            What::App(app) => shell_block(endpoint, Some(app)),
+            What::Page { url, .. } => sc_rex::page::block(url),
+        }
+    }
+}
+
+struct Making {
+    what: What,
+    opening: Opening,
+    /// The workspace it was asked on.
+    row: RowId,
+    /// The session whose server was asked for the block.
+    session: Option<String>,
+}
+
+/// A session being made for a workspace, as that was called then.
+struct Founding {
+    endpoint: String,
+    host: String,
+    name: String,
+    needs: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub(crate) struct Blocks {
+    /// By the number each was asked as.
+    makings: BTreeMap<u64, Making>,
+    /// The windows a block was asked for, each in a session.
+    windows: BTreeMap<u64, (ToplevelId, String)>,
+    founding: HashMap<RowId, Founding>,
+    /// The servers to ask for no window's block, until when.
+    refused: HashMap<String, Instant>,
+    /// The windows asked to close, their blocks gone.
+    shut: HashMap<ToplevelId, Instant>,
+    /// What was said and need not be again.
+    said: HashSet<String>,
+}
+
+impl Blocks {
+    /// The sessions a block was asked for in.
+    pub(crate) fn asked(&self) -> impl Iterator<Item = &str> {
+        let makings = self.makings.values().filter_map(|m| m.session.as_deref());
+        makings.chain(self.windows.values().map(|(_, session)| session.as_str()))
+    }
+
+    fn lets_be(&self, endpoint: &str, now: Instant) -> bool {
+        self.refused.get(endpoint).is_some_and(|until| now < *until)
     }
 }
 
@@ -85,7 +146,7 @@ fn create_session(host: &str, endpoint: &str, label: Option<&str>, app: Option<&
 /// With an app, the block runs it directly, with no shell between: Rex
 /// resumes a program only when the block's own process is the one that
 /// asked. Its PATH is the desktop's, which found it in the catalog.
-pub(crate) fn shell_block(endpoint: &str, app: Option<&App>) -> Value {
+fn shell_block(endpoint: &str, app: Option<&App>) -> Value {
     let mut block = json!({"flavor": SHELL});
     if sc_rex::remote(endpoint).is_none() {
         let display = std::env::var("WAYLAND_DISPLAY").ok();
@@ -120,272 +181,640 @@ fn desktop_env(display: Option<&str>) -> Value {
     env
 }
 
+/// A session with no window on the server at `endpoint`, called `name` or as
+/// the server likes. None is made there if it lacks the flavor it `needs`.
+fn found(endpoint: &str, name: &str, needs: Option<&str>) -> Result<String, Unmade> {
+    let mut control = dial(endpoint)?;
+    if let Some(flavor) = needs {
+        if !verbs::makes(&mut control, flavor)? {
+            return Err(Unmade::NoCreator);
+        }
+    }
+    let name = Some(name).filter(|name| !name.is_empty());
+    let id = verbs::create(&mut control, name)?;
+    control.close();
+    Ok(id)
+}
+
+/// A page's address, or webxy's own for an empty one.
+fn page_address(typed: &str) -> Option<String> {
+    match typed {
+        "about:blank" => Some(typed.to_owned()),
+        typed => sc_omnibar::as_url(typed),
+    }
+}
+
+/// What is called this machine in a sentence.
+fn machine(host: &str) -> &str {
+    match host {
+        HERE => "this machine",
+        host => host,
+    }
+}
+
+/// What the user is told when `why` left them without a terminal on `host`,
+/// or with a `plain` one.
+fn no_terminal(host: &str, why: &Unmade, plain: bool) -> String {
+    match (plain, why) {
+        (true, Unmade::Away) => NO_SERVER.to_owned(),
+        (true, why) => format!("no Rex session here · {why} · a plain terminal"),
+        (false, why) => format!("no terminal on {} · {why}", machine(host)),
+    }
+}
+
+fn no_window_blocks(host: &str) -> String {
+    format!(
+        "windows are no blocks on {} · declare springchick's wayland plugin in its Rex init.lua",
+        machine(host)
+    )
+}
+
 impl State {
-    /// Opens the session the terminal key or the omnibar asked for as
-    /// `ask`, or the terminal key's plain terminal when none came.
-    pub(crate) fn rex_created(&mut self, ask: u64, created: Created) {
-        let Some(Creating {
-            cmd,
-            app,
-            home,
-            host,
-        }) = self.rex.creating.remove(&ask)
-        else {
-            return;
-        };
-        let on = match host.as_str() {
-            HERE => "this machine",
-            host => host,
-        };
-        match created {
-            Created::Session(found) if self.rex.attached.contains_key(&found.session.id) => {
-                self.rex.said_no_server = false;
-                if let Some(app) = &app {
-                    self.record_launch(app);
-                }
-                self.show_session(&found.session.id);
-            }
-            Created::Session(found) => {
-                self.rex.said_no_server = false;
-                if let Some(app) = &app {
-                    self.record_launch(app);
-                }
-                let about = Attached {
-                    name: found.session.name,
-                    host: found.session.host,
-                    endpoint: found.endpoint,
-                    blocks: found.blocks,
-                    others: Vec::new(),
-                    ended: false,
-                    labelling: 0,
-                };
-                if let Some(home) = home {
-                    self.rex.homes.insert(found.session.id.clone(), home);
-                }
-                self.open_session(&found.session.id, about, true);
-            }
-            Created::NoServer(e) | Created::Failed(e) if app.is_some() => {
-                warn!(
-                    e,
-                    "no Rex session for a terminal app; it opens in a plain terminal"
-                );
-                if let Some(app) = app {
-                    self.launch_outside_rex(&app);
-                }
-            }
-            Created::NoServer(e) => match cmd {
-                Some(cmd) => {
-                    debug!(e, "no Rex server here");
-                    self.plain_terminal(&cmd);
-                    self.say_no_server();
-                }
-                None => {
-                    warn!(e, host, "no Rex server to make a session on");
-                    let text = format!("no Rex server answers on {on}");
-                    self.say("rex", Said::News(text));
-                }
-            },
-            Created::Failed(why) => match cmd {
-                Some(cmd) => {
-                    warn!(why, "no Rex session from this machine's server");
-                    self.plain_terminal(&cmd);
-                    let text = format!("no Rex session here · {why} · a plain terminal");
-                    self.say("rex", Said::News(text));
-                }
-                None => {
-                    warn!(why, host, "no Rex session from the server");
-                    let text = format!("no Rex session on {on} · {why}");
-                    self.say("rex", Said::News(text));
-                }
-            },
-        }
+    /// This machine's server, while sessions are made on it.
+    fn rex_here(&self) -> Option<String> {
+        let here = sc_rex::local_socket().filter(|_| self.rex.local_terminals)?;
+        Some(here.to_string_lossy().into_owned())
     }
 
-    /// Whether window `id` may be moved to workspace `row`
-    /// ([`may_move_to`]).
-    pub(crate) fn may_move_to(&self, id: ToplevelId, row: usize) -> bool {
-        let remote = self.rex_remote_blocks();
+    /// The server workspace `row`'s windows are blocks on, or are to be.
+    fn row_server(&self, row: usize) -> Option<&str> {
+        if let Some(session) = self.workspaces.session_at(row) {
+            return self.rex_endpoint(session);
+        }
         let (rows, _) = self.workspaces.layout();
-        rows.get(row)
-            .is_some_and(|windows| may_move_to(id, windows, &self.rex_windows, &remote))
+        let mut shown = rows
+            .get(row)?
+            .iter()
+            .filter_map(|w| self.rex_windows.get(w));
+        let kept = shown.find(|s| s.kind.portable());
+        let founding = || {
+            self.rex
+                .blocks
+                .founding
+                .get(self.workspaces.ids().get(row)?)
+        };
+        kept.and_then(|s| self.rex_endpoint(&s.session))
+            .or_else(|| Some(founding()?.endpoint.as_str()))
     }
 
-    /// The terminal keybinding, whose own command is `cmd`: a new shell block
-    /// in the session in view, else a new session here
-    /// ([`Self::rex_new_session`]). False leaves the key to its binding.
+    /// The machine of workspace `row`'s session, while it is not answering.
+    fn row_cut(&self, row: usize) -> Option<&str> {
+        let (id, about) = self.rex_at(row)?;
+        let cut = self.rex_state(id, about, Instant::now()).cut();
+        cut.then(|| about.machine())
+    }
+
+    /// The workspace what is opened so goes on.
+    fn row_for(&self, opening: Opening) -> usize {
+        let (_, current) = self.workspaces.layout();
+        match opening {
+            Opening::Behind(origin) => self.workspaces.row_of_any(&[origin]),
+            _ => None,
+        }
+        .unwrap_or(current)
+    }
+
+    /// Whether window `id` may go to workspace `row` ([`place::may_go`]).
+    pub(crate) fn may_move_to(&self, id: ToplevelId, row: usize) -> bool {
+        let kept = self.rex_windows.get(&id).filter(|s| s.kind.portable());
+        let server = kept.and_then(|s| self.rex_endpoint(&s.session));
+        place::may_go(server, self.row_server(row))
+    }
+
+    /// The terminal keybinding, whose own command is `cmd`: a shell in the
+    /// session of the workspace in view. False leaves the key to its binding.
     pub(crate) fn rex_terminal(&mut self, cmd: &str) -> bool {
-        let now = Instant::now();
-        let Some(session) = self.session_in_view() else {
-            return self.rex_new_session(cmd);
+        let (_, row) = self.workspaces.layout();
+        let server = self.row_server(row).map(str::to_owned);
+        let Some(server) = server.or_else(|| self.rex_here()) else {
+            return false;
         };
-        if !self.term_there() {
+        // With no server either, that is what the user is told.
+        let none = sc_rex::remote(&server).is_none() && !Path::new(&server).exists();
+        if !none && !self.term_there() {
             return false;
         }
-        let Some(about) = self.rex.attached.get(&session) else {
-            return false;
-        };
         // A block made on a machine that is not answering opens on a screen
         // nobody is sure of; the workspace's notice already says why.
-        if self.rex_state(&session, about, now).cut() {
-            let text = format!("{} is not answering", about.host);
+        if let Some(machine) = self.row_cut(row) {
+            let text = format!("{machine} is not answering");
             self.say("rex", Said::News(text));
             return true;
         }
-        let endpoint = about.endpoint.clone();
-        // The watch goes up with the attach, so a session's workspace has
-        // one for its server; gone, the keypress has nowhere to go.
-        let Some(watch) = self.rex.watches.get(&endpoint) else {
-            warn!(session, "no watch for the session's server");
-            return true;
-        };
-        if let Err(e) = watch.ask.send(Ask::NewBlock(session, None)) {
-            warn!(%e, "the Rex watch is gone");
-        }
+        let cmd = Some(cmd.to_owned());
+        self.rex_make(row, What::Shell { cmd }, Opening::FRONT);
         true
     }
 
-    pub(crate) fn rex_page(&mut self, asker: crate::rex_page::Asker) -> Result<(), String> {
-        let typed = asker.url();
-        let url = sc_omnibar::as_url(typed).ok_or(format!("{typed} is not a web address"))?;
-        let none = "no Rex session on this workspace";
-        let session = self.session_in_view().ok_or(none)?;
-        let about = self.rex.attached.get(&session).ok_or(none)?;
-        if self.rex_state(&session, about, Instant::now()).cut() {
-            return Err(format!("{} is not answering", about.host));
+    /// Opens a terminal app from the catalog in a block on this machine, so
+    /// it lives in the server's session: it stays when its window goes,
+    /// comes back when the desktop does, and is resumed after a restart if it
+    /// asks to be. False leaves it to a plain terminal.
+    pub(crate) fn rex_app(&mut self, app: App, opening: Opening) -> bool {
+        let row = self.row_for(opening);
+        let here = self.rex_here().filter(|here| Path::new(here).exists());
+        let elsewhere = self
+            .row_server(row)
+            .is_some_and(|s| sc_rex::remote(s).is_some());
+        if here.is_none() || elsewhere || self.row_cut(row).is_some() || !self.term_there() {
+            return false;
         }
-        let endpoint = about.endpoint.clone();
-        let ask = self.rex.number();
-        let gone = "the session's server is not watched";
-        let watch = self.rex.watches.get(&endpoint).ok_or(gone)?;
-        let until = Instant::now() + crate::rex_page::ANSWER;
-        let page = Ask::NewPage {
-            ask,
-            session,
-            url,
-            until,
-        };
-        watch.ask.send(page).map_err(|_| gone)?;
-        self.rex.pages.ask(ask, asker, until);
+        self.rex_make(row, What::App(app), opening);
+        true
+    }
+
+    /// Opens `url` as a page of a session, or says why there can be none.
+    pub(crate) fn rex_page(
+        &mut self,
+        url: &str,
+        reply: Option<SyncSender<String>>,
+        opening: Opening,
+    ) -> Result<(), String> {
+        let url = page_address(url).ok_or(format!("{url} is not a web address"))?;
+        let row = self.row_for(opening);
+        let here = || self.rex_here().filter(|here| Path::new(here).exists());
+        if self.row_server(row).is_none() && here().is_none() {
+            return Err("no Rex session on this workspace".into());
+        }
+        if let Some(machine) = self.row_cut(row) {
+            return Err(format!("{machine} is not answering"));
+        }
+        self.rex_make(row, What::Page { url, reply }, opening);
         Ok(())
     }
 
-    /// A new session on this machine's server ([`Self::start_session`]).
-    /// `cmd` runs instead when no session comes.
-    fn rex_new_session(&mut self, cmd: &str) -> bool {
-        if !self.rex.local_terminals {
-            return false;
-        }
-        let Some(socket) = sc_rex::local_socket() else {
-            return false;
+    /// A new session on the server the omnibar knows as `key`
+    /// ([`sc_omnibar::Host::key`]), on the workspace in view while that is
+    /// empty, else on one of its own.
+    pub(crate) fn rex_start_on(&mut self, key: &str) {
+        let Some((host, endpoint)) = self.rex_host(key) else {
+            return warn!(key, "the Rex server to start a session on is not known");
         };
-        // With no server here either, that is what the user is told.
-        if socket.exists() && !self.term_there() {
-            return false;
+        let Some(endpoint) = endpoint else {
+            let text = format!("{} is not answering", machine(&host));
+            return self.say("rex", Said::News(text));
+        };
+        let (rows, current) = self.workspaces.layout();
+        let taken = !rows[current].is_empty() || self.workspaces.session_at(current).is_some();
+        let row = if taken { rows.len() - 1 } else { current };
+        let id = self.workspaces.ids()[row];
+        if self.rex.blocks.founding.contains_key(&id) {
+            let text = "a session is on its way already".to_owned();
+            return self.say("rex", Said::News(text));
         }
-        let endpoint = socket.to_string_lossy().into_owned();
-        self.start_session(endpoint, HERE.to_owned(), Some(cmd.to_owned()), None)
+        self.found_session(id, endpoint, host, None);
+        self.rex_make(row, What::Shell { cmd: None }, Opening::FRONT);
     }
 
-    /// Opens a terminal app from the catalog in a Rex block on this machine,
-    /// so it lives in the server's session: it stays when its window goes,
-    /// comes back when the desktop does, and is resumed after a restart if it
-    /// asks to be. The block goes in the session in view when that is on this
-    /// machine, else in a new one. False leaves it to a plain terminal.
-    pub(crate) fn rex_app(&mut self, app: App) -> bool {
-        if !self.rex.local_terminals {
-            return false;
-        }
-        let Some(socket) = sc_rex::local_socket() else {
-            return false;
+    fn rex_make(&mut self, row: usize, what: What, opening: Opening) {
+        let ask = self.rex.number();
+        let making = Making {
+            what,
+            opening,
+            row: self.workspaces.ids()[row],
+            session: None,
         };
-        if !socket.exists() || !self.term_there() {
-            return false;
+        self.rex.blocks.makings.insert(ask, making);
+        self.send_making(ask);
+    }
+
+    /// Asks for the block once the workspace it goes on has a session. One
+    /// whose workspace is gone goes on the one in view.
+    fn send_making(&mut self, ask: u64) {
+        let Some(making) = self.rex.blocks.makings.get_mut(&ask) else {
+            return;
+        };
+        let row = self.workspaces.index_of(making.row);
+        let row = row.unwrap_or_else(|| {
+            making.row = self.workspaces.current_id();
+            self.workspaces.layout().1
+        });
+        let id = making.row;
+        let Some(session) = self.workspaces.session_at(row).map(str::to_owned) else {
+            let needs = making.what.needs();
+            return match self.rex_here() {
+                Some(here) => self.found_session(id, here, HERE.to_owned(), needs),
+                None => self.unmade(ask, HERE, Unmade::Away),
+            };
+        };
+        let Some(about) = self.rex.attached.get(&session) else {
+            return;
+        };
+        // Its windows are closing: another session takes the workspace then.
+        if about.ended.is_some() {
+            return;
         }
-        let now = Instant::now();
-        if let Some(session) = self.session_in_view() {
-            if let Some(about) = self.rex.attached.get(&session) {
-                let here = sc_rex::remote(&about.endpoint).is_none();
-                if here && !self.rex_state(&session, about, now).cut() {
-                    if let Some(watch) = self.rex.watches.get(&about.endpoint) {
-                        if watch
-                            .ask
-                            .send(Ask::NewBlock(session, Some(app.clone())))
-                            .is_ok()
-                        {
-                            return true;
-                        }
-                    }
+        let (endpoint, host) = (about.endpoint.clone(), about.host.clone());
+        let elsewhere = matches!(making.what, What::App(_)) && host != HERE;
+        let block = making.what.block(&endpoint);
+        making.session = Some(session.clone());
+        if elsewhere || !self.ask_for(ask, &endpoint, session, block) {
+            self.unmade(ask, &host, Unmade::Away);
+        }
+    }
+
+    /// False with no watch on the server to ask.
+    fn ask_for(&self, ask: u64, endpoint: &str, session: String, block: Value) -> bool {
+        let until = Instant::now() + ANSWER;
+        let make = Ask::Make {
+            ask,
+            session,
+            block,
+            until,
+        };
+        let watch = self.rex.watches.get(endpoint);
+        watch.is_some_and(|watch| watch.ask(make).is_ok())
+    }
+
+    /// Has a session made for workspace `row` on the server at `endpoint`,
+    /// the one called `host`, unless one is on its way.
+    fn found_session(
+        &mut self,
+        row: RowId,
+        endpoint: String,
+        host: String,
+        needs: Option<&'static str>,
+    ) {
+        let at = self.workspaces.index_of(row);
+        let Some(at) = at.filter(|_| !self.rex.blocks.founding.contains_key(&row)) else {
+            return;
+        };
+        let name = self.workspaces.names().swap_remove(at);
+        let (on, called, news) = (endpoint.clone(), name.clone(), self.rex.teller());
+        let founding = Founding {
+            endpoint,
+            host,
+            name,
+            needs,
+        };
+        self.rex.blocks.founding.insert(row, founding);
+        let make = move || {
+            let founded = catch_unwind(|| found(&on, &called, needs));
+            let wrong = |_| Err(Unmade::Refused("making it went wrong".into()));
+            let founded = founded.unwrap_or_else(wrong);
+            let _ = news.send(RexNews::Founded { row, founded });
+        };
+        let spawned = std::thread::Builder::new()
+            .name("rex-found".into())
+            .spawn(make);
+        if let Err(e) = spawned {
+            self.rex_founded(row, Err(Unmade::Refused(e.to_string())));
+        }
+    }
+
+    /// The session made for workspace `row` is that workspace's, if it still
+    /// has none. One nothing comes of is empty, and its watch ends it.
+    pub(crate) fn rex_founded(&mut self, row: RowId, founded: Result<String, Unmade>) {
+        let Some(founding) = self.rex.blocks.founding.remove(&row) else {
+            return;
+        };
+        self.needs_render = true;
+        let id = match founded {
+            Ok(id) => id,
+            Err(why) => return self.unfounded(row, &founding, why),
+        };
+        self.rex.blocks.said.remove(NO_SERVER);
+        let at = self.workspaces.index_of(row);
+        let at = at.filter(|at| self.workspaces.session_at(*at).is_none());
+        let name = at.map(|at| self.workspaces.names().swap_remove(at));
+        if let Some(name) = &name {
+            self.workspaces.host(&id, name, Some(row));
+        }
+        let Founding {
+            endpoint,
+            host,
+            name: asked,
+            ..
+        } = founding;
+        let about = Attached::new(asked.clone(), host, endpoint, Vec::new());
+        self.rex_take(Event::Attach {
+            id: id.clone(),
+            about,
+            why: Why::Attached,
+        });
+        if let Some(label) = name.filter(|name| *name != asked) {
+            self.rex_take(Event::Relabel { session: id, label });
+        }
+    }
+
+    /// What was to go in the session does without, and a block that came
+    /// from another goes back there.
+    fn unfounded(&mut self, row: RowId, founding: &Founding, why: Unmade) {
+        let lacks = why == Unmade::NoCreator;
+        if !lacks || founding.needs == Some(WINDOW) {
+            self.let_be(&founding.endpoint, &founding.host, &why);
+        }
+        let makings = self.rex.blocks.makings.iter();
+        let here = |m: &Making| m.row == row && m.session.is_none();
+        let failed =
+            makings.filter(|(_, m)| here(m) && (!lacks || m.what.needs() == founding.needs));
+        let failed: Vec<u64> = failed.map(|(ask, _)| *ask).collect();
+        for ask in failed {
+            self.unmade(ask, &founding.host, why.clone());
+        }
+        let Some(at) = self.workspaces.index_of(row) else {
+            return;
+        };
+        let kept = |w: &&ToplevelId| self.rex_windows.get(w).is_some_and(|s| s.kind.portable());
+        let (rows, _) = self.workspaces.layout();
+        let kept: Vec<ToplevelId> = rows[at].iter().filter(kept).copied().collect();
+        for id in kept {
+            self.send_back(id);
+        }
+    }
+
+    /// Asks the server for no window's block for a while.
+    fn let_be(&mut self, endpoint: &str, host: &str, why: &Unmade) {
+        debug!(%why, endpoint, "a window is no block");
+        let wait = match why {
+            Unmade::NoCreator | Unmade::Refused(_) => REFUSED,
+            Unmade::Away | Unmade::Gone => AWAY,
+        };
+        let until = Instant::now() + wait;
+        self.rex.blocks.refused.insert(endpoint.to_owned(), until);
+        if *why == Unmade::NoCreator {
+            self.say_once(no_window_blocks(host));
+        }
+    }
+
+    fn say_once(&mut self, text: String) {
+        if self.rex.blocks.said.insert(text.clone()) {
+            self.say("rex", Said::News(text));
+        }
+    }
+
+    /// What was asked as `ask` was not made on `host`: what comes instead.
+    fn unmade(&mut self, ask: u64, host: &str, why: Unmade) {
+        let Some(Making { what, opening, .. }) = self.rex.blocks.makings.remove(&ask) else {
+            return;
+        };
+        warn!(%why, host, "no Rex block");
+        match what {
+            What::Shell { cmd } => {
+                let cmd = cmd.filter(|_| host == HERE);
+                let text = no_terminal(host, &why, cmd.is_some());
+                if let Some(cmd) = cmd {
+                    crate::keybinds::spawn_command(&cmd, &mut self.keys.children);
+                }
+                match text == NO_SERVER {
+                    true => self.say_once(text),
+                    false => self.say("rex", Said::News(text)),
+                }
+            }
+            What::App(app) => self.launch_outside_rex(&app.id, opening),
+            What::Page {
+                reply: Some(reply), ..
+            } => {
+                let _ = reply.send(format!("err {why}\n"));
+            }
+            What::Page { url, reply: None } => {
+                let text = format!("no page · {why}");
+                match why {
+                    Unmade::NoCreator => self.say_once(text),
+                    _ => self.say("rex", Said::News(text)),
+                }
+                self.browse(&url, opening);
+            }
+        }
+    }
+
+    /// The server's answer to what was asked for as `ask`.
+    pub(crate) fn rex_made(&mut self, ask: u64, made: Result<String, sc_rex::Error>) {
+        self.needs_render = true;
+        let made = made.map_err(Unmade::from);
+        if let Some((id, session)) = self.rex.blocks.windows.remove(&ask) {
+            return self.window_made(id, session, made);
+        }
+        let making = self.rex.blocks.makings.get(&ask);
+        let Some(session) = making.and_then(|m| m.session.clone()) else {
+            return;
+        };
+        let block = match made {
+            Ok(block) => block,
+            Err(why) => {
+                let about = self.rex.attached.get(&session);
+                let host = about.map_or(HERE, |about| &about.host).to_owned();
+                return self.unmade(ask, &host, why);
+            }
+        };
+        let Some(Making { what, opening, .. }) = self.rex.blocks.makings.remove(&ask) else {
+            return;
+        };
+        let (kind, mut label) = (what.kind(), String::new());
+        match what {
+            What::Shell { .. } | What::Page { reply: None, .. } => {}
+            What::App(app) => {
+                self.record_launch(&app.id);
+                label = app.id;
+            }
+            What::Page {
+                reply: Some(reply), ..
+            } => {
+                let _ = reply.send(format!("ok {block}\n"));
+            }
+        }
+        self.know_block(&session, &block, label, kind);
+        self.rex_open_block(&session, &block, opening);
+    }
+
+    fn know_block(&mut self, session: &str, block: &str, label: String, kind: Kind) {
+        let block = Block {
+            id: block.to_owned(),
+            label,
+            kind,
+            over: None,
+            alone: true,
+        };
+        let session = session.to_owned();
+        self.rex_take(Event::Made { session, block });
+    }
+
+    /// Window `id` is the block made for it, unless it closed or got another
+    /// meanwhile.
+    fn window_made(&mut self, id: ToplevelId, session: String, made: Result<String, Unmade>) {
+        let block = match made {
+            Ok(block) => block,
+            Err(why) => {
+                if let Some(about) = self.rex.attached.get(&session) {
+                    let (endpoint, host) = (about.endpoint.clone(), about.host.clone());
+                    self.let_be(&endpoint, &host, &why);
+                }
+                return;
+            }
+        };
+        let label = self.window_label(id);
+        self.know_block(&session, &block, label, Kind::Wayland);
+        let open = matches!(self.toplevels.get(id), Some(Some(_)));
+        if !open || self.rex_windows.contains_key(&id) {
+            return self.rex_take(Event::Closed { session, block });
+        }
+        let kind = Kind::Wayland;
+        let shown = Shown {
+            session,
+            block,
+            kind,
+        };
+        self.rex_windows.insert(id, shown);
+        self.rex_stacked(id);
+        let column = self.workspaces.column_of(id);
+        let under = column.iter().skip_while(|w| **w != id).nth(1).copied();
+        if let Some(under) = under {
+            self.rex_stacked(under);
+        }
+        self.rex_reordered(id);
+    }
+
+    /// The window's app, as its server is told it.
+    fn window_app(&self, id: ToplevelId) -> &str {
+        let Some(Some(tl)) = self.toplevels.get(id) else {
+            return "";
+        };
+        match tl.app_id.starts_with("unknown_") {
+            true => &tl.wl_app_id,
+            false => &tl.app_id,
+        }
+    }
+
+    fn window_label(&self, id: ToplevelId) -> String {
+        wayland::label(&self.toplevel_title(id), self.window_app(id))
+    }
+
+    /// Tells the server at `endpoint` what the windows it has blocks for are
+    /// called now.
+    pub(crate) fn rex_titles(&mut self, endpoint: &str) {
+        let ours =
+            |s: &Shown| s.kind == Kind::Wayland && self.rex_endpoint(&s.session) == Some(endpoint);
+        let shown = self.rex_windows.iter().filter(|(_, s)| ours(s));
+        let titles = shown.map(|(id, s)| Event::Title {
+            session: s.session.clone(),
+            block: s.block.clone(),
+            label: self.window_label(*id),
+        });
+        for title in titles.collect::<Vec<_>>() {
+            self.rex_take(title);
+        }
+    }
+
+    /// Once per loop turn: asks for what the workspaces lack to be their
+    /// sessions' blocks through and through.
+    pub(crate) fn rex_settle(&mut self, now: Instant) {
+        let attached = &self.rex.attached;
+        let was = (self.workspaces.current_id(), self.workspaces.layout().1);
+        if self.workspaces.keep_sessions(|s| attached.holds(s, now)) {
+            self.rows_went(was);
+        }
+        let closing = |at: &mut Instant| now.saturating_duration_since(*at) < CLOSES;
+        self.rex.blocks.shut.retain(|_, at| closing(at));
+        for want in self.rex_wants() {
+            match want {
+                (row, Want::Session { with, .. }) => self.session_for_windows(row, with, now),
+                (_, Want::Block(id, session)) => self.block_for_window(id, session, now),
+                (_, Want::Move(id, to)) => self.block_to(id, to),
+                (_, Want::Drop(id)) => {
+                    self.rex_windows.remove(&id);
+                    self.rex_closed(now);
                 }
             }
         }
-        let endpoint = socket.to_string_lossy().into_owned();
-        self.start_session(endpoint, HERE.to_owned(), None, Some(app))
-    }
-
-    /// A new session on the server the omnibar knows as `key`
-    /// ([`Host::key`]) ([`Self::start_session`]).
-    pub(crate) fn rex_start_on(&mut self, key: &str) {
-        let Some(reached) = self.rex.reached.iter().find(|r| r.host.key == key) else {
-            warn!(key, "the Rex server to start a session on is not known");
-            return;
-        };
-        let Some(endpoint) = reached.endpoint.clone() else {
-            let text = format!("{} is not answering", reached.host.machine());
-            self.say("rex", Said::News(text));
-            return;
-        };
-        let host = reached.host.label.clone();
-        self.start_session(endpoint, host, None, None);
-    }
-
-    /// Makes a session on the server at `endpoint`, the one called `host`,
-    /// on a thread; [`Self::rex_created`] opens it. It takes the
-    /// workspace in view and its name when no window there keeps it out
-    /// ([`shuts_out`]), else one of its own. `cmd` runs instead when none
-    /// comes. With an app, its block runs the app, which opens outside Rex
-    /// when no session comes.
-    fn start_session(
-        &mut self,
-        endpoint: String,
-        host: String,
-        cmd: Option<String>,
-        app: Option<App>,
-    ) -> bool {
-        let (_, current) = self.workspaces.layout();
-        let home = self
-            .workspaces
-            .free_in_view(|w| shuts_out(w, &host, &self.rex_windows));
-        let name = home.map(|_| self.workspaces.names().swap_remove(current));
-        let label = name.filter(|n| !n.is_empty());
-        let (ask, tx) = (self.rex.number(), self.rex.news.tell.clone());
-        let on = host.clone();
-        let app_for = app.clone();
-        let spawned = std::thread::Builder::new()
-            .name("rex-create".into())
-            .spawn(move || {
-                let made = catch_unwind(|| {
-                    create_session(&on, &endpoint, label.as_deref(), app_for.as_ref())
-                });
-                let created = made.unwrap_or_else(|_| Created::Failed("it went wrong".into()));
-                let _ = tx.send(RexNews::Created { ask, created });
-            });
-        match spawned {
-            Ok(_) => {
-                let app = app.map(|app| app.id);
-                let creating = Creating {
-                    cmd,
-                    app,
-                    home,
-                    host,
-                };
-                self.rex.creating.insert(ask, creating);
-                true
-            }
-            Err(e) => {
-                warn!(%e, "cannot start making a Rex session");
-                false
-            }
+        let waiting = self.rex.blocks.makings.iter();
+        let waiting = waiting.filter(|(_, m)| m.session.is_none());
+        for ask in waiting.map(|(ask, _)| *ask).collect::<Vec<_>>() {
+            self.send_making(ask);
         }
+    }
+
+    /// What each workspace wants, by its id. A window counts once it has
+    /// drawn, and no more once it was asked to close; so does a workspace
+    /// whose session is ending.
+    fn rex_wants(&self) -> Vec<(RowId, Want)> {
+        if self.rex.attached.is_empty() && !self.rex.restored {
+            return Vec::new();
+        }
+        let counts = |id: &ToplevelId| {
+            let tl = self.toplevels.get(*id).and_then(Option::as_ref);
+            tl.is_some_and(|tl| layer_shell::is_mapped(tl.surface.wl_surface()))
+                && !self.rex.blocks.shut.contains_key(id)
+        };
+        let ending = |row| {
+            let about = self.rex_at(row).map(|(_, about)| about);
+            about.is_some_and(|about| about.ended.is_some())
+        };
+        let (rows, _) = self.workspaces.layout();
+        let windows = rows.iter().enumerate().map(|(row, windows)| {
+            let windows = windows.iter().filter(|w| !ending(row) && counts(w));
+            windows.copied().collect()
+        });
+        let windows: Vec<Vec<ToplevelId>> = windows.collect();
+        let rows = windows.iter().enumerate().map(|(row, windows)| Row {
+            session: self.workspaces.session_at(row),
+            windows,
+        });
+        let rows: Vec<Row> = rows.collect();
+        let held = |s: &Shown| self.rex.attached.has(&s.session, &s.block);
+        let wants = place::wants(&rows, &self.rex_windows, held);
+        let ids = self.workspaces.ids();
+        let row = |want: &Want| match want {
+            Want::Session { row, .. } => ids[*row],
+            _ => self.workspaces.current_id(),
+        };
+        wants.into_iter().map(|want| (row(&want), want)).collect()
+    }
+
+    /// Where a block went, its server keeps the session. Windows alone get
+    /// one on this machine, once its sessions of before are back.
+    fn session_for_windows(&mut self, row: RowId, with: Option<String>, now: Instant) {
+        let on = match with {
+            Some(session) => {
+                let about = self.rex.attached.get(&session);
+                about.map(|about| (about.endpoint.clone(), about.host.clone(), None))
+            }
+            None => self
+                .rex_here()
+                .filter(|here| self.rex.restored && !self.rex.blocks.lets_be(here, now))
+                .map(|here| (here, HERE.to_owned(), Some(WINDOW))),
+        };
+        if let Some((endpoint, host, needs)) = on {
+            self.found_session(row, endpoint, host, needs);
+        }
+    }
+
+    fn block_for_window(&mut self, id: ToplevelId, session: String, now: Instant) {
+        let blocks = &self.rex.blocks;
+        if blocks.windows.values().any(|(window, _)| *window == id) {
+            return;
+        }
+        let endpoint = self.rex_endpoint(&session).map(str::to_owned);
+        let Some(endpoint) = endpoint.filter(|on| !blocks.lets_be(on, now)) else {
+            return;
+        };
+        let block = DESKTOP.block(self.window_app(id), &self.toplevel_title(id));
+        let ask = self.rex.number();
+        if self.ask_for(ask, &endpoint, session.clone(), block) {
+            self.rex.blocks.windows.insert(ask, (id, session));
+        }
+    }
+
+    fn block_to(&mut self, id: ToplevelId, to: String) {
+        let Some(Shown { session, block, .. }) = self.rex_windows.get(&id).cloned() else {
+            return;
+        };
+        let endpoint = self.rex_endpoint(&session);
+        if endpoint != self.rex_endpoint(&to) {
+            return self.send_back(id);
+        }
+        if endpoint.is_some_and(|on| !self.rex.attached.is_moving(on, &block)) {
+            self.rex_take(Event::Move { session, block, to });
+        }
+    }
+
+    /// Closes the window of a block that is gone. One still on its way is
+    /// closed as it comes.
+    pub(crate) fn rex_shut(&mut self, session: &str, block: &str) {
+        let Some(id) = self.rex_window(session, block) else {
+            return;
+        };
+        self.rex.blocks.shut.insert(id, Instant::now());
+        self.ask_to_close(id);
     }
 }
 
@@ -423,5 +852,56 @@ mod tests {
         let env = desktop_env(Some("springchick-3"));
         assert_eq!(env["WAYLAND_DISPLAY"], "springchick-3");
         assert!(desktop_env(None).get("WAYLAND_DISPLAY").is_none());
+    }
+
+    #[test]
+    fn a_missing_terminal_says_where_and_why_and_what_came_instead() {
+        let refused = Unmade::Refused("too many sessions".into());
+        assert_eq!(
+            no_terminal(HERE, &Unmade::Away, true),
+            "no Rex server here · a plain terminal"
+        );
+        assert_eq!(
+            no_terminal(HERE, &refused, true),
+            "no Rex session here · too many sessions · a plain terminal"
+        );
+        assert_eq!(
+            no_terminal(HERE, &refused, false),
+            "no terminal on this machine · too many sessions"
+        );
+        assert_eq!(
+            no_terminal("mtop", &Unmade::Away, false),
+            "no terminal on mtop · the Rex server is not answering"
+        );
+    }
+
+    #[test]
+    fn a_server_without_the_wayland_plugin_is_named_with_what_to_do() {
+        assert_eq!(
+            no_window_blocks("mtop"),
+            "windows are no blocks on mtop · \
+             declare springchick's wayland plugin in its Rex init.lua"
+        );
+    }
+
+    #[test]
+    fn a_page_is_a_web_address_or_a_blank_one() {
+        let address = |typed: &str| page_address(typed);
+        assert_eq!(address("about:blank").as_deref(), Some("about:blank"));
+        let site = address("example.org").unwrap();
+        assert!(site.starts_with("https://example.org"), "{site}");
+        assert_eq!(address("about:config"), None);
+        assert_eq!(address("two words"), None);
+    }
+
+    #[test]
+    fn a_page_needs_a_server_with_the_web_plugin_and_a_terminal_any() {
+        let page = What::Page {
+            url: "https://example.org/".into(),
+            reply: None,
+        };
+        assert_eq!((page.kind(), page.needs()), (Kind::Web, Some(PAGE)));
+        let shell = What::Shell { cmd: None };
+        assert_eq!((shell.kind(), shell.needs()), (Kind::Terminal, None));
     }
 }

@@ -358,6 +358,9 @@ rustPlatform.buildRustPackage {
     install -Dm444 ${./springchick.desktop} \
       $out/share/wayland-sessions/springchick.desktop
 
+    # For the init.lua of the user's Rex server: see docs/window-blocks.md.
+    install -Dm444 -t $out/share/springchick/rex crates/sc-rex/share/wayland.lua
+
     install -Dm444 ${../config.example.toml} \
       $out/share/springchick/config.example.toml
 

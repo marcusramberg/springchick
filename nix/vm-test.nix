@@ -39,6 +39,8 @@ mkTest {
     machine.succeed("grep -q 'Name=WhiteSurDark' /etc/xdg/kdeglobals")
     machine.succeed("su - tester -c 'echo $QT_STYLE_OVERRIDE' | grep -qx kvantum")
 
+    machine.succeed("test -e /run/current-system/sw/share/springchick/rex/wayland.lua")
+
     # The drawers' tools: a socket each in the session, their manifests where
     # a shell looks for them, and one that systemd starts when it is asked.
     machine.succeed("systemctl --user -M tester@.host is-active sc-controls-wifi.socket")

@@ -3494,6 +3494,7 @@ dependencies = [
  "sc-catalog",
  "sc-cli",
  "sc-config",
+ "sc-controls-agents",
  "sc-controls-client",
  "sc-controls-model",
  "sc-controls-shell",

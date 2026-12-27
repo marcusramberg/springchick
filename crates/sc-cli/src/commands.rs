@@ -150,7 +150,7 @@ pub const COMMANDS: &[Command] = &[
             req("APP", Kind::App, "A desktop-entry id"),
             opt("new", Kind::Flag, "Another window, even if it has one"),
         ],
-        help: "Open an app as an icon tap would: raise its window, else launch it",
+        help: "Open an app as an icon tap would: raise its window, else launch it. From an agent's terminal the focus stays, and a new window opens beside it",
         examples: &["open org.gnome.Maps", "open org.gnome.Maps new"],
     },
     Command {
@@ -265,7 +265,7 @@ pub const COMMANDS: &[Command] = &[
             Kind::Hint(&[]),
             "A web address; example.com is https://example.com",
         )],
-        help: "Open a web page as a new block of the Rex session on the current workspace: answers its block id",
+        help: "Open a web page as a new block, right of the window it is asked from or else of the focused one, and answer the block's id. From an agent's terminal the focus stays",
         examples: &["page example.com", "page https://docs.rs/smithay"],
     },
     Command {

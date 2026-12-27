@@ -533,9 +533,8 @@ pub fn drawer_name(name: &str) -> bool {
 /// How Rex sessions are made and shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rex {
-    /// The terminal key makes a session on this machine's server rather
-    /// than a plain terminal, terminal apps open in blocks there, and that
-    /// server's sessions come back on start.
+    /// The workspaces here are sessions on this machine's server and their
+    /// windows blocks there, and that server's sessions come back on start.
     pub local_terminals: bool,
 }
 

@@ -426,15 +426,17 @@ it.
   and the host tries again. Once the stream has held for five seconds the
   host reads each block's `state` and sends a window where its block was
   asked to go meanwhile.
-- Ctrl+N asks the session for a page in a window of its own, where a new
-  shell would go, so the new window is a block too and is kept with the
-  session: `rex api call session.new_window` with a `com.fjordxy.web.page`
-  block and no address. Under springchick that is all, since springchick
-  starts the window of every page of the session. The `webxy` that was run
-  tells the host whether a springchick answers on its socket
-  (`$SPRINGCHICK_IPC_SOCK`, else `$XDG_RUNTIME_DIR/springchick-ipc.sock`);
-  where none does, the host opens the new block's window itself. If Rex
-  refuses, the window says so under its address field and nothing opens.
+- Ctrl+N, or a link that asks for a new window, makes a page in a window of
+  its own, so the new window is a block too and is kept with the session.
+  Under springchick the host runs `springchick page`, with the page's block as
+  `REX_BLOCK`, and springchick opens the window beside that page's
+  ([window-blocks.md](window-blocks.md)). Elsewhere, and when that command
+  fails, the host asks the session: `rex api call session.new_window` with a
+  `com.fjordxy.web.page` block; where there is no springchick it opens the new
+  block's window itself. The `webxy` that was run tells the host whether a
+  springchick answers on its socket (`$SPRINGCHICK_IPC_SOCK`, else
+  `$XDG_RUNTIME_DIR/springchick-ipc.sock`). If Rex refuses, the window says so
+  under its address field and nothing opens.
 - A shell that started it gave it `XDG_ACTIVATION_TOKEN`. The `webxy` that
   was run reads it from what it was started with and the host presents the
   new window with it, which is how a compositor knows whose window it is
@@ -447,8 +449,8 @@ springchick shows a page block of an attached session as a column of the
 session's workspace, as it shows a terminal block: in the session's reading
 order, stacked under the block a vertical split puts it under, and a session
 that holds only pages is listed and attached like any other. A block is a
-page by its `creator_name`, `com.fjordxy.web`; other creators' blocks are
-still passed over.
+page by its `creator_name`, `com.fjordxy.web`. What a page has in common with
+every other window is in [window-blocks.md](window-blocks.md).
 
 Its window is `webxy --block BLOCK --session SESSION [--server ENDPOINT]`,
 started once for each block as an app is launched, the `webxy` beside the
@@ -457,38 +459,36 @@ server at `$XDG_RUNTIME_DIR/rex/server.sock`. The window is the block's by
 the activation token of its launch. One process draws every page, so a new
 window of that process waits (a quarter of a second at most) for a token
 that is a launch's, and one GTK made for itself does not end the wait. A
-window that waited it out is nobody's: an ordinary window, as a plain
-`webxy` that joined the host is, and as a dialog or a Ctrl+N window of the
-drawing process is. It never takes the block of a page still on its way.
+window that waited it out is no page: an app's window, as a plain `webxy`
+that joined the host is, and as a dialog of the drawing process is. It never
+takes the block of a page still on its way.
 
 ```bash
-springchick page example.com    # ok block:…  a new page in the session in view
+springchick page example.com    # ok block:…  a new page in the workspace's session
 ```
 
 `page` takes what the omnibar takes as an address (`example.com` is
 `https://example.com`) and asks the session's server for a new window
-holding one page block (`session.new_window`, where a new shell goes too),
-which opens beside the focused window. It answers `err` with the reason when
-the workspace in view is no session's, the address is none, the session's
-machine is not answering, or the server has no `com.fjordxy.web` creator.
+holding one page block (`session.new_window`, where a new shell goes too).
+It opens beside the window it is asked from, else beside the focused one. It
+answers `err` with the reason when the address is none, there is no Rex
+server to make a session on, the session's machine is not answering, or the
+server has no `com.fjordxy.web` creator.
 
 The omnibar has one row for a typed address, which opens it in the browser
 that opens links (`x-scheme-handler/https` in `mimeapps.list`). When that
 browser is webxy (`webxy.desktop`, which the package installs for `http`
-and `https` links and nothing else) and the workspace in view is a
-session's, the address opens as a page of the session, on the side asked
-for. When the server makes no page (it has no `com.fjordxy.web` creator, or
-does not answer in five seconds), that is said and the address opens in a
-window of webxy that is no block. So it does on any other workspace, and
-from a link another program opens. `webxy` itself goes nowhere with a path
-or an address of another scheme (`file:`, `mailto:`): it is not searched
-for.
+and `https` links and nothing else), the address opens as a page of the
+workspace's session, on the side asked for. When the server makes no page
+(it has no `com.fjordxy.web` creator, or does not answer in five seconds),
+that is said and the address opens in a plain window of webxy. So does a link
+another program opens. `webxy` itself goes nowhere with a path or an address
+of another scheme (`file:`, `mailto:`): it is not searched for.
 
 - Closing a page's window by hand closes the window only, as with a
   terminal: the block stays in its session, and no window comes back for it
   until the session is attached again (a restart of springchick attaches
-  it). The last window of a session closed by hand ends the session, page or
-  terminal.
+  it). Closing the last of a session's terminals and pages closes them all.
 - A block that is closed on its server (`rex block close`), or taken out of
   every window there, has its window closed: `webxy` closes it on
   `block_closed`, and springchick asks the toplevel to close. It never stops

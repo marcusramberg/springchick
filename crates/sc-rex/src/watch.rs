@@ -2,8 +2,8 @@
 //! [`Server::transition`] takes what the server said and gives the calls
 //! to make, whose answers come back the same way. Where each block is, in
 //! any session, is kept from the views read and from `block_created` and
-//! `block_closed`. The ports a followed session's blocks listen on are asked
-//! for once, and then kept from `ports_changed`.
+//! `block_closed`. What a followed session's terminals run and the ports they
+//! listen on are asked for once, and then kept from the terminals' events.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Instant;
@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::empty::Empties;
 use crate::link::BEAT;
+use crate::program::Program;
 use crate::view::{self, Block, Kind};
 
 #[derive(Debug)]
@@ -39,12 +40,27 @@ pub enum Input<'a> {
         block: &'a str,
         ports: Vec<u16>,
     },
+    Program {
+        block: &'a str,
+        program: Option<Program>,
+    },
+    /// The client is a program in the block's terminal.
+    Client {
+        id: &'a str,
+        block: &'a str,
+    },
     /// The server would not show the session's view.
     Unread(&'a str),
     /// The server has no such session.
     Gone(&'a str),
     /// The session was ended from here.
     Ended(&'a str),
+    /// The block was made from here. What is told from now on has it, whether
+    /// or not its event came yet.
+    Made {
+        id: &'a str,
+        block: &'a str,
+    },
     /// An event as the server sent it, with its `type` and `payload`.
     Event {
         seq: u64,
@@ -65,14 +81,19 @@ pub enum Effect {
         session: String,
         block: String,
     },
+    Program {
+        session: String,
+        block: String,
+    },
     /// End the session: it had no window for a beat.
     End(String),
 }
 
 impl Effect {
     pub fn next(calls: &mut VecDeque<Effect>) -> Option<Effect> {
-        let ports = |call: &Effect| matches!(call, Effect::Ports { .. });
-        let at = calls.iter().position(|call| !ports(call));
+        let of_a_block =
+            |call: &Effect| matches!(call, Effect::Ports { .. } | Effect::Program { .. });
+        let at = calls.iter().position(|call| !of_a_block(call));
         calls.remove(at.unwrap_or(0))
     }
 }
@@ -87,7 +108,15 @@ pub struct Seen {
     pub blocks: HashMap<String, Vec<Block>>,
     /// Every block's session, by block id, followed or not.
     pub homes: HashMap<String, String>,
+    /// The blocks closed since the last telling, each because someone asked:
+    /// one that is merely in no view was lost, as with a server that came
+    /// back without its state.
+    pub closed: HashSet<String>,
     pub ports: HashMap<String, Vec<u16>>,
+    /// What the followed terminals run, of those that say.
+    pub programs: HashMap<String, Program>,
+    /// By block: the terminal whose program made it.
+    pub makers: HashMap<String, String>,
 }
 
 #[derive(Debug, Default)]
@@ -115,8 +144,14 @@ pub struct Server {
     empties: Empties,
     /// Each block's session, for every session.
     homes: HashMap<String, String>,
+    closed: HashSet<String>,
     ports: HashMap<String, Vec<u16>>,
+    programs: HashMap<String, Program>,
+    /// The terminals asked for their ports and their program.
     asked: HashSet<String>,
+    /// By client: the block it runs in.
+    clients: HashMap<String, String>,
+    makers: HashMap<String, String>,
 }
 
 impl Server {
@@ -138,6 +173,16 @@ impl Server {
                 }
                 Vec::new()
             }
+            Input::Program { block, program } => {
+                if self.asked.contains(block) {
+                    self.set_program(block, program);
+                }
+                Vec::new()
+            }
+            Input::Client { id, block } => {
+                self.clients.insert(id.to_owned(), block.to_owned());
+                Vec::new()
+            }
             Input::Unread(id) => {
                 self.empties.forget(id);
                 Vec::new()
@@ -150,6 +195,11 @@ impl Server {
                 self.watched.remove(id);
                 self.lose(id);
                 Vec::new()
+            }
+            Input::Made { id, block } => {
+                self.homes.insert(block.to_owned(), id.to_owned());
+                let view = self.follows(id).then(|| Effect::View(id.to_owned()));
+                view.into_iter().collect()
             }
             Input::Event { seq, event } => self.event(seq, event),
             Input::Tick => self.tick(now),
@@ -174,12 +224,21 @@ impl Server {
             .map(|(id, s)| (id.clone(), s.label.clone()))
             .collect();
         seen.homes.clone_from(&self.homes);
-        let ports = self
-            .ports
-            .iter()
-            .filter(|(b, _)| self.homes.contains_key(*b));
-        seen.ports = ports.map(|(b, ports)| (b.clone(), ports.clone())).collect();
+        seen.closed.clone_from(&self.closed);
+        seen.ports = self.of_blocks_there(&self.ports);
+        seen.programs = self.of_blocks_there(&self.programs);
+        seen.makers = self.of_blocks_there(&self.makers);
         seen
+    }
+
+    fn of_blocks_there<T: Clone>(&self, known: &HashMap<String, T>) -> HashMap<String, T> {
+        let there = known.iter().filter(|(b, _)| self.homes.contains_key(*b));
+        there.map(|(b, of)| (b.clone(), of.clone())).collect()
+    }
+
+    /// What [`Self::seen`] gave was told.
+    pub fn told(&mut self) {
+        self.closed.clear();
     }
 
     /// When [`Input::Tick`] next has something to read.
@@ -196,22 +255,23 @@ impl Server {
         self.sessions.remove(id);
         self.left.remove(id);
         self.empties.forget(id);
-        self.forget_ports(id);
+        self.forget_terminals(id);
         self.homes.retain(|_, home| home != id);
         if self.watched.contains(id) {
             self.gone.insert(id.to_owned());
         }
     }
 
-    fn ask_ports_again(&mut self, id: &str) {
+    fn ask_terminals_again(&mut self, id: &str) {
         let homes = &self.homes;
         self.asked.retain(|block| !lives_in(homes, block, id));
     }
 
-    fn forget_ports(&mut self, id: &str) {
-        self.ask_ports_again(id);
+    fn forget_terminals(&mut self, id: &str) {
+        self.ask_terminals_again(id);
         let homes = &self.homes;
         self.ports.retain(|block, _| !lives_in(homes, block, id));
+        self.programs.retain(|block, _| !lives_in(homes, block, id));
     }
 
     fn watch(&mut self, ids: &[String], now: Instant) -> Vec<Effect> {
@@ -219,7 +279,7 @@ impl Server {
         let mut effects = Vec::new();
         let dropped: Vec<String> = self.watched.difference(&latest).cloned().collect();
         for id in &dropped {
-            self.forget_ports(id);
+            self.forget_terminals(id);
             if let Some(session) = self.sessions.get_mut(id) {
                 (session.blocks, session.others) = (None, None);
                 self.left.insert(id.clone(), now);
@@ -281,13 +341,18 @@ impl Server {
         for block in &blocks {
             let home = self.homes.entry(block.id.clone());
             home.or_insert_with(|| id.to_owned());
+            self.closed.remove(&block.id);
         }
         let mut effects = Vec::new();
         let terminals = blocks.iter().filter(|b| b.kind == Kind::Terminal);
         for block in terminals.filter(|_| watched) {
             if self.asked.insert(block.id.clone()) {
                 let (session, block) = (id.to_owned(), block.id.clone());
-                effects.push(Effect::Ports { session, block });
+                effects.push(Effect::Ports {
+                    session: session.clone(),
+                    block: block.clone(),
+                });
+                effects.push(Effect::Program { session, block });
             }
         }
         session.blocks = watched.then_some((blocks, seq));
@@ -302,6 +367,13 @@ impl Server {
             self.ports.remove(block);
         } else {
             self.ports.insert(block.to_owned(), ports);
+        }
+    }
+
+    fn set_program(&mut self, block: &str, program: Option<Program>) {
+        match program {
+            Some(program) => drop(self.programs.insert(block.to_owned(), program)),
+            None => drop(self.programs.remove(block)),
         }
     }
 
@@ -346,7 +418,7 @@ impl Server {
             }
             "event_dropped" => match fields["session_id"].as_str() {
                 Some(id) => {
-                    self.ask_ports_again(id);
+                    self.ask_terminals_again(id);
                     self.reread(id)
                 }
                 None => {
@@ -358,6 +430,11 @@ impl Server {
                 Some(id) => self.session_event(id, seq, &fields["event"]),
                 None => Vec::new(),
             },
+            "client_left" => {
+                self.clients
+                    .remove(fields["client_id"].as_str().unwrap_or_default());
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -368,17 +445,24 @@ impl Server {
         match (kind, fields["block_id"].as_str()) {
             ("block_created", Some(block)) => {
                 self.homes.insert(block.to_owned(), id.to_owned());
+                self.closed.remove(block);
             }
-            ("block_closed", Some(block)) if self.homes.get(block).is_some_and(|h| h == id) => {
+            ("block_closed", Some(block)) if self.homes.get(block).is_none_or(|h| h == id) => {
                 self.homes.remove(block);
+                self.closed.insert(block.to_owned());
                 self.ports.remove(block);
+                self.programs.remove(block);
+                self.makers.remove(block);
                 self.asked.remove(block);
             }
-            ("block_event", Some(block))
-                if fields["name"] == "ports_changed" && self.watched.contains(id) =>
-            {
-                self.asked.insert(block.to_owned());
-                self.set_ports(block, crate::ports::listening(&fields["payload"]));
+            ("block_owner_changed", Some(block)) if fields["reason"] == "create" => {
+                let maker = fields["owner"].as_str().and_then(|o| self.clients.get(o));
+                if let Some(maker) = maker {
+                    self.makers.insert(block.to_owned(), maker.clone());
+                }
+            }
+            ("block_event", Some(block)) if self.watched.contains(id) => {
+                self.terminal_event(block, fields["name"].as_str(), &fields["payload"]);
             }
             _ => {}
         }
@@ -422,6 +506,25 @@ impl Server {
             .collect()
     }
 
+    fn terminal_event(&mut self, block: &str, name: Option<&str>, told: &Value) {
+        // The record with no id is the program's own.
+        let own = |id: &Value| id.as_str().is_none_or(str::is_empty);
+        match name {
+            Some("ports_changed") => self.set_ports(block, crate::ports::listening(told)),
+            Some("program_status_changed") if own(&told["id"]) => {
+                self.set_program(block, Program::of(&told["record"]));
+            }
+            Some("program_status_removed")
+                if told["ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(own)) =>
+            {
+                self.set_program(block, None);
+            }
+            _ => {}
+        }
+    }
+
     fn reread(&self, id: &str) -> Vec<Effect> {
         let mut effects = Vec::new();
         if self.follows(id) {
@@ -436,6 +539,14 @@ impl Server {
 
 fn lives_in(homes: &HashMap<String, String>, block: &str, id: &str) -> bool {
     homes.get(block).is_none_or(|home| home == id)
+}
+
+/// The client an event says joined the server, and its process.
+pub fn joined(event: &Value) -> Option<(&str, u32)> {
+    let client = &event["payload"]["client"];
+    let joined = event["type"] == "client_joined";
+    let pid = client["principal"]["pid"].as_u64().filter(|_| joined)?;
+    Some((client["client_id"].as_str()?, u32::try_from(pid).ok()?))
 }
 
 #[cfg(test)]
@@ -530,7 +641,7 @@ mod tests {
                 Effect::Clients(A.into())
             ]
         );
-        assert_eq!(watch.viewed(A, 1, &["block:1"]), [ports_of(A, "block:1")]);
+        assert_eq!(watch.viewed(A, 1, &["block:1"]), asks_of(A, "block:1"));
         assert!(watch.viewed(B, 1, &["block:2"]).is_empty());
         watch.clients(A, &[]);
         watch
@@ -539,6 +650,15 @@ mod tests {
     fn ports_of(session: &str, block: &str) -> Effect {
         let (session, block) = (session.to_owned(), block.to_owned());
         Effect::Ports { session, block }
+    }
+
+    /// What a followed terminal is asked, once.
+    fn asks_of(session: &str, block: &str) -> [Effect; 2] {
+        let program = Effect::Program {
+            session: session.to_owned(),
+            block: block.to_owned(),
+        };
+        [ports_of(session, block), program]
     }
 
     fn view_of(id: &str) -> Vec<Effect> {
@@ -725,6 +845,18 @@ mod tests {
     }
 
     #[test]
+    fn a_block_made_from_here_is_there_before_its_event_and_read_with_its_session() {
+        let mut watch = watching();
+        let made = |id| Input::Made {
+            id,
+            block: "block:new",
+        };
+        assert_eq!(watch.take(made(A)), view_of(A));
+        assert_eq!(watch.server.seen().homes["block:new"], A);
+        assert!(watch.take(made(B)).is_empty(), "nobody follows it");
+    }
+
+    #[test]
     fn after_a_gap_where_each_block_is_is_read_again() {
         let mut watch = watching();
         watch.seq += 1;
@@ -807,7 +939,7 @@ mod tests {
         watch.later(BEAT / 2);
         let changed = in_session(A, "session_view_changed", json!({"revision": 3}));
         assert_eq!(watch.event(changed), view_of(A));
-        assert_eq!(watch.viewed(A, 3, &["block:4"]), [ports_of(A, "block:4")]);
+        assert_eq!(watch.viewed(A, 3, &["block:4"]), asks_of(A, "block:4"));
         assert!(watch.later(BEAT).is_empty());
         assert_eq!(watch.server.next(), None);
     }
@@ -928,7 +1060,7 @@ mod tests {
         assert_eq!(watch.server.seen().ports["block:1"], [8000]);
         assert_eq!(
             watch.viewed(A, 2, &["block:1", "block:3"]),
-            [ports_of(A, "block:3")]
+            asks_of(A, "block:3")
         );
         assert!(watch.viewed(B, 2, &["block:2", "block:5"]).is_empty());
     }
@@ -969,7 +1101,7 @@ mod tests {
     #[test]
     fn after_a_gap_the_ports_are_asked_for_again() {
         let mut watch = two_blocks_with_ports_and_then_a_gap();
-        assert_eq!(watch.viewed(A, 3, &["block:1"]), [ports_of(A, "block:1")]);
+        assert_eq!(watch.viewed(A, 3, &["block:1"]), asks_of(A, "block:1"));
     }
 
     #[test]
@@ -999,10 +1131,10 @@ mod tests {
         let mut fields = json!({"event_type": "block_event", "size": 1 << 20});
         fields["session_id"] = A.into();
         watch.event(json!({"type": "event_dropped", "payload": fields}));
-        assert_eq!(watch.viewed(A, 1, &["block:1"]), [ports_of(A, "block:1")]);
+        assert_eq!(watch.viewed(A, 1, &["block:1"]), asks_of(A, "block:1"));
         fields["session_id"] = Value::Null;
         watch.event(json!({"type": "event_dropped", "payload": fields}));
-        assert_eq!(watch.viewed(A, 1, &["block:1"]), [ports_of(A, "block:1")]);
+        assert_eq!(watch.viewed(A, 1, &["block:1"]), asks_of(A, "block:1"));
     }
 
     #[test]
@@ -1011,7 +1143,7 @@ mod tests {
         watch.event(ports_changed(A, "block:1", &[8000]));
         watch.take(Input::Gone(A));
         assert!(watch.server.seen().ports.is_empty());
-        assert_eq!(watch.viewed(A, 2, &["block:1"]), [ports_of(A, "block:1")]);
+        assert_eq!(watch.viewed(A, 2, &["block:1"]), asks_of(A, "block:1"));
         assert!(watch.server.seen().ports.is_empty());
     }
 
@@ -1031,7 +1163,7 @@ mod tests {
         watch.take(Input::Watch(&[]));
         assert!(watch.server.seen().ports.is_empty());
         watch.take(Input::Watch(&[A.to_owned()]));
-        assert_eq!(watch.viewed(A, 2, &["block:1"]), [ports_of(A, "block:1")]);
+        assert_eq!(watch.viewed(A, 2, &["block:1"]), asks_of(A, "block:1"));
     }
 
     #[test]
@@ -1050,5 +1182,156 @@ mod tests {
             watch.server.seen().sessions,
             [(A.to_owned(), Some(Vec::new()))]
         );
+    }
+
+    #[test]
+    fn a_block_is_closed_only_when_the_server_says_so_and_is_told_so_once() {
+        let mut watch = watching();
+        watch.viewed(A, 2, &["block:1", "block:3"]);
+        watch.viewed(A, 3, &[]);
+        assert!(watch.server.seen().closed.is_empty(), "lost, not closed");
+        let block = json!({"block_id": "block:3"});
+        watch.event(in_session(A, "block_closed", block));
+        assert_eq!(
+            watch.server.seen().closed,
+            HashSet::from(["block:3".into()])
+        );
+        watch.server.told();
+        assert!(watch.server.seen().closed.is_empty());
+    }
+
+    #[test]
+    fn a_block_that_went_to_another_session_was_not_closed() {
+        let mut watch = watching();
+        let block = json!({"block_id": "block:1"});
+        watch.event(in_session(A, "block_closed", block.clone()));
+        watch.event(in_session(B, "block_created", block));
+        assert!(watch.server.seen().closed.is_empty());
+    }
+
+    #[test]
+    fn the_blocks_of_a_session_that_was_ended_were_closed() {
+        let mut watch = watching();
+        // As a 1.1.0 server ends one.
+        watch.event(in_session(
+            A,
+            "block_closed",
+            json!({"block_id": "block:1"}),
+        ));
+        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        let seen = watch.server.seen();
+        assert_eq!(seen.sessions, [(A.to_owned(), None)]);
+        assert_eq!(seen.closed, HashSet::from(["block:1".into()]));
+    }
+
+    #[test]
+    fn a_session_known_to_be_gone_before_its_blocks_were_closed_closed_them_too() {
+        let mut watch = watching();
+        // An answer overtakes the events that came while it was waited for.
+        watch.take(Input::Gone(A));
+        let block = json!({"block_id": "block:1"});
+        watch.event(in_session(A, "block_closed", block));
+        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        let seen = watch.server.seen();
+        assert_eq!(seen.sessions, [(A.to_owned(), None)]);
+        assert_eq!(seen.closed, HashSet::from(["block:1".into()]));
+    }
+
+    #[test]
+    fn a_block_that_moved_while_events_were_dropped_was_not_closed() {
+        let mut watch = watching();
+        watch.seq += 1;
+        let block = json!({"block_id": "block:1"});
+        watch.event(in_session(A, "block_closed", block.clone()));
+        watch.event(in_session(A, "block_closed", block));
+        watch.viewed(B, 2, &["block:2", "block:1"]);
+        assert!(watch.server.seen().closed.is_empty());
+    }
+
+    #[test]
+    fn a_session_a_server_came_back_without_closed_nothing() {
+        let mut watch = watching();
+        let list = json!({"sessions": []});
+        watch.take(Input::Listed {
+            list: &list,
+            seq: 0,
+        });
+        let seen = watch.server.seen();
+        assert_eq!(seen.sessions, [(A.to_owned(), None)]);
+        assert!(seen.closed.is_empty());
+    }
+
+    fn status(session: &str, name: &str, told: Value) -> Value {
+        let fields = json!({"block_id": "block:1", "creator_name": CREATOR,
+            "name": name, "payload": told});
+        in_session(session, "block_event", fields)
+    }
+
+    #[test]
+    fn a_terminal_s_program_is_asked_for_and_then_follows_what_it_says() {
+        let mut watch = watching();
+        let program = |app: &str, working| Program {
+            app: app.into(),
+            working,
+            ..Program::default()
+        };
+        watch.take(Input::Program {
+            block: "block:1",
+            program: Some(program("claude-code", false)),
+        });
+        let known = |watch: &Watch| watch.server.seen().programs.get("block:1").cloned();
+        assert_eq!(known(&watch), Some(program("claude-code", false)));
+        let said = json!({"record": {"app": "claude-code", "state": "working"}});
+        watch.event(status(A, "program_status_changed", said));
+        assert_eq!(known(&watch), Some(program("claude-code", true)));
+        let part = json!({"id": "task", "record": {"app": "cargo", "state": "done"}});
+        watch.event(status(A, "program_status_changed", part));
+        watch.event(status(
+            A,
+            "program_status_removed",
+            json!({"ids": ["task"]}),
+        ));
+        assert_eq!(known(&watch), Some(program("claude-code", true)));
+        watch.event(status(A, "program_status_removed", json!({"ids": [""]})));
+        assert_eq!(known(&watch), None);
+    }
+
+    #[test]
+    fn a_block_s_maker_is_the_terminal_its_client_runs_in() {
+        let mut watch = watching();
+        // As a 1.1.0 server tells a `rex run`.
+        let client = json!({"client_id": "client:1", "principal": {"kind": "peer", "pid": 42}});
+        let event = json!({"type": "client_joined", "payload": {"client": client}});
+        assert_eq!(joined(&event), Some(("client:1", 42)));
+        assert_eq!(
+            joined(&json!({"type": "client_left", "payload": {"client": client}})),
+            None
+        );
+        watch.event(event);
+        watch.take(Input::Client {
+            id: "client:1",
+            block: "block:1",
+        });
+        let made = |watch: &mut Watch, block: &str, owner: &str, reason: &str| {
+            watch.event(in_session(A, "block_created", json!({"block_id": block})));
+            let owned = json!({"block_id": block, "owner": owner, "reason": reason});
+            watch.event(in_session(A, "block_owner_changed", owned));
+            watch.server.seen().makers.get(block).cloned()
+        };
+        assert_eq!(
+            made(&mut watch, "block:8", "client:1", "create").as_deref(),
+            Some("block:1")
+        );
+        assert_eq!(made(&mut watch, "block:9", "client:2", "create"), None);
+        assert_eq!(made(&mut watch, "block:7", "client:1", "claim"), None);
+        watch.event(json!({"type": "client_left", "payload": {"client_id": "client:1"}}));
+        assert_eq!(made(&mut watch, "block:6", "client:1", "create"), None);
+        assert_eq!(watch.server.seen().makers["block:8"], "block:1");
+        watch.event(in_session(
+            A,
+            "block_closed",
+            json!({"block_id": "block:8"}),
+        ));
+        assert!(watch.server.seen().makers.is_empty());
     }
 }

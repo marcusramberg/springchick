@@ -43,6 +43,7 @@ use sc_shell_model::{persist, ShellModel};
 use tracing::{debug, info, trace, warn};
 
 use crate::arrange::ArrangeState;
+use crate::opening::Opening;
 use crate::ui_state::{ToplevelId, UiState, ZoomOrigin};
 use crate::workspaces::Workspaces;
 use crate::{
@@ -74,12 +75,9 @@ pub(crate) struct AppToplevel {
     pub oversize: bool,
     /// First frame it floated; the fade-in counts from here.
     pub shown_at: Option<std::time::Instant>,
-    /// From its launch ([`Launching::left_of`]), for when it joins a row.
-    pub left_of: Option<usize>,
-    /// The window it came from while that wasn't in front: it joins right
-    /// of it without taking the focus.
-    pub after: Option<usize>,
-    /// When it was registered, for [`State::rehome`].
+    /// For when it is placed ([`State::place`]).
+    pub opening: Opening,
+    /// When it was registered, for [`State::reopen`].
     pub opened_at: std::time::Instant,
 }
 
@@ -93,9 +91,9 @@ pub(crate) struct Launching {
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,
-    /// Shift+Enter in the omnibar: the window that was focused then, which
-    /// this one opens left of.
-    pub left_of: Option<usize>,
+    pub opening: Opening,
+    /// The session and block of a page, which it opens the window of.
+    pub block: Option<(String, String)>,
 }
 
 impl Launching {
@@ -553,8 +551,8 @@ pub(crate) struct State {
         crate::ui_state::UiState,
         crate::workspaces::RowId,
     )>,
-    /// The Rex session and block behind a window; see [`crate::rex`].
-    pub rex_windows: HashMap<usize, (String, String)>,
+    /// The Rex block each window is; see [`crate::rex_blocks`].
+    pub rex_windows: HashMap<usize, sc_rex::place::Shown>,
     pub rex: crate::rex::Rex,
     pub web: crate::web::Web,
     /// While fingers swipe the columns or between workspaces.

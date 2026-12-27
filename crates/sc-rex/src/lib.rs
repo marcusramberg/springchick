@@ -18,6 +18,7 @@ pub mod page;
 pub mod place;
 pub mod ports;
 pub mod probe;
+pub mod program;
 pub mod proto;
 pub mod sessions;
 pub mod tailnet;
@@ -27,6 +28,7 @@ mod transport;
 pub mod verbs;
 pub mod view;
 pub mod watch;
+pub mod wayland;
 
 pub use io::{Control, Data, Error};
 pub use transport::{connect, https, remote, Hangup, Link, Transport};

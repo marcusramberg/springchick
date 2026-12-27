@@ -153,6 +153,20 @@ pub fn added(answer: &str) -> Result<String, String> {
     made.ok_or_else(|| "the session did not say which page it made".to_owned())
 }
 
+/// The command that has springchick make a page. It opens beside the window
+/// of the block the command runs in, wherever that block's server is.
+pub fn opens(url: Option<&str>) -> Vec<String> {
+    ["springchick", "page", url.unwrap_or(BLANK)]
+        .map(str::to_owned)
+        .into()
+}
+
+pub fn opened(answer: &str) -> Result<String, String> {
+    let made = answer.trim().strip_prefix("ok ");
+    made.and_then(|made| id("block", made))
+        .ok_or_else(|| "springchick did not say which page it made".to_owned())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opener {
     Host,
@@ -600,6 +614,17 @@ mod tests {
         ] {
             assert!(added(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_springchick_is_asked_for_an_address_or_a_blank_page() {
+        assert_eq!(
+            opens(Some("https://example.com/a?b=c")),
+            ["springchick", "page", "https://example.com/a?b=c"]
+        );
+        assert_eq!(opens(None), ["springchick", "page", "about:blank"]);
+        assert_eq!(opened(&format!("ok {BLOCK}\n")), Ok(BLOCK.to_owned()));
+        assert!(opened("ok\n").is_err());
     }
 
     #[test]

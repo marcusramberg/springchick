@@ -2,13 +2,15 @@
 
 use serde_json::Value;
 
-use crate::proto::{terminal, web};
+use crate::proto::{terminal, wayland, web};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {
     #[default]
     Terminal,
     Web,
+    /// A window of an app that runs on some desktop.
+    Wayland,
 }
 
 impl Kind {
@@ -16,8 +18,15 @@ impl Kind {
         match about["creator_name"].as_str()? {
             terminal::CREATOR => Some(Kind::Terminal),
             web::CREATOR => Some(Kind::Web),
+            wayland::CREATOR => Some(Kind::Wayland),
             _ => None,
         }
+    }
+
+    /// Whether any client can open a window on the block: what it shows is
+    /// the server's. A Wayland window is its own desktop's alone.
+    pub fn portable(self) -> bool {
+        self != Kind::Wayland
     }
 }
 
@@ -29,6 +38,8 @@ pub struct Block {
     /// The block it is stacked directly under, as the lower part of a
     /// split in the vertical direction; `None` at the top of its column.
     pub over: Option<String>,
+    /// It shares its Rex window with no other block.
+    pub alone: bool,
 }
 
 /// A block whose creator is down (`availability`) comes back by itself under
@@ -43,12 +54,14 @@ pub fn terminals(view: &Value) -> Vec<Block> {
 
 fn shown(view: &Value, wanted: impl Fn(Kind) -> bool) -> Vec<Block> {
     let mut found = Vec::new();
-    let layers = view["windows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|window| window["layers"].as_array().into_iter().flatten());
-    for layer in layers {
+    let windows = view["windows"].as_array().into_iter().flatten();
+    let layers = windows.flat_map(|window| {
+        let layers = window["layers"].as_array().map_or(&[][..], Vec::as_slice);
+        let held = |layer: &Value| layer["blocks"].as_array().map_or(0, Vec::len);
+        let alone = layers.iter().map(held).sum::<usize>() == 1;
+        layers.iter().map(move |layer| (layer, alone))
+    });
+    for (layer, alone) in layers {
         let mut columns = columns(&layer["layout"]);
         let blocks = layer["blocks"].as_array().map_or(&[][..], Vec::as_slice);
         let unplaced = blocks.iter().filter_map(|b| b["block_id"].as_str());
@@ -68,6 +81,7 @@ fn shown(view: &Value, wanted: impl Fn(Kind) -> bool) -> Vec<Block> {
                         label: about["label"].as_str().unwrap_or_default().to_owned(),
                         kind,
                         over: over.replace(id.to_owned()),
+                        alone,
                     });
                 }
             }
@@ -232,6 +246,28 @@ mod tests {
         let other = &mut view["windows"][0]["layers"][0]["blocks"][1];
         other["creator_name"] = "com.example.web".into();
         assert_eq!(seen(&view).len(), 1);
+    }
+
+    #[test]
+    fn a_window_of_a_desktop_is_the_one_kind_other_clients_cannot_open() {
+        let mut view = beside();
+        view["windows"][0]["layers"][0]["blocks"][1]["creator_name"] = "com.fjordxy.wayland".into();
+        assert_eq!(seen(&view)[1], (PAGE.to_owned(), Kind::Wayland, None));
+        assert!(!Kind::Wayland.portable());
+        assert!(Kind::Terminal.portable() && Kind::Web.portable());
+    }
+
+    #[test]
+    fn a_block_is_alone_only_when_no_layer_of_its_window_holds_another() {
+        let block = |id: &str| json!({"block_id": id, "creator_name": CREATOR});
+        let layer = |id: &str| json!({"layout": {"block_id": id}, "blocks": [block(id)]});
+        let view = json!({"windows": [
+            {"layers": [layer("a")]},
+            {"layers": [layer("b"), layer("floating")]},
+        ]});
+        let alone = |view: &Value| -> Vec<bool> { blocks(view).iter().map(|b| b.alone).collect() };
+        assert_eq!(alone(&view), [true, false, false]);
+        assert_eq!(alone(&beside()), [false, false]);
     }
 
     #[test]

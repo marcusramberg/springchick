@@ -14,6 +14,7 @@ use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, info, warn};
 
 use crate::notices::Said;
+use crate::opening::Opening;
 use crate::rex::RexNews;
 use crate::state::State;
 use crate::ui_state::{self, ToplevelId};
@@ -39,6 +40,8 @@ pub(crate) struct Web {
     forwards: HashMap<String, (u64, Child)>,
     numbered: u64,
     ports: HashMap<String, HashMap<String, Vec<u16>>>,
+    /// How each block asked for last is to open.
+    openings: HashMap<String, Opening>,
     press: Option<(ToplevelId, Button, Instant)>,
 }
 
@@ -72,7 +75,12 @@ fn block_id(block: &str) -> String {
 }
 
 impl State {
-    pub(crate) fn open_web(&mut self, block: &str, port: Option<u16>) -> Result<(), String> {
+    pub(crate) fn open_web(
+        &mut self,
+        block: &str,
+        port: Option<u16>,
+        opening: Opening,
+    ) -> Result<(), String> {
         let block = block_id(block);
         if browser::app_id(&block).is_none() {
             return Err(format!("{block} is no block id"));
@@ -84,6 +92,7 @@ impl State {
         let target = forward::choose(known, port).map_err(|refusal| refusal.says())?;
         let on = self.web.webs.port(&block);
         let forward = forward::command(&endpoint, &session, &block, target, on);
+        self.web.openings.insert(block.clone(), opening);
         let effects = self.web.webs.transition(Event::Open {
             block,
             label,
@@ -108,10 +117,15 @@ impl State {
                     }
                 }
                 Effect::Focus(window) => {
-                    self.raise_toplevel_centered(window, true);
-                    self.needs_render = true;
+                    let block = self.web.webs.block_of(window);
+                    let opening = block.and_then(|block| self.web.openings.get(block));
+                    if !matches!(opening, Some(Opening::Behind(_))) {
+                        self.raise_toplevel_centered(window, true);
+                        self.needs_render = true;
+                    }
                 }
                 Effect::Stop(block) => {
+                    self.web.openings.remove(&block);
                     if let Some((_, child)) = self.web.forwards.remove(&block) {
                         info!(block, "stopping a web block's forward");
                         interrupt(&child);
@@ -254,7 +268,9 @@ impl State {
             ..Default::default()
         };
         let command = sc_catalog::LaunchCommand { argv, cwd: None };
-        self.launch_with(&entry, Some(command), &app_id, sc_layout::Side::Right)
+        let opening = self.web.openings.get(block).copied();
+        let opening = opening.unwrap_or(Opening::FRONT);
+        self.launch_with(&entry, Some(command), &app_id, opening)
     }
 
     pub(crate) fn web_window_came(&mut self, id: ToplevelId, app_id: &str) {

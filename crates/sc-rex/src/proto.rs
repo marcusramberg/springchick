@@ -36,6 +36,7 @@ pub mod terminal {
     /// A terminal block's `creator_name`.
     pub const CREATOR: &str = "com.superlogical.terminal";
     pub const RESIZE: &str = "com.superlogical.terminal.resize";
+    pub const PROGRAM_STATUS: &str = "com.superlogical.terminal.program_status";
     pub const TITLE: &str = "com.superlogical.terminal.title";
     pub const WRITE: &str = "com.superlogical.terminal.write";
 }
@@ -43,6 +44,13 @@ pub mod terminal {
 pub mod web {
     pub const CREATOR: &str = "com.fjordxy.web";
     pub const PAGE: &str = "com.fjordxy.web.page";
+}
+
+/// Declared by `share/wayland.lua`.
+pub mod wayland {
+    pub const CREATOR: &str = "com.fjordxy.wayland";
+    pub const WINDOW: &str = "com.fjordxy.wayland.window";
+    pub const ABOUT: &str = "com.fjordxy.wayland.about";
 }
 
 /// A failed call. Branch on `code`; `message` is for people and its wording

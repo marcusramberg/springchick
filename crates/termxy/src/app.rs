@@ -586,9 +586,11 @@ impl App {
     fn launch_from(&self, block: Option<&str>, launch: Launch) {
         let win = block.and_then(|block| self.windows.iter().find(|w| w.block == block));
         if let (Some(win), Some(activation)) = (win, &self.activation) {
+            // A serial says the person pressed for it, not a program.
+            let pressed = self.seat.as_ref().filter(|_| launch.asked.is_none());
             let request = RequestData {
                 app_id: None,
-                seat_and_serial: self.seat.as_ref().map(Seat::with_serial),
+                seat_and_serial: pressed.map(Seat::with_serial),
                 surface: Some(win.window.wl_surface().clone()),
                 udata: launch,
             };
