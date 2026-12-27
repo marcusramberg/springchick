@@ -106,9 +106,11 @@ namespace
                 return add(asked["fields"].toObject());
             }
             if (op == "change") {
+                m_pending = {};
                 return change(asked["id"].toString(), asked["fields"].toObject());
             }
             if (op == "remove") {
+                m_pending = {};
                 return remove(asked["id"].toString());
             }
             if (op == "generate") {

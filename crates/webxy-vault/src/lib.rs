@@ -2,6 +2,7 @@
 
 pub mod flow;
 pub mod names;
+pub mod pwdxy;
 pub mod refusal;
 pub mod secret;
 pub mod wire;

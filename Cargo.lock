@@ -3669,6 +3669,7 @@ dependencies = [
  "sc-controls-switches",
  "sc-controls-tailscale",
  "sc-controls-wifi",
+ "sc-fingerprint",
  "sc-fonts",
  "sc-skia",
  "skia-safe",
@@ -5441,7 +5442,10 @@ dependencies = [
  "sc-controls-server",
  "sc-fingerprint",
  "sc-ipc",
+ "serde",
  "serde_json",
+ "wayland-client",
+ "wayland-protocols",
  "webxy-vault",
 ]
 

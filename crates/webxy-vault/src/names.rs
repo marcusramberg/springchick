@@ -22,6 +22,13 @@ pub fn host(origin: &str) -> &str {
     origin.split_once("://").map_or(origin, |(_, host)| host)
 }
 
+/// The host an entry's address leads to, whatever else is written in it.
+pub fn site_host(address: &str) -> &str {
+    let rest = host(address);
+    let host = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
+    host.rsplit_once('@').map_or(host, |(_, host)| host)
+}
+
 /// A host in little room keeps its end, which says whose it is.
 pub fn short_host(host: &str, longest: usize) -> String {
     let count = host.chars().count();
@@ -41,6 +48,16 @@ mod tests {
         assert_eq!(plain("fox"), "fox");
         assert_eq!(plain("fox\n\u{202e}moc.knab\u{200b}"), "foxmoc.knab");
         assert_eq!(plain(&"x".repeat(500)).chars().count(), 49);
+    }
+
+    #[test]
+    fn an_address_dressed_up_as_another_still_says_where_it_leads() {
+        assert_eq!(site_host("https://a.test/login"), "a.test");
+        assert_eq!(
+            site_host("https://bank.example@evil.test/#bank"),
+            "evil.test"
+        );
+        assert_eq!(site_host("a.test:8443"), "a.test:8443");
     }
 
     #[test]

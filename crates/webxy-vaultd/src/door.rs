@@ -5,11 +5,17 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use webxy_vault::wire::Said;
+use serde::de::DeserializeOwned;
+use webxy_vault::flow::Peer;
+use webxy_vault::pwdxy::Face;
+
+use crate::asker;
 
 /// Each and what nixpkgs' `wrapProgram` renames it to.
-pub const WEBXY: [&str; 2] = ["webxy", ".webxy-wrapped"];
-pub const SHELL: [&str; 2] = ["springchick", ".springchick-wrapped"];
+const WEBXY: [&str; 2] = ["webxy", ".webxy-wrapped"];
+const TERMINAL: [&str; 2] = ["pwdxy", ".pwdxy-wrapped"];
+const WINDOW: [&str; 2] = ["pwdxy-window", ".pwdxy-window-wrapped"];
+const SHELL: [&str; 2] = ["springchick", ".springchick-wrapped"];
 const LONGEST: u64 = 1024 * 1024;
 const WRITE: Duration = Duration::from_secs(2);
 
@@ -48,29 +54,60 @@ pub fn listen(runtime: &Path) -> Result<UnixListener, String> {
     UnixListener::bind(&path).map_err(|e| fail(&path, &e))
 }
 
-fn exe_of(stream: &UnixStream) -> io::Result<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Caller {
+    Webxy,
+    Pwdxy(Peer),
+}
+
+fn caller(exe: &Path, agent: &Path, by: impl FnOnce() -> String) -> Option<Caller> {
+    if is_client(exe, agent, &WEBXY) {
+        return Some(Caller::Webxy);
+    }
+    let face = [(Face::Terminal, &TERMINAL), (Face::Window, &WINDOW)]
+        .into_iter()
+        .find(|(_, names)| is_client(exe, agent, *names))?
+        .0;
+    Some(Caller::Pwdxy(Peer { face, by: by() }))
+}
+
+fn exe_of(stream: &UnixStream) -> io::Result<(u32, PathBuf)> {
     let peer = rustix::net::sockopt::socket_peercred(stream)?;
     if peer.uid.as_raw() != me()? {
         return Err(io::Error::other("another user"));
     }
-    fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_nonzero()))
+    let pid = peer.pid.as_raw_nonzero();
+    Ok((
+        pid.get().unsigned_abs(),
+        fs::read_link(format!("/proc/{pid}/exe"))?,
+    ))
 }
 
-pub fn admit(stream: &UnixStream, agent: &Path, names: &[&str]) -> Result<(), String> {
-    let exe = exe_of(stream).map_err(|e| e.to_string())?;
-    if !is_client(&exe, agent, names) {
-        return Err(format!(
-            "{} is not the {} beside this agent",
-            exe.display(),
-            names[0]
-        ));
-    }
+fn bounded(stream: &UnixStream) -> Result<(), String> {
     stream
         .set_write_timeout(Some(WRITE))
         .map_err(|e| e.to_string())
 }
 
-pub fn hear(stream: UnixStream, mut each: impl FnMut(Said)) {
+pub fn admit(stream: &UnixStream, agent: &Path) -> Result<Caller, String> {
+    let (pid, exe) = exe_of(stream).map_err(|e| e.to_string())?;
+    let caller = caller(&exe, agent, || asker::of(pid)).ok_or_else(|| {
+        let exe = exe.display();
+        format!("{exe} is not the webxy, pwdxy or pwdxy-window beside this agent")
+    })?;
+    bounded(stream).map(|()| caller)
+}
+
+pub fn admit_shell(stream: &UnixStream, agent: &Path) -> Result<(), String> {
+    let (_, exe) = exe_of(stream).map_err(|e| e.to_string())?;
+    if !is_client(&exe, agent, &SHELL) {
+        let exe = exe.display();
+        return Err(format!("{exe} is not the springchick beside this agent"));
+    }
+    bounded(stream)
+}
+
+pub fn hear<S: DeserializeOwned>(stream: UnixStream, mut each: impl FnMut(S)) {
     let mut from = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -100,5 +137,22 @@ mod tests {
         assert!(!may("/nix/store/a/bin/webxy-proxy"));
         assert!(!may("/home/fox/webxy"));
         assert!(!may("/nix/store/a/bin/springchick"));
+    }
+
+    #[test]
+    fn a_terminal_is_told_from_the_window_by_its_program_and_not_by_its_word() {
+        let agent = Path::new("/nix/store/a/bin/webxy-vaultd");
+        let face = |exe: &str| match caller(Path::new(exe), agent, String::new) {
+            Some(Caller::Pwdxy(peer)) => Some(peer.face),
+            _ => None,
+        };
+        assert_eq!(face("/nix/store/a/bin/pwdxy"), Some(Face::Terminal));
+        assert_eq!(face("/nix/store/a/bin/pwdxy-window"), Some(Face::Window));
+        assert_eq!(
+            face("/nix/store/a/bin/.pwdxy-window-wrapped"),
+            Some(Face::Window)
+        );
+        assert_eq!(face("/nix/store/b/bin/pwdxy-window"), None);
+        assert_eq!(face("/nix/store/a/bin/webxy"), None);
     }
 }

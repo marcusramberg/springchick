@@ -13,5 +13,8 @@ sc-config = { path = "../sc-config" }
 sc-fingerprint = { path = "../sc-fingerprint", default-features = false }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"
-rustix = { version = "1", features = ["net", "process", "time"] }
+rustix = { version = "1", features = ["event", "net", "process", "time"] }
 serde_json = "1"
+serde = "1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }

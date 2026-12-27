@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod asker;
+mod clipboard;
 mod core;
 mod door;
 mod drawer;
@@ -18,19 +20,20 @@ use rustix::process::{set_dumpable_behavior, DumpableBehavior};
 use rustix::time::{clock_gettime, ClockId};
 use sc_fingerprint::verify;
 use screen::Heard;
-use webxy_vault::flow::{Client, Do, Event, Flow, Now, Screen, Sensor};
-use webxy_vault::wire;
+use serde::Serialize;
+use webxy_vault::flow::{copied, Client, Do, Event, Flow, Now, Screen, Sensor};
+use webxy_vault::{pwdxy, wire};
 
 const USAGE: &str = "\
-webxy-vaultd: keeps a KeePassXC vault for webxy's passkeys
+webxy-vaultd: keeps a KeePassXC vault for webxy and pwdxy
 
   webxy-vaultd --vault FILE.kdbx [--core PROGRAM]
 
   --vault    the vault to use
   --core     the program that opens it (default: webxy-vault-core beside this one)
 
-springchick's drawer asks for the vault's password, the first time a site wants
-a passkey in webxy. A fingerprint or the password approves each use after that.
+springchick's drawer asks for the vault's password the first time it is needed.
+After that, a fingerprint or the password approves.
 ";
 
 const TICK: Duration = Duration::from_secs(1);
@@ -40,6 +43,8 @@ const DOUBT: Duration = Duration::from_secs(5);
 enum Input {
     Came(UnixStream),
     Flow(Event),
+    /// It opened, or closed.
+    Drawer(bool),
     Screen(Heard),
     CoreEnded,
 }
@@ -98,6 +103,12 @@ fn now() -> Now {
     Now::new(now.tv_sec as u64, now.tv_nsec as u32)
 }
 
+fn tell(clients: &HashMap<Client, UnixStream>, client: Client, told: &impl Serialize) {
+    if let Some(mut stream) = clients.get(&client) {
+        let _ = stream.write_all(wire::line(told).as_bytes());
+    }
+}
+
 fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
     let agent = std::env::current_exe().map_err(|e| format!("/proc/self/exe: {e}"))?;
     let core = core.unwrap_or_else(|| agent.with_file_name("webxy-vault-core"));
@@ -117,7 +128,7 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
     })
     .map_err(|e| format!("{}: {e}", core.display()))?;
 
-    let publisher = drawer::serve(agent.clone(), tx.clone())
+    let panel = drawer::serve(agent.clone(), tx.clone())
         .map_err(|e| format!("the drawer's socket: {e}"))?;
     let mut asked = None;
 
@@ -142,6 +153,7 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
     let mut clients: HashMap<Client, UnixStream> = HashMap::new();
     let mut last: Client = 0;
     let mut doubt: Option<Now> = None;
+    let mut held: Option<clipboard::Held> = None;
     loop {
         let input = match rx.recv_timeout(TICK) {
             Ok(input) => Some(input),
@@ -161,19 +173,34 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                 return Err(format!("{} ended", core.display()));
             }
             Some(Input::Came(stream)) => {
-                match door::admit(&stream, &agent, &door::WEBXY).and_then(|()| {
+                match door::admit(&stream, &agent).and_then(|caller| {
                     let hears = stream.try_clone().map_err(|e| e.to_string())?;
                     last += 1;
-                    Ok((last, hears))
+                    Ok((last, hears, caller))
                 }) {
-                    Ok((client, hears)) => {
+                    Ok((client, hears, caller)) => {
+                        let welcome = pwdxy::Told::Welcome {
+                            vault: vault.to_string_lossy().into_owned(),
+                        };
+                        if matches!(caller, door::Caller::Pwdxy(_)) {
+                            let _ = (&stream).write_all(wire::line(&welcome).as_bytes());
+                        }
                         clients.insert(client, stream);
                         let back = tx.clone();
                         thread::spawn(move || {
-                            door::hear(hears, |said| {
-                                let _ = back.send(Input::Flow(Event::Said(client, said)));
-                            });
-                            let _ = back.send(Input::Flow(Event::Gone(client)));
+                            let send = |event| {
+                                let _ = back.send(Input::Flow(event));
+                            };
+                            match caller {
+                                door::Caller::Webxy => {
+                                    door::hear(hears, |said| send(Event::Said(client, said)));
+                                }
+                                door::Caller::Pwdxy(peer) => {
+                                    send(Event::Came(client, peer));
+                                    door::hear(hears, |said| send(Event::Asked(client, said)));
+                                }
+                            }
+                            send(Event::Gone(client));
                         });
                     }
                     Err(why) => eprintln!("webxy-vaultd: turned away: {why}"),
@@ -191,12 +218,21 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                 };
                 todo.extend(flow.on(Event::Screen(screen), now));
             }
+            Some(Input::Drawer(open)) => {
+                if let Some(id) = flow.question().map(|question| question.id) {
+                    let event = match open {
+                        true => Event::Drawer(id),
+                        false => Event::DrawerGone(id),
+                    };
+                    todo.extend(flow.on(event, now));
+                }
+            }
             Some(Input::Flow(event)) => {
                 match event {
                     Event::Gone(client) => {
                         clients.remove(&client);
                     }
-                    Event::Said(..) => match sc_config::try_load() {
+                    Event::Said(..) | Event::Asked(..) => match sc_config::try_load() {
                         Ok(config) => flow.lock_after(config.vault_lock.after()),
                         Err(why) => eprintln!(
                             "webxy-vaultd: the config was not read, and the lock stays as it was: {why}"
@@ -210,19 +246,37 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
         // Before the drawer opens on it.
         let question = flow.question();
         if question != asked {
-            publisher.publish(Some(&drawer::model(question.as_ref())));
+            panel
+                .publisher
+                .publish(Some(&drawer::model(question.as_ref())));
             asked = question;
         }
         for one in todo {
             let op = match one {
                 Do::Tell(client, told) => {
-                    if let Some(stream) = clients.get_mut(&client) {
-                        let _ = stream.write_all(wire::line(&told).as_bytes());
-                    }
+                    tell(&clients, client, &told);
+                    continue;
+                }
+                Do::Reply(client, told) => {
+                    tell(&clients, client, &told);
+                    continue;
+                }
+                Do::Copy(client, text, field) => {
+                    // What was copied before is taken away first.
+                    drop(held.take());
+                    let clears = field.is_secret().then_some(pwdxy::CLEARS);
+                    let told = match clipboard::copy(text, clears) {
+                        Ok(copy) => {
+                            held = Some(copy);
+                            copied(field)
+                        }
+                        Err(said) => pwdxy::Told::Failed { said },
+                    };
+                    tell(&clients, client, &told);
                     continue;
                 }
                 Do::OpenDrawer(id) => {
-                    drawer::open(id, tx.clone());
+                    panel.open(id);
                     continue;
                 }
                 Do::Read(read) => {
@@ -244,6 +298,13 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                 Do::Login { origin, id } => core::Op::Login { origin, id },
                 Do::Compare(login) => core::Op::Compare(login),
                 Do::Save(login, id) => core::Op::Save(login, id),
+                Do::List => core::Op::List,
+                Do::Look(entry) => core::Op::Look(entry),
+                Do::Give { id, field } => core::Op::Give { id, field },
+                Do::Add(fields) => core::Op::Add(fields),
+                Do::Change { id, fields } => core::Op::Change { id, fields },
+                Do::Remove(id) => core::Op::Remove(id),
+                Do::Generate => core::Op::Generate,
                 Do::Drop => core::Op::Drop,
                 Do::Forget => core::Op::Forget,
             };
