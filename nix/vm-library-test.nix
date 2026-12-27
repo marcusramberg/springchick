@@ -9,8 +9,8 @@
 let
   inherit (import ./test-support.nix { inherit self pkgs; }) mkTest phone;
 
-  # A category nothing else declares. foot's entries are System, so the
-  # folders are exactly [Game, System].
+  # A category nothing else declares. webxy's own entry is Network and foot's
+  # are System, so the folders are exactly [Network, Game, System].
   gameApp =
     name:
     pkgs.makeDesktopItem {
@@ -78,13 +78,13 @@ mkTest {
         panel's title band."""
         return (col(i % COLS), int(row(i // COLS) + TITLE_H))
 
-    # An empty home opens on the library, so the first tap already lands on
-    # tile 0. Game sorts before System.
+    # An empty home opens on the library, so the first tap already lands on a
+    # tile.
     dbg("settle 2000")
     machine.screenshot("01-library-page")
-    dbg(f"tap {col(0)} {row(0)}")
+    dbg(f"tap {col(1)} {row(0)}")
     machine.wait_until_succeeds(
-        f"{JOURNAL} | grep -qE 'folder opened index=0 name=Game members=2'", timeout=15
+        f"{JOURNAL} | grep -qE 'folder opened index=1 name=Game members=2'", timeout=15
     )
     dbg("settle 2000")
     machine.screenshot("02-folder-open")
