@@ -122,7 +122,7 @@ def entries(ask, cli, vault, check):
     check("a list holds no password, whatever an entry is called",
           "{PASSWORD}" in every and not any(pw in text for pw in ("hidden-pw", "old-secret", "\\u00e9\\u00e9n-pw", made)), text)
     one = every["Havn Forge"]
-    check("it says whose and where", (one["name"], one["site"], one["code"]) == ("ada", add["site"], False), one)
+    check("it says whose and where", (one["name"], one["site"], "code" in one) == ("ada", add["site"], False), one)
     check("a passkey is among them", any("passkey" in e for e in every.values()))
 
     found = ask("look", entry="havn forge")
@@ -163,7 +163,7 @@ def entries(ask, cli, vault, check):
 def coded(ask, check):
     """The vault with a code in every login, no history and no recycle bin."""
     every = ask("list")["entries"]
-    check("a login with a code says so", all(e["code"] for e in every), every)
+    check("a login with a code says how long one lasts", all(e["code"] == 30 for e in every), every)
     one = next(e for e in every if e["title"] == "Made")
     ask("look", entry=one["id"])
     got = ask("give", id=one["id"], field="code")

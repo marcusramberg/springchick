@@ -1,16 +1,17 @@
-/// A site chose this name: it may not move or hide the words around it.
-pub fn plain(name: &str) -> String {
-    const LONGEST: usize = 48;
+/// Without what would move or hide the words around it, on a screen or a terminal.
+pub fn visible(name: &str) -> String {
     let hides = |c: char| {
         c.is_control()
             || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
                 | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
     };
-    let mut kept: String = name
-        .chars()
-        .filter(|c| !hides(*c))
-        .take(LONGEST + 1)
-        .collect();
+    name.chars().filter(|c| !hides(*c)).collect()
+}
+
+/// A site chose this name: it may not rewrite the question it is in.
+pub fn plain(name: &str) -> String {
+    const LONGEST: usize = 48;
+    let mut kept: String = visible(name).chars().take(LONGEST + 1).collect();
     if kept.chars().count() > LONGEST {
         kept.pop();
         kept.push('…');

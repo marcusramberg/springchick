@@ -51,8 +51,9 @@ pub struct Entry {
     pub title: String,
     pub name: String,
     pub site: String,
-    /// It makes one-time codes.
-    pub code: bool,
+    /// It makes one-time codes, and each lasts this many seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u32>,
     /// Since when it has its passkey, in seconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey: Option<i64>,
@@ -65,9 +66,15 @@ impl Entry {
     pub fn kinds(&self) -> String {
         let kinds = [
             self.passkey.is_some().then_some("passkey"),
-            self.code.then_some("code"),
+            self.code.is_some().then_some("code"),
         ];
         kinds.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
+    /// What is left of the code that is good at `now`, in seconds since 1970.
+    pub fn code_left(&self, now: u64) -> Option<u32> {
+        let step = self.code.filter(|step| *step > 0)?;
+        Some(step - (now % u64::from(step)) as u32)
     }
 
     pub fn matches(&self, search: &str) -> bool {
@@ -179,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_list_has_no_place_for_a_password() {
-        let entry = r#"{"id":"1","title":"a","name":"b","site":"c","code":true,"changed":7,"password":"swordfish"}"#;
+        let entry = r#"{"id":"1","title":"a","name":"b","site":"c","code":30,"changed":7,"password":"swordfish"}"#;
         let entry: Entry = serde_json::from_str(entry).unwrap();
         assert!(!line(&Told::Entries(vec![entry])).contains("swordfish"));
     }
@@ -200,7 +207,7 @@ mod tests {
             name: "ada".into(),
             site: "https://git.havn.example".into(),
             passkey: Some(1),
-            code: true,
+            code: Some(30),
             ..Entry::default()
         };
         for found in ["", "havn", "FORGE ", "Ada", "git."] {
@@ -208,5 +215,9 @@ mod tests {
         }
         assert!(!entry.matches("router"));
         assert_eq!(entry.kinds(), "passkey · code");
+        assert_eq!(
+            (entry.code_left(60), entry.code_left(89)),
+            (Some(30), Some(1))
+        );
     }
 }

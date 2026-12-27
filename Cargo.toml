@@ -30,6 +30,7 @@ members = [
   "crates/webxy-block",
   "crates/webxy-vault",
   "crates/webxy-vaultd",
+  "crates/pwdxy",
   "crates/sc-osk",
   "crates/sc-notices",
   "crates/sc-status",

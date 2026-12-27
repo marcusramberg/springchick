@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(read(r#"{"refused":28}"#), Answer::Refused(28));
         assert_eq!(read(r#"{"matches":2}"#), Answer::Matches(2));
         assert_eq!(read(r#"{"done":true}"#), Answer::Done);
-        let entry = r#"{"id":"1","title":"a","name":"b","site":"c","code":false,"changed":7}"#;
+        let entry = r#"{"id":"1","title":"a","name":"b","site":"c","code":30,"changed":7}"#;
         let one: Entry = serde_json::from_str(entry).unwrap();
         assert_eq!(
             read(&format!(r#"{{"entries":[{entry}]}}"#)),

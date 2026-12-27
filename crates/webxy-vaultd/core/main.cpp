@@ -401,8 +401,10 @@ namespace
                               {"title", entry->title()},
                               {"name", entry->username()},
                               {"site", entry->url()},
-                              {"code", entry->hasValidTotp()},
                               {"changed", since(entry, [](const Entry* one) { return one->password(); })}};
+            if (entry->hasValidTotp()) {
+                about["code"] = qint64(entry->totpSettings()->step);
+            }
             if (entry->hasPasskey()) {
                 about["passkey"] = since(
                     entry, [](const Entry* one) { return one->attributes()->value(Attr::KPEX_PASSKEY_CREDENTIAL_ID); });

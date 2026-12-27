@@ -3070,6 +3070,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwdxy"
+version = "0.1.0"
+dependencies = [
+ "rpassword",
+ "rustix 1.1.4",
+ "sc-controls-shell",
+ "sc-env",
+ "sc-terminal",
+ "serde_json",
+ "unicode-width",
+ "webxy-vault",
+]
+
+[[package]]
 name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
