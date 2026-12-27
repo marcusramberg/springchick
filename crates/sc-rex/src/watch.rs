@@ -190,7 +190,11 @@ impl Server {
                 Vec::new()
             }
             Input::Gone(id) => {
-                self.lose(id);
+                // An answer can overtake the events that say which of the
+                // session's blocks were closed; its own end comes after them.
+                if !self.sessions.contains_key(id) {
+                    self.lose(id);
+                }
                 Vec::new()
             }
             Input::Ended(id) => {
@@ -586,6 +590,10 @@ mod tests {
         }})
     }
 
+    fn destroyed(id: &str) -> Value {
+        json!({"type": "session_destroyed", "payload": {"session_id": id}})
+    }
+
     struct Watch {
         server: Server,
         now: Instant,
@@ -718,8 +726,6 @@ mod tests {
             ("dos", "three")
         );
 
-        let destroyed =
-            |id: &str| json!({"type": "session_destroyed", "payload": {"session_id": id}});
         assert!(watch.event(destroyed(B)).is_empty());
         assert!(watch.event(destroyed(A)).is_empty());
         let seen = watch.server.seen();
@@ -743,7 +749,7 @@ mod tests {
             "session_label_changed",
             json!({"label": "one"}),
         ));
-        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        watch.event(destroyed(A));
         assert_eq!(watch.server.seen().labels[A], "uno");
         watch.event(in_session(
             A,
@@ -848,7 +854,7 @@ mod tests {
         watch.event(in_session(A, "block_created", block));
         watch.viewed(B, 1, &["block:2"]);
         assert_eq!(homes(&watch, "block:2").as_deref(), Some(A));
-        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        watch.event(destroyed(A));
         assert!(watch.server.seen().homes.is_empty());
     }
 
@@ -1158,7 +1164,7 @@ mod tests {
     fn a_session_that_is_back_is_asked_for_its_ports_again() {
         let mut watch = watching();
         watch.event(ports_changed(A, "block:1", &[8000]));
-        watch.take(Input::Gone(A));
+        watch.event(destroyed(A));
         assert!(watch.server.seen().ports.is_empty());
         assert_eq!(watch.viewed(A, 2, &["block:1"]), asks_of(A, "block:1"));
         assert!(watch.server.seen().ports.is_empty());
@@ -1186,7 +1192,7 @@ mod tests {
     #[test]
     fn a_session_the_server_no_longer_has_is_gone_until_it_is_back() {
         let mut watch = watching();
-        watch.take(Input::Gone(A));
+        watch.event(destroyed(A));
         assert_eq!(watch.server.seen().sessions, [(A.to_owned(), None)]);
         let created = json!({"type": "session_created", "payload": {
             "session": {"session_id": A, "label": "one"},
@@ -1235,23 +1241,33 @@ mod tests {
             "block_closed",
             json!({"block_id": "block:1"}),
         ));
-        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        watch.event(destroyed(A));
         let seen = watch.server.seen();
         assert_eq!(seen.sessions, [(A.to_owned(), None)]);
         assert_eq!(seen.closed, HashSet::from(["block:1".into()]));
     }
 
     #[test]
-    fn a_session_known_to_be_gone_before_its_blocks_were_closed_closed_them_too() {
+    fn a_session_is_gone_no_sooner_than_its_blocks_are_known_to_be_closed() {
         let mut watch = watching();
-        // An answer overtakes the events that came while it was waited for.
+        let there = watch.server.seen();
         watch.take(Input::Gone(A));
+        assert_eq!(watch.server.seen(), there);
         let block = json!({"block_id": "block:1"});
         watch.event(in_session(A, "block_closed", block));
-        watch.event(json!({"type": "session_destroyed", "payload": {"session_id": A}}));
+        watch.event(destroyed(A));
         let seen = watch.server.seen();
         assert_eq!(seen.sessions, [(A.to_owned(), None)]);
         assert_eq!(seen.closed, HashSet::from(["block:1".into()]));
+    }
+
+    #[test]
+    fn a_session_followed_after_it_went_is_gone() {
+        let mut watch = watching();
+        let went = "session:went";
+        watch.take(Input::Watch(&[went.to_owned()]));
+        watch.take(Input::Gone(went));
+        assert_eq!(watch.server.seen().sessions, [(went.to_owned(), None)]);
     }
 
     #[test]
