@@ -14,7 +14,10 @@ const TRUST: [&str; 2] = ["NIX_SSL_CERT_FILE", "SSL_CERT_FILE"];
 const FORWARD_STARTS: Duration = Duration::from_secs(15);
 const ENDS: Duration = Duration::from_secs(3);
 const STEADY: Duration = Duration::from_secs(5);
-pub const GONE: &str = "The session's server is not answering: this page no longer follows its \
+/// What `rex` exits with when nothing is at the ID it was given. It is 4 when
+/// no server answered.
+const NOT_FOUND: i32 = 3;
+pub const AWAY: &str = "This page's server is not answering: the page no longer follows its \
                         block, and where it goes is not kept. Trying again.";
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -34,6 +37,24 @@ fn end(pid: u32) {
         .args(["-TERM", "--", &pid.to_string()])
         .stdin(Stdio::null())
         .status();
+}
+
+#[derive(Debug)]
+pub struct Fail {
+    pub gone: bool,
+    pub why: String,
+}
+
+impl From<String> for Fail {
+    fn from(why: String) -> Self {
+        Fail { gone: false, why }
+    }
+}
+
+impl From<Fail> for String {
+    fn from(fail: Fail) -> Self {
+        fail.why
+    }
 }
 
 pub struct Rex {
@@ -76,7 +97,7 @@ impl Rex {
         command
     }
 
-    fn run(&self, line: &[String], input: Option<&str>) -> Result<String, String> {
+    fn run(&self, line: &[String], input: Option<&str>) -> Result<String, Fail> {
         let program = &line[0];
         let mut child = self
             .command(line)
@@ -98,20 +119,26 @@ impl Rex {
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
-            Err(why(&String::from_utf8_lossy(&output.stderr)))
+            Err(Fail {
+                gone: output.status.code() == Some(NOT_FOUND),
+                why: why(&String::from_utf8_lossy(&output.stderr)),
+            })
         }
     }
 
-    pub fn ask(&self, method: &str) -> Result<String, String> {
+    pub fn ask(&self, method: &str) -> Result<String, Fail> {
         self.run(&block::asks(&self.program, &self.ids, method), None)
-            .map_err(|why| format!("{} did not answer {method}: {why}", self.ids.block))
+            .map_err(|fail| Fail {
+                why: format!("{} did not answer {method}: {}", self.ids.block, fail.why),
+                ..fail
+            })
     }
 
-    pub fn state(&self) -> Result<Page, String> {
-        self.ask("state").and_then(|answer| block::state(&answer))
+    pub fn state(&self) -> Result<Page, Fail> {
+        Ok(block::state(&self.ask("state")?)?)
     }
 
-    fn tell(&self, method: &str, args: &str) -> Result<String, String> {
+    fn tell(&self, method: &str, args: &str) -> Result<String, Fail> {
         self.run(&block::tells(&self.program, &self.ids, method), Some(args))
     }
 
@@ -132,7 +159,7 @@ impl Rex {
                 block,
                 ..self.ids.clone()
             }),
-            Err(why) => Err(format!("{} made no new page: {why}", self.ids.session)),
+            Err(why) => Err(format!("no page was made beside {}: {why}", self.ids.block)),
         }
     }
 }
@@ -167,7 +194,7 @@ fn forward(rex: &Rex, port: u16, on: Option<u16>) -> Result<(Child, String), Str
         None => {
             stop(&mut child);
             Err(format!(
-                "no forward to the proxy on the session's server (port {port} there): \
+                "no forward to the proxy on the block's server (port {port} there): \
                  rex forward did not say where it listens"
             ))
         }
@@ -226,7 +253,7 @@ impl Forward {
 struct Mail {
     pace: Pace<(Report, u64)>,
     known: Known,
-    closing: Option<bool>,
+    closing: bool,
 }
 
 pub struct Reporter {
@@ -243,7 +270,7 @@ impl Reporter {
             Mutex::new(Mail {
                 pace: Pace::new(block::REPORT_EVERY),
                 known,
-                closing: None,
+                closing: false,
             }),
             Condvar::new(),
         ));
@@ -253,10 +280,10 @@ impl Reporter {
             let send = |(report, base): &(Report, u64)| rex.tell("report", &report.json(*base));
             let mut mail = held(lock);
             loop {
-                if let Some(last) = mail.closing {
-                    let waiting = mail.pace.last();
+                if mail.closing {
+                    let last = mail.pace.last();
                     drop(mail);
-                    if let Some(Err(why)) = waiting.filter(|_| last).map(|report| send(&report)) {
+                    if let Some(Err(Fail { gone: false, why })) = last.map(|last| send(&last)) {
                         let block = &rex.ids.block;
                         note!("webxy: {block} was not told where its page was at the end: {why}");
                     }
@@ -273,8 +300,8 @@ impl Reporter {
                                 missed(url);
                             }
                         }
-                        Err(why) => {
-                            if mail.pace.failed(report, Instant::now()) {
+                        Err(Fail { gone, why }) => {
+                            if mail.pace.failed(report, Instant::now()) && !gone {
                                 let block = &rex.ids.block;
                                 note!(
                                     "webxy: {block} was not told where its page is: {why}; \
@@ -312,8 +339,8 @@ impl Reporter {
         held(&self.mail.0).known.caught_up(page)
     }
 
-    pub fn close(&self, last: bool) {
-        held(&self.mail.0).closing = Some(last);
+    pub fn close(&self) {
+        held(&self.mail.0).closing = true;
         self.mail.1.notify_all();
     }
 
@@ -325,7 +352,7 @@ impl Reporter {
 }
 
 pub enum News {
-    Event(String, Event),
+    Event(Event),
     Server(String),
 }
 
@@ -335,14 +362,14 @@ pub struct Follower {
 }
 
 impl Follower {
-    pub fn start<F>(rex: Rex, news: F) -> Follower
+    pub fn start<F>(rex: Arc<Rex>, news: F) -> Follower
     where
         F: Fn(News) + Send + Sync + 'static,
     {
         Self::steady(rex, news, STEADY)
     }
 
-    fn steady<F>(rex: Rex, news: F, steady: Duration) -> Follower
+    fn steady<F>(rex: Arc<Rex>, news: F, steady: Duration) -> Follower
     where
         F: Fn(News) + Send + Sync + 'static,
     {
@@ -352,8 +379,10 @@ impl Follower {
         std::thread::spawn(move || follow(&rex, Arc::new(news), steady, &stopped, &running));
         Follower { stop, pid }
     }
+}
 
-    pub fn stop(&self) {
+impl Drop for Follower {
+    fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         // Held while the signal goes, so the id is still that process's.
         let pid = held(&self.pid);
@@ -383,7 +412,7 @@ fn follow(
 ) {
     let line = block::follows(&rex.program, &rex.ids);
     let run = Arc::new(AtomicU64::new(0));
-    let gone = Arc::new(AtomicBool::new(false));
+    let away = Arc::new(AtomicBool::new(false));
     let mut tries = 0;
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
@@ -401,21 +430,18 @@ fn follow(
                     end(child.id());
                 }
                 let this = run.fetch_add(1, Ordering::Relaxed) + 1;
-                if gone.load(Ordering::Relaxed) {
-                    let (run, gone, news, stop) =
-                        (run.clone(), gone.clone(), news.clone(), stop.clone());
-                    std::thread::spawn(move || {
-                        let lasted = rest(steady, &stop) && run.load(Ordering::Relaxed) == this;
-                        if lasted && gone.swap(false, Ordering::Relaxed) {
-                            news(News::Server(String::new()));
-                        }
-                    });
-                }
+                let lasts = (run.clone(), away.clone(), news.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let (run, away, news, stop) = lasts;
+                    if rest(steady, &stop) && run.load(Ordering::Relaxed) == this {
+                        away.store(false, Ordering::Relaxed);
+                        news(News::Server(String::new()));
+                    }
+                });
                 if let Some(out) = child.stdout.take() {
-                    for line in BufReader::new(out).lines().map_while(Result::ok) {
-                        if let Some((block, event)) = block::event(&line, &rex.ids) {
-                            news(News::Event(block, event));
-                        }
+                    let lines = BufReader::new(out).lines().map_while(Result::ok);
+                    for event in lines.filter_map(|line| block::event(&line)) {
+                        news(News::Event(event));
                     }
                 }
                 run.fetch_add(1, Ordering::Relaxed);
@@ -426,7 +452,7 @@ fn follow(
                 let _ = child.wait();
                 *running = None;
             }
-            Err(e) if !gone.load(Ordering::Relaxed) => note!("webxy: {}: {e}", line[0]),
+            Err(e) if !away.load(Ordering::Relaxed) => note!("webxy: {}: {e}", line[0]),
             Err(_) => {}
         }
         if stop.load(Ordering::Relaxed) {
@@ -435,10 +461,10 @@ fn follow(
         if began.elapsed() >= steady {
             tries = 0;
         }
-        if !gone.swap(true, Ordering::Relaxed) {
-            let session = &rex.ids.session;
-            note!("webxy: the events of {session} ended; looking for its server again");
-            news(News::Server(GONE.to_owned()));
+        if !away.swap(true, Ordering::Relaxed) {
+            let server = rex.ids.server.as_deref().unwrap_or(block::REX);
+            note!("webxy: the events of {server} ended; looking for it again");
+            news(News::Server(AWAY.to_owned()));
         }
         if !rest(block::backoff(tries), stop) {
             return;
@@ -469,7 +495,6 @@ pub(crate) mod tests {
     fn rex_goes_on_believing_the_authorities_it_was_started_with() {
         let ids = Ids {
             block: "block:0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
-            session: "session:7c9e6679-7425-40de-944b-e07fc1f90ae7".to_owned(),
             server: None,
         };
         let first = Rex {
@@ -541,12 +566,27 @@ pub(crate) mod tests {
             program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex.sh").to_owned(),
             ids: Ids {
                 block: "block:0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
-                session: "session:7c9e6679-7425-40de-944b-e07fc1f90ae7".to_owned(),
                 server: Some(dir.to_str().unwrap().to_owned()),
             },
             trust: Vec::new(),
         };
         (rex, dir)
+    }
+
+    #[test]
+    fn a_block_that_is_nowhere_is_told_from_one_whose_server_or_plugin_is_away() {
+        let (rex, dir) = stand_in("gone");
+        let fails = |file: &str, says: &str| {
+            std::fs::write(dir.join(file), says).unwrap();
+            let fail = rex.state().unwrap_err();
+            std::fs::remove_file(dir.join(file)).unwrap();
+            fail.gone
+        };
+        assert!(fails("gone", &rex.ids.block));
+        assert!(!fails("away", ""));
+        assert!(!fails("refuse", "the plugin crashed"));
+        assert!(!fails("answer", "no page"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn ended(forward: &mut Forward) -> bool {
@@ -632,7 +672,7 @@ pub(crate) mod tests {
         reporter.offer(at("https://a.example/"));
         until("the answer", || known(&reporter) == 8);
         reporter.offer(at("https://b.example/"));
-        reporter.close(true);
+        reporter.close();
         reporter.join(soon());
         let all = [("a", 3), ("b", 8)];
         let all = all.map(|(name, base)| (format!("https://{name}.example/"), base));
@@ -649,7 +689,7 @@ pub(crate) mod tests {
         until("the first", || reported(&dir).len() == 1);
         reporter.offer(at("https://b.example/"));
         assert!(reporter.asked(Some(9)));
-        reporter.close(true);
+        reporter.close();
         reporter.join(soon());
         let all = ["a", "b"].map(|name| (format!("https://{name}.example/"), 8));
         assert_eq!(reported(&dir), all);
@@ -672,7 +712,7 @@ pub(crate) mod tests {
         let one = ("https://a.example/".to_owned(), 3);
         let all = reported(&dir);
         assert!(all.len() >= 2 && all.iter().all(|report| *report == one));
-        reporter.close(true);
+        reporter.close();
         reporter.join(soon());
         assert_eq!(reported(&dir).len(), all.len());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -693,7 +733,7 @@ pub(crate) mod tests {
         reporter.offer(at("https://b.example/"));
         until("the next", || reported(&dir).len() == 2);
         assert_eq!(reported(&dir)[1].1, 6);
-        reporter.close(false);
+        reporter.close();
         reporter.join(soon());
         assert!(went.try_recv().is_err());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -705,33 +745,22 @@ pub(crate) mod tests {
         std::fs::write(dir.join("refuse"), "no server").unwrap();
         let rex = Arc::new(rex);
         let started = || Reporter::start(rex.clone(), Known(3), |_| {});
-        let closed = |last: bool| {
-            let before = reported(&dir).len();
-            let reporter = started();
-            reporter.offer(at("https://a.example/"));
-            until("the refusal", || {
-                reported(&dir).len() > before && waits(&reporter)
-            });
-            reporter.close(last);
-            let tried = reported(&dir).len();
-            let began = Instant::now();
-            while !reporter.sender.is_finished() {
-                assert!(began.elapsed() < Duration::from_secs(20));
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            (tried, reported(&dir).len())
-        };
-        let (before, after) = closed(true);
-        assert_eq!(after, before + 1);
-        let (before, after) = closed(false);
-        assert_eq!(after, before);
+        let reporter = started();
+        reporter.offer(at("https://a.example/"));
+        until("the refusal", || {
+            !reported(&dir).is_empty() && waits(&reporter)
+        });
+        let tried = reported(&dir).len();
+        reporter.close();
+        until("the last try", || reporter.sender.is_finished());
+        assert_eq!(reported(&dir).len(), tried + 1);
 
         std::fs::write(dir.join("slow"), "3").unwrap();
         let before = reported(&dir).len();
         let reporter = started();
         reporter.offer(at("https://b.example/"));
         until("the report", || reported(&dir).len() > before);
-        reporter.close(true);
+        reporter.close();
         let began = Instant::now();
         reporter.join(began + Duration::from_millis(100));
         assert!(began.elapsed() < Duration::from_secs(2));
@@ -739,7 +768,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sessions_events_are_followed_again_when_they_end_and_not_when_stopped() {
+    fn a_servers_events_are_followed_again_when_they_end_and_not_when_stopped() {
         let (rex, dir) = stand_in("events");
         let block = rex.ids.block.clone();
         let line = format!(
@@ -750,30 +779,51 @@ pub(crate) mod tests {
         let (says, said) = mpsc::channel();
         let says = Mutex::new(says);
         let follower = Follower::steady(
-            rex,
+            Arc::new(rex),
             move |news| drop(held(&says).send(news)),
             Duration::from_millis(200),
         );
         let next = || match said.recv_timeout(Duration::from_secs(20)).unwrap() {
-            News::Event(of, Event::Go { url, revision }) => {
-                assert_eq!((of.as_str(), revision), (block.as_str(), Some(4)));
+            News::Event(Event::Go {
+                block: of,
+                url,
+                revision,
+            }) => {
+                assert_eq!((of, revision), (block.clone(), Some(4)));
                 url
             }
-            News::Event(_, Event::Closed) => "closed".to_owned(),
+            News::Event(Event::Look(_)) => "look".to_owned(),
             News::Server(text) => text,
         };
         assert_eq!(next(), "https://a.example/");
-        assert_eq!(next(), GONE);
+        assert_eq!(next(), AWAY);
         assert_eq!(next(), "https://a.example/");
         until("the second end", || held(&follower.pid).is_none());
         std::fs::write(dir.join("stay"), "").unwrap();
         assert_eq!(next(), "https://a.example/");
         assert_eq!(next(), "");
 
-        follower.stop();
-        until("the end of rex", || held(&follower.pid).is_none());
+        let running = follower.pid.clone();
+        drop(follower);
+        until("the end of rex", || held(&running).is_none());
         let end = said.recv_timeout(Duration::from_secs(20)).err();
         assert_eq!(end, Some(mpsc::RecvTimeoutError::Disconnected));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_first_heard_is_said_to_answer_as_one_that_is_back() {
+        let (rex, dir) = stand_in("first");
+        std::fs::write(dir.join("stay"), "").unwrap();
+        let (says, said) = mpsc::channel();
+        let says = Mutex::new(says);
+        let _follower = Follower::steady(
+            Arc::new(rex),
+            move |news| drop(held(&says).send(news)),
+            Duration::from_millis(200),
+        );
+        let first = said.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(first, News::Server(text) if text.is_empty()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

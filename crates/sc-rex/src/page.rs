@@ -27,8 +27,8 @@ pub fn server<'a>(endpoint: &'a str, default: Option<&str>) -> Option<&'a str> {
     (Some(at(endpoint)) != default).then_some(endpoint)
 }
 
-pub fn command(program: &str, session: &str, block: &str, server: Option<&str>) -> Vec<String> {
-    let mut argv = vec![program, "--block", block, "--session", session];
+pub fn command(program: &str, block: &str, server: Option<&str>) -> Vec<String> {
+    let mut argv = vec![program, "--block", block];
     if let Some(server) = server {
         argv.extend(["--server", server]);
     }
@@ -88,23 +88,15 @@ mod tests {
     }
 
     #[test]
-    fn the_command_names_the_block_its_session_and_a_server_that_is_not_the_default() {
+    fn the_command_names_the_block_and_a_server_that_is_not_the_default() {
         assert_eq!(
-            command("webxy", "session:s", "block:b", None),
-            ["webxy", "--block", "block:b", "--session", "session:s"]
+            command("webxy", "block:b", None),
+            ["webxy", "--block", "block:b"]
         );
         let fox = "https://fox.example.ts.net:7297";
         assert_eq!(
-            command("/opt/sc/webxy", "session:s", "block:b", Some(fox)),
-            [
-                "/opt/sc/webxy",
-                "--block",
-                "block:b",
-                "--session",
-                "session:s",
-                "--server",
-                fox
-            ]
+            command("/opt/sc/webxy", "block:b", Some(fox)),
+            ["/opt/sc/webxy", "--block", "block:b", "--server", fox]
         );
     }
 

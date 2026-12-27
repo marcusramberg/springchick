@@ -392,15 +392,17 @@ block removes the file.
 ### The window
 
 ```bash
-webxy --block block:UUID --session session:UUID [--server ENDPOINT]
+webxy --block block:UUID [--server ENDPOINT]
 ```
 
-`--server` is the session's Rex server as `rex -S` takes it; left out, it
-is `$REX_SERVER`, or rex's own. An address, `--proxy`, `--token`, `--pin`
-and `--take` do not go with `--block`: the block says them. `webxy` speaks to
-Rex by running `rex` (`$WEBXY_REX` if set, else the one on `PATH`), never
-starting a server that is not there, and nothing secret is ever given to
-it.
+`--server` is the block's Rex server as `rex -S` takes it; left out, it
+is `$REX_SERVER`, or rex's own. `webxy` is told no session: Rex takes a
+block's ID for the session that has the block now, so a page moved to
+another session is the same window. An address, `--proxy`, `--token`,
+`--pin` and `--take` do not go with `--block`: the block says them. `webxy`
+speaks to Rex by running `rex` (`$WEBXY_REX` if set, else the one on
+`PATH`), never starting a server that is not there, and nothing secret is
+ever given to it.
 
 - The `webxy` that is run asks the block for its `proxy`, which says which
   profile's host to join or start. The host says the token at the address
@@ -419,19 +421,22 @@ it.
   last one at closing gets one try, and a host that is ending waits ten
   seconds at most for all of them. Told that a report was stale, the window
   goes where its block was asked to go.
-- The host follows `rex events -s SESSION --json`, once for each session
-  with a window. `navigate_asked` makes the block's window load the
-  address; `block_closed` closes it. While the stream is down the window
-  says under its address field that the session's server is not answering,
-  and the host tries again. Once the stream has held for five seconds the
-  host reads each block's `state` and sends a window where its block was
-  asked to go meanwhile.
+- The host follows `rex events --all --json`, once for each server with a
+  window. `navigate_asked` makes the block's window load the address. While
+  the stream is down the window says under its address field that its server
+  is not answering, and the host tries again.
+- The host asks for a block's `state` when Rex says that the block closed or
+  was made (a move is both), and for that of every block of a server when a
+  session there ends or the stream has held for five seconds. The window of a
+  block that is nowhere closes; any other goes where its block was asked to
+  go. Only the last answer counts, and a server or a plugin that gives none
+  closes no window.
 - Ctrl+N, or a link that asks for a new window, makes a page in a window of
   its own, so the new window is a block too and is kept with the session.
   Under springchick the host runs `springchick page`, with the page's block as
   `REX_BLOCK`, and springchick opens the window beside that page's
   ([window-blocks.md](window-blocks.md)). Elsewhere, and when that command
-  fails, the host asks the session: `rex api call session.new_window` with a
+  fails, the host asks Rex: `rex api call -s BLOCK session.new_window` with a
   `com.fjordxy.web.page` block; where there is no springchick it opens the new
   block's window itself. The `webxy` that was run tells the host whether a
   springchick answers on its socket (`$SPRINGCHICK_IPC_SOCK`, else
@@ -452,16 +457,16 @@ that holds only pages is listed and attached like any other. A block is a
 page by its `creator_name`, `com.fjordxy.web`. What a page has in common with
 every other window is in [window-blocks.md](window-blocks.md).
 
-Its window is `webxy --block BLOCK --session SESSION [--server ENDPOINT]`,
-started once for each block as an app is launched, the `webxy` beside the
-compositor's binary or else from `PATH`. `--server` is left out for the
-server at `$XDG_RUNTIME_DIR/rex/server.sock`. The window is the block's by
-the activation token of its launch. One process draws every page, so while
-one is on its way a new window of that process waits (a quarter of a second
-at most) for a token that is a launch's, and one GTK made for itself does
-not end the wait. A window that waited it out is no page: an app's window,
-as a plain `webxy` that joined the host is, and as a dialog of the drawing
-process is. It never takes the block of a page still on its way.
+Its window is `webxy --block BLOCK [--server ENDPOINT]`, started once for
+each block as an app is launched, the `webxy` beside the compositor's binary
+or else from `PATH`. `--server` is left out for the server at
+`$XDG_RUNTIME_DIR/rex/server.sock`. The window is the block's by the
+activation token of its launch. One process draws every page, so while one is
+on its way a new window of that process waits (a quarter of a second at most)
+for a token that is a launch's, and one GTK made for itself does not end the
+wait. A window that waited it out is no page: an app's window, as a plain
+`webxy` that joined the host is, and as a dialog of the drawing process is.
+It never takes the block of a page still on its way.
 
 ```bash
 springchick page example.com    # ok block:…  a new page in the workspace's session
@@ -486,9 +491,8 @@ another program opens. `webxy` itself goes nowhere with a path or an address
 of another scheme (`file:`, `mailto:`): it is not searched for.
 
 - A block that is closed on its server (`rex block close`), or taken out of
-  every window there, has its window closed: `webxy` closes it on
-  `block_closed`, and springchick asks the toplevel to close. It never stops
-  the launch's scope, which holds every page.
+  every window there, has its window closed: springchick asks the toplevel to
+  close, and never stops the launch's scope, which holds every page.
 - After a restart of springchick the attached sessions' pages come back as
   their terminals do, each on its block's page with its back and forward.
 - A block whose plugin is down (`availability` in the view) keeps its
@@ -542,8 +546,7 @@ Limits, plainly:
 
 - Only unit-tested: a block whose plugin is down, a detached block, a page
   stacked under a vertical split, a session of pages alone, a remote
-  session's dimming, a block moved to another session while its window is
-  on its way.
+  session's dimming.
 - A session on another machine has since been tried across two machines;
   what was seen there is not written down here. Before that, `webxy` alone
   was run against the same server under another name, which makes it open
@@ -555,8 +558,7 @@ Limits, plainly:
   small `webxy` that was run.
 - A `navigate` asked while the host's events stream is down reaches the
   window when the stream is back, or with the answer to the window's next
-  report. A block closed in that time is not noticed: its window stays
-  open, and its reports are tried again every 30 seconds.
+  report.
 - A report the block refuses for good (a page that is at no web address)
   is tried again every 30 seconds until the page changes or the window
   closes.

@@ -137,7 +137,6 @@ mod tests {
     fn ids() -> Ids {
         Ids {
             block: "block:0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
-            session: "session:7c9e6679-7425-40de-944b-e07fc1f90ae7".to_owned(),
             server: Some("unix:///run/user/1000/rex/server.sock".to_owned()),
         }
     }
@@ -175,6 +174,15 @@ mod tests {
             springchick: false,
         };
         assert_eq!(request(&line(&bare)), Some(bare));
+    }
+
+    #[test]
+    fn a_webxy_from_before_that_names_its_blocks_session_is_understood() {
+        let from_before = r#"{"token":"","address":null,"springchick":false,"block":{
+            "block":"block:0f8fad5b-d9cb-469f-a165-70867728950e",
+            "session":"session:7c9e6679-7425-40de-944b-e07fc1f90ae7",
+            "server":"unix:///run/user/1000/rex/server.sock"}}"#;
+        assert_eq!(request(from_before).unwrap().block, Some(ids()));
     }
 
     #[test]
@@ -245,7 +253,7 @@ mod tests {
             },
             Told::Notice {
                 id: 5,
-                text: "No new window: session:… made no new page:\n\"refused\"".to_owned(),
+                text: "No new window: no page was made beside block:…:\n\"refused\"".to_owned(),
             },
         ];
         for one in all {

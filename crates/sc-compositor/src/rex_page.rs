@@ -37,7 +37,7 @@ impl State {
         let default = default.as_deref().and_then(|path| path.to_str());
         let program = crate::launcher::beside(page::PROGRAM);
         let server = page::server(&endpoint, default);
-        let argv = page::command(&program, session, block, server);
+        let argv = page::command(&program, block, server);
         let entry = sc_catalog::AppEntry {
             id: page::launch_id(block),
             name: page::PROGRAM.to_owned(),
