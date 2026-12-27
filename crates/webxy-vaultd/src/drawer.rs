@@ -3,7 +3,7 @@ use std::sync::mpsc::Sender;
 
 use sc_controls_model::{ExposeSecret, Model, Prompt, Row, SecretString, Section, Status, Tone};
 use sc_controls_server::{Publisher, Server, Tool};
-use webxy_vault::flow::{Event, Question};
+use webxy_vault::flow::{Event, Purpose, Question};
 use webxy_vault::names::{plain, short_host};
 use webxy_vault::secret::Secret;
 use webxy_vault::wire::Kind;
@@ -25,15 +25,17 @@ pub fn model(question: Option<&Question>) -> Model<()> {
         };
     };
     let row = asked.id.to_string();
-    let (doing, enter) = match (asked.kind, &asked.account) {
-        (Kind::Get, _) => ("sign in".to_owned(), "sign in"),
-        (Kind::Create, None) => ("make a passkey".to_owned(), "make passkey"),
-        (Kind::Create, Some(_)) => ("replace your passkey".to_owned(), "replace"),
+    let name = asked.account.as_deref().map(plain);
+    let (doing, enter) = match (asked.purpose, &name) {
+        (Purpose::Passkey(Kind::Get), Some(name)) => (format!("sign in as {name}"), "sign in"),
+        (Purpose::Passkey(Kind::Get), None) => ("sign in".into(), "sign in"),
+        (Purpose::Passkey(Kind::Create), None) => ("make a passkey".into(), "make passkey"),
+        (Purpose::Passkey(Kind::Create), Some(_)) => ("replace your passkey".into(), "replace"),
+        (Purpose::Fill, _) => ("fill in your login".into(), "fill in"),
+        (Purpose::Save, Some(name)) => (format!("save the password for {name}"), "save"),
+        (Purpose::Save, None) => ("save the password".into(), "save"),
     };
-    let who = match (&asked.kind, &asked.account) {
-        (Kind::Get, Some(name)) => format!("webxy: {doing} as {}", plain(name)),
-        _ => format!("webxy: {doing}"),
-    };
+    let who = format!("webxy: {doing}");
     Model {
         title: TITLE.into(),
         sections: vec![Section {
@@ -115,7 +117,7 @@ mod tests {
     fn asked() -> Question {
         Question {
             id: 7,
-            kind: Kind::Get,
+            purpose: Purpose::Passkey(Kind::Get),
             site: "a.test".into(),
             account: Some("fox".into()),
             wrong: false,

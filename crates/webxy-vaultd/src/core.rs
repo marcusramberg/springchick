@@ -7,12 +7,16 @@ use std::thread;
 use serde_json::{json, Value};
 use webxy_vault::flow::Answer;
 use webxy_vault::secret::Secret;
-use webxy_vault::wire::{Account, Ask};
+use webxy_vault::wire::{Account, Ask, Login};
 
 pub enum Op {
     Unlock(Secret),
     Find(Ask),
     Finish(String),
+    Logins(String),
+    Login { origin: String, id: String },
+    Compare(Login),
+    Save(Login, Option<String>),
     Drop,
     Forget,
 }
@@ -25,6 +29,15 @@ impl Op {
                 "op": "find", "kind": ask.kind, "origin": ask.origin, "publicKey": ask.public_key,
             }),
             Op::Finish(credential) => json!({"op": "finish", "credential": credential}),
+            Op::Logins(origin) => json!({"op": "logins", "origin": origin}),
+            Op::Login { origin, id } => json!({"op": "login", "origin": origin, "id": id}),
+            Op::Compare(login) => json!({
+                "op": "compare", "origin": login.origin, "name": login.name, "password": login.password,
+            }),
+            Op::Save(login, id) => json!({
+                "op": "save", "origin": login.origin, "name": login.name, "password": login.password,
+                "id": id.as_deref().unwrap_or_default(),
+            }),
             Op::Drop => json!({"op": "drop"}),
             Op::Forget => json!({"op": "forget"}),
         };
@@ -65,6 +78,27 @@ pub fn read(line: &str) -> Answer {
                 })
                 .collect(),
         };
+    }
+    let login = &said["login"];
+    if let Some(password) = login["password"].as_str() {
+        return Answer::Login {
+            name: text(login, "name"),
+            password: Secret::new(password),
+        };
+    }
+    match said["known"].as_str() {
+        Some("new") => return Answer::New,
+        Some("same") => return Answer::Same,
+        Some("differs") => {
+            return Answer::Differs(Account {
+                id: text(&said, "id"),
+                name: text(&said, "name"),
+            })
+        }
+        _ => {}
+    }
+    if said["saved"] == true {
+        return Answer::Saved;
     }
     if said["ok"] == true {
         return Answer::Unlocked;

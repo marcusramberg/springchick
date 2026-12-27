@@ -230,6 +230,7 @@ pub enum Icon {
     Back,
     Forward,
     Reload,
+    Key,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -246,6 +247,11 @@ impl Icon {
             Icon::Reload => &[
                 Stroke::Arc((8.0, 8.0), 5.5, 45.0, 300.0),
                 Stroke::Line(&[(13.5, 2.0), (13.5, 6.0), (9.5, 6.0)]),
+            ],
+            Icon::Key => &[
+                Stroke::Arc((10.3, 5.7), 3.6, 0.0, 360.0),
+                Stroke::Line(&[(7.7, 8.3), (2.0, 14.0)]),
+                Stroke::Line(&[(4.0, 12.0), (6.0, 14.0)]),
             ],
         }
     }
@@ -363,7 +369,7 @@ mod tests {
     #[test]
     fn every_icon_stays_inside_its_box() {
         let inside = |v: f64| (STROKE / 2.0..=f64::from(ICON) - STROKE / 2.0).contains(&v);
-        for icon in [Icon::Back, Icon::Forward, Icon::Reload] {
+        for icon in [Icon::Back, Icon::Forward, Icon::Reload, Icon::Key] {
             for stroke in icon.strokes() {
                 match *stroke {
                     Stroke::Line(points) => {

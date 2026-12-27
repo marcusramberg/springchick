@@ -8,6 +8,7 @@ const post = (said) => { out.textContent = JSON.stringify(said).slice(0, 300); r
 let made = null;
 go.onclick = async () => {
   const challenge = random(32), step = await (await fetch("/step")).text(), kind = step === "create" ? "create" : "get";
+  if (step === "login") return void (location.href = "/login");
   try {
     if (kind === "create") {
       const c = await navigator.credentials.create({publicKey: {challenge, rp: {name: "Trial"}, user: {id: random(16), name: made ? "second" : "tester", displayName: "Tester"},

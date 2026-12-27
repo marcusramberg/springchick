@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins
 
 springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
 in it, with a vault, a profile, a sensor and a logind made for the trial.
 $TRIAL_SIZE is springchick's size, and the pictures go to $TRIAL_OUT."""
+import urllib.parse
 import base64, hashlib, http.server, json, os, queue, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ home = Path(tempfile.mkdtemp(prefix="webxy-trial-"))
 run_dir = home / "run"
 run_dir.mkdir(mode=0o700)
 OUT.mkdir(exist_ok=True)
+GREEN = bytes.fromhex("4a9f82")
 SIZE = os.environ.get("TRIAL_SIZE", "1280x800")
 # Nothing of the user's own is found by springchick: no Rex, no tailnet.
 stubs = home / "stubs"
@@ -111,6 +113,40 @@ def keys(*names):
         shell(f"key {name}")
 
 
+def fill():
+    for what, name in (("down", "Control_L"), ("down", "Shift_L"), ("", "l"), ("up", "Shift_L"), ("up", "Control_L")):
+        shell(f"key{what} {name}")
+
+
+def green():
+    """The middle of the strip's green button, if there is one."""
+    shot = home / "shot.ppm"
+    tool("grim", "-t", "ppm", shot)
+    head, pixels = shot.read_bytes().split(b"\n255\n", 1)
+    wide = int(head.split()[1])
+    run = GREEN * 60
+    at = pixels.find(run)
+    while at >= 0:
+        if at % 3 == 0 and pixels[at + wide * 24:at + wide * 24 + len(run)] == run:
+            return at // 3 % wide + 30, at // 3 // wide + 8
+        at = pixels.find(run, at + 3 * wide - at % (3 * wide))
+    return None
+
+
+def press_green(what):
+    x, y = until(what, green, 8)
+    shell(f"tap {x} {y}")
+
+
+def sign_in(name, secret):
+    said("login")
+    time.sleep(0.4)
+    keys(*name, "Tab", *secret, "Return")
+    got = said("in")
+    if (got["name"], got["password"]) != (name, secret):
+        raise SystemExit(f"typed {name} {secret} and the site got {got}")
+
+
 def password(text):
     time.sleep(0.6)
     keys(*text, "Return")
@@ -129,10 +165,19 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(step.encode() if self.path == "/step" else (HERE / "page.html").read_bytes())
+        page = "login.html" if self.path == "/login" else "page.html"
+        self.wfile.write(step.encode() if self.path == "/step" else (HERE / page).read_bytes())
 
     def do_POST(self):
-        heard.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/in":
+            form = dict(urllib.parse.parse_qsl(body.decode()))
+            heard.put({"kind": "in", "name": form.get("user"), "password": form.get("secret")})
+            self.send_response(303)
+            self.send_header("Location", "/login" if form.get("secret") == "bad" else "/")
+            self.end_headers()
+            return
+        heard.put(json.loads(body))
         self.send_response(204)
         self.end_headers()
 
@@ -208,8 +253,7 @@ def browse(url):
     return start("webxy", BIN / "webxy", "--proxy", f"127.0.0.1:{port}", url)
 
 
-def trial():
-    global step
+def trial(part):
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     path, agent = vault()
@@ -222,6 +266,15 @@ def trial():
             keys("Tab")
             time.sleep(0.3)
     said("focus", 5)
+    part(path, agent, site)
+    logs = "".join(p.read_text(errors="replace") for p in OUT.glob("*.log"))
+    logs += "".join(p.read_text(errors="replace") for p in run_dir.glob("webxy/*.log"))
+    secrets = (PASSWORD, "PRIVATE KEY", "redden", "newden")
+    check("no log holds a password or a private key", not any(secret in logs for secret in secrets))
+
+
+def passkeys(path, agent, site):
+    global step
     keys("Return")
     picture("1-unlock")
     keys("Return")
@@ -356,8 +409,6 @@ def trial():
     shown = subprocess.run([CLI, "show", "-q", "-a", "KPEX_PASSKEY_CREDENTIAL_ID", path, "localhost (Passkey)"],
                            input=PASSWORD + "\n", text=True, env=env, capture_output=True)
     check("stock KeePassXC finds the passkey in the vault", shown.stdout.strip() == made["id"], shown.stderr)
-    logs = "".join(p.read_text(errors="replace") for p in OUT.glob("*.log"))
-    logs += "".join(p.read_text(errors="replace") for p in run_dir.glob("webxy/*.log"))
     with socket.socket(socket.AF_UNIX) as stranger:
         stranger.settimeout(3)
         stranger.connect(str(run_dir / "springchick/controls/vault.sock"))
@@ -367,7 +418,76 @@ def trial():
         except (BrokenPipeError, ConnectionResetError):
             answer = b""
     check("and one that is not springchick hears nothing of the drawer", answer == b"", answer)
-    check("no log holds the password or a private key", PASSWORD not in logs and "PRIVATE KEY" not in logs)
+
+
+def logins(path, _agent, _site):
+    global step
+
+    def kept():
+        got = subprocess.run([CLI, "show", "-q", "-s", "-a", "UserName", "-a", "Password", path, "localhost"],
+                             input=PASSWORD + "\n", text=True, env=env, capture_output=True)
+        return got.stdout.split()
+
+    def again():
+        said("open")
+        said("focus")
+
+    step = "login"
+    keys("Return")
+    sign_in("fox", "bad")
+    time.sleep(1.5)
+    picture("12-refused")
+    check("a password the site refused is not offered", green() is None)
+    sign_in("fox", "redden")
+    again()
+    until("the offer", green, 8)
+    picture("13-save")
+    check("nothing is saved before save is pressed", kept() == [])
+    press_green("save")
+    picture("13b-drawer")
+    check("nor before the vault is opened", kept() == [])
+    password(PASSWORD)
+    until("the login is saved", lambda: kept() == ["fox", "redden"], 8)
+    check("then it is saved, as stock KeePassXC reads it", True)
+    until("the strip goes", lambda: green() is None, 5)
+
+    keys("Return")
+    opened = said("login")
+    check("the page reaches neither the handler nor the filling", not opened["reach"] and opened["fill"] == "undefined", opened)
+    time.sleep(0.6)
+    picture("14-key")
+    fill()
+    got = said("changed")
+    check("the key fills in the login", (got["name"], got["password"]) == ("fox", "redden"), got)
+    picture("15-filled")
+    keys("Return")
+    got = said("in")
+    check("and the site takes it", got["password"] == "redden", got)
+    again()
+    time.sleep(1.8)
+    check("a login the vault has is not offered", green() is None)
+
+    keys("Return")
+    sign_in("fox", "newden")
+    again()
+    until("the offer", green, 8)
+    picture("16-update")
+    press_green("update")
+    until("the update is saved", lambda: kept() == ["fox", "newden"], 8)
+    check("another password updates the login it is for", True)
+    until("the strip goes", lambda: green() is None, 5)
+
+    hand("AskToLock")
+    time.sleep(6.5)
+    keys("Return")
+    said("login")
+    time.sleep(0.6)
+    fill()
+    picture("17-shut")
+    check("with the vault shut nothing is filled in", heard.empty())
+    password(PASSWORD)
+    got = said("changed")
+    check("until its password is typed in the drawer", got["password"] == "newden", got)
 
 
 def mine():
@@ -384,7 +504,7 @@ def mine():
 
 try:
     desk()
-    trial()
+    trial({"passkeys": passkeys, "logins": logins}[sys.argv[5]])
 finally:
     for log in run_dir.glob("webxy/*.log"):
         shutil.copy(log, OUT)

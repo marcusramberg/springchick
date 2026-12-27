@@ -30,6 +30,67 @@ def verified(spki, data, signature, alg, folder):
         capture_output=True).returncode == 0
 
 
+def passwords(ask, cli, vault, check):
+    def add(title, name, password, url):
+        cli("add", "-q", "-u", name, "--url", url, "-p", vault, title, said=f"{PASSWORD}\n{password}\n")
+
+    def names(origin):
+        got = ask("logins", origin=origin)
+        return [a["name"] for a in got.get("accounts", [got])]
+
+    for title, name, url in (("Above", "above", "https://shop.test"), ("Exact", "exact", "https://login.shop.test/in?x=1"),
+                             ("Bare", "bare", "bare.test"), ("Plain", "plain", "http://plain.test"),
+                             ("Port", "port", "https://port.test:8443"), ("Suffix", "suffix", "https://github.io"), ("Pages", "pages", "https://pages.dev"),
+                             ("Vercel", "vercel", "https://vercel.app"), ("Uk", "uk", "https://co.uk"),
+                             ("Number", "number", "http://10.0.0.1"), ("Local", "local", "http://localhost:3000")):
+        add(title, name, f"{name}-pw", url)
+    for origin, want in (("https://login.shop.test", ["exact", "above"]), ("https://shop.test", ["above"]),
+                         ("https://evilshop.test", []), ("https://shop.test.evil.test", []), ("http://shop.test", []),
+                         ("https://shop.test:444", []), ("https://bare.test", ["bare"]), ("http://bare.test", []),
+                         ("http://plain.test", ["plain"]), ("https://plain.test", []), ("https://port.test:8443", ["port"]),
+                         ("https://port.test", []), ("https://github.io", ["suffix"]), ("https://fox.github.io", []), ("https://fox.pages.dev", []),
+                         ("https://fox.vercel.app", []), ("https://shop.co.uk", []),
+                         ("http://10.0.0.1", ["number"]), ("http://9.10.0.0.1", []), ("http://localhost:3000", ["local"]),
+                         ("http://localhost:3001", []), ("file:///etc", []), ("", []), ("null", [])):
+        got = names(origin)
+        check(f"logins for {origin or 'nothing'}: {want}", got == want, got)
+
+    first = ask("logins", origin="https://login.shop.test")["accounts"][0]["id"]
+    check("no password comes with the names", "-pw" not in json.dumps(ask("logins", origin="https://login.shop.test")))
+    got = ask("login", origin="https://login.shop.test", id=first)
+    check("a login is given for its site", got.get("login") == {"name": "exact", "password": "exact-pw"}, got)
+    got = ask("login", origin="https://login.shop.test", id=first)
+    check("once for each time it was asked for", "error" in got, got)
+    ask("logins", origin="https://shop.test")
+    got = ask("login", origin="https://shop.test", id=first)
+    check("and not for another site", "error" in got, got)
+    ask("logins", origin="https://login.shop.test")
+    got = ask("login", origin="https://shop.test", id=first)
+    check("nor for one that was not looked up", "error" in got, got)
+
+    def compare(name, password, origin="https://new.test"):
+        return ask("compare", origin=origin, name=name, password=password)
+
+    new = {"origin": "https://new.test", "name": "fox", "password": "één-pw"}
+    check("an unheard of login is new", compare("fox", "één-pw") == {"known": "new"})
+    got = ask("save", **new)
+    check("it is saved", got == {"saved": True}, got)
+    check("and is then the same", compare("fox", "één-pw") == {"known": "same"})
+    check("under another name it is new", compare("hen", "één-pw") == {"known": "new"})
+    got = compare("fox", "two-pw")
+    check("another password differs", (got.get("known"), got.get("name")) == ("differs", "fox"), got)
+    unnamed = compare("", "two-pw")
+    check("with no name typed the only login is meant", unnamed == got, unnamed)
+    check("an update to a login of another site is refused",
+          "error" in ask("save", origin="https://shop.test", name="fox", password="x", id=got["id"]))
+    check("the update is saved", ask("save", **{**new, "password": "two-pw"}, id=got["id"]) == {"saved": True})
+    shown = cli("show", "-q", "-s", "-a", "UserName", "-a", "Password", "-a", "URL", vault, "new.test")
+    check("stock KeePassXC reads it", shown.stdout.split() == ["fox", "two-pw", "https://new.test"], shown.stdout + shown.stderr)
+    check("there is still one of it", names("https://new.test") == ["fox"])
+    check("nothing is saved with no password", "error" in ask("save", origin="https://new.test", name="a", password=""))
+    check("nor for no site", "error" in ask("save", origin="file:///etc", name="a", password="b"))
+
+
 def trial(alg):
     seen = []
     with tempfile.TemporaryDirectory() as home:
@@ -145,8 +206,14 @@ def trial(alg):
         old = cli("show", "-q", "-s", "-a", "Password", vault, "Old login")
         check("the login that was there is unharmed", old.stdout.strip() == "old-secret", old.stderr)
 
+        if alg == "ES256":
+            passwords(ask, cli, vault, check)
+
         ask("forget")
         check("a forgotten key opens nothing", "error" in find("get", request()))
+        for op in ("logins", "compare", "save"):
+            got = ask(op, origin=ORIGIN, name="fox", password="x")
+            check(f"nor does it with {op}", "error" in got, got)
         core.stdin.close()
         check("the core ends with its pipe", core.wait(5) == 0)
     return seen

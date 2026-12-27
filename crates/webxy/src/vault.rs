@@ -6,6 +6,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -15,17 +16,25 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use webkit::prelude::*;
 use webxy_vault::names::{host, plain};
-use webxy_vault::wire::{line, Ask, Finger, Kind, Said, Told};
+use webxy_vault::secret::Secret;
+use webxy_vault::wire::{line, Account, Ask, Finger, Kind, Said, Told};
 
+use crate::chrome;
 use crate::wire::Window;
+
+mod forms;
+
+use forms::{Forms, Heard};
 
 const WORLD: &str = "webxy";
 const HANDLER: &str = "passkeys";
-const PAGE: &str = include_str!("passkeys/page.js");
-const RELAY: &str = include_str!("passkeys/relay.js");
+const LOGINS: &str = "logins";
+const PAGE: &str = include_str!("vault/page.js");
+const RELAY: &str = include_str!("vault/relay.js");
+const FORMS: &str = include_str!("vault/forms.js");
 
-const NO_AGENT: &str = "The passkey vault is not running. Start webxy-vaultd and try again.";
-const AGENT_GONE: &str = "The passkey vault stopped. Start webxy-vaultd and try again.";
+const NO_AGENT: &str = "The vault is not running. Start webxy-vaultd and try again.";
+const AGENT_GONE: &str = "The vault stopped. Start webxy-vaultd and try again.";
 
 #[derive(Deserialize)]
 struct Message {
@@ -66,6 +75,17 @@ struct Strip {
     /// The green button, and what it says to the agent.
     yes: Option<(&'static str, Said)>,
     use_password: bool,
+    no: &'static str,
+    /// Nobody asked for it: it leaves the focus where it is.
+    offer: bool,
+}
+
+fn named(accounts: &[Account]) -> Vec<(String, String)> {
+    let button = |a: &Account| match plain(&a.name) {
+        name if name.is_empty() => "no name".to_owned(),
+        name => name,
+    };
+    accounts.iter().map(|a| (a.id.clone(), button(a))).collect()
 }
 
 fn strip(told: &Told) -> Option<Strip> {
@@ -78,6 +98,8 @@ fn strip(told: &Told) -> Option<Strip> {
         accounts: Vec::new(),
         yes: None,
         use_password: false,
+        no: "cancel",
+        offer: false,
     };
     Some(match told {
         Told::Unlock { origin, typing } => Strip {
@@ -105,10 +127,7 @@ fn strip(told: &Told) -> Option<Strip> {
                 ),
                 (Kind::Get, None) => {
                     return Some(Strip {
-                        accounts: accounts
-                            .iter()
-                            .map(|a| (a.id.clone(), plain(&a.name)))
-                            .collect(),
+                        accounts: named(accounts),
                         ..shut(format!("Sign in to {site} as"))
                     });
                 }
@@ -141,8 +160,43 @@ fn strip(told: &Told) -> Option<Strip> {
                 ..shut(title)
             }
         }
+        Told::Accounts { site, accounts } => Strip {
+            accounts: named(accounts),
+            ..shut(format!("Fill in the login for {site} of"))
+        },
+        Told::Offer {
+            site,
+            name,
+            known,
+            locked,
+            typing,
+        } => {
+            let name = plain(name);
+            let title = match (known, name.is_empty()) {
+                (true, true) => format!("Update the password for {site}?"),
+                (true, false) => format!("Update the password for {name}?"),
+                (false, true) => format!("Save the password for {site}?"),
+                (false, false) => format!("Save {name} for {site}?"),
+            };
+            Strip {
+                detail: match (known, locked, typing) {
+                    (_, _, true) => TYPING,
+                    (_, true, false) => NEEDS,
+                    (true, ..) => "It differs from the saved one.",
+                    _ => "",
+                },
+                yes: Some(match (known, locked) {
+                    (_, true) => ("save", Said::UsePassword),
+                    (true, false) => ("update", Said::Approve),
+                    (false, false) => ("save", Said::Approve),
+                }),
+                no: "not now",
+                offer: true,
+                ..shut(title)
+            }
+        }
         Told::Working => shut("Asking the vault…".into()),
-        Told::Done { .. } | Told::Failed { .. } => return None,
+        Told::Done { .. } | Told::Login { .. } | Told::Saved | Told::Failed { .. } => return None,
     })
 }
 
@@ -166,6 +220,7 @@ pub struct Panel {
     use_password: gtk::Button,
     yes: gtk::Button,
     no: gtk::Button,
+    key: gtk::Button,
     view: glib::WeakRef<webkit::WebView>,
 }
 
@@ -243,6 +298,7 @@ impl Panel {
             use_password: button("use password", "flat"),
             yes: button("", "yes"),
             no: button("cancel", "plain"),
+            key: chrome::button(chrome::Icon::Key, "Fill in the login"),
             view: glib::WeakRef::new(),
         };
         let said = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -258,11 +314,17 @@ impl Panel {
         panel.all.append(&said);
         panel.all.append(row);
         panel.all.set_visible(false);
+        panel.key.set_visible(false);
         panel
     }
 
     pub fn widget(&self) -> &gtk::Box {
         &self.all
+    }
+
+    /// For the address bar, shown on a page with a login to fill in.
+    pub fn key(&self) -> &gtk::Button {
+        &self.key
     }
 
     fn hide(&self) {
@@ -319,7 +381,11 @@ impl Panel {
         self.yes.set_visible(strip.yes.is_some());
         self.yes
             .set_label(strip.yes.as_ref().map_or("", |(name, _)| name));
+        self.no.set_label(strip.no);
         self.all.set_visible(true);
+        if strip.offer {
+            return;
+        }
         if strip.yes.is_some() {
             self.yes.grab_focus();
         } else {
@@ -328,12 +394,23 @@ impl Panel {
     }
 }
 
+/// What waits for the vault's answer.
+enum Back {
+    Page {
+        id: u64,
+        reply: webkit::ScriptMessageReply,
+        context: webkit::javascriptcore::Context,
+    },
+    Fill {
+        origin: String,
+    },
+    Offer,
+}
+
 struct Open {
-    id: u64,
     serial: u64,
     to: UnixStream,
-    reply: webkit::ScriptMessageReply,
-    context: webkit::javascriptcore::Context,
+    back: Back,
     told: Option<Told>,
 }
 
@@ -342,6 +419,7 @@ struct All {
     last: u64,
     panels: HashMap<Window, Panel>,
     open: HashMap<Window, Open>,
+    forms: HashMap<Window, Forms>,
 }
 
 thread_local! {
@@ -367,12 +445,26 @@ fn reply(
 fn close(window: Window, said: &str) {
     let (open, panel) =
         ALL.with_borrow_mut(|all| (all.open.remove(&window), all.panels.get(&window).cloned()));
+    let mut offer = false;
     if let Some(open) = open {
         let _ = open.to.shutdown(Shutdown::Both);
-        reply(&open.reply, &open.context, said);
+        match &open.back {
+            Back::Page {
+                reply: to, context, ..
+            } => reply(to, context, said),
+            Back::Fill { .. } => {}
+            Back::Offer => offer = true,
+        }
     }
     if let Some(panel) = panel.filter(|panel| panel.all.is_visible()) {
+        let held = panel
+            .all
+            .state_flags()
+            .contains(gtk::StateFlags::FOCUS_WITHIN);
         panel.hide();
+        if offer && !held {
+            return;
+        }
         if let Some(view) = panel.view.upgrade() {
             view.grab_focus();
         }
@@ -381,7 +473,10 @@ fn close(window: Window, said: &str) {
 
 pub fn closed(window: Window) {
     close(window, &refused("NotAllowedError", "The window closed."));
-    ALL.with_borrow_mut(|all| all.panels.remove(&window));
+    ALL.with_borrow_mut(|all| {
+        all.panels.remove(&window);
+        all.forms.remove(&window);
+    });
 }
 
 fn tell(window: Window, said: &Said) {
@@ -399,6 +494,21 @@ fn told(window: Window, serial: u64, told: Option<Told>) {
     }
     match told {
         Some(Told::Done { response }) => close(window, &json!({"ok": response}).to_string()),
+        Some(Told::Login { name, password }) => {
+            let (view, origin) = ALL.with_borrow(|all| {
+                let origin = match all.open.get(&window).map(|open| &open.back) {
+                    Some(Back::Fill { origin }) => Some(origin.clone()),
+                    _ => None,
+                };
+                let view = all.panels.get(&window).and_then(|p| p.view.upgrade());
+                (view, origin)
+            });
+            close(window, "");
+            if let (Some(view), Some(origin)) = (view, origin) {
+                put(&view, &origin, &name, &password);
+            }
+        }
+        Some(Told::Saved) => close(window, ""),
         Some(Told::Failed { name, said, show }) => {
             close(window, &refused(&name, &said));
             if show {
@@ -431,32 +541,90 @@ fn show(window: Window) {
     }
 }
 
-fn ask(
-    window: Window,
-    id: u64,
-    ask: Ask,
-    to: &webkit::ScriptMessageReply,
-    context: webkit::javascriptcore::Context,
-) {
+/// `webxyFill` looks at the page's address once more: the window may have gone
+/// elsewhere meanwhile.
+fn put(view: &webkit::WebView, origin: &str, name: &str, password: &Secret) {
+    let given = glib::VariantDict::new(None);
+    given.insert("site", origin);
+    given.insert("name", name);
+    given.insert("password", password.expose());
+    view.call_async_javascript_function(
+        "return webxyFill(site, name, password)",
+        Some(&given.end()),
+        Some(WORLD),
+        None,
+        None::<&gtk::gio::Cancellable>,
+        |_| {},
+    );
+}
+
+/// The key button, or its keys.
+pub fn fill(window: Window) {
+    let origin = ALL.with_borrow(|all| Some(all.forms.get(&window)?.origin()?.to_owned()));
+    if let Some(origin) = origin {
+        let said = Said::Fill {
+            origin: origin.clone(),
+        };
+        ask(window, &said, Back::Fill { origin });
+    }
+}
+
+fn heard_form(window: Window, said: &str) {
+    let Ok(heard) = serde_json::from_str::<Heard>(said) else {
+        return;
+    };
+    let now = Instant::now();
+    let login = ALL.with_borrow_mut(|all| {
+        let forms = all.forms.entry(window).or_default();
+        match heard {
+            Heard::Fields(there) => {
+                if let Some(panel) = all.panels.get(&window) {
+                    panel.key.set_visible(there);
+                }
+                None
+            }
+            Heard::Typed(login) => {
+                forms.typed(login, now);
+                None
+            }
+            Heard::Settled { asks } => forms.settled(asks, now),
+        }
+    });
+    let busy = ALL.with_borrow(|all| {
+        let open = all.open.get(&window);
+        open.is_some_and(|open| !matches!(open.back, Back::Offer))
+    });
+    if let Some(login) = login.filter(|_| !busy) {
+        ask(window, &Said::Save(login), Back::Offer);
+    }
+}
+
+fn ask(window: Window, said: &Said, back: Back) {
     let stream = socket().and_then(|path| UnixStream::connect(path).ok());
     let Some((mut stream, hears)) = stream.and_then(|s| Some((s.try_clone().ok()?, s))) else {
-        reply(to, &context, &refused("NotAllowedError", NO_AGENT));
-        return crate::show_asked(window, NO_AGENT);
+        if let Back::Page {
+            reply: to, context, ..
+        } = &back
+        {
+            reply(to, context, &refused("NotAllowedError", NO_AGENT));
+        }
+        if !matches!(back, Back::Offer) {
+            crate::show_asked(window, NO_AGENT);
+        }
+        return;
     };
     close(
         window,
         &refused("AbortError", "Another passkey was asked for."),
     );
     crate::show_asked(window, "");
-    let _ = stream.write_all(line(&Said::Ask(ask)).as_bytes());
+    let _ = stream.write_all(line(said).as_bytes());
     let serial = ALL.with_borrow_mut(|all| {
         all.last += 1;
         let open = Open {
-            id,
             serial: all.last,
             to: stream,
-            reply: to.clone(),
-            context,
+            back,
             told: None,
         };
         all.open.insert(window, open);
@@ -485,7 +653,10 @@ fn heard(
         return reply(to, &context, &said);
     };
     let Some(asked) = message.ask else {
-        let current = ALL.with_borrow(|all| all.open.get(&window).map(|open| open.id));
+        let current = ALL.with_borrow(|all| match all.open.get(&window)?.back {
+            Back::Page { id, .. } => Some(id),
+            _ => None,
+        });
         if current == Some(message.id) {
             close(window, &refused("AbortError", "The page took it back."));
         }
@@ -495,10 +666,15 @@ fn heard(
         let said = "The page that asked is not the one the window shows.";
         return reply(to, &context, &refused("SecurityError", said));
     }
-    ask(window, message.id, asked, to, context);
+    let back = Back::Page {
+        id: message.id,
+        reply: to.clone(),
+        context,
+    };
+    ask(window, &Said::Ask(asked), back);
 }
 
-/// Pages are given passkeys only where the vault's agent runs as the window
+/// Pages are given passkeys, and their forms read, only where the vault's agent runs as the window
 /// opens; without it they see an engine that has none.
 pub fn install(
     window: Window,
@@ -517,14 +693,13 @@ pub fn install(
     if !scripts.register_script_message_handler_with_reply(HANDLER, Some(WORLD)) {
         return;
     }
-    scripts.add_script(&webkit::UserScript::for_world(
-        RELAY,
-        top,
-        start,
-        WORLD,
-        &[],
-        &[],
-    ));
+    if !scripts.register_script_message_handler(LOGINS, Some(WORLD)) {
+        return;
+    }
+    for script in [RELAY, FORMS] {
+        let script = webkit::UserScript::for_world(script, top, start, WORLD, &[], &[]);
+        scripts.add_script(&script);
+    }
     scripts.add_script(&webkit::UserScript::new(PAGE, top, start, &[], &[]));
     panel.view.set(Some(view));
     let shown = view.downgrade();
@@ -534,11 +709,28 @@ pub fn install(
         }
         true
     });
-    view.connect_load_changed(move |_, event| {
-        if event == webkit::LoadEvent::Committed {
+    scripts.connect_script_message_received(Some(LOGINS), move |_, said| {
+        heard_form(window, &said.to_str());
+    });
+    view.connect_load_changed(move |view, event| {
+        if event != webkit::LoadEvent::Committed {
+            return;
+        }
+        let offered = ALL.with_borrow_mut(|all| {
+            let now = origin(&view.uri().unwrap_or_default());
+            all.forms.entry(window).or_default().went_to(now);
+            if let Some(panel) = all.panels.get(&window) {
+                panel.key.set_visible(false);
+            }
+            let open = all.open.get(&window);
+            open.is_some_and(|open| matches!(open.back, Back::Offer))
+        });
+        // Signing in often goes on to other pages.
+        if !offered {
             close(window, &refused("AbortError", "The page went away."));
         }
     });
+    panel.key.connect_clicked(move |_| fill(window));
 
     panel.yes.connect_clicked(move |_| {
         let yes = ALL.with_borrow(|all| strip(all.open.get(&window)?.told.as_ref()?)?.yes);
@@ -568,7 +760,6 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use webxy_vault::wire::Account;
 
     fn approve(kind: Kind, names: &[&str], chosen: &str, finger: Finger, typing: bool) -> Strip {
         let accounts = names.iter().map(|name| Account {
@@ -629,6 +820,34 @@ mod tests {
                 assert!(shown.use_password || said == Some(Said::UsePassword));
             }
         }
+    }
+
+    #[test]
+    fn an_offer_says_what_the_vault_would_change_and_never_takes_the_focus() {
+        let offer = |name: &str, known, locked| {
+            let told = Told::Offer {
+                site: "a.test".into(),
+                name: name.into(),
+                known,
+                locked,
+                typing: false,
+            };
+            let strip = strip(&told).unwrap();
+            assert!(strip.offer && strip.no == "not now");
+            (strip.title, strip.yes.unwrap())
+        };
+        let save = ("Save fox for a.test?".to_owned(), ("save", Said::Approve));
+        assert_eq!(offer("fox", false, false), save);
+        let update = "Update the password for fox?".to_owned();
+        assert_eq!(
+            offer("fox", true, false),
+            (update, ("update", Said::Approve))
+        );
+        let nameless = "Save the password for a.test?".to_owned();
+        assert_eq!(
+            offer("", false, true),
+            (nameless, ("save", Said::UsePassword))
+        );
     }
 
     #[test]

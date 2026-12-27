@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::secret::Secret;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -18,10 +20,24 @@ pub struct Ask {
     pub public_key: Value,
 }
 
+/// What was typed into a site's form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    pub origin: String,
+    pub name: String,
+    pub password: Secret,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Said {
     Ask(Ask),
+    /// The key button was pressed.
+    Fill {
+        origin: String,
+    },
+    /// To be offered, not yet to be saved.
+    Save(Login),
     Choose {
         credential: String,
     },
@@ -62,6 +78,25 @@ pub enum Told {
         finger: Finger,
         typing: bool,
     },
+    /// To choose the login from that is filled in.
+    Accounts {
+        site: String,
+        accounts: Vec<Account>,
+    },
+    Offer {
+        site: String,
+        name: String,
+        /// The vault has another password for this name.
+        known: bool,
+        locked: bool,
+        typing: bool,
+    },
+    Login {
+        name: String,
+        password: Secret,
+    },
+    /// Or there was nothing to save.
+    Saved,
     Working,
     Done {
         response: Value,

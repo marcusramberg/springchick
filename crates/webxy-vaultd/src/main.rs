@@ -224,6 +224,10 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                 Do::Unlock(password) => core::Op::Unlock(password),
                 Do::Find(ask) => core::Op::Find(ask),
                 Do::Finish(credential) => core::Op::Finish(credential),
+                Do::Logins(origin) => core::Op::Logins(origin),
+                Do::Login { origin, id } => core::Op::Login { origin, id },
+                Do::Compare(login) => core::Op::Compare(login),
+                Do::Save(login, id) => core::Op::Save(login, id),
                 Do::Drop => core::Op::Drop,
                 Do::Forget => core::Op::Forget,
             };

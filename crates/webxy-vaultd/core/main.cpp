@@ -8,6 +8,7 @@
 #include "core/EntryAttributes.h"
 #include "core/Group.h"
 #include "core/Metadata.h"
+#include "core/UrlTools.h"
 #include "crypto/Crypto.h"
 #include "keys/CompositeKey.h"
 #include "keys/PasswordKey.h"
@@ -71,6 +72,20 @@ namespace
                 const auto done = finish(asked["credential"].toString());
                 m_pending = {};
                 return done;
+            }
+            if (op == "logins") {
+                return logins(asked["origin"].toString());
+            }
+            if (op == "login") {
+                const auto told = login(asked["origin"].toString(), asked["id"].toString());
+                m_pending = {};
+                return told;
+            }
+            if (op == "compare") {
+                return compare(asked);
+            }
+            if (op == "save") {
+                return save(asked);
             }
             return error("unknown request");
         }
@@ -176,6 +191,176 @@ namespace
             return found;
         }
 
+        // An address with no scheme is an https one. A login for a whole
+        // public suffix (github.io) is for none of the sites under it.
+        static bool covers(const QString& address, const QUrl& page)
+        {
+            const QUrl at(address.contains("://") ? address : "https://" + address);
+            const auto port = [](const QUrl& url) { return url.port(url.scheme() == "https" ? 443 : 80); };
+            const auto host = at.host();
+            if (host.isEmpty() || at.scheme() != page.scheme() || port(at) != port(page)) {
+                return false;
+            }
+            if (host == page.host()) {
+                return true;
+            }
+            // Of the page's host: asked of "github.io" itself, KeePassXC says "io".
+            const auto suffix = urlTools()->getTopLevelDomainFromUrl(page.host());
+            return host.endsWith("." + suffix) && page.host().endsWith("." + host);
+        }
+
+        static QString filled(const Entry* entry, const QString& text)
+        {
+            return entry->resolveMultiplePlaceholders(text);
+        }
+
+        static QUrl page(const QString& origin)
+        {
+            const QUrl url(origin);
+            const bool web = url.scheme() == "https" || url.scheme() == "http";
+            return web && !url.host().isEmpty() ? url : QUrl();
+        }
+
+        // Those for the very host first.
+        static QList<Entry*> loginsFor(const Database& db, const QUrl& page)
+        {
+            QList<Entry*> exact, above;
+            if (page.isEmpty()) {
+                return exact;
+            }
+            for (auto* entry : db.rootGroup()->entriesRecursive()) {
+                // KeePassXC's own setting, "Hide this entry from the browser extension".
+                const bool hidden = entry->customData()->value("BrowserHideEntry") == "true";
+                if (hidden || entry->isRecycled() || entry->password().isEmpty()) {
+                    continue;
+                }
+                bool covered = false, same = false;
+                for (const auto& address : entry->getAllUrls()) {
+                    if (covers(address, page)) {
+                        covered = true;
+                        same |= QUrl(address.contains("://") ? address : "https://" + address).host() == page.host();
+                    }
+                }
+                if (covered) {
+                    (same ? exact : above).append(entry);
+                }
+            }
+            return exact + above;
+        }
+
+        QJsonObject logins(const QString& origin)
+        {
+            m_pending = {};
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            Pending next;
+            next.origin = origin;
+            QString why;
+            next.db = open(m_key, &why);
+            if (!next.db) {
+                return error(why);
+            }
+            QJsonArray accounts;
+            for (const auto* entry : loginsFor(*next.db, page(origin))) {
+                accounts.append(QJsonObject{{"id", entry->uuidToHex()}, {"name", filled(entry, entry->username())}});
+            }
+            m_pending = next;
+            return {{"site", page(origin).host()}, {"accounts", accounts}};
+        }
+
+        QJsonObject login(const QString& origin, const QString& id) const
+        {
+            if (!m_pending.db || m_pending.origin != origin) {
+                return error("nothing was asked");
+            }
+            for (const auto* entry : loginsFor(*m_pending.db, page(origin))) {
+                if (entry->uuidToHex() == id) {
+                    return {{"login",
+                             QJsonObject{{"name", filled(entry, entry->username())},
+                                         {"password", filled(entry, entry->password())}}}};
+                }
+            }
+            return error("that login is not for " + origin);
+        }
+
+        QJsonObject compare(const QJsonObject& asked) const
+        {
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            QString why;
+            const auto db = open(m_key, &why);
+            if (!db) {
+                return error(why);
+            }
+            const auto name = asked["name"].toString();
+            QList<Entry*> named;
+            for (auto* entry : loginsFor(*db, page(asked["origin"].toString()))) {
+                if (!name.isEmpty() && filled(entry, entry->username()) != name) {
+                    continue;
+                }
+                if (filled(entry, entry->password()) == asked["password"].toString()) {
+                    return {{"known", "same"}};
+                }
+                named.append(entry);
+            }
+            // With no name typed, one of several cannot be told from the rest.
+            if (named.isEmpty() || (name.isEmpty() && named.size() > 1)) {
+                return {{"known", "new"}};
+            }
+            const auto* entry = named.first();
+            return {{"known", "differs"}, {"id", entry->uuidToHex()}, {"name", filled(entry, entry->username())}};
+        }
+
+        QJsonObject save(const QJsonObject& asked) const
+        {
+            const auto site = page(asked["origin"].toString());
+            const auto password = asked["password"].toString();
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            if (site.isEmpty() || password.isEmpty()) {
+                return error("there is nothing to save");
+            }
+            QString why;
+            const auto db = open(m_key, &why);
+            if (!db) {
+                return error(why);
+            }
+            const auto id = asked["id"].toString();
+            Entry* entry = nullptr;
+            if (id.isEmpty()) {
+                entry = new Entry();
+                entry->setUuid(QUuid::createUuid());
+                entry->setGroup(db->rootGroup());
+                entry->setTitle(site.host());
+                entry->setUsername(asked["name"].toString());
+                entry->setUrl(asked["origin"].toString());
+            } else {
+                for (auto* one : loginsFor(*db, site)) {
+                    entry = one->uuidToHex() == id ? one : entry;
+                }
+            }
+            if (!entry) {
+                return error("that login is not for " + site.host());
+            }
+            entry->beginUpdate();
+            entry->setPassword(password);
+            entry->endUpdate();
+            const auto wrong = write(*db);
+            return wrong.isEmpty() ? QJsonObject{{"saved", true}} : error(wrong);
+        }
+
+        // Empty when it is saved. The vault as it was stays beside it.
+        QString write(Database& db) const
+        {
+            QString why;
+            const QFileInfo file(m_vault);
+            const bool saved = db.save(Database::Atomic, file.path() + "/" + file.completeBaseName() + ".old.kdbx", &why);
+            return saved ? QString() : "the vault was not saved: " + why;
+        }
+
         Entry* pick(const QString& credential) const
         {
             for (auto* entry : m_pending.db->rootGroup()->entriesRecursive()) {
@@ -246,11 +431,8 @@ namespace
             fields->set(Attr::KPEX_PASSKEY_FLAG_BS, "1");
             entry->endUpdate();
 
-            const QFileInfo file(m_vault);
-            if (!m_pending.db->save(Database::Atomic, file.path() + "/" + file.completeBaseName() + ".old.kdbx", &why)) {
-                return error("the vault was not saved: " + why);
-            }
-            return {{"response", made.response}};
+            const auto wrong = write(*m_pending.db);
+            return wrong.isEmpty() ? QJsonObject{{"response", made.response}} : error(wrong);
         }
 
         QString m_vault;

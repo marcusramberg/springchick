@@ -207,7 +207,7 @@ folder until the next host of the profile on that machine puts it back, and
 is lost if another machine puts its storage back first or the machine
 restarts.
 
-### Passkeys
+### Passkeys and passwords
 
 WebKitGTK has no WebAuthn. Where `webxy-vaultd` runs as a window opens, pages
 get a `navigator.credentials` of webxy's, and the passkeys live in a KeePassXC
@@ -241,6 +241,24 @@ build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
   runs as the user can still start webxy, or draw a window that looks like it:
   this is no wall against malware in the user's own session.
 
+Logins, in the same vault:
+
+- The core matches a login to a site, on the scheme, the port and the host or
+  one above it, and matches again before a password leaves it. KeePassXC's own
+  matching is in its window code. Its `getTopLevelDomainFromUrl` is asked about
+  the page's host: asked about `github.io` it says `io`, and a login for
+  `github.io` would be filled in on everybody's pages there.
+- webxy says which site it shows and the agent takes its word. The agent gives
+  the logins of one site at a time and never the list, but a webxy that was
+  taken over could ask for site after site.
+- A login is offered once the site seems to have taken it: the page that comes
+  next, or the same one, no longer asks for a password.
+- A login is filled in with one press and no finger while the vault is open.
+- The page's own events do not count as the person typing, and the script that
+  reads and fills forms is in the relay's world.
+- An update leaves the old password in the entry's history, and each save leaves
+  the vault as it was in `<name>.old.kdbx`.
+
 Tried and left: the password in webxy's own strip, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a
 KeePassXC window; and a vault of our own in Rust, as its format and its
@@ -263,7 +281,8 @@ finds the drawer by `crates/webxy-vaultd/share/vault.toml`, in
 
 Not there yet: a package and a service, passkeys offered in a form's fields
 (conditional mediation, which pages are told is missing), passkeys in frames,
-and filling or saving passwords.
+logins in frames or in a page's shadow trees, a list of sites never to offer
+for, and making up a password.
 
 ### What comes from outside, and what was weighed and left
 
