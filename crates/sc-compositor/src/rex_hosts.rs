@@ -181,27 +181,24 @@ pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found
     }
 }
 
-fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
+/// Every session on the server at `endpoint`, the one called `host`, when it
+/// gives each answer within `limit`.
+fn sessions_on(
+    host: &str,
+    endpoint: &str,
+    limit: Option<Duration>,
+) -> Result<Vec<Found>, sc_rex::Error> {
     let (mut control, all) = reader(endpoint)?;
+    let link = control.get_ref();
+    link.set_timeout(limit).map_err(sc_rex::Error::Io)?;
     let mut found_here = Vec::new();
-    for session in all["sessions"].as_array().into_iter().flatten() {
-        let Some(id) = session["session_id"].as_str() else {
-            continue;
-        };
-        let view = match verbs::view(&mut control, id) {
-            Ok((view, _)) => view,
+    for (id, _) in verbs::sessions(&all) {
+        match verbs::view(&mut control, id) {
+            Ok((view, _)) => found_here.push(found(host, endpoint, id, &view)),
             // Gone since the server listed it.
-            Err(e @ sc_rex::Error::Rpc(_)) => {
-                debug!(%e, id, "no view of the Rex session");
-                continue;
-            }
-            // The connection failed: what it gave so far still stands.
-            Err(e) => {
-                debug!(%e, host, "the Rex server stopped answering");
-                break;
-            }
-        };
-        found_here.push(found(host, endpoint, id, &view));
+            Err(e @ sc_rex::Error::Rpc(_)) => debug!(%e, id, "no view of the Rex session"),
+            Err(e) => return Err(e),
+        }
     }
     control.close();
     Ok(found_here)
@@ -245,7 +242,7 @@ fn ask(
 ) -> (Vec<Found>, Result<String, Answer>) {
     let mut last = Answer::Silent;
     for endpoint in endpoints {
-        let sessions = sessions_on(label, endpoint);
+        let sessions = sessions_on(label, endpoint, Some(TIMEOUT));
         let answer = sessions
             .as_ref()
             .map_or_else(Answer::of, |_| Answer::Server);
@@ -447,9 +444,9 @@ fn sweep(endpoint: &str) -> Result<(), sc_rex::Error> {
     swept
 }
 
-/// Tells the sessions of this machine's server at `endpoint` unless they
-/// were `told`, then its host list, and that again each time the server says
-/// it changed, until the connection fails.
+/// Tells the sessions of this machine's server at `endpoint`, however slow it
+/// is, unless they were `told`, then its host list, and that again each time
+/// the server says it changed, until the connection fails.
 fn follow_hosts(
     endpoint: &str,
     told: &mut bool,
@@ -460,7 +457,7 @@ fn follow_hosts(
         if let Err(e) = sweep(endpoint) {
             debug!(%e, "the blocks of an earlier desktop's windows were not all closed");
         }
-        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint)?));
+        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint, None)?));
         *told = true;
     }
     let mut hash = None;
@@ -698,10 +695,32 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
     use sc_rex::view::Kind;
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_list_of_sessions_that_breaks_off_is_no_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for last in ["session:b", "session:c"] {
+                sc_rex::fake::serve(server.accept().unwrap().0, |msg| {
+                    let listed = |id| json!({"session_id": id, "label": "x"});
+                    let all = ["session:a", "session:b"].map(listed);
+                    let there = msg["payload"]["session_id"] != last;
+                    there.then(|| json!({"payload": {"sessions": all}}))
+                });
+            }
+        });
+        let list = || sessions_on(HERE, socket.to_str().unwrap(), None);
+        assert!(list().is_err());
+        assert_eq!(list().unwrap().len(), 2);
+    }
 
     #[test]
     fn a_search_finds_only_sessions_with_a_block_that_opens_anywhere() {
