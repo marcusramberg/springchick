@@ -20,6 +20,8 @@ pub enum DebugCmd {
         /// `tswipe`: a finger through `touch::down`/`motion`/`up`, so a client
         /// under it scrolls; `swipe` only feeds the shell's gesture funnel.
         touch: bool,
+        /// `tswipe`'s fingers, side by side around the path.
+        fingers: u32,
     },
     Settle {
         timeout_ms: u32,
@@ -278,8 +280,10 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             let y2 = num(&mut tok)?;
             let dur_ms = opt_u32(&mut tok, 200)?;
             let hold_ms = opt_u32(&mut tok, 0)?;
+            let touch = verb == "tswipe";
+            let fingers = if touch { opt_u32(&mut tok, 1)? } else { 1 };
             done(tok)?;
-            if !in_bounds(x1, y1) || !in_bounds(x2, y2) {
+            if !in_bounds(x1, y1) || !in_bounds(x2, y2) || !(1..=MAX_FINGERS).contains(&fingers) {
                 return Err("range".to_string());
             }
             DebugCmd::Swipe {
@@ -287,7 +291,8 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
                 to: (x2, y2),
                 dur_ms,
                 hold_ms,
-                touch: verb == "tswipe",
+                touch,
+                fingers,
             }
         }
         "key" => {
@@ -417,7 +422,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
     Ok(cmd)
 }
 
-use smithay::backend::input::InputTime;
+use smithay::backend::input::{InputTime, TouchSlot};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
@@ -442,7 +447,23 @@ pub struct ActiveGesture {
     to: (f32, f32),
     started: bool,
     touch: bool,
+    fingers: u32,
     reply: SyncSender<Reply>,
+}
+
+const MAX_FINGERS: u32 = 5;
+/// Output px between two of a `tswipe`'s fingers.
+const FINGER_GAP: f32 = 60.0;
+
+impl ActiveGesture {
+    /// Each finger's slot and where it is when the path is at `at`.
+    fn touches(&self, at: (f32, f32)) -> impl Iterator<Item = (TouchSlot, f32, f32)> {
+        let n = self.fingers;
+        (0..n).map(move |i| {
+            let dx = (i as f32 - (n - 1) as f32 / 2.0) * FINGER_GAP;
+            (TouchSlot::from(Some(i)), at.0 + dx, at.1)
+        })
+    }
 }
 
 pub struct ActiveKey {
@@ -673,6 +694,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             dur_ms,
             hold_ms,
             touch,
+            fingers,
         } => {
             state.active_gesture = Some(ActiveGesture {
                 start: Instant::now(),
@@ -682,6 +704,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 to,
                 started: false,
                 touch,
+                fingers,
                 reply,
             });
         }
@@ -1038,10 +1061,11 @@ fn advance_gesture(state: &mut State) {
     // right after the press stamped `last_motion`, reads as tens of screens per
     // second, and on a slow output the phantom speed survives to the release as
     // a flick.
-    let slot = smithay::backend::input::TouchSlot::from(Some(0));
     if !g.started {
         if g.touch {
-            crate::touch::down(state, g.from.0, g.from.1, slot, InputTime::now());
+            for (slot, x, y) in g.touches(g.from) {
+                crate::touch::down(state, x, y, slot, InputTime::now());
+            }
             crate::touch::frame(state);
         } else {
             input_common::on_motion(state, g.from.0, g.from.1);
@@ -1062,7 +1086,9 @@ fn advance_gesture(state: &mut State) {
     let t = swipe_t(elapsed, g.dur_ms);
     let (px, py) = sc_anim::lerp_point(g.from, g.to, t);
     if g.touch {
-        crate::touch::motion(state, px, py, slot, InputTime::now());
+        for (slot, x, y) in g.touches((px, py)) {
+            crate::touch::motion(state, x, y, slot, InputTime::now());
+        }
         crate::touch::frame(state);
     } else {
         input_common::on_motion(state, px, py);
@@ -1070,7 +1096,9 @@ fn advance_gesture(state: &mut State) {
 
     if t >= 1.0 {
         if g.touch {
-            crate::touch::up(state, slot, InputTime::now());
+            for (slot, ..) in g.touches(g.to) {
+                crate::touch::up(state, slot, InputTime::now());
+            }
             crate::touch::frame(state);
         } else {
             input_common::on_release(state);
@@ -1505,7 +1533,8 @@ mod tests {
                 to: (3.0, 4.0),
                 dur_ms: 500,
                 hold_ms: 0,
-                touch: false
+                touch: false,
+                fingers: 1
             })
         );
         assert_eq!(
@@ -1515,7 +1544,8 @@ mod tests {
                 to: (3.0, 4.0),
                 dur_ms: 200,
                 hold_ms: 0,
-                touch: false
+                touch: false,
+                fingers: 1
             })
         );
     }
@@ -1529,7 +1559,8 @@ mod tests {
                 to: (3.0, 4.0),
                 dur_ms: 300,
                 hold_ms: 0,
-                touch: true
+                touch: true,
+                fingers: 1
             })
         );
         assert_eq!(
@@ -1539,9 +1570,28 @@ mod tests {
                 to: (3.0, 4.0),
                 dur_ms: 300,
                 hold_ms: 600,
-                touch: true
+                touch: true,
+                fingers: 1
             })
         );
+    }
+
+    #[test]
+    fn only_tswipe_takes_a_number_of_fingers() {
+        assert_eq!(
+            p("tswipe 1 2 3 4 300 0 3"),
+            Ok(DebugCmd::Swipe {
+                from: (1.0, 2.0),
+                to: (3.0, 4.0),
+                dur_ms: 300,
+                hold_ms: 0,
+                touch: true,
+                fingers: 3
+            })
+        );
+        assert_eq!(p("tswipe 1 2 3 4 300 0 0"), Err("range".to_string()));
+        assert_eq!(p("tswipe 1 2 3 4 300 0 6"), Err("range".to_string()));
+        assert!(p("swipe 1 2 3 4 300 0 3").is_err());
     }
 
     #[test]

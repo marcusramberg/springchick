@@ -170,6 +170,13 @@ mkTest {
     clock = [yy for yy in range(8, 48) if any(min(at(xx, yy)) > 100 for xx in range(4, RAIL - 4))]
     assert clock, "no clock on the rail"
 
+    # Three fingers swipe the row as they do on a touchpad, the first of
+    # them down on the other column: the focus goes one column their way.
+    dbg("tswipe 640 400 840 400 1500 0 3")
+    wait_columns([1, 2], 1)
+    dbg("tswipe 500 400 300 400 1500 0 3")
+    wait_columns([1, 2], 2)
+
     # A press on another column focuses it; nothing scrolls.
     x, y, w, h = cols[1]
     dbg(f"tap {x + w // 2} {y + h // 2}")

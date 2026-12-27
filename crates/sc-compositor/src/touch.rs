@@ -5,7 +5,9 @@
 use crate::input_common;
 use crate::pip::{DragInput, PipHit};
 use crate::touch_viz;
+use crate::ui_state::desired_focus;
 use crate::State;
+use sc_input::fingers::Lift;
 use smithay::backend::input::{Axis, AxisRelativeDirection, AxisSource};
 use smithay::backend::input::{InputTime, TouchSlot};
 use smithay::desktop::utils::under_from_surface_tree;
@@ -37,6 +39,7 @@ fn descend(t: Target, x: f32, y: f32) -> Target {
             ),
             scale: t.scale,
             bar: t.bar,
+            app: t.app,
         },
         _ => t,
     }
@@ -94,6 +97,7 @@ fn root_under(state: &State, x: f32, y: f32) -> Option<Target> {
                     scale,
                 );
                 t.bar = bar;
+                t.app = true;
                 t
             });
         }
@@ -110,6 +114,7 @@ fn root_under(state: &State, x: f32, y: f32) -> Option<Target> {
                 state.dpi,
             );
             t.bar = bar;
+            t.app = true;
             return Some(t);
         }
     }
@@ -127,6 +132,8 @@ struct Target {
     scale: f64,
     /// The app under the home-bar band: the shell may still claim the contact.
     bar: bool,
+    /// The foreground app's own window.
+    app: bool,
 }
 
 impl Target {
@@ -136,6 +143,7 @@ impl Target {
             origin,
             scale,
             bar: false,
+            app: false,
         }
     }
 
@@ -170,6 +178,7 @@ fn popup_under(state: &State, x: f32, y: f32) -> Option<Target> {
         origin: (origin.0 as f64, origin.1 as f64),
         scale: state.dpi,
         bar: false,
+        app: false,
     })
 }
 
@@ -292,6 +301,7 @@ fn popup_press(state: &mut State, x: f32, y: f32) -> PopupPress {
                 origin: (origin.0 as f64, origin.1 as f64),
                 scale: state.dpi,
                 bar: false,
+                app: false,
             };
             PopupPress::Route(descend(t, x, y))
         }
@@ -675,24 +685,71 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
             .contact(slot_id(slot), x, y, std::time::Instant::now());
         state.needs_render = true;
     }
+    if state.fingers.is_empty() {
+        state.front_before_fingers = desired_focus(&state.ui);
+    }
+    let over = !state.fingers.swiping() && land(state, x, y, slot, time);
+    state.fingers.down(slot_id(slot), (x, y), over);
+    let fingers = state.swipe.fingers;
+    if state.fingers.gathered(fingers) && state.swipes(fingers) {
+        cancel_clients(state, time);
+        state.cancel_gestures();
+        // A finger that landed on another column took the focus there.
+        let front = state.front_before_fingers;
+        if let Some(tid) = front.filter(|t| desired_focus(&state.ui) != Some(*t)) {
+            state.raise_toplevel_centered(tid, true);
+        }
+        state.fingers.begin();
+        state.swipe_begin(fingers, time.millis());
+    }
+}
+
+/// `wl_touch.cancel` to the clients that have a finger.
+fn cancel_clients(state: &mut State, time: InputTime) {
+    let held: Vec<(TouchSlot, f64)> = state.touch_targets.iter().map(|(s, k)| (*s, *k)).collect();
+    if held.is_empty() {
+        return;
+    }
+    let touch = state.touch.clone();
+    for (slot, scale) in held {
+        let Some((x, y)) = state.fingers.at(slot_id(slot)) else {
+            continue;
+        };
+        let event = MotionEvent {
+            slot,
+            location: to_local(scale, x, y),
+            time,
+        };
+        // smithay cancels only the slots with an event in the open frame.
+        touch.motion(state, None, &event);
+    }
+    touch.cancel(state);
+    state.touch_frame_due = false;
+}
+
+/// True where a swipe of several fingers may start: on the foreground app, or on nothing.
+fn land(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime) -> bool {
     // Region-select claims every contact; the first one drags the rectangle.
     if state.region_select.is_some() {
         if state.gesture_slot.is_none() {
             state.gesture_slot = Some(slot);
             state.region_begin(x, y);
         }
-        return;
+        return false;
     }
-    if state.drawer_press(x, y, Some(DragInput::Touch(slot)))
-        || state.omnibar_press(x, y, Some(slot))
-    {
-        return;
+    if state.drawer_press(x, y, Some(DragInput::Touch(slot))) {
+        return false;
+    }
+    let open = state.omnibar.open;
+    if state.omnibar_press(x, y, Some(slot)) {
+        // The one that opens on an empty workspace closes under the first finger.
+        return open && !state.omnibar.open;
     }
     if pip_press(state, x, y, DragInput::Touch(slot)) {
-        return;
+        return false;
     }
     let target = match popup_press(state, x, y) {
-        PopupPress::Consumed => return,
+        PopupPress::Consumed => return false,
         PopupPress::Route(target) => Some(target),
         PopupPress::None => surface_under(state, x, y),
     };
@@ -713,7 +770,7 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
         let focus = target.focus();
         touch.down(state, Some((target.surface, focus)), &event);
         state.touch_frame_due = true;
-        return;
+        return target.app;
     }
     // Locked: no gestures, or a swipe could open Home behind the lock.
     if state.gesture_slot.is_none() && !state.session_lock.is_locked() {
@@ -724,6 +781,7 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
         // A second finger in the switcher pinches between deck and overview.
         crate::switcher_input::pinch_begin(state, slot, x, y);
     }
+    !state.session_lock.is_locked()
 }
 
 pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime) {
@@ -734,6 +792,9 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
             .touch_viz
             .contact(slot_id(slot), x, y, std::time::Instant::now());
         state.needs_render = true;
+    }
+    if state.fingers.motion(slot_id(slot), (x, y), time.millis()) {
+        return;
     }
     if state.region_select.is_some() {
         if state.gesture_slot == Some(slot) {
@@ -806,10 +867,18 @@ fn claim_bar_drag(
 /// updates atomic for toolkit pinch/scroll recognition. Safe with nothing
 /// pending.
 pub fn frame(state: &mut State) {
+    swipe_moved(state);
     // Shell-consumed gestures forward nothing; smithay warns on an empty frame.
     if std::mem::take(&mut state.touch_frame_due) {
         let touch = state.touch.clone();
         touch.frame(state);
+    }
+}
+
+/// Once a frame: its fingers share one time, and a swipe reads its speed between moves.
+fn swipe_moved(state: &mut State) {
+    if let Some((by, time)) = state.fingers.take_moved() {
+        state.swipe_move(by, time);
     }
 }
 
@@ -831,6 +900,7 @@ pub fn cancel(state: &mut State) {
     }
     let touch = state.touch.clone();
     touch.cancel(state);
+    state.fingers.cancel();
     // A panel let go mid-drag settles from where it is.
     if state
         .pip_drag
@@ -851,6 +921,15 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
             .touch_viz
             .release(slot_id(slot), std::time::Instant::now());
         state.needs_render = true;
+    }
+    swipe_moved(state);
+    match state.fingers.up(slot_id(slot)) {
+        Lift::Free => {}
+        Lift::Swiping => {
+            state.swipe_end(false, time.millis());
+            return;
+        }
+        Lift::Spent => return,
     }
     if state.bar_candidate.is_some_and(|(s, ..)| s == slot) {
         state.bar_candidate = None;

@@ -127,6 +127,15 @@ const SWIPE: &[Arg] = &[
     opt("MS", Kind::Int, "How long it takes (200)"),
     opt("HOLD", Kind::Int, "How long it rests before it moves (0)"),
 ];
+const TSWIPE: &[Arg] = &[
+    req("X1", Kind::Px, "Where it starts"),
+    req("Y1", Kind::Px, ""),
+    req("X2", Kind::Px, "Where it ends"),
+    req("Y2", Kind::Px, ""),
+    opt("MS", Kind::Int, "How long it takes (200)"),
+    opt("HOLD", Kind::Int, "How long it rests before it moves (0)"),
+    opt("FINGERS", Kind::Int, "How many fingers, side by side (1)"),
+];
 const KEY: Arg = req(
     "KEY",
     Kind::Hint(KEYS),
@@ -287,9 +296,13 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "tswipe",
         group: Group::Input,
-        args: SWIPE,
-        help: "A finger drag: scrolls the client under it",
-        examples: &["tswipe 10 20 30 40 300", "tswipe 10 20 30 40 300 600"],
+        args: TSWIPE,
+        help: "A finger drag: scrolls the client under it. Three swipe the columns",
+        examples: &[
+            "tswipe 10 20 30 40 300",
+            "tswipe 10 20 30 40 300 600",
+            "tswipe 10 20 30 40 300 0 3",
+        ],
     },
     Command {
         name: "down",

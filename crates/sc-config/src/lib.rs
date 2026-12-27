@@ -391,7 +391,7 @@ pub struct Config {
     /// Also write each screenshot to `$XDG_PICTURES_DIR/Screenshots/`.
     pub save_screenshots: bool,
     pub pointers: Pointers,
-    /// The touchpad swipe that scrolls through columns and workspaces.
+    /// The swipe that scrolls through columns and workspaces.
     pub swipe: Swipe,
     /// The hand the switcher is laid out for.
     pub side: Side,
@@ -865,11 +865,12 @@ pub const DEFAULT_POINTERS: Pointers = Pointers {
     },
 };
 
-/// A touchpad swipe through columns or between workspaces.
+/// A swipe through columns or between workspaces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Swipe {
     pub fingers: u32,
-    /// View movement per unit of finger movement, unaccelerated.
+    /// View movement per unit of finger movement on a touchpad,
+    /// unaccelerated.
     pub speed: f64,
     /// Logical px the view moves before letting go changes column or
     /// workspace.

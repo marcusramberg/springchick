@@ -342,6 +342,10 @@ pub(crate) struct State {
     pub touch_targets: HashMap<smithay::backend::input::TouchSlot, f64>,
     /// The one slot driving the single-touch gesture funnel.
     pub gesture_slot: Option<smithay::backend::input::TouchSlot>,
+    /// Every finger down on the touchscreen, whoever has it.
+    pub fingers: sc_input::fingers::Fingers,
+    /// The focus there was when the first of them came down.
+    pub front_before_fingers: Option<ToplevelId>,
     /// A client-routed slot that landed in an app's bar band, with its start:
     /// moving past the tap slop hands it to the shell.
     pub bar_candidate: Option<(
@@ -847,6 +851,8 @@ impl State {
             touch,
             touch_targets: HashMap::new(),
             gesture_slot: None,
+            fingers: Default::default(),
+            front_before_fingers: None,
             bar_candidate: None,
             pointer_grab: false,
             cursor_overlay: false,

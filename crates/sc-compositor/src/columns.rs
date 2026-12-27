@@ -28,8 +28,9 @@ enum Axis {
     Rows,
 }
 
-/// Fingers swiping on the touchpad. It goes one way for as long as they are
-/// down: sideways through the columns, or up and down between workspaces.
+/// Fingers swiping on the touchpad or the screen. It goes one way for as
+/// long as they are down: sideways through the columns, or up and down
+/// between workspaces.
 #[derive(Clone, Copy, Debug)]
 pub struct Swiping {
     axis: Option<Axis>,
@@ -961,15 +962,20 @@ impl State {
         self.show_minimap();
     }
 
-    /// `swipe_fingers` came down on a touchpad over the columns or an empty
-    /// workspace. Which way the swipe goes is settled once they have moved.
-    pub(crate) fn swipe_begin(&mut self, fingers: u32, time: u32) {
+    /// True while that many fingers coming down begin a swipe: they are
+    /// `swipe_fingers`, over the columns or an empty workspace.
+    pub(crate) fn swipes(&self, fingers: u32) -> bool {
         let over = match self.ui {
             UiState::App { .. } => !self.columns.is_empty(),
             UiState::Home { .. } => self.columns_mode(),
             _ => false,
         };
-        if fingers == self.swipe.fingers && over {
+        fingers == self.swipe.fingers && over
+    }
+
+    /// Which way the swipe goes is settled once the fingers have moved.
+    pub(crate) fn swipe_begin(&mut self, fingers: u32, time: u32) {
+        if self.swipes(fingers) {
             self.swiping = Some(Swiping {
                 axis: None,
                 travel: (0.0, 0.0),
@@ -992,13 +998,18 @@ impl State {
     /// ms. With natural scrolling what is on screen moves with them;
     /// without, the view does.
     pub(crate) fn swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
+        let natural = self.pointers.touchpad.natural_scroll;
+        let gain = SWIPE_GAIN * self.swipe.speed * self.dpi * if natural { 1.0 } else { -1.0 };
+        self.swipe_move(((dx * gain) as f32, (dy * gain) as f32), time);
+    }
+
+    /// The fingers took what is on screen `by` px right and down, at `time`
+    /// ms.
+    pub(crate) fn swipe_move(&mut self, mut by: (f32, f32), time: u32) {
         let Some(mut s) = self.swiping else {
             return;
         };
         let (pitch, h) = self.swipe_spans();
-        let natural = self.pointers.touchpad.natural_scroll;
-        let gain = SWIPE_GAIN * self.swipe.speed * self.dpi * if natural { 1.0 } else { -1.0 };
-        let mut by = ((dx * gain) as f32, (dy * gain) as f32);
         let dt = time.wrapping_sub(s.time) as f32 / 1000.0;
         if dt > 0.0 {
             s.velocity.0 = 0.5 * s.velocity.0 + 0.5 * by.0 / dt;
