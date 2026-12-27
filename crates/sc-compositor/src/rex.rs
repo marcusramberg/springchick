@@ -659,6 +659,14 @@ impl State {
         }
     }
 
+    /// Window `id` went out of `column`, its stack, to another workspace. Its
+    /// block follows once that one has a session; back here before then, the
+    /// window has a new place all the same.
+    pub(crate) fn rex_carried(&mut self, id: ToplevelId, column: &[ToplevelId]) {
+        self.rex_unstacked(id, column);
+        self.rex_reordered(id);
+    }
+
     /// Window `id` came to its place in the row, or moved there: its
     /// session's windows go in the row's order on its server too, which is
     /// the order they come back in.
@@ -782,8 +790,11 @@ impl State {
         };
         let rows = 0..self.workspaces.layout().0.len();
         let open: Vec<bool> = rows.map(|row| self.may_move_to(id, row)).collect();
+        let column = self.workspaces.column_of(id);
         let moved = self.workspaces.move_focused(dy, |row| !open[row]);
-        if !moved && self.is_kept_by_rex(id) {
+        if moved {
+            self.rex_carried(id, &column);
+        } else if self.is_kept_by_rex(id) {
             self.shake(id);
         }
         moved

@@ -129,6 +129,14 @@ mkSessionsTest {
         signal("rex", "CONT")
         stays(["shell", "late"])
 
+    with subtest("a window carried away and back before the server has answered is where it is here"):
+        for name, row in [("shell", ["late", "shell"]), ("late", ["shell", "late"])]:
+            signal("pipe", "USR1")
+            carry(name, "down", "up")
+            time.sleep(1)
+            signal("pipe", "USR2")
+            stays(row)
+
     with subtest("an app carried on before the server has answered has one block, where it is"):
         terminal("other")
         carry("other", "down")
