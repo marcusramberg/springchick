@@ -3,11 +3,14 @@
 #include "BrowserPasskeysClient.h"
 #include "PasskeyUtils.h"
 #include "core/Bootstrap.h"
+#include "core/Clock.h"
 #include "core/Database.h"
 #include "core/Entry.h"
 #include "core/EntryAttributes.h"
 #include "core/Group.h"
 #include "core/Metadata.h"
+#include "core/PasswordGenerator.h"
+#include "core/Totp.h"
 #include "core/UrlTools.h"
 #include "crypto/Crypto.h"
 #include "keys/CompositeKey.h"
@@ -19,6 +22,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 
@@ -87,6 +91,29 @@ namespace
             if (op == "save") {
                 return save(asked);
             }
+            if (op == "list") {
+                return list();
+            }
+            if (op == "look") {
+                return look(asked["entry"].toString());
+            }
+            if (op == "give") {
+                const auto given = give(asked["id"].toString(), asked["field"].toString());
+                m_pending = {};
+                return given;
+            }
+            if (op == "add") {
+                return add(asked["fields"].toObject());
+            }
+            if (op == "change") {
+                return change(asked["id"].toString(), asked["fields"].toObject());
+            }
+            if (op == "remove") {
+                return remove(asked["id"].toString());
+            }
+            if (op == "generate") {
+                return {{"generated", generated()}};
+            }
             return error("unknown request");
         }
 
@@ -97,6 +124,7 @@ namespace
             bool create = false;
             QString origin;
             QJsonObject options;
+            QUuid looked;
         };
 
         QSharedPointer<Database> open(const QSharedPointer<CompositeKey>& key, QString* why) const
@@ -351,6 +379,214 @@ namespace
             entry->endUpdate();
             const auto wrong = write(*db);
             return wrong.isEmpty() ? QJsonObject{{"saved", true}} : error(wrong);
+        }
+
+        // Since when the entry has had what it has now.
+        template <typename Of> static qint64 since(const Entry* entry, Of of)
+        {
+            auto when = entry->timeInfo().lastModificationTime();
+            const auto& before = entry->historyItems();
+            for (auto one = before.crbegin(); one != before.crend() && of(*one) == of(entry); ++one) {
+                when = (*one)->timeInfo().lastModificationTime();
+            }
+            return when.toSecsSinceEpoch();
+        }
+
+        // The texts as they are written: a title of {PASSWORD} would be the password.
+        static QJsonObject described(const Entry* entry)
+        {
+            QJsonObject about{{"id", entry->uuidToHex()},
+                              {"title", entry->title()},
+                              {"name", entry->username()},
+                              {"site", entry->url()},
+                              {"code", entry->hasValidTotp()},
+                              {"changed", since(entry, [](const Entry* one) { return one->password(); })}};
+            if (entry->hasPasskey()) {
+                about["passkey"] = since(
+                    entry, [](const Entry* one) { return one->attributes()->value(Attr::KPEX_PASSKEY_CREDENTIAL_ID); });
+            }
+            return about;
+        }
+
+        static QList<Entry*> kept(const Database& db)
+        {
+            auto all = db.rootGroup()->entriesRecursive();
+            all.erase(std::remove_if(all.begin(), all.end(), [](const Entry* one) { return one->isRecycled(); }), all.end());
+            return all;
+        }
+
+        static Entry* byId(const Database& db, const QString& id)
+        {
+            for (auto* entry : kept(db)) {
+                if (entry->uuidToHex() == id) {
+                    return entry;
+                }
+            }
+            return nullptr;
+        }
+
+        QSharedPointer<Database> opened(QString* why) const
+        {
+            if (!m_key) {
+                *why = "the vault is locked";
+                return nullptr;
+            }
+            return open(m_key, why);
+        }
+
+        QJsonObject list() const
+        {
+            QString why;
+            const auto db = opened(&why);
+            if (!db) {
+                return error(why);
+            }
+            auto all = kept(*db);
+            std::sort(all.begin(), all.end(), [](const Entry* a, const Entry* b) {
+                const auto order = a->title().localeAwareCompare(b->title());
+                return order ? order < 0 : a->uuid() < b->uuid();
+            });
+            QJsonArray entries;
+            for (const auto* entry : all) {
+                entries.append(described(entry));
+            }
+            return {{"entries", entries}};
+        }
+
+        // By its id, or by its whole title.
+        QJsonObject look(const QString& asked)
+        {
+            m_pending = {};
+            QString why;
+            const auto db = opened(&why);
+            if (!db) {
+                return error(why);
+            }
+            QList<Entry*> found;
+            for (auto* entry : kept(*db)) {
+                if (entry->uuidToHex() == asked) {
+                    found = {entry};
+                    break;
+                }
+                if (entry->title().compare(asked, Qt::CaseInsensitive) == 0) {
+                    found.append(entry);
+                }
+            }
+            if (found.size() != 1) {
+                return {{"matches", found.size()}};
+            }
+            m_pending.db = db;
+            m_pending.looked = found.first()->uuid();
+            return {{"entry", described(found.first())}};
+        }
+
+        QJsonObject give(const QString& id, const QString& field) const
+        {
+            const auto* entry = m_pending.db ? byId(*m_pending.db, id) : nullptr;
+            if (!entry || entry->uuid() != m_pending.looked) {
+                return error("nothing was asked");
+            }
+            if (field == "code" && entry->hasValidTotp()) {
+                const auto step = entry->totpSettings()->step;
+                const auto left = step - Clock::currentSecondsSinceEpoch() % step;
+                return {{"given", entry->totp()}, {"left", qint64(left)}};
+            }
+            if (field == "username") {
+                return {{"given", entry->username()}};
+            }
+            if (field == "password" && !entry->password().isEmpty()) {
+                return {{"given", filled(entry, entry->password())}};
+            }
+            return error("that login has no " + field);
+        }
+
+        static QString generated()
+        {
+            return PasswordGenerator().generatePassword();
+        }
+
+        // What is not among the fields stays as it was.
+        static void put(Entry* entry, const QJsonObject& fields)
+        {
+            const auto set = [&](const char* name, void (Entry::*to)(const QString&)) {
+                if (fields.contains(name)) {
+                    (entry->*to)(fields[name].toString());
+                }
+            };
+            set("title", &Entry::setTitle);
+            set("name", &Entry::setUsername);
+            set("site", &Entry::setUrl);
+            set("password", &Entry::setPassword);
+            if (fields["generate"].toBool()) {
+                entry->setPassword(generated());
+            }
+        }
+
+        QJsonObject done(Database& db) const
+        {
+            const auto wrong = write(db);
+            return wrong.isEmpty() ? QJsonObject{{"done", true}} : error(wrong);
+        }
+
+        QJsonObject add(const QJsonObject& fields) const
+        {
+            QString why;
+            const auto db = opened(&why);
+            if (!db) {
+                return error(why);
+            }
+            if (fields["title"].toString().isEmpty()) {
+                return error("a login needs a name");
+            }
+            auto* entry = new Entry();
+            entry->setUuid(QUuid::createUuid());
+            entry->setGroup(db->rootGroup());
+            put(entry, fields);
+            return done(*db);
+        }
+
+        QJsonObject change(const QString& id, const QJsonObject& fields) const
+        {
+            QString why;
+            const auto db = opened(&why);
+            if (!db) {
+                return error(why);
+            }
+            auto* entry = byId(*db, id);
+            if (!entry) {
+                return error("that login is not there any more");
+            }
+            if (fields.contains("title") && fields["title"].toString().isEmpty()) {
+                return error("a login needs a name");
+            }
+            const auto before = entry->password();
+            entry->beginUpdate();
+            put(entry, fields);
+            entry->endUpdate();
+            const auto& history = entry->historyItems();
+            if (entry->password() != before && (history.isEmpty() || history.last()->password() != before)) {
+                return error("the vault's settings keep no history, so the old password would be lost");
+            }
+            return done(*db);
+        }
+
+        QJsonObject remove(const QString& id) const
+        {
+            QString why;
+            const auto db = opened(&why);
+            if (!db) {
+                return error(why);
+            }
+            auto* entry = byId(*db, id);
+            if (!entry) {
+                return error("that login is not there any more");
+            }
+            // KeePassXC deletes for good when there is no bin.
+            if (!db->metadata()->recycleBinEnabled()) {
+                return error("the vault's recycle bin is off, so the login would be gone for good");
+            }
+            db->recycleEntry(entry);
+            return done(*db);
         }
 
         // Empty when it is saved. The vault as it was stays beside it.

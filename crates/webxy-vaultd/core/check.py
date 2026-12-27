@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """check.py WEBXY_VAULT_CORE KEEPASSXC_CLI: tries the core on vaults made for it."""
-import base64, hashlib, json, os, secrets, subprocess, sys, tempfile
+import base64, hashlib, hmac, json, os, secrets, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 CORE, CLI = sys.argv[1:3]
@@ -91,6 +91,92 @@ def passwords(ask, cli, vault, check):
     check("there is still one of it", names("https://new.test") == ["fox"])
     check("nothing is saved with no password", "error" in ask("save", origin="https://new.test", name="a", password=""))
     check("nor for no site", "error" in ask("save", origin="file:///etc", name="a", password="b"))
+
+
+def entries(ask, cli, vault, check):
+    """What pwdxy asks for."""
+    def listed():
+        return {e["title"]: e for e in ask("list")["entries"]}
+
+    def shown(title, *fields):
+        got = cli("show", "-q", "-s", *(x for f in fields for x in ("-a", f)), vault, title)
+        return got.stdout.split("\n")[:-1]
+
+    def give(entry, field):
+        found = ask("look", entry=entry)
+        return ask("give", id=found.get("entry", {}).get("id", ""), field=field)
+
+    add = {"title": "Havn Forge", "name": "ada", "site": "https://git.havn.example", "password": "één-pw"}
+    check("a login is added", ask("add", fields=add) == {"done": True})
+    check("stock KeePassXC reads it", shown("Havn Forge", "UserName", "Password", "URL") == ["ada", "één-pw", add["site"]])
+    check("a login with no name is not added", "error" in ask("add", fields={"password": "x"}))
+    check("a login's password can be made up", ask("add", fields={"title": "Made", "generate": True}) == {"done": True})
+    made = shown("Made", "Password")[0]
+    check("and is long", len(made) >= 20, made)
+    first, second = ask("generate")["generated"], ask("generate")["generated"]
+    check("no two are alike", len({first, second, made}) == 3)
+    cli("add", "-q", "-u", "{PASSWORD}", "-p", vault, "{PASSWORD}", said=f"{PASSWORD}\nhidden-pw\n")
+
+    every = listed()
+    text = json.dumps(ask("list"))
+    check("a list holds no password, whatever an entry is called",
+          "{PASSWORD}" in every and not any(pw in text for pw in ("hidden-pw", "old-secret", "\\u00e9\\u00e9n-pw", made)), text)
+    one = every["Havn Forge"]
+    check("it says whose and where", (one["name"], one["site"], one["code"]) == ("ada", add["site"], False), one)
+    check("a passkey is among them", any("passkey" in e for e in every.values()))
+
+    found = ask("look", entry="havn forge")
+    check("a login is found by its whole name, whatever its case", found == {"entry": one}, found)
+    check("part of a name finds nothing", ask("look", entry="Havn") == {"matches": 0})
+    check("looking one up gives no password", "-pw" not in json.dumps(found))
+    check("another than the one looked up is not given", "error" in ask("give", id=every["Made"]["id"], field="password"))
+    check("nor then the one that was", "error" in ask("give", id=one["id"], field="password"))
+    got = give(one["id"], "password")
+    check("its password is given", got == {"given": "één-pw"}, got)
+    check("once", "error" in ask("give", id=one["id"], field="password"))
+    check("a code it has not is not given", "error" in give("Havn Forge", "code"))
+    check("two of a name are told apart by id only", ask("add", fields=add) == {"done": True}
+          and ask("look", entry="Havn Forge") == {"matches": 2} and "entry" in ask("look", entry=one["id"]))
+
+    check("a changed password is saved", ask("change", id=one["id"], fields={"password": "two-pw"}) == {"done": True})
+    exported = cli("export", "-q", "-f", "xml", vault).stdout
+    history = exported.split("two-pw")[1].split("</History>")[0]
+    check("and the old one is in the entry's history", "één-pw" in history)
+    got = give(one["id"], "password")
+    check("what was not changed stays", got == {"given": "two-pw"} and ask("look", entry=one["id"])["entry"]["name"] == "ada", got)
+    check("a name is not taken away", "error" in ask("change", id=one["id"], fields={"title": ""}))
+    check("a deleted login is not listed", ask("remove", id=one["id"]) == {"done": True}
+          and [e["id"] for e in ask("list")["entries"]].count(one["id"]) == 0)
+    check("nor found, changed or deleted again", ask("look", entry=one["id"]) == {"matches": 0}
+          and "error" in ask("change", id=one["id"], fields={"name": "x"}) and "error" in ask("remove", id=one["id"]))
+    check("it is in the vault's recycle bin", "Havn Forge" in cli("ls", "-q", vault, "Recycle Bin").stdout)
+
+    seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    xml = os.path.join(os.path.dirname(vault), "totp.xml")
+    body = exported.replace("<Key>Title</Key>", f"<Key>otp</Key><Value>otpauth://totp/x?secret={seed}</Value></String><String><Key>Title</Key>")
+    body = body.replace("<HistoryMaxItems>10<", "<HistoryMaxItems>0<").replace("<RecycleBinEnabled>True<", "<RecycleBinEnabled>False<")
+    with open(xml, "w") as out:
+        out.write(body)
+    return xml
+
+
+def coded(ask, check):
+    """The vault with a code in every login, no history and no recycle bin."""
+    every = ask("list")["entries"]
+    check("a login with a code says so", all(e["code"] for e in every), every)
+    one = next(e for e in every if e["title"] == "Made")
+    ask("look", entry=one["id"])
+    got = ask("give", id=one["id"], field="code")
+    counter = int(time.time()) // 30
+    codes = []
+    for at in (counter - 1, counter):
+        mac = hmac.new(b"12345678901234567890" , at.to_bytes(8, "big"), "sha1").digest()
+        start = mac[-1] & 15
+        codes.append(f"{(int.from_bytes(mac[start:start + 4], 'big') & 0x7fffffff) % 10**6:06}")
+    check("the code is the one RFC 6238 has for now", got["given"] in codes and 0 < got["left"] <= 30, (got, codes))
+    check("with no history kept, a password is not changed", "history" in ask("change", id=one["id"], fields={"password": "x"}).get("error", ""))
+    check("with no recycle bin, nothing is deleted", "recycle" in ask("remove", id=one["id"]).get("error", ""))
+    check("and it is still there", "entry" in ask("look", entry=one["id"]))
 
 
 def trial(alg):
@@ -210,10 +296,22 @@ def trial(alg):
 
         if alg == "ES256":
             passwords(ask, cli, vault, check)
+            xml = entries(ask, cli, vault, check)
+            other = os.path.join(home, "coded.kdbx")
+            got = cli("import", "-q", "-p", xml, other, said=f"{PASSWORD}\n{PASSWORD}\n")
+            check("stock KeePassXC makes a vault with codes", got.returncode == 0, got.stderr)
+            with subprocess.Popen([CORE, other], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as second:
+                def ask_other(op, **more):
+                    second.stdin.write(json.dumps({"op": op, **more}) + "\n")
+                    second.stdin.flush()
+                    return json.loads(second.stdout.readline())
+                ask_other("unlock", password=PASSWORD)
+                coded(ask_other, check)
+                second.stdin.close()
 
         ask("forget")
         check("a forgotten key opens nothing", "error" in find("get", request()))
-        for op in ("logins", "compare", "save"):
+        for op in ("logins", "compare", "save", "list", "look", "give", "add", "change", "remove"):
             got = ask(op, origin=ORIGIN, name="fox", password="x")
             check(f"nor does it with {op}", "error" in got, got)
         core.stdin.close()
