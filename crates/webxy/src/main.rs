@@ -487,7 +487,7 @@ fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, u64)> {
     offered
 }
 
-fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
+fn offer_back(way: &mut Way, left: Vec<(PathBuf, u64)>) {
     for (folder, version) in left {
         let taken = Taken {
             version,
@@ -495,10 +495,10 @@ fn offer_back(proxy: &Proxy, left: Vec<(PathBuf, u64)>) {
             wrote: String::new(),
         };
         let name = folder.display();
-        match put_once(proxy, &taken) {
+        match put_back(way, &taken, 1, PUT_AGAIN) {
             kept::Put::Done => {
                 note!("webxy: what sites stored in windows that ended badly ({name}) was kept after all");
-                release(proxy);
+                release(way);
             }
             kept::Put::Refused(why) => {
                 note!("webxy: what sites stored in windows that ended badly ({name}) is dropped: {why}");
@@ -539,13 +539,13 @@ fn not_taken(status: u16, text: &str) -> String {
     }
 }
 
-fn release(proxy: &Proxy) {
-    let _ = proxy.ask("POST", "/storage/release", &[], HOLD_PATIENCE);
+fn release(way: &mut Way) {
+    let _ = way.ask("POST", "/storage/release", &[], HOLD_PATIENCE);
 }
 
-fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
+fn take(way: &mut Way, force: bool, work: &Path) -> Result<Taken, String> {
     let force = if force { "?force=1" } else { "" };
-    let answer = proxy.ask(
+    let answer = way.ask(
         "POST",
         &format!("/storage/take{force}"),
         &[],
@@ -554,7 +554,7 @@ fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
     let answer = match answer {
         Ok(answer) => answer,
         Err(why) => {
-            release(proxy);
+            release(way);
             return Err(format!("The site storage did not arrive ({why})."));
         }
     };
@@ -576,40 +576,29 @@ fn take(proxy: &Proxy, force: bool, work: &Path) -> Result<Taken, String> {
                 .map_err(|e| format!("The site storage could not be unpacked ({e})."))
         });
     if unpacked.is_err() {
-        release(proxy);
+        release(way);
         let _ = std::fs::remove_dir_all(&data);
     }
     unpacked
 }
 
-fn put_packed(proxy: &Proxy, version: u64, packed: &[u8]) -> kept::Put {
-    let path = format!("/storage?base={version}&engine={}", engine());
-    let answer = proxy.ask("PUT", &path, packed, remote::PATIENT);
-    kept::put(answer.map(|answer| (answer.status, answer.text())))
-}
-
-fn put_once(proxy: &Proxy, taken: &Taken) -> kept::Put {
-    match folder::pack(&taken.data) {
-        Ok(packed) => put_packed(proxy, taken.version, &packed),
-        Err(why) => kept::Put::Refused(format!("it cannot be packed ({why})")),
-    }
-}
-
-fn put_back(proxy: &Proxy, taken: &Taken, tries: u32, again: Duration) -> kept::Put {
+fn put_back(way: &mut Way, taken: &Taken, mut tries: u32, again: Duration) -> kept::Put {
     let packed = match folder::pack(&taken.data) {
         Ok(packed) => packed,
         Err(why) => return kept::Put::Refused(format!("it cannot be packed ({why})")),
     };
-    let mut put = put_packed(proxy, taken.version, &packed);
-    for _ in 1..tries {
-        let kept::Put::Failed(why) = &put else {
-            break;
-        };
-        note!("webxy: the site storage was not put back ({why}); trying again");
-        std::thread::sleep(again);
-        put = put_packed(proxy, taken.version, &packed);
+    let path = format!("/storage?base={}&engine={}", taken.version, engine());
+    loop {
+        let answer = way.ask("PUT", &path, &packed, remote::PATIENT);
+        match kept::put(answer.map(|answer| (answer.status, answer.text()))) {
+            kept::Put::Failed(why) if tries > 1 => {
+                note!("webxy: the site storage was not put back ({why}); trying again");
+                std::thread::sleep(again);
+                tries -= 1;
+            }
+            put => return put,
+        }
     }
-    put
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -618,7 +607,7 @@ enum Folder {
     Left,
 }
 
-fn put_away(proxy: &Proxy, taken: &Taken, lost: bool, ended: bool, work: &Path) -> Folder {
+fn put_away(way: &mut Way, taken: &Taken, lost: bool, ended: bool, work: &Path) -> Folder {
     if lost {
         return Folder::Removed;
     }
@@ -628,11 +617,11 @@ fn put_away(proxy: &Proxy, taken: &Taken, lost: bool, ended: bool, work: &Path) 
              put back; it is left in {} for the next webxy to put back",
             work.display()
         );
-        release(proxy);
+        release(way);
         return Folder::Left;
     }
-    let put = put_back(proxy, taken, PUT_TRIES, PUT_AGAIN);
-    release(proxy);
+    let put = put_back(way, taken, PUT_TRIES, PUT_AGAIN);
+    release(way);
     match put {
         kept::Put::Done => Folder::Removed,
         kept::Put::Refused(why) => {
@@ -733,8 +722,8 @@ impl Desk {
         }
     }
 
-    fn mend(&mut self, proxy: &Proxy) {
-        match self.way.mend(proxy) {
+    fn mend(&mut self) {
+        match self.way.mend() {
             Ok(false) => {}
             Ok(true) => {
                 note!("webxy: the way to the proxy is open again");
@@ -1076,10 +1065,8 @@ fn host(args: &Args, sock: &Path) -> ExitCode {
     }
 }
 
-type Reached = (Proxy, String, link::Rex, Way);
-
-#[derive(Default)]
 struct Way {
+    proxy: Proxy,
     forward: Option<link::Forward>,
     local: Option<PathBuf>,
     closed: String,
@@ -1090,7 +1077,18 @@ impl Way {
         self.forward.as_mut().is_some_and(link::Forward::gone)
     }
 
-    fn mend(&mut self, proxy: &Proxy) -> Result<bool, String> {
+    fn ask(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        patience: Duration,
+    ) -> Result<remote::Answer, String> {
+        self.mend()?;
+        self.proxy.ask(method, path, body, patience)
+    }
+
+    fn mend(&mut self) -> Result<bool, String> {
         if let Some(forward) = self.forward.as_mut() {
             if !forward.gone() {
                 return Ok(false);
@@ -1106,11 +1104,11 @@ impl Way {
         } else {
             return Ok(false);
         }
-        proxy.meet().map(|()| true)
+        self.proxy.meet().map(|()| true)
     }
 }
 
-fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
+fn reached(args: &Args, base: &Path) -> Result<(Way, String, link::Rex), String> {
     let Some(ids) = &args.block else {
         let started = args.local && TcpStream::connect(LOCAL).is_err();
         if started {
@@ -1126,10 +1124,12 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
         proxy.meet()?;
         let pem = authority(&proxy, args.local && secret.here)?;
         let way = Way {
+            proxy,
+            forward: None,
             local: args.local.then(|| base.to_owned()),
-            ..Way::default()
+            closed: String::new(),
         };
-        return Ok((proxy, pem, link::Rex::new(block::Ids::default()), way));
+        return Ok((way, pem, link::Rex::new(block::Ids::default())));
     };
     let rex = link::Rex::new(ids.clone());
     let reach = block::proxy(&rex.ask("proxy")?)?;
@@ -1147,10 +1147,12 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     proxy.meet()?;
     let pem = certificate(reach.ca_pem, "the block's answer")?;
     let way = Way {
+        proxy,
         forward,
-        ..Way::default()
+        local: None,
+        closed: String::new(),
     };
-    Ok((proxy, pem, rex, way))
+    Ok((way, pem, rex))
 }
 
 fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
@@ -1164,31 +1166,21 @@ fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
     let key = sock.file_name().and_then(|name| name.to_str());
     let key = key.unwrap_or_default().to_owned();
     let left = sweep(&base, &key);
-    let (proxy, pem, rex, way) = reached(args, &base)?;
-    offer_back(&proxy, left);
+    let (mut way, pem, rex) = reached(args, &base)?;
+    offer_back(&mut way, left);
 
-    let work = base.join(&proxy.window);
+    let work = base.join(&way.proxy.window);
     let _ = std::fs::remove_dir_all(&work);
-    let host = Host {
-        proxy: &proxy,
-        work: &work,
-        key: &key,
-    };
     let served = private::dir(&work)
         .map_err(|e| format!("{}: {e}", work.display()))
-        .and_then(|()| serve(args, &host, &pem, rex, way, listener, sock));
+        .and_then(|()| trust(&pem, &work))
+        .and_then(|()| serve(args, &work, &key, rex, way, listener, sock));
     if !matches!(served, Ok((_, Folder::Left))) {
         let _ = std::fs::remove_dir_all(&work);
     }
     // Only now may another be the host.
     drop(lock);
     served.map(|(ok, _)| ok)
-}
-
-struct Host<'a> {
-    proxy: &'a Proxy,
-    work: &'a Path,
-    key: &'a str,
 }
 
 fn kept_from_engine(name: &str) -> bool {
@@ -1199,20 +1191,18 @@ fn kept_from_engine(name: &str) -> bool {
 
 fn serve(
     args: &Args,
-    host: &Host,
-    pem: &str,
+    work: &Path,
+    key: &str,
     rex: link::Rex,
-    way: Way,
+    mut way: Way,
     listener: UnixListener,
     sock: &Path,
 ) -> Result<(bool, Folder), String> {
-    let (proxy, work) = (host.proxy, host.work);
-    trust(pem, work)?;
-    let taken = take(proxy, args.take, work);
+    let taken = take(&mut way, args.take, work);
     if let Ok(taken) = &taken {
         let mark = kept::Mark {
             version: taken.version,
-            key: host.key.to_owned(),
+            key: key.to_owned(),
         };
         if let Err(why) = private::write(&work.join(kept::MARK), mark.text().as_bytes()) {
             note!("webxy: {}: {why}", work.display());
@@ -1238,7 +1228,7 @@ fn serve(
         .as_ref()
         .map(|t| t.data.as_os_str())
         .unwrap_or_default();
-    let relay = Relay::start(proxy.way(), |why| {
+    let relay = Relay::start(way.proxy.way(), |why| {
         if why.is_empty() {
             note!("webxy: the engine reaches the proxy again");
         } else {
@@ -1251,7 +1241,7 @@ fn serve(
         .args(window_args(&relay.address.to_string()))
         .env(DATA, data)
         .env(TOKEN, &relay.secret)
-        .env(WINDOW, &proxy.window)
+        .env(WINDOW, &way.proxy.window)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0);
@@ -1265,7 +1255,7 @@ fn serve(
         Ok(child) => child,
         Err(why) => {
             if taken.is_ok() {
-                release(proxy);
+                release(&mut way);
             }
             return Err(format!("the windows did not open: {why}"));
         }
@@ -1313,7 +1303,7 @@ fn serve(
     }
     let desk = Rc::new(RefCell::new(desk));
     let held = taken.as_ref().ok().map(|taken| taken.version);
-    wait(&desk, &heard, proxy, held);
+    wait(&desk, &heard, held);
     let mut desk = desk.borrow_mut();
 
     stop.store(true, Ordering::Relaxed);
@@ -1339,19 +1329,15 @@ fn serve(
     }
 
     let folder = match &taken {
-        Ok(taken) => {
-            desk.mend(proxy);
-            put_away(proxy, taken, desk.lost, ended, work)
-        }
+        Ok(taken) => put_away(&mut desk.way, taken, desk.lost, ended, work),
         Err(_) => Folder::Removed,
     };
     // The desk stays for as long as GLib has the signals' closures.
-    drop(std::mem::take(&mut desk.way));
+    drop(desk.way.forward.take());
     Ok((ok, folder))
 }
 
-fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held: Option<u64>) {
-    let proxy = proxy.clone();
+fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, held: Option<u64>) {
     let main_loop = glib::MainLoop::new(None, false);
     for signal in [SIGHUP, SIGINT, SIGTERM] {
         glib::unix_signal_add_local(
@@ -1376,15 +1362,13 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held
             heard,
             #[strong]
             main_loop,
-            #[strong]
-            proxy,
             move || {
                 let mut desk = desk.borrow_mut();
                 while let Ok(msg) = heard.try_recv() {
                     desk.take(msg);
                 }
                 if desk.way.closed.is_empty() && desk.way.forward_ended() {
-                    desk.mend(&proxy);
+                    desk.mend();
                 }
                 if desk.finished(began.elapsed()) {
                     main_loop.quit();
@@ -1407,13 +1391,13 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held
                 // A way that would not open is tried again on the beat, not on every
                 // turn: each try holds up the windows' asks.
                 if beat || desk.way.closed.is_empty() {
-                    desk.mend(&proxy);
+                    desk.mend();
                 }
                 let Some(version) = held.filter(|_| beat && !desk.lost) else {
                     return glib::ControlFlow::Continue;
                 };
                 let path = format!("/storage/hold?base={version}");
-                let answer = proxy.ask("POST", &path, &[], HOLD_PATIENCE);
+                let answer = desk.way.proxy.ask("POST", &path, &[], HOLD_PATIENCE);
                 match kept::beat(answer.map(|answer| (answer.status, answer.text()))) {
                     kept::Beat::Held => desk.say_way(String::new()),
                     kept::Beat::Lost(answer) => {
@@ -2515,7 +2499,7 @@ mod tests {
             lost: false,
             storage: String::new(),
             engine: String::new(),
-            way: Way::default(),
+            way: way_to(nowhere()),
         };
         (desk, told)
     }
@@ -2914,19 +2898,19 @@ mod tests {
     #[test]
     fn a_closed_way_is_said_in_the_windows_until_it_is_open_again() {
         let (mut pages, _stub) = Pages::opened("way");
-        let (proxy, _asks) = stand_in(vec![says(200, "")]);
-        pages.desk.way = ended(&proxy, &pages.desk.rex, &pages.dir);
-        pages.desk.mend(&proxy);
+        let (way, _asks) = stand_in(vec![says(200, "")]);
+        pages.desk.way = ended(way, &pages.desk.rex, &pages.dir);
+        pages.desk.mend();
         let said = pages.told();
         assert!(
             matches!(&said, Some(wire::Told::Storage { text }) if text.contains("no session")),
             "{said:?}"
         );
         pages.says("sessions", "session:there");
-        pages.desk.mend(&proxy);
+        pages.desk.mend();
         let text = String::new();
         assert_eq!(pages.told(), Some(wire::Told::Storage { text }));
-        pages.desk.mend(&proxy);
+        pages.desk.mend();
         pages.is_told_nothing();
         pages.ends();
     }
@@ -3039,23 +3023,38 @@ mod tests {
         Canned::Answers(status, Vec::new(), text.as_bytes().to_vec())
     }
 
-    /// A way by a forward that ended with its page's session.
-    fn ended(proxy: &Proxy, rex: &link::Rex, dir: &Path) -> Way {
-        let port = proxy.address.rsplit(':').next().unwrap();
+    fn nowhere() -> Proxy {
+        Proxy {
+            address: "127.0.0.1:1".to_owned(),
+            pin: Pin::of(b"a proxy that is gone"),
+            window: "fox-7".to_owned(),
+            token: "ab".repeat(32),
+        }
+    }
+
+    fn way_to(proxy: Proxy) -> Way {
+        Way {
+            proxy,
+            forward: None,
+            local: None,
+            closed: String::new(),
+        }
+    }
+
+    /// The way goes by a forward that ended with its page's session.
+    fn ended(mut way: Way, rex: &link::Rex, dir: &Path) -> Way {
+        let port = way.proxy.address.rsplit(':').next().unwrap();
         for (file, text) in [("port", port), ("ends", "")] {
             std::fs::write(dir.join(file), text).unwrap();
         }
-        let mut way = Way {
-            forward: Some(link::Forward::open(rex, 7298, None).unwrap()),
-            ..Way::default()
-        };
+        way.forward = Some(link::Forward::open(rex, 7298, None).unwrap());
         link::tests::until("the forward ends", || way.forward_ended());
         std::fs::remove_file(dir.join("ends")).unwrap();
         std::fs::write(dir.join("gone"), &rex.ids.block).unwrap();
         way
     }
 
-    fn stand_in(canned: Vec<Canned>) -> (Proxy, Receiver<(String, Vec<u8>)>) {
+    fn stand_in(canned: Vec<Canned>) -> (Way, Receiver<(String, Vec<u8>)>) {
         use std::io::Read;
         use webxy_way::server;
         let identity = server::make().unwrap();
@@ -3116,10 +3115,9 @@ mod tests {
         let proxy = Proxy {
             address,
             pin: server::pin(&identity).unwrap(),
-            window: "fox-7".to_owned(),
-            token: "ab".repeat(32),
+            ..nowhere()
         };
-        (proxy, asks)
+        (way_to(proxy), asks)
     }
 
     fn asked(asks: &Receiver<(String, Vec<u8>)>) -> Vec<String> {
@@ -3186,19 +3184,19 @@ mod tests {
         let packed = folder::pack(&taken.data).unwrap();
         let wrote = "webkitgtk-2.50.1".to_owned();
         let version = vec![(VERSION, "4".to_owned()), (ENGINE, wrote.clone())];
-        let (proxy, asks) = stand_in(vec![
+        let (mut way, asks) = stand_in(vec![
             Canned::Answers(200, version, packed),
             says(409, "held fox-9\n"),
         ]);
         let (work, _) = stored("take-to");
         std::fs::remove_dir_all(work.join("data")).unwrap();
 
-        let got = take(&proxy, false, &work).ok().unwrap();
+        let got = take(&mut way, false, &work).ok().unwrap();
         assert_eq!((got.version, got.wrote), (4, wrote));
         let site = std::fs::read(got.data.join("localstorage/site")).unwrap();
         assert_eq!(site, b"what a site stored");
 
-        let held = take(&proxy, true, &work).err().unwrap();
+        let held = take(&mut way, true, &work).err().unwrap();
         assert_eq!(held, "Site storage is in use by fox-9.");
         assert_eq!(
             asked(&asks),
@@ -3211,7 +3209,7 @@ mod tests {
 
     #[test]
     fn a_take_that_was_cut_short_or_not_understood_is_released_and_a_refused_one_is_not() {
-        let (proxy, asks) = stand_in(vec![
+        let (mut way, asks) = stand_in(vec![
             says(409, "held fox-9\n"),
             Canned::Drops,
             says(200, "ok\n"),
@@ -3220,10 +3218,10 @@ mod tests {
         ]);
         let (work, _) = stored("take-released");
 
-        assert!(take(&proxy, false, &work).is_err());
-        let cut = take(&proxy, false, &work).err().unwrap();
+        assert!(take(&mut way, false, &work).is_err());
+        let cut = take(&mut way, false, &work).err().unwrap();
         assert!(cut.contains("did not arrive"), "{cut}");
-        let unsaid = take(&proxy, false, &work).err().unwrap();
+        let unsaid = take(&mut way, false, &work).err().unwrap();
         assert!(unsaid.contains("did not say which"), "{unsaid}");
         assert_eq!(
             asked(&asks),
@@ -3244,48 +3242,93 @@ mod tests {
         let (work, taken) = stored("put");
         let packed = folder::pack(&taken.data).unwrap();
 
-        let (proxy, asks) = stand_in(vec![Canned::Drops, says(500, "disk"), says(200, "5\n")]);
-        assert_eq!(put_back(&proxy, &taken, 3, again), kept::Put::Done);
+        let (mut way, asks) = stand_in(vec![Canned::Drops, says(500, "disk"), says(200, "5\n")]);
+        assert_eq!(put_back(&mut way, &taken, 3, again), kept::Put::Done);
         let (line, sent) = asks.recv().unwrap();
         assert_eq!(line, put_4());
         assert_eq!(sent, packed);
         assert_eq!(asked(&asks), [put_4(), put_4()]);
 
-        let (proxy, asks) = stand_in(vec![Canned::Drops, Canned::Drops]);
-        let put = put_back(&proxy, &taken, 2, again);
+        let (mut way, asks) = stand_in(vec![Canned::Drops, Canned::Drops]);
+        let put = put_back(&mut way, &taken, 2, again);
         assert!(matches!(put, kept::Put::Failed(_)), "{put:?}");
         assert_eq!(asked(&asks).len(), 2);
 
-        let (proxy, asks) = stand_in(vec![says(409, "stale\n")]);
-        let put = put_back(&proxy, &taken, 3, again);
+        let (mut way, asks) = stand_in(vec![says(409, "stale\n")]);
+        let put = put_back(&mut way, &taken, 3, again);
         assert!(matches!(put, kept::Put::Refused(_)), "{put:?}");
         assert_eq!(asked(&asks), [put_4()]);
         std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
+    fn a_way_that_ended_is_opened_again_for_whatever_the_host_tells_the_proxy() {
+        let (rex, dir) = link::tests::stand_in("told");
+        std::fs::write(dir.join("sessions"), "session:there").unwrap();
+        let met = || says(200, "");
+        let (mut way, asks) = stand_in(vec![met(), says(200, "ok\n"), met(), says(409, "held")]);
+        let takes = |way: &mut Way| drop(take(way, false, &dir));
+        for tells in [&release as &dyn Fn(&mut Way), &takes] {
+            way = ended(way, &rex, &dir);
+            tells(&mut way);
+        }
+        let told = [
+            "GET /",
+            "POST /storage/release",
+            "GET /",
+            "POST /storage/take",
+        ];
+        assert_eq!(asked(&asks), told);
+        drop(way);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_way_that_ended_is_opened_again_between_the_tries_of_a_put_back() {
+        let (work, taken) = stored("put-way");
+        let (rex, dir) = link::tests::stand_in("put-way");
+        let (way, asks) = stand_in(vec![says(200, ""), says(200, "5\n")]);
+        let mut way = ended(way, &rex, &dir);
+        std::fs::write(dir.join("told"), "").unwrap();
+        let there = dir.clone();
+        let makes_a_session = std::thread::spawn(move || {
+            link::tests::until("a try failed", || {
+                let told = std::fs::read_to_string(there.join("told")).unwrap();
+                told.matches("forward").count() > 1
+            });
+            std::fs::write(there.join("sessions"), "session:there").unwrap();
+        });
+        let put = put_back(&mut way, &taken, 500, Duration::from_millis(10));
+        assert_eq!(put, kept::Put::Done);
+        assert_eq!(asked(&asks), ["GET /".to_owned(), put_4()]);
+        makes_a_session.join().unwrap();
+        drop(way);
+        for dir in [work, dir] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn a_host_that_cannot_put_its_storage_back_leaves_the_folder() {
         let (work, taken) = stored("away");
-        let gone = Proxy {
-            address: "127.0.0.1:1".to_owned(),
-            pin: Pin::of(b"a proxy that is gone"),
-            window: "fox-7".to_owned(),
-            token: "ab".repeat(32),
-        };
-        let put = put_back(&gone, &taken, 2, Duration::from_millis(10));
+        let mut gone = way_to(nowhere());
+        let put = put_back(&mut gone, &taken, 2, Duration::from_millis(10));
         assert!(matches!(put, kept::Put::Failed(_)), "{put:?}");
-        assert_eq!(put_away(&gone, &taken, false, true, &work), Folder::Left);
-
-        let (proxy, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
         assert_eq!(
-            put_away(&proxy, &taken, false, true, &work),
+            put_away(&mut gone, &taken, false, true, &work),
+            Folder::Left
+        );
+
+        let (mut way, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
+        assert_eq!(
+            put_away(&mut way, &taken, false, true, &work),
             Folder::Removed
         );
         assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
 
-        let (proxy, _asks) = stand_in(vec![says(409, "stale\n"), says(200, "ok\n")]);
+        let (mut way, _asks) = stand_in(vec![says(409, "stale\n"), says(200, "ok\n")]);
         assert_eq!(
-            put_away(&proxy, &taken, false, true, &work),
+            put_away(&mut way, &taken, false, true, &work),
             Folder::Removed
         );
         std::fs::remove_dir_all(work).unwrap();
@@ -3294,8 +3337,11 @@ mod tests {
     #[test]
     fn storage_is_not_put_back_while_the_engine_still_runs_and_its_folder_is_left() {
         let (work, taken) = stored("away-running");
-        let (proxy, asks) = stand_in(vec![says(200, "ok\n")]);
-        assert_eq!(put_away(&proxy, &taken, false, false, &work), Folder::Left);
+        let (mut way, asks) = stand_in(vec![says(200, "ok\n")]);
+        assert_eq!(
+            put_away(&mut way, &taken, false, false, &work),
+            Folder::Left
+        );
         assert_eq!(asked(&asks), ["POST /storage/release"]);
         std::fs::remove_dir_all(work).unwrap();
     }
@@ -3304,9 +3350,9 @@ mod tests {
     fn a_host_that_lost_its_hold_asks_nothing_of_the_proxy_and_removes_the_folder() {
         let (work, taken) = stored("away-lost");
         for ended in [true, false] {
-            let (proxy, asks) = stand_in(vec![says(200, "ok\n")]);
+            let (mut way, asks) = stand_in(vec![says(200, "ok\n")]);
             assert_eq!(
-                put_away(&proxy, &taken, true, ended, &work),
+                put_away(&mut way, &taken, true, ended, &work),
                 Folder::Removed
             );
             assert!(asks.try_recv().is_err());
@@ -3321,21 +3367,21 @@ mod tests {
             (work, taken.version)
         };
         let (taken, version) = folder("offer-taken");
-        let (proxy, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
-        offer_back(&proxy, vec![(taken.clone(), version)]);
+        let (mut way, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
+        offer_back(&mut way, vec![(taken.clone(), version)]);
         assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
         assert!(!taken.exists());
 
         let (stale, version) = folder("offer-stale");
         let (held, _) = folder("offer-held");
         let (unheard, _) = folder("offer-unheard");
-        let (proxy, asks) = stand_in(vec![
+        let (mut way, asks) = stand_in(vec![
+            Canned::Drops,
             says(409, "stale\n"),
             says(409, "held fox-9\n"),
-            Canned::Drops,
         ]);
-        let left = [&stale, &held, &unheard].map(|folder| (folder.clone(), version));
-        offer_back(&proxy, left.to_vec());
+        let left = [&unheard, &stale, &held].map(|folder| (folder.clone(), version));
+        offer_back(&mut way, left.to_vec());
         assert_eq!(asked(&asks).len(), 3);
         assert!(!stale.exists());
         assert!(held.exists() && unheard.exists());
@@ -3417,7 +3463,7 @@ mod tests {
     #[test]
     fn the_proxy_is_met_by_its_certificate_and_whatever_else_listens_is_told_nothing() {
         use std::io::Read;
-        let (proxy, asks) = stand_in(vec![
+        let (Way { proxy, .. }, asks) = stand_in(vec![
             says(200, "webxy proxy\n"),
             says(407, "not the token\n"),
         ]);
@@ -3447,7 +3493,7 @@ mod tests {
         let (real, asks) = stand_in(vec![says(200, "webxy proxy\n")]);
         let mistaken = Proxy {
             pin: Pin::of(b"another proxy's certificate"),
-            ..real
+            ..real.proxy
         };
         assert!(mistaken.meet().unwrap_err().contains("was told nothing"));
         assert!(asked(&asks).is_empty());

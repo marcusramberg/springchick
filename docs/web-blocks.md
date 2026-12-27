@@ -421,7 +421,8 @@ ever given to it.
   open`. Rex keeps a forward in a session and ends it with that one, but
   the way to the proxy is the server's: the host opens it in the session of
   the page it was started for or, once that page is gone, in any that `rex
-  ls` lists.
+  ls` lists. A way that closed is opened again before the proxy is told
+  anything, and so before each try at putting the storage back.
 - The window opens on the block's `state`: the address and, when the
   engine can read them, back and forward. What it browses to it tells the
   block with `report`, at most twice a second and off its main loop, with
@@ -592,10 +593,12 @@ Limits, plainly:
 - The address is the server's loopback: a window elsewhere reaches it
   through `rex forward`, and the TLS is the window's with the proxy, inside
   the forward.
-- The storage goes back through the forward too. When the session of the
-  last page ends before it is there (springchick ends a session two seconds
-  after its last window), the folder is left for the profile's next host:
-  300 MB made it on one machine, 10 MB at 2.5 MB/s did not.
+- The storage goes back through the forward too. springchick ends the last
+  page's session two seconds after its window, and what is not there by
+  then is sent again, whole, through another session. When the server has
+  no other, the folder is left for the profile's next host; for as long as
+  the hold of the one that ended lasts, 90 seconds at most, a page opened
+  there is told that the storage is in use and keeps none.
 - A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
   work with ones from after: the plugin's answer has no pin for the window,
   or the proxy answers in the clear and is told nothing. Update the three
