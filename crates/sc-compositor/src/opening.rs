@@ -106,7 +106,7 @@ fn made(data: &XdgActivationTokenData) -> Option<(Origin, By)> {
         Some(_) => By::Press,
         None => By::Program,
     };
-    Some((*data.user_data.get()?, by))
+    Some((data.user_data.get::<Origin>()?.clone(), by))
 }
 
 /// Whether the program that said so of itself is still there: by its
@@ -160,8 +160,7 @@ impl State {
 
     /// For what process `pid` asks for over the control socket.
     pub(crate) fn opening_for(&self, pid: Option<u32>) -> Opening {
-        let origin = pid.map_or(Origin::Unknown, |pid| self.origin_of_pid(pid));
-        self.opening_from(origin, By::Program, self.in_front())
+        self.opening_from(self.origin_of_pid(pid), By::Program, self.in_front())
     }
 
     /// For a window from `origin`, as window `front` was in front.
@@ -171,22 +170,22 @@ impl State {
         by: By,
         front: Option<ToplevelId>,
     ) -> Opening {
-        match origin {
-            Origin::Unknown => Opening::FRONT,
-            Origin::Window(origin) => {
-                let in_front = is_in(origin, front, |id| self.came_from(id)) || self.pip(origin);
-                match forward(by, in_front, self.is_agent(origin)) {
-                    true => Opening::Front {
-                        left_of: None,
-                        from: Some(origin),
-                    },
-                    false => Opening::Behind(origin),
-                }
-            }
-            Origin::Elsewhere => {
-                let focused = self.workspaces.focused();
-                focused.map_or(Opening::FRONT, Opening::Behind)
-            }
+        let origin = match origin {
+            Origin::Unknown => return Opening::FRONT,
+            Origin::Window(window) => Some(window),
+            Origin::Block(block) => self.beside_block(&block),
+        };
+        let Some(origin) = origin else {
+            let focused = self.workspaces.focused();
+            return focused.map_or(Opening::FRONT, Opening::Behind);
+        };
+        let in_front = is_in(origin, front, |id| self.came_from(id)) || self.pip(origin);
+        match forward(by, in_front, self.is_agent(origin)) {
+            true => Opening::Front {
+                left_of: None,
+                from: Some(origin),
+            },
+            false => Opening::Behind(origin),
         }
     }
 
@@ -277,6 +276,15 @@ impl State {
         let (origin, by) = made(data)?;
         let front = id.map_or(self.in_front(), |id| self.in_front_but_for(id));
         Some(self.opening_from(origin, by, front))
+    }
+
+    /// A token for `XDG_ACTIVATION_TOKEN`: what is opened with it is from
+    /// `origin`.
+    pub(crate) fn token_from(&mut self, origin: Origin) -> String {
+        let data = XdgActivationTokenData::default();
+        data.user_data.insert_if_missing_threadsafe(|| origin);
+        let (token, _) = self.xdg_activation_state.create_external_token(data);
+        token.as_str().to_owned()
     }
 
     /// Puts window `id` on its workspace as its opening says.

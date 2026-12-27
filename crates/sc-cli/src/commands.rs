@@ -207,7 +207,7 @@ pub const COMMANDS: &[Command] = &[
         name: "token",
         group: Group::Shell,
         args: &[],
-        help: "An activation token for the window you run in: a window opened with it as XDG_ACTIVATION_TOKEN comes forward only while you're in that one",
+        help: "An activation token that says where you run it: a window opened with it as XDG_ACTIVATION_TOKEN opens beside that window, and comes forward only while you're in it",
         examples: &["token"],
     },
     Command {

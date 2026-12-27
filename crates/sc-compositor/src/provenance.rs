@@ -46,12 +46,13 @@ pub fn awaited<'a>(mut launches: impl Iterator<Item = &'a str>, token: &str) -> 
 }
 
 /// Where a process's new window came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Unknown,
     Window(usize),
-    /// A Rex block that has no window here.
-    Elsewhere,
+    /// A Rex block. Whether it has a window here can change before the new
+    /// one comes.
+    Block(String),
 }
 
 /// The processes at the start of `chain` ([`ancestry`]) that run in the same
@@ -67,12 +68,12 @@ pub fn inside(mut chain: Vec<u32>, of: impl Fn(u32) -> Option<String>) -> Vec<u3
 
 /// Among `windows`, each with its client's pid and the one to prefer first:
 /// one of the client itself, else its nearest ancestor's in `chain`
-/// ([`inside`]), else that of the Rex `block` they run in.
-pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<Option<usize>>) -> Origin {
+/// ([`inside`]), else the Rex `block` they run in.
+pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<String>) -> Origin {
     let of = |pid: &u32| windows.iter().find(|(_, p)| p == pid).map(|(w, _)| *w);
     match (chain.iter().find_map(of), block) {
-        (Some(window), _) | (None, Some(Some(window))) => Origin::Window(window),
-        (None, Some(None)) => Origin::Elsewhere,
+        (Some(window), _) => Origin::Window(window),
+        (None, Some(block)) => Origin::Block(block),
         (None, None) => Origin::Unknown,
     }
 }
@@ -185,13 +186,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_from_a_block_s_shell_comes_from_the_block_s_window_or_from_elsewhere() {
+    fn a_window_from_a_block_s_shell_comes_from_the_block_wherever_that_is_shown() {
         let windows = [(1, 300)];
-        let shown = Some(Some(7));
-        assert_eq!(origin(&[500], &windows, shown), Origin::Window(7));
-        assert_eq!(origin(&[500], &windows, Some(None)), Origin::Elsewhere);
+        let block = || Some("block:a".to_owned());
+        let from = Origin::Block("block:a".to_owned());
+        assert_eq!(origin(&[500], &windows, block()), from);
         assert_eq!(
-            origin(&[500, 300], &windows, shown),
+            origin(&[500, 300], &windows, block()),
             Origin::Window(1),
             "an editor started in the block has terminals of its own"
         );

@@ -367,29 +367,14 @@ impl State {
     fn origin_of(&self, surface: &WlSurface) -> Origin {
         let client = surface.client();
         let pid = client.and_then(|c| c.get_credentials(&self.dh).ok());
-        let pid = pid.and_then(|c| u32::try_from(c.pid).ok());
-        pid.map_or(Origin::Unknown, |pid| self.origin_of_pid(pid))
-    }
-
-    /// A token for `XDG_ACTIVATION_TOKEN` whose origin is the window process
-    /// `pid` runs in.
-    pub(crate) fn origin_token(&mut self, pid: u32) -> Option<String> {
-        let origin @ Origin::Window(_) = self.origin_of_pid(pid) else {
-            return None;
-        };
-        let data = XdgActivationTokenData::default();
-        data.user_data.insert_if_missing_threadsafe(|| origin);
-        let (token, _) = self.xdg_activation_state.create_external_token(data);
-        Some(token.as_str().to_string())
+        self.origin_of_pid(pid.and_then(|c| u32::try_from(c.pid).ok()))
     }
 
     /// Where a window process `pid` opens comes from ([`provenance::origin`]);
-    /// of a client's several, the one the user was in last. One that has yet
-    /// to come is nowhere to open beside, so the one it is from stands in.
-    pub(crate) fn origin_of_pid(&self, pid: u32) -> Origin {
-        let here = |t: ToplevelId| match self.awaiting_buffer.contains(&t) {
-            true => self.toplevels.get(t)?.as_ref()?.opening.origin(),
-            false => Some(t),
+    /// of a client's several, the one the user was in last.
+    pub(crate) fn origin_of_pid(&self, pid: Option<u32>) -> Origin {
+        let Some(pid) = pid else {
+            return Origin::Unknown;
         };
         let recent = self.workspaces.recent();
         let rest = (0..self.toplevels.len()).filter(|t| !recent.contains(t));
@@ -401,19 +386,30 @@ impl State {
                 let tl = self.toplevels.get(t)?.as_ref()?;
                 let client = tl.surface.wl_surface().client()?;
                 let pid = client.get_credentials(&self.dh).ok()?.pid;
-                Some((here(t)?, u32::try_from(pid).ok()?))
+                Some((self.beside(t)?, u32::try_from(pid).ok()?))
             })
             .collect();
         let chain = provenance::inside(provenance::ancestry(pid), provenance::block_of);
-        let block = provenance::block_of(pid).map(|block| {
-            let mut shown = self.rex_windows.iter();
-            if let Some((id, _)) = shown.find(|(_, s)| s.block == block) {
-                return here(*id);
-            }
-            let mut coming = self.rex.term.coming.iter();
-            coming.find(|c| c.block.1 == block)?.opening.origin()
-        });
-        provenance::origin(&chain, &windows, block)
+        provenance::origin(&chain, &windows, provenance::block_of(pid))
+    }
+
+    /// The window to open beside for what comes from Rex `block`.
+    pub(crate) fn beside_block(&self, block: &str) -> Option<ToplevelId> {
+        let mut shown = self.rex_windows.iter();
+        if let Some((id, _)) = shown.find(|(_, s)| s.block == block) {
+            return self.beside(*id);
+        }
+        let mut coming = self.rex.term.coming.iter();
+        coming.find(|c| c.block.1 == block)?.opening.origin()
+    }
+
+    /// The window to open beside for what comes from window `id`. One that has
+    /// yet to come is nowhere, so the one it is from stands in.
+    fn beside(&self, id: ToplevelId) -> Option<ToplevelId> {
+        match self.awaiting_buffer.contains(&id) {
+            true => self.toplevels.get(id)?.as_ref()?.opening.origin(),
+            false => Some(id),
+        }
     }
 
     fn forget_token(&mut self, token: &str) {

@@ -971,11 +971,8 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             let _ = reply.send(format!("ok {}\n", sheet_dump(state.sheet_rows())));
         }
         DebugCmd::Token => {
-            let token = from.and_then(|pid| state.origin_token(pid));
-            let _ = reply.send(match token {
-                Some(token) => format!("ok {token}\n"),
-                None => "err no window of yours\n".to_string(),
-            });
+            let token = state.token_from(state.origin_of_pid(from));
+            let _ = reply.send(format!("ok {token}\n"));
         }
         DebugCmd::Hosts => {
             let _ = reply.send(format!("ok {}\n", hosts_dump(&state.rex_hosts())));
