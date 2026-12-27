@@ -860,52 +860,62 @@ mod tests {
         assert_eq!(closed, Some(there));
     }
 
-    #[test]
-    fn a_close_goes_after_a_block_that_another_client_moves_just_then() {
+    /// The sessions that a block of `session:a` is closed in, one after the
+    /// other, on a server whose answer to the first close is `first`: it hangs
+    /// up without one.
+    fn closed_in(mut first: Option<Value>) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("rex.sock");
         let server = UnixListener::bind(&socket).unwrap();
-        let (tell, closed_in) = channel();
+        let (tell, closed) = channel();
         std::thread::spawn(move || {
-            let (stream, _) = server.accept().unwrap();
-            sc_rex::fake::serve(stream, |msg| {
-                let session = msg["payload"]["session_id"].as_str();
-                let went = session == Some("session:a");
-                let block = json!({"block_id": "block:1", "creator_name": CREATOR});
-                Some(match msg["method"].as_str().unwrap() {
-                    "session.attach_all" => {
-                        let of = |id: &str| json!({"session_id": id, "label": "x"});
-                        json!({"payload": {"sessions": [of("session:a"), of("session:b")]}})
-                    }
-                    "session.view" if went => {
-                        let window = json!({"layers": [{"blocks": [block]}]});
-                        let view = json!({"revision": 1, "windows": [window],
-                            "session_id": "session:a"});
-                        json!({"payload": view})
-                    }
-                    "block.close" => {
-                        tell.send(session.unwrap().to_owned()).unwrap();
-                        let event = json!({"type": "session_event", "payload": {
-                            "session_id": "session:b",
-                            "event": {"type": "block_created", "payload": block},
-                        }});
-                        match went {
-                            true => json!({"error": {"code": "not_found", "message": "gone"},
-                                "then": [event]}),
-                            false => json!({"payload": {}}),
+            let joined = 1 + usize::from(first.is_none());
+            for stream in server.incoming().take(joined) {
+                sc_rex::fake::serve(stream.unwrap(), |msg| {
+                    let id = msg["payload"]["session_id"].as_str().unwrap_or_default();
+                    let answer = match msg["method"].as_str().unwrap() {
+                        "session.attach_all" => {
+                            let listed = |id| json!({"session_id": id, "label": "x"});
+                            let all = ["session:a", "session:b"].map(listed);
+                            json!({"sessions": all})
                         }
-                    }
-                    _ => json!({"payload": {}}),
-                })
-            });
+                        "session.view" if id == "session:a" => {
+                            let block = json!({"block_id": "block:1", "creator_name": CREATOR});
+                            let windows = json!([{"layers": [{"blocks": [block]}]}]);
+                            json!({"session_id": id, "revision": 1, "windows": windows})
+                        }
+                        "block.close" => {
+                            tell.send(id.to_owned()).unwrap();
+                            return first.replace(json!({"payload": {}}));
+                        }
+                        _ => json!({}),
+                    };
+                    Some(json!({"payload": answer}))
+                });
+            }
         });
         let (news, _told) = calloop::channel::channel();
         let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
         let close = sessions::Ask::Close("block:1".into());
         watch.ask(Ask::Session(close)).unwrap();
         drop(watch);
-        let closed_in: Vec<String> = closed_in.iter().collect();
-        assert_eq!(closed_in, ["session:a", "session:b"]);
+        std::iter::from_fn(|| closed.recv_timeout(link::BEAT * 2).ok()).collect()
+    }
+
+    #[test]
+    fn a_close_goes_after_a_block_that_another_client_moves_just_then() {
+        let went = json!({"type": "session_event", "payload": {
+            "session_id": "session:b",
+            "event": {"type": "block_created", "payload": {"block_id": "block:1"}},
+        }});
+        let lacks = json!({"code": "not_found", "message": "block not found"});
+        let answer = json!({"error": lacks, "then": [went]});
+        assert_eq!(closed_in(Some(answer)), ["session:a", "session:b"]);
+    }
+
+    #[test]
+    fn a_close_is_told_again_after_the_connection_failed() {
+        assert_eq!(closed_in(None), ["session:a", "session:a"]);
     }
 
     #[test]

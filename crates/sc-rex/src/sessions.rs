@@ -1341,11 +1341,6 @@ mod tests {
             seen,
         };
         assert!(sessions.transition(seen, &open, now).is_empty());
-        let by_hand = Event::Closing {
-            session: A.into(),
-            block: "block:1".into(),
-        };
-        assert!(sessions.transition(by_hand, &open, now).is_empty());
         let effects = sessions.transition(attach(), &open, now);
         assert!(effects.contains(&opens(A, "block:1", Why::Attached)));
         assert!(effects.contains(&follow(FOX, &[A])));
@@ -1394,6 +1389,15 @@ mod tests {
         assert!(desk.shows(A, kept(), &[]).is_empty(), "yet to be told");
         assert!(desk.close_by_hand(A, "block:none").is_empty());
         assert!(desk.close_by_hand("session:none", "block:1").is_empty());
+    }
+
+    #[test]
+    fn a_window_closed_after_its_session_was_detached_leaves_its_block() {
+        let mut desk = desk();
+        let (open, now) = (desk.open.clone(), desk.now);
+        desk.sessions
+            .transition(Event::Detach(B.into()), &open, now);
+        assert!(desk.close_by_hand(B, "block:3").is_empty());
     }
 
     #[test]
@@ -1758,6 +1762,18 @@ mod tests {
         assert!(!desk.sessions.contains_key(A));
         assert_eq!(desk.open, [("session:c".to_owned(), "block:1".to_owned())]);
         assert!(desk.seen_with(FOX, &[], &away).is_empty());
+    }
+
+    #[test]
+    fn a_session_that_closes_here_is_attached_anew_when_a_block_open_here_goes_into_it() {
+        let mut desk = desk();
+        desk.app(B, "block:maps");
+        desk.take(Event::Detach(B.into()));
+        let away = [("block:2", B)];
+        let effects = desk.seen_with(FOX, &[(A, &["block:1"])], &away);
+        assert_eq!(effects[0], rehome("block:2", B, "three", false));
+        assert_eq!(desk.sessions.get(B).unwrap().ended, None);
+        assert_eq!(desk.windows_of("block:2"), [B]);
     }
 
     #[test]

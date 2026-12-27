@@ -1707,12 +1707,13 @@ mod tests {
 
     #[test]
     fn a_session_comes_into_the_locked_workspace_with_its_name_that_is_no_session() {
-        let names = ["mail".into(), String::new(), "work".into()];
+        let names = ["work".into(), String::new(), "work".into()];
         let mut w = Workspaces::with_locked(&names, &[]);
-        assert_eq!(w.host("s:1", "work", None), 2);
-        assert_eq!(w.host("s:2", "work", None), 3, "that one is taken");
-        assert_eq!(w.names(), ["mail", "", "work", "work", ""]);
-        assert_eq!(w.host("s:1", "work", None), 2, "and it keeps it");
+        assert_eq!(w.host("s:1", "work", None), 0);
+        assert_eq!(w.host("s:1", "work", None), 0, "it keeps it");
+        assert_eq!(w.host("s:2", "work", None), 2);
+        assert_eq!(w.host("s:3", "work", None), 3, "both are taken");
+        assert_eq!(w.names(), ["work", "", "work", "work", ""]);
         assert_eq!(w.layout().1, 0, "the view stays");
     }
 
