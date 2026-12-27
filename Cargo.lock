@@ -3495,6 +3495,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-clipboard"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.4",
+ "wayland-client",
+ "wayland-protocols",
+ "webxy-vault",
+]
+
+[[package]]
 name = "sc-compositor"
 version = "0.1.0"
 dependencies = [
@@ -3739,9 +3749,6 @@ dependencies = [
 name = "sc-enrol"
 version = "0.1.0"
 dependencies = [
- "glutin",
- "glutin-winit",
- "raw-window-handle",
  "sc-config",
  "sc-fingerprint",
  "sc-fonts",
@@ -3749,6 +3756,7 @@ dependencies = [
  "sc-layout",
  "sc-panel",
  "sc-skia",
+ "sc-window",
  "skia-safe",
  "winit 0.30.13",
 ]
@@ -3979,6 +3987,17 @@ name = "sc-web"
 version = "0.1.0"
 dependencies = [
  "sc-layout",
+]
+
+[[package]]
+name = "sc-window"
+version = "0.1.0"
+dependencies = [
+ "glutin",
+ "glutin-winit",
+ "raw-window-handle",
+ "skia-safe",
+ "winit 0.30.13",
 ]
 
 [[package]]
@@ -5461,6 +5480,7 @@ version = "0.1.0"
 dependencies = [
  "dbus",
  "rustix 1.1.4",
+ "sc-clipboard",
  "sc-config",
  "sc-controls-model",
  "sc-controls-server",
@@ -5468,8 +5488,6 @@ dependencies = [
  "sc-ipc",
  "serde",
  "serde_json",
- "wayland-client",
- "wayland-protocols",
  "webxy-vault",
 ]
 

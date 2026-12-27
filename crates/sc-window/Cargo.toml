@@ -1,0 +1,12 @@
+[package]
+name = "sc-window"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skia-safe = { version = "0.158", features = ["gl"] }
+winit = { version = "0.30", default-features = false, features = ["wayland", "rwh_06"] }
+glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "wayland"] }
+raw-window-handle = "0.6"

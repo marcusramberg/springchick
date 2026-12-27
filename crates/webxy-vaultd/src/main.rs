@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod asker;
-mod clipboard;
 mod core;
 mod door;
 mod drawer;
@@ -169,7 +168,7 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
     let mut clients: HashMap<Client, UnixStream> = HashMap::new();
     let mut last: Client = 0;
     let mut doubt: Option<Now> = None;
-    let mut held: Option<clipboard::Held> = None;
+    let mut held: Option<sc_clipboard::Held> = None;
     loop {
         let input = match rx.recv_timeout(TICK) {
             Ok(input) => Some(input),
@@ -284,7 +283,7 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
                     // What was copied before is taken away first.
                     drop(held.take());
                     let clears = field.is_secret().then_some(pwdxy::CLEARS);
-                    let told = match clipboard::copy(text, clears) {
+                    let told = match sc_clipboard::copy(text, clears) {
                         Ok(copy) => {
                             held = Some(copy);
                             copied(field)

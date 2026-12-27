@@ -1,5 +1,7 @@
 //! Holds what was copied, so that whoever asked for a copy never has it.
 
+#![forbid(unsafe_code)]
+
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -39,7 +41,7 @@ pub struct Held(#[allow(dead_code)] UnixStream);
 /// `clears` is for a secret: how long it stays.
 pub fn copy(text: Secret, clears: Option<Duration>) -> Result<Held, String> {
     let fail = |why: String| {
-        eprintln!("webxy-vaultd: the clipboard: {why}");
+        eprintln!("the clipboard: {why}");
         "The clipboard could not be reached. springchick must be running on this machine."
             .to_owned()
     };
