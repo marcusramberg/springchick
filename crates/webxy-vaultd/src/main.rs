@@ -5,7 +5,6 @@ mod core;
 mod door;
 mod drawer;
 mod screen;
-mod touch;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -248,7 +247,7 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
                         clients.remove(&client);
                     }
                     Event::Said(..) | Event::Asked(..) => {
-                        flow.offers_pin(pin || touch::has_touchscreen());
+                        flow.offers_pin(pin || sc_env::has_touchscreen());
                         match sc_config::try_load() {
                             Ok(config) => flow.lock_after(config.vault_lock.after()),
                             Err(why) => eprintln!(

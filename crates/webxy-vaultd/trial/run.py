@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock|pin|terminal|tui|clipboard
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock|pin|terminal|tui|clipboard|window|window-locks
 
 springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
 in it, with a vault, a profile, a sensor and a logind made for the trial.
@@ -807,6 +807,180 @@ def clipboard(_path):
     quiet()
 
 
+def stocked(path):
+    """A vault with what the window shows."""
+    entries = ""
+    for title, name, site, password, more in (
+        ("Fjellbanken", "ada", "https://fjellbanken.example", "tarn-Lyng-48", {}),
+        ("Havn Forge", "ada", "https://git.havn.example/login", "redden",
+         {"otp": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&amp;period=30&amp;digits=6",
+          "KPEX_PASSKEY_CREDENTIAL_ID": "AAAA", "KPEX_PASSKEY_USERNAME": "ada", "KPEX_PASSKEY_RELYING_PARTY": "git.havn.example"}),
+        ("Kystruta", "ada@havn.example", "kystruta.example", "tang-Holm-33", {}),
+        ("Router", "admin", "", "router-pw", {}),
+        ("Verkstedet\u202eelpmaxe", "ada", "verkstedet.example", "nut-Hassel-86", {})):
+        fields = {"Title": title, "UserName": name, "URL": site, "Password": password, **more}
+        strings = "".join(f"<String><Key>{k}</Key><Value>{v}</Value></String>" for k, v in fields.items())
+        entries += f"<Entry><UUID>{base64.b64encode(os.urandom(16)).decode()}</UUID>{strings}</Entry>"
+    (home / "stock.xml").write_text(
+        f'<?xml version="1.0" encoding="UTF-8"?><KeePassFile><Meta><RecycleBinEnabled>True</RecycleBinEnabled><HistoryMaxItems>10</HistoryMaxItems>'
+        f'<HistoryMaxSize>6291456</HistoryMaxSize></Meta><Root><Group><UUID>{base64.b64encode(os.urandom(16)).decode()}</UUID>'
+        f"<Name>Root</Name>{entries}</Group></Root></KeePassFile>")
+    path.unlink()
+    made = subprocess.run([CLI, "import", "-p", home / "stock.xml", path], input=f"{PASSWORD}\n{PASSWORD}\n", text=True, env=env, capture_output=True)
+    check("the vault is stocked", made.returncode == 0, made.stderr)
+
+
+def ctrl(name):
+    shell("keydown Control_L")
+    shell(f"key {name}")
+    shell("keyup Control_L")
+
+
+def typed(text):
+    keys(*({" ": "space", "-": "minus", ".": "period", ",": "comma", "/": "slash"}.get(c, c) for c in text))
+
+
+def alive(child):
+    return child.poll() is None
+
+
+ON_PHONE = ["--touch"] if SIZE == "1224x2700" else []
+
+
+def windowed(path):
+    stocked(path)
+    app = start("window", BIN / "pwdxy-window", *ON_PHONE)
+    time.sleep(2)
+    picture("50-shut")
+    keys("Return")
+    time.sleep(0.6)
+    picture("51-asks")
+    password(PASSWORD)
+    time.sleep(1)
+    picture("52-open")
+    return app
+
+
+def window(path):
+    windowed(path)
+    if ON_PHONE:
+        shell("tap 1116 678")
+        until("a tap on the word copies", lambda: paste() == "ada", 5)
+        shell("tap 200 1221")
+        time.sleep(0.3)
+        keys("u")
+        until("a tap on a row selects it", lambda: paste() == "admin", 5)
+        keys("k", "k", "k")
+    keys("j")
+    picture("53-login")
+    check("nothing asked for a finger", not hand("Reads"))
+    keys("Return")
+    until("the password is copied", lambda: paste() == "redden", 5)
+    check("an open vault copies without a finger", not hand("Reads"))
+    picture("54-copied")
+    keys("s")
+    picture("55-shown")
+    keys("c")
+    until("the code is copied", lambda: len(paste()) == 6 and paste().isdigit(), 5)
+
+    keys("e")
+    time.sleep(0.5)
+    keys("BackSpace", "1", "2")
+    picture("56-edit")
+    ctrl("s")
+    time.sleep(1)
+    picture("57-saved")
+    now = keepassxc("show", "-s", "-a", "Password", path, "Havn Forge").strip()
+    check("a change is saved", now == "redde12", now)
+    exported = keepassxc("export", "-f", "xml", path)
+    check("with the old password in its history", "redden<" in exported)
+    check("and its passkey and its code as they were", "KPEX_PASSKEY_CREDENTIAL_ID" in exported and "GEZDGNBVGY3TQOJQ" in exported)
+
+    keys("n")
+    typed("harbour")
+    keys("Tab")
+    typed("ada")
+    ctrl("g")
+    time.sleep(0.5)
+    picture("58-new")
+    ctrl("s")
+    time.sleep(1)
+    picture("59-added")
+    made = keepassxc("show", "-s", "-a", "UserName", "-a", "Password", path, "harbour").split()
+    check("a login is added with a password the vault made up", made[:1] == ["ada"] and len(made[-1]) >= 20, len(made))
+
+    keys("slash")
+    typed("kyst")
+    picture("60-search")
+    keys("Escape")
+    keys("comma")
+    picture("61-settings")
+    keys("k", "Return")
+    until("the line is copied", lambda: paste() == 'lock_after = "10m"' or paste() == 'lock_after = "24h"', 5)
+    picture("62-line")
+    keys("Escape")
+    if not ON_PHONE:
+        shell("run toggle-fullscreen")
+        time.sleep(0.8)
+        picture("63-wide")
+        keys("e")
+        time.sleep(0.5)
+        picture("64-wide-edit")
+        keys("Escape")
+    quiet(now, made[-1])
+
+
+def window_locks(path):
+    app = windowed(path)
+    keys("j", "s")
+    memory = Path(f"/proc/{app.pid}/mem")
+    try:
+        with open(memory, "rb"):
+            read = True
+    except PermissionError:
+        read = False
+    check("another program cannot read the window's memory", not read)
+
+    keys("l")
+    time.sleep(0.5)
+    picture("63-locked")
+    touch("verify-no-match")
+    picture("64-strange")
+    check("a strange finger leaves it locked", alive(app))
+    touch("verify-match")
+    time.sleep(1)
+    picture("65-open-again")
+
+    stranger = home / "elsewhere"
+    stranger.mkdir()
+    shutil.copy(BIN / "pwdxy-window", stranger)
+    other = start("stranger", stranger / "pwdxy-window", *ON_PHONE)
+    time.sleep(1.5)
+    picture("66-stranger")
+    keys("Escape")
+    until("Escape closes it", lambda: other.poll() is not None, 5)
+    time.sleep(0.5)
+
+    agent = next(c for c in started if "webxy-vaultd" in str(c.args[0]))
+    agent.terminate()
+    agent.wait(5)
+    time.sleep(0.5)
+    picture("67-no-agent")
+    start("vaultd-2", BIN / "webxy-vaultd", "--vault", path, "--core", CORE)
+    time.sleep(1.5)
+    keys("Return")
+    time.sleep(2)
+    picture("68-started-again")
+    keys("Return")
+    password(PASSWORD)
+    time.sleep(1)
+    check("the window is still there", alive(app))
+    hand("AskToLock", to="org.freedesktop.login1")
+    time.sleep(1)
+    picture("69-screen-locked")
+    quiet()
+
+
 def mine():
     """The trial's processes, known by the runtime folder made for it."""
     mark = f"XDG_RUNTIME_DIR={run_dir}".encode()
@@ -821,9 +995,9 @@ def mine():
 
 try:
     desk()
-    if part := {"terminal": terminal, "tui": tui, "clipboard": clipboard}.get(sys.argv[5]):
+    if part := {"terminal": terminal, "tui": tui, "clipboard": clipboard, "window": window, "window-locks": window_locks}.get(sys.argv[5]):
         path = vault()[0]
-        filled(path)
+        filled(path) if part not in (window, window_locks) else None
         part(path)
     else:
         trial({"passkeys": passkeys, "logins": logins, "lock": lock, "pin": pin}[sys.argv[5]])

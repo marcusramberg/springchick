@@ -11,6 +11,7 @@ sc-controls-server = { path = "../sc-controls-server" }
 sc-clipboard = { path = "../sc-clipboard" }
 sc-ipc = { path = "../sc-ipc" }
 sc-config = { path = "../sc-config" }
+sc-env = { path = "../sc-env" }
 sc-fingerprint = { path = "../sc-fingerprint", default-features = false }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"

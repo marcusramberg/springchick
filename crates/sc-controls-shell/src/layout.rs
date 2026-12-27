@@ -993,7 +993,7 @@ fn pad_keys(x: f32, y: f32, width: f32, cancel: &str, measure: &dyn Measure) -> 
 }
 
 /// `text` broken at spaces into lines within `width`; a longer word is split.
-fn wrap(measure: &dyn Measure, text: &str, size: f32, width: f32) -> Vec<String> {
+pub fn wrap(measure: &dyn Measure, text: &str, size: f32, width: f32) -> Vec<String> {
     let fits = |s: &str| measure.mono(s, size) <= width;
     let mut lines = Vec::new();
     let mut line = String::new();
@@ -1025,7 +1025,7 @@ fn wrap(measure: &dyn Measure, text: &str, size: f32, width: f32) -> Vec<String>
 }
 
 /// `text`, or as much of it as fits in `width` before an ellipsis.
-pub(crate) fn elide(measure: &dyn Measure, text: &str, size: f32, width: f32) -> String {
+pub fn elide(measure: &dyn Measure, text: &str, size: f32, width: f32) -> String {
     if measure.mono(text, size) <= width {
         return text.to_string();
     }

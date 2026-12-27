@@ -13,6 +13,9 @@ use crate::wire::Finger;
 /// How long a copied password stays on the clipboard.
 pub const CLEARS: Duration = Duration::from_secs(30);
 
+/// How a request ends that its own program took back.
+pub const TAKEN_BACK: &str = "It was cancelled.";
+
 /// Which program the agent is talking to, as the agent itself found it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -152,6 +155,8 @@ pub enum Told {
         finger: Finger,
         misses: u32,
         typing: bool,
+        /// Its PIN does in the password's place.
+        pin: bool,
     },
     /// To a terminal, for which the drawer asks.
     Asking {

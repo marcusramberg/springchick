@@ -21,7 +21,7 @@ use zeroize::Zeroize;
 pub use chart::{ninths, Chart, Grade};
 pub use ease::{cubic_bezier, ease, ease_out};
 pub use layout::{
-    ago, metrics, ChartBox, CodeLine, Fit, Hint, Hit, Item, Layout, Measure, MeterBox, PadKey,
+    ago, elide, metrics, wrap, ChartBox, CodeLine, Fit, Hint, Hit, Item, Layout, Measure, MeterBox, PadKey,
     PromptBox, QrBox, Rect, RowBox, StatusBlock, SwitchRow,
 };
 pub use qr::Qr;

@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn a_touchscreen_is_told_from_a_touchpad() {
-        let dir = std::env::temp_dir().join(format!("webxy-vaultd-touch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sc-env-touch-{}", std::process::id()));
         fs::create_dir_all(dir.join("capabilities")).unwrap();
         for (properties, abs, touch) in [
             ("0", "260800000000003", false),

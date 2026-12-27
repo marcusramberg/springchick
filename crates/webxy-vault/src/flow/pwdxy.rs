@@ -2,7 +2,7 @@
 //! asks for each deed, as any program can run a command.
 
 use super::*;
-use crate::pwdxy::{Deed, Said, CLEARS};
+use crate::pwdxy::{Deed, Said, CLEARS, TAKEN_BACK};
 
 pub(super) const CANCELLED: &str = "Cancelled in the Vault drawer.";
 pub(super) const NO_DRAWER: &str =
@@ -60,6 +60,7 @@ impl Request {
                 finger: self.finger,
                 misses: self.misses,
                 typing: self.typing,
+                pin: self.by_pin,
             },
             _ => Reply::Asking {
                 password: self.typing,
@@ -104,7 +105,7 @@ impl Flow {
         match said {
             Said::Want(wish) => self.wished(client, peer, wish, now),
             Said::UsePassword if mine && peer.face == Face::Window => self.use_password(),
-            Said::Cancel if mine => self.end(Some((NOT_ALLOWED, "It was cancelled.", false))),
+            Said::Cancel if mine => self.end(Some((NOT_ALLOWED, TAKEN_BACK, false))),
             Said::UsePassword | Said::Cancel => Vec::new(),
             Said::Lock => {
                 self.shut = true;

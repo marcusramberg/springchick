@@ -1833,6 +1833,16 @@ pub fn load() -> Config {
     Config::defaults()
 }
 
+/// The file [`load`] reads, if there is one.
+pub fn path() -> Option<PathBuf> {
+    let real_env = |k: &str| std::env::var(k).ok();
+    let paths = match env_override(real_env) {
+        Some(path) => vec![path],
+        None => candidate_paths(real_env),
+    };
+    paths.into_iter().find(|path| path.exists())
+}
+
 /// [`load`] for a reload, where falling back to the defaults would throw away
 /// a working config: `Err` is the file `load` would use being unreadable or
 /// rejected whole, on one line.
