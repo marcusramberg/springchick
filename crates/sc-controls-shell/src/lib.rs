@@ -624,6 +624,9 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
             true => vec![("esc".into(), esc.into())],
             false => vec![(ENTER.into(), enter.into()), ("esc".into(), esc.into())],
         };
+        if let Some(enter) = &prompt.enter {
+            return pair(enter, "cancel");
+        }
         return match prompt.kind {
             // A password joins a network; anything else typed is sent.
             PromptKind::Text if prompt.secret => pair("join", "cancel"),
@@ -1103,6 +1106,17 @@ mod tests {
         assert_eq!(sent(&shell.key(&m, Key::Enter)), ["answer(net-0, )"]);
         assert_eq!(sent(&shell.key(&m, Key::Escape)), ["cancel(net-0)"]);
         assert_eq!(keys_of(&m), ["↵ yes", "esc no"]);
+    }
+
+    #[test]
+    fn a_prompt_may_name_what_enter_does() {
+        let mut m = fixtures::model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            enter: Some("sign in".into()),
+            ..fixtures::prompt("a", None)
+        });
+        let enter = (ENTER.to_string(), "sign in".to_string());
+        assert!(footer(&m, None).contains(&enter));
     }
 
     #[test]

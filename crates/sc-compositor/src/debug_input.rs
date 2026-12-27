@@ -898,6 +898,11 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             state.running = false;
         }
         DebugCmd::Action(action) => {
+            let drawer = matches!(action, sc_config::Action::Drawer(_));
+            if drawer && state.rail_rect().is_none() {
+                let _ = reply.send("err no room for a drawer: a window is fullscreen\n".into());
+                return;
+            }
             let shot = action == sc_config::Action::Screenshot;
             // `run_action` applies the lock policy itself.
             crate::keybinds::run_action(state, action);
