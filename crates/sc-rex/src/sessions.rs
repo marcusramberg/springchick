@@ -104,7 +104,7 @@ pub enum Ask {
     },
     /// End the session for every client.
     End(String),
-    /// The session was let go of here: end it if it has no window a beat from
+    /// The session was let go of here: end it if it has no block a beat from
     /// now, when its last one has had time to close.
     EndEmpty(String),
     /// Close the block.

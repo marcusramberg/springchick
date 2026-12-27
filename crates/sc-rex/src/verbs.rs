@@ -230,10 +230,11 @@ pub fn end<S: Transport>(control: &mut Control<S>, id: &str) -> Result<(), Error
     ended.map(|_| ())
 }
 
-/// Ends the session if it has no window; whether it did.
+/// Ends the session if it has no block; whether it did. A program that was
+/// detached runs on in a block that is in no window.
 pub fn end_empty<S: Transport>(control: &mut Control<S>, id: &str) -> Result<bool, Error> {
-    let (shown, _) = view(control, id)?;
-    let empty = view::is_empty(&shown, id);
+    let (held, _) = control.call("session.list_blocks", at(id))?;
+    let empty = held["blocks"].as_array().is_some_and(Vec::is_empty);
     if empty {
         end(control, id)?;
     }
@@ -638,17 +639,21 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_a_window_is_not_ended_as_empty() {
+    fn a_session_is_ended_as_empty_only_when_it_has_no_block() {
         let (mut control, calls) = server(|method, ask| match method {
-            "session.view" => match ask["session_id"].as_str().unwrap() {
-                "session:a" => shown("session:a", vec![window("w1", &["block:1"])]),
-                empty => shown(empty, Vec::new()),
+            "session.list_blocks" => match ask["session_id"].as_str().unwrap() {
+                "session:shown" => ok(json!({"blocks": [{"placement": "placed"}]})),
+                "session:runs-on" => ok(json!({"blocks": [{"placement": "detached"}]})),
+                "session:empty" => ok(json!({"blocks": []})),
+                _ => ok(json!({})),
             },
             _ => ok(json!({})),
         });
-        assert!(!end_empty(&mut control, "session:a").unwrap());
-        assert_eq!(methods(&calls), ["session.view"]);
-        assert!(end_empty(&mut control, "session:b").unwrap());
+        for id in ["session:shown", "session:runs-on", "session:unsaid"] {
+            assert!(!end_empty(&mut control, id).unwrap(), "{id}");
+        }
+        assert_eq!(methods(&calls), ["session.list_blocks"; 3]);
+        assert!(end_empty(&mut control, "session:empty").unwrap());
         assert_eq!(methods(&calls).last().unwrap(), "session.destroy");
     }
 

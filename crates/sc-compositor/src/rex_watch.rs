@@ -313,10 +313,10 @@ impl Joined {
         Ok(())
     }
 
-    /// Fails only when the session may be there still, with no window.
+    /// Fails only when the session may be there still, with no block.
     fn end_empty(&mut self, session: &str) -> Result<(), Error> {
         match verbs::end_empty(&mut self.control, session) {
-            Ok(true) => info!(session, "ended a Rex session with no window left"),
+            Ok(true) => info!(session, "ended a Rex session with no block left"),
             Ok(false) => {}
             Err(e) if refused(&e) => debug!(%e, session, "the Rex server would not end it"),
             Err(e) => return Err(e),
@@ -344,7 +344,7 @@ struct Owed {
     /// The blocks to give a label or, without one, to close, as soon as the
     /// server says which session has them.
     blocks: BTreeMap<String, Option<String>>,
-    /// The sessions let go of, and when each is to end if it has no window.
+    /// The sessions let go of, and when each is to end if it has no block.
     sessions: BTreeMap<String, Instant>,
 }
 
@@ -791,6 +791,10 @@ mod tests {
                             };
                             let windows: Vec<Value> = held[&session].iter().map(window).collect();
                             json!({"session_id": session, "revision": 1, "windows": windows})
+                        }
+                        "session.list_blocks" => {
+                            let block = |id| json!({"block_id": id});
+                            json!({"blocks": held[&session].iter().map(block).collect::<Vec<_>>()})
                         }
                         "block.close" => {
                             held.get_mut(&session).unwrap().retain(|b| *b != block);

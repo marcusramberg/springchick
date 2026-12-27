@@ -145,17 +145,6 @@ pub fn reordered(view: &Value, blocks: &[String]) -> Option<Vec<String>> {
     (now != wanted).then_some(wanted)
 }
 
-/// Whether `view` is session `id`'s own view and shows no window: what a
-/// session is ended on. An answer of any other shape is not empty.
-pub fn is_empty(view: &Value, id: &str) -> bool {
-    let Some(about) = view.as_object() else {
-        return false;
-    };
-    let absent = |key: &str| about.get(key).is_none_or(Value::is_null);
-    let no_window = absent("windows") || view["windows"].as_array().is_some_and(Vec::is_empty);
-    view["session_id"] == id && view["revision"].is_u64() && no_window && absent("active_window_id")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,42 +431,5 @@ mod tests {
         assert_eq!(window_after(&view, "w1"), Some("w2".into()));
         assert_eq!(window_after(&view, "w2"), None);
         assert_eq!(window_after(&view, "w9"), None);
-    }
-
-    #[test]
-    fn only_a_session_s_own_view_with_no_window_is_empty() {
-        let view = |more: Value| {
-            let mut view =
-                json!({"revision": 10000000009u64, "session_id": "session:a", "label": "music"});
-            view.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            view
-        };
-        let empty = |view: &Value| is_empty(view, "session:a");
-        assert!(empty(&view(json!({}))));
-        assert!(empty(&view(json!({"windows": null}))));
-        assert!(empty(&view(
-            json!({"windows": [], "active_window_id": null})
-        )));
-
-        let window = json!([{"window_id": "w1", "layers": []}]);
-        assert!(!empty(&view(
-            json!({"windows": window, "active_window_id": "w1"})
-        )));
-        assert!(!empty(&view(json!({"windows": window}))));
-        assert!(!empty(&view(json!({"active_window_id": "w1"}))));
-        assert!(!empty(&view(json!({"windows": {"w1": {}}}))));
-        assert!(!empty(&view(json!({"windows": "none"}))));
-
-        assert!(!empty(&json!({})));
-        assert!(!empty(&json!({"windows": []})));
-        assert!(!empty(&json!({"session_id": "session:a"})));
-        assert!(!empty(&json!({"session_id": "session:a", "revision": "9"})));
-        assert!(!empty(&json!({"session_id": null, "revision": 9})));
-        assert!(!is_empty(&view(json!({})), "session:b"));
-        for other in [json!(null), json!([]), json!("ok"), json!(true), json!(0)] {
-            assert!(!empty(&other));
-        }
     }
 }
