@@ -278,6 +278,7 @@ pub fn stay(stream: UnixStream, signals: &[i32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::tests::until;
 
     #[test]
     fn a_profile_is_its_proxys_address_here_or_its_server_and_name() {
@@ -362,7 +363,10 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let sock = base.join(socket_name("proxy test"));
         drop(UnixListener::bind(&sock).unwrap());
-        assert!(UnixStream::connect(&sock).is_err());
+        // A child another test is starting has it open until its exec.
+        until("the socket is stale", || {
+            UnixStream::connect(&sock).is_err()
+        });
 
         let (lock, listener) = claim(&sock).unwrap().expect("the first is the host");
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode();

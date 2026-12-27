@@ -533,7 +533,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn until(what: &str, mut there: impl FnMut() -> bool) {
+    pub(crate) fn until(what: &str, mut there: impl FnMut() -> bool) {
         let until = Instant::now() + Duration::from_secs(20);
         while !there() {
             assert!(Instant::now() < until, "waited for nothing: {what}");
