@@ -116,8 +116,8 @@ struct Founding {
 pub(crate) struct Blocks {
     /// By the number each was asked as.
     makings: BTreeMap<u64, Making>,
-    /// The windows a block was asked for, each in a session.
-    windows: BTreeMap<u64, (ToplevelId, String)>,
+    /// The windows a block was asked for, each in a session, by a label.
+    windows: BTreeMap<u64, (ToplevelId, String, String)>,
     founding: HashMap<RowId, Founding>,
     /// The servers to ask for no window's block, until when.
     refused: HashMap<String, Instant>,
@@ -131,7 +131,8 @@ impl Blocks {
     /// The sessions a block was asked for in.
     pub(crate) fn asked(&self) -> impl Iterator<Item = &str> {
         let makings = self.makings.values().filter_map(|m| m.session.as_deref());
-        makings.chain(self.windows.values().map(|(_, session)| session.as_str()))
+        let windows = self.windows.values().map(|(_, on, _)| on.as_str());
+        makings.chain(windows)
     }
 
     fn lets_be(&self, endpoint: &str, now: Instant) -> bool {
@@ -583,7 +584,10 @@ impl State {
     pub(crate) fn rex_made(&mut self, ask: u64, made: Result<String, sc_rex::Error>) {
         self.needs_render = true;
         let made = made.map_err(Unmade::from);
-        if let Some((id, session)) = self.rex.blocks.windows.remove(&ask) {
+        if let Some((id, session, label)) = self.rex.blocks.windows.remove(&ask) {
+            if let Ok(block) = &made {
+                self.know_block(&session, block, label, Kind::Wayland);
+            }
             return self.window_made(id, session, made);
         }
         let making = self.rex.blocks.makings.get(&ask);
@@ -643,8 +647,6 @@ impl State {
                 return;
             }
         };
-        let label = self.window_label(id);
-        self.know_block(&session, &block, label, Kind::Wayland);
         let open = matches!(self.toplevels.get(id), Some(Some(_)));
         if !open || self.rex_windows.contains_key(&id) {
             return self.rex_take(Event::Closed { session, block });
@@ -781,7 +783,7 @@ impl State {
 
     fn block_for_window(&mut self, id: ToplevelId, session: String, now: Instant) {
         let blocks = &self.rex.blocks;
-        if blocks.windows.values().any(|(window, _)| *window == id) {
+        if blocks.windows.values().any(|(window, ..)| *window == id) {
             return;
         }
         let endpoint = self.rex_endpoint(&session).map(str::to_owned);
@@ -791,7 +793,8 @@ impl State {
         let block = DESKTOP.block(self.window_app(id), &self.toplevel_title(id));
         let ask = self.rex.number();
         if self.ask_for(ask, &endpoint, session.clone(), block) {
-            self.rex.blocks.windows.insert(ask, (id, session));
+            let asked = (id, session, self.window_label(id));
+            self.rex.blocks.windows.insert(ask, asked);
         }
     }
 
