@@ -2,7 +2,7 @@
 //! server's sessions once, takes its events from there, and asks of it what
 //! the desktop does, all on one connection.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -99,7 +99,7 @@ impl Watch {
                 following: Vec::new(),
                 server: None,
                 token: None,
-                owed: Vec::new(),
+                owed: Owed::new(),
                 sweep: (!here).then(|| Instant::now() + link::BEAT),
             };
             std::thread::Builder::new()
@@ -279,16 +279,38 @@ impl Joined {
 
     /// Stops once the server let a call's time run out: the beat is due by then,
     /// and its ping tells a slow server from one that is gone.
-    fn settle(&mut self, told: &Teller) -> Result<(), Error> {
+    fn settle(&mut self, told: &Teller, owed: &mut Owed) -> Result<(), Error> {
         loop {
             self.drain()?;
-            let Some(call) = Call::next(&mut self.calls) else {
-                return Ok(());
-            };
-            if !self.make(call, told)? {
+            if let Some(call) = Call::next(&mut self.calls) {
+                if !self.make(call, told)? {
+                    return Ok(());
+                }
+            } else if let Some((block, label)) = owed.first_key_value() {
+                self.pay(block, label.as_deref())?;
+                owed.pop_first();
+            } else {
                 return Ok(());
             }
         }
+    }
+
+    /// Fails only when the server may not have been told.
+    fn pay(&mut self, block: &str, label: Option<&str>) -> Result<(), Error> {
+        let Some(session) = self.sessions.home(block) else {
+            return Ok(());
+        };
+        let done = match label {
+            Some(label) => verbs::set_block_label(&mut self.control, &session, block, label),
+            None => verbs::close_block(&mut self.control, &session, block),
+        };
+        match done {
+            Err(e) if refused(&e) => debug!(%e, block, "the Rex server would not"),
+            Err(e) => return Err(e),
+            Ok(()) if label.is_none() => self.take(Input::Closed(&session)),
+            Ok(()) => {}
+        }
+        Ok(())
     }
 
     /// Tells the sessions when they changed, or `again`.
@@ -305,6 +327,10 @@ impl Joined {
     }
 }
 
+/// The blocks to give a label or, without one, to close, as soon as the
+/// server says which session has them.
+type Owed = BTreeMap<String, Option<String>>;
+
 struct Watcher {
     told: Teller,
     here: bool,
@@ -312,8 +338,7 @@ struct Watcher {
     server: Option<Joined>,
     /// Continues the client of a connection that dropped.
     token: Option<String>,
-    /// Asked while the server was away, and done once it is back.
-    owed: Vec<sessions::Ask>,
+    owed: Owed,
     /// When to close what an earlier desktop left on another machine's
     /// server, once.
     sweep: Option<Instant>,
@@ -395,9 +420,6 @@ impl Watcher {
         joined.take(Input::Watch(&self.following));
         joined.take(Input::Listed { list: &list, seq });
         self.server = Some(joined);
-        for ask in std::mem::take(&mut self.owed) {
-            self.take(Ask::Session(ask));
-        }
     }
 
     fn lost(&mut self, e: &Error) {
@@ -507,36 +529,14 @@ impl Watcher {
                 }
                 Some(Told::Ended(id, ended.map_err(why)))
             }
-            Ask::Close {
-                ref session,
-                ref block,
-            } => {
-                let closed = self.call(|c| verbs::close_block(c, session, block));
-                self.owe(ask, closed);
+            Ask::Close(block) => {
+                self.owed.insert(block, None);
                 None
             }
-            Ask::Title {
-                ref session,
-                ref block,
-                ref label,
-            } => {
-                let named = self.call(|c| verbs::set_block_label(c, session, block, label));
-                self.owe(ask, named);
+            Ask::Title { block, label } => {
+                self.owed.insert(block, Some(label));
                 None
             }
-        }
-    }
-
-    /// Keeps an `ask` of a block that never reached the server, in the place
-    /// of what was owed that block before.
-    fn owe(&mut self, ask: sessions::Ask, done: Result<(), Error>) {
-        match done {
-            Err(e) if refused(&e) => debug!(%e, ?ask, "the Rex server would not"),
-            Err(_) => {
-                self.owed.retain(|owed| of_block(owed) != of_block(&ask));
-                self.owed.push(ask);
-            }
-            Ok(()) => {}
         }
     }
 
@@ -554,7 +554,7 @@ impl Watcher {
                 self.told.tell(Told::Heard(rtt));
             }
             joined.take(Input::Tick);
-            joined.settle(&self.told)
+            joined.settle(&self.told, &mut self.owed)
         });
         if let Err(e) = settled {
             return self.lost(&e);
@@ -567,13 +567,6 @@ impl Watcher {
                 self.sweep = Some(Instant::now() + link::BEAT);
             }
         }
-    }
-}
-
-fn of_block(ask: &sessions::Ask) -> Option<&str> {
-    match ask {
-        sessions::Ask::Close { block, .. } | sessions::Ask::Title { block, .. } => Some(block),
-        _ => None,
     }
 }
 

@@ -106,13 +106,9 @@ pub enum Ask {
     /// End the session for every client.
     End(String),
     /// Close the block.
-    Close { session: String, block: String },
+    Close(String),
     /// Name the block as its window is called now.
-    Title {
-        session: String,
-        block: String,
-        label: String,
-    },
+    Title { block: String, label: String },
     /// Arrange a block of the session as it was arranged here.
     Arrange { session: String, how: Arrange },
 }
@@ -382,13 +378,13 @@ impl Sessions {
             Event::Relabel { session, label } => self.relabel(session, label),
             Event::Arrange { session, how } => self.arrange(session, how),
             Event::End(session) => self.end(session),
-            Event::Closing { session, block } => self.close_by_hand(session, block),
+            Event::Closing { session, block } => self.close_by_hand(&session, block),
             Event::Closed { session, block } => self.closed(session, block, open),
             Event::Title {
                 session,
                 block,
                 label,
-            } => self.title(session, block, label),
+            } => self.title(&session, block, label),
             Event::Detach(session) => match self.attached.get(&session) {
                 Some(about) if about.host != HERE => self.closing(&session, KEPT, open, now),
                 _ => Vec::new(),
@@ -679,10 +675,10 @@ impl Sessions {
     }
 
     /// An app may refuse to close, so its block waits for its window.
-    fn close_by_hand(&self, session: String, block: String) -> Vec<Effect> {
-        let about = self.attached.get(&session).filter(|a| a.ended.is_none());
+    fn close_by_hand(&self, session: &str, block: String) -> Vec<Effect> {
+        let about = self.attached.get(session).filter(|a| a.ended.is_none());
         let shown = about.filter(|a| a.block(&block).is_some_and(|b| b.kind.portable()));
-        let asked = shown.and_then(|a| self.ask(a.endpoint.clone(), Ask::Close { session, block }));
+        let asked = shown.and_then(|a| self.ask(a.endpoint.clone(), Ask::Close(block)));
         asked.into_iter().collect()
     }
 
@@ -693,8 +689,7 @@ impl Sessions {
             let window = |b: &mut Block| b.id == block && b.kind == Kind::Wayland;
             if about.blocks.extract_if(.., window).next().is_some() {
                 let endpoint = about.endpoint.clone();
-                let session = session.clone();
-                effects.extend(self.ask(endpoint, Ask::Close { session, block }));
+                effects.extend(self.ask(endpoint, Ask::Close(block)));
             }
         }
         if !open.iter().any(|(s, _)| *s == session) {
@@ -703,12 +698,9 @@ impl Sessions {
         effects
     }
 
-    fn title(&mut self, session: String, block: String, label: String) -> Vec<Effect> {
-        let about = self
-            .attached
-            .get_mut(&session)
-            .filter(|a| a.ended.is_none());
-        let Some(about) = about else {
+    fn title(&mut self, session: &str, block: String, label: String) -> Vec<Effect> {
+        let about = self.attached.get_mut(session);
+        let Some(about) = about.filter(|a| a.ended.is_none()) else {
             return Vec::new();
         };
         let known = about.blocks.iter_mut().find(|b| b.id == block);
@@ -717,12 +709,8 @@ impl Sessions {
         };
         known.label.clone_from(&label);
         let endpoint = about.endpoint.clone();
-        let ask = Ask::Title {
-            session,
-            block,
-            label,
-        };
-        self.ask(endpoint, ask).into_iter().collect()
+        let asked = self.ask(endpoint, Ask::Title { block, label });
+        asked.into_iter().collect()
     }
 
     /// A watch answered an [`Ask::End`]: the windows close.
@@ -906,9 +894,7 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
-            Ask::Follow(_) | Ask::Close { .. } | Ask::Title { .. } | Ask::Arrange { .. } => {
-                Vec::new()
-            }
+            Ask::Follow(_) | Ask::Close(_) | Ask::Title { .. } | Ask::Arrange { .. } => Vec::new(),
         }
     }
 }
@@ -993,12 +979,8 @@ mod tests {
         }
     }
 
-    fn close(session: &str, block: &str) -> Effect {
-        let ask_close = Ask::Close {
-            session: session.into(),
-            block: block.into(),
-        };
-        ask(FOX, ask_close)
+    fn close(block: &str) -> Effect {
+        ask(FOX, Ask::Close(block.into()))
     }
 
     fn news(text: &str) -> Effect {
@@ -1396,7 +1378,7 @@ mod tests {
         desk.shows(A, all, &[]);
         assert!(desk.closed("block:2").is_empty(), "as at logout");
         for closed in ["block:1", "block:p"] {
-            assert_eq!(desk.close_by_hand(A, closed), [close(A, closed)]);
+            assert_eq!(desk.close_by_hand(A, closed), [close(closed)]);
         }
         desk.closed("block:1");
         assert!(desk.shows(A, kept(), &[]).is_empty(), "yet to be told");
@@ -1424,14 +1406,14 @@ mod tests {
             desk.close_by_hand(B, "block:maps").is_empty(),
             "it may refuse"
         );
-        assert_eq!(desk.closed("block:maps"), [close(B, "block:maps")]);
+        assert_eq!(desk.closed("block:maps"), [close("block:maps")]);
         assert_eq!(desk.blocks(B), ["block:3"]);
         desk.app(B, "block:gimp");
         desk.closed("block:3");
         assert!(desk.sessions.contains_key(B), "it still has a window");
         assert_eq!(
             desk.closed("block:gimp"),
-            [close(B, "block:gimp"), follow(FOX, &[A])]
+            [close("block:gimp"), follow(FOX, &[A])]
         );
     }
 
@@ -1464,7 +1446,7 @@ mod tests {
         assert_eq!(desk.windows_of("block:gimp"), [B]);
         assert_eq!(
             desk.closed("block:gimp"),
-            [close(B, "block:gimp"), Effect::Unwatch(FOX.into())],
+            [close("block:gimp"), Effect::Unwatch(FOX.into())],
             "the session keeps no block of a window it lost"
         );
     }
@@ -1520,7 +1502,6 @@ mod tests {
             label: "Oslo".into(),
         };
         let told = Ask::Title {
-            session: A.into(),
             block: "block:maps".into(),
             label: "Oslo".into(),
         };

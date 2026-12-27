@@ -61,6 +61,8 @@ pub enum Input<'a> {
         id: &'a str,
         block: &'a str,
     },
+    /// A block of the session was closed from here: it may have been the last.
+    Closed(&'a str),
     /// An event as the server sent it, with its `type` and `payload`.
     Event {
         seq: u64,
@@ -201,6 +203,7 @@ impl Server {
                 let view = self.follows(id).then(|| Effect::View(id.to_owned()));
                 view.into_iter().collect()
             }
+            Input::Closed(id) => vec![Effect::View(id.to_owned())],
             Input::Event { seq, event } => self.event(seq, event),
             Input::Tick => self.tick(now),
         }
@@ -234,6 +237,11 @@ impl Server {
     fn of_blocks_there<T: Clone>(&self, known: &HashMap<String, T>) -> HashMap<String, T> {
         let there = known.iter().filter(|(b, _)| self.homes.contains_key(*b));
         there.map(|(b, of)| (b.clone(), of.clone())).collect()
+    }
+
+    /// The session that has the block.
+    pub fn home(&self, block: &str) -> Option<String> {
+        self.homes.get(block).cloned()
     }
 
     /// What [`Self::seen`] gave was told.
@@ -854,6 +862,15 @@ mod tests {
         assert_eq!(watch.take(made(A)), view_of(A));
         assert_eq!(watch.server.seen().homes["block:new"], A);
         assert!(watch.take(made(B)).is_empty(), "nobody follows it");
+    }
+
+    #[test]
+    fn a_session_left_empty_by_a_close_from_here_ends_though_nobody_follows_it() {
+        let mut watch = watching();
+        assert_eq!(watch.take(Input::Closed(B)), view_of(B));
+        assert!(watch.viewed(B, 3, &[]).is_empty());
+        assert_eq!(watch.later(BEAT), view_of(B));
+        assert_eq!(watch.viewed(B, 3, &[]), [Effect::End(B.into())]);
     }
 
     #[test]
