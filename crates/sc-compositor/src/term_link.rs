@@ -366,6 +366,11 @@ mod tests {
         (term, theirs)
     }
 
+    /// A child that another test starts holds the socket too, for a moment.
+    fn hang_up(theirs: UnixStream) {
+        theirs.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
     fn shows(id: &str) -> Shown {
         Shown {
             session: "session:1".to_owned(),
@@ -417,7 +422,7 @@ mod tests {
             .unwrap();
         term.read();
         assert!(term.closed.contains("block:2"));
-        drop(theirs);
+        hang_up(theirs);
         term.read();
         assert!(term.stream.is_none() && term.pid.is_none());
     }
@@ -479,7 +484,7 @@ mod tests {
         assert_eq!(term.list(&shown, |_| Some("/s")), both);
         term.send(both.clone());
 
-        drop(theirs);
+        hang_up(theirs);
         term.went(5, Some(shows("block:2")), true);
         term.went(3, Some(shows("block:1")), false);
         assert_eq!(
@@ -553,7 +558,7 @@ mod tests {
         for wait in [RETRY, RETRY * 2, RETRY * 4] {
             let (ours, theirs) = UnixStream::pair().unwrap();
             term.take(ours, Instant::now()).unwrap();
-            drop(theirs);
+            hang_up(theirs);
             term.read();
             assert!(term.stream.is_none() && term.away.is_some());
             assert_eq!(term.wait, wait);
@@ -567,7 +572,7 @@ mod tests {
         term.take(ours, Instant::now()).unwrap();
         term.came(3);
         assert_eq!((term.away, term.wait), (None, Duration::ZERO));
-        drop(theirs);
+        hang_up(theirs);
         term.read();
         assert!(term.stream.is_none() && term.away.is_none());
     }
