@@ -213,6 +213,13 @@ impl Workspaces {
         self.rows.iter().position(is)
     }
 
+    /// Whether Rex session `session` has a workspace that is there without
+    /// it: one with a window, whose block may be on its way.
+    pub fn stays(&self, session: &str) -> bool {
+        let row = self.row_of_session(session).map(|row| &self.rows[row]);
+        row.is_some_and(|row| !row.windows.is_empty())
+    }
+
     /// The workspace of Rex session `session`, called `name`. One that has
     /// none gets `home` while that is no other session's, else the locked
     /// one with its name, as a session comes back on start, else the last;
@@ -1683,6 +1690,16 @@ mod tests {
         assert!(!w.keep_sessions(|s| s == "s:3"));
         assert_eq!(sessions(&w), [None, Some("s:3"), None]);
         assert_eq!(w.names(), ["chat", "work", ""]);
+    }
+
+    #[test]
+    fn a_session_s_workspace_stays_while_it_has_a_window() {
+        let mut w = with(&[1]);
+        w.host("s:1", "chat", Some(w.current_id()));
+        w.host("s:2", "more", None);
+        assert!(w.stays("s:1"));
+        assert!(!w.stays("s:2"), "its windows are yet to come");
+        assert!(!w.stays("s:3"), "it has no workspace");
     }
 
     #[test]

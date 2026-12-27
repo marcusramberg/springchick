@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use sc_omnibar::Session;
 use sc_rex::link;
 use sc_rex::place::block_slot;
 use sc_rex::sessions::{self, Arrange, Attached, Event, Sessions, Why, HERE};
@@ -197,8 +198,10 @@ impl State {
         let now = Instant::now();
         self.poll_term(now);
         self.poll_pages(now);
-        self.rex_closed(now);
+        // What is lacking is asked for first: nothing else keeps a session
+        // just made for a new block.
         self.rex_settle(now);
+        self.rex_closed(now);
         let view = self.rex_view(now);
         let marks = self.rex_marks(now);
         if view != self.rex.drawn || marks != self.rex.marked {
@@ -298,19 +301,28 @@ impl State {
     }
 
     /// Tells the sessions of each window, here or on its way, that went
-    /// since they were last told. Windows go in many places, so they are
-    /// found here, by what is left.
-    pub(crate) fn rex_closed(&mut self, now: Instant) {
+    /// since they were last told, and lets go of what nothing keeps then.
+    /// Windows go in many places, so they are found here, by what is left.
+    fn rex_closed(&mut self, now: Instant) {
         let open: HashSet<(&str, &str)> = self.rex_open().collect();
         let left = |(s, b): &&(String, String)| !open.contains(&(s.as_str(), b.as_str()));
         let mut gone: Vec<_> = self.rex.open.iter().filter(left).cloned().collect();
-        if gone.is_empty() && open.len() == self.rex.open.len() {
-            return;
+        if !gone.is_empty() || open.len() != self.rex.open.len() {
+            self.rex.open = self.rex_open_now().into_iter().collect();
+            gone.sort();
+            for (session, block) in gone {
+                self.rex_take_at(Event::Closed { session, block }, now);
+            }
         }
-        self.rex.open = self.rex_open_now().into_iter().collect();
-        gone.sort();
-        for (session, block) in gone {
-            self.rex_take_at(Event::Closed { session, block }, now);
+        let open = |session: &str| self.rex_open().any(|(of, _)| of == session);
+        let stays = |session: &str| self.workspaces.stays(session);
+        for session in self.rex.attached.unkept(open, stays) {
+            self.rex_take_at(Event::Left(session), now);
+        }
+        let attached = &self.rex.attached;
+        let was = (self.workspaces.current_id(), self.workspaces.layout().1);
+        if self.workspaces.keep_sessions(|s| attached.holds(s, now)) {
+            self.rows_went(was);
         }
     }
 
@@ -337,7 +349,6 @@ impl State {
             }
             Told::Labelled(session) => Event::Labelled { endpoint, session },
             Told::Ended(session, how) => Event::Ended { session, how },
-            Told::Emptied(session) => Event::Emptied(session),
             Told::Moved(block, went) => {
                 if let Err(why) = &went {
                     debug!(block, why, "the Rex block did not move");
@@ -426,15 +437,21 @@ impl State {
     }
 
     /// On start, this machine's sessions come back on their own workspaces.
+    /// One with nothing to open gets none, and nothing keeps it.
     fn rex_restored(&mut self, found: Vec<Found>) {
         self.rex.restored = true;
-        if !self.rex.local_terminals {
-            return;
-        }
         for found in found {
-            if !self.rex.attached.contains_key(&found.session.id) {
-                self.attach(found, Why::Back);
+            let Session {
+                id, name, blocks, ..
+            } = &found.session;
+            let opens = *blocks > 0;
+            if self.rex.attached.contains_key(id) || (opens && !self.rex.local_terminals) {
+                continue;
             }
+            if opens {
+                self.workspaces.host(id, name, None);
+            }
+            self.attach(found, Why::Back);
         }
     }
 
@@ -444,17 +461,18 @@ impl State {
         let Some(found) = found.find(|f| f.session.id == id).cloned() else {
             return warn!(id, "the Rex session to attach is not one the search found");
         };
-        let row = self.attach(found, Why::Attached);
+        let Session { id, name, .. } = &found.session;
+        let row = self.workspaces.host(id, name, None);
+        self.attach(found, Why::Attached);
         self.workspace_go(row);
     }
 
-    fn attach(&mut self, found: Found, why: Why) -> usize {
+    fn attach(&mut self, found: Found, why: Why) {
         let Found {
             session,
             endpoint,
             blocks,
         } = found;
-        let row = self.workspaces.host(&session.id, &session.name, None);
         let about = Attached::new(session.name, session.host, endpoint, blocks);
         self.rex_take(Event::Attach {
             id: session.id,
@@ -462,7 +480,6 @@ impl State {
             why,
         });
         self.needs_render = true;
-        row
     }
 
     /// Takes a remote session out of the stack: its windows close, and the

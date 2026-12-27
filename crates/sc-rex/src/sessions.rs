@@ -6,7 +6,7 @@
 //! It takes one thing at a time, and the one order it counts on is that
 //! what a watch tells is taken in the order the watch told it. A session
 //! is attached from [`Event::Attach`], or from a block here moving into it,
-//! until its last window here is gone ([`Event::Closed`]).
+//! until nothing here keeps it ([`Sessions::unkept`]).
 //!
 //! A terminal or a page opens a window here for each of its blocks. A
 //! Wayland window's block is only this or another desktop's note of a window
@@ -33,7 +33,7 @@ pub type Window = usize;
 /// A block by its server's endpoint and its id.
 type Key = (String, String);
 
-/// A session with blocks open here, or on their way.
+/// What is known of a session that is attached here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attached {
     pub name: String,
@@ -104,6 +104,9 @@ pub enum Ask {
     },
     /// End the session for every client.
     End(String),
+    /// The session was let go of here: end it if it has no window a beat from
+    /// now, when its last one has had time to close.
+    EndEmpty(String),
     /// Close the block.
     Close(String),
     /// Name the block as its window is called now.
@@ -157,8 +160,6 @@ pub enum Event {
         session: String,
         how: Result<(), String>,
     },
-    /// The session had no window left, and its watch ended it.
-    Emptied(String),
     /// The block asked to move did, or why it stayed.
     Moved {
         endpoint: String,
@@ -178,6 +179,8 @@ pub enum Event {
     Closing { session: String, block: String },
     /// The block's window in the session, here or on its way, is gone.
     Closed { session: String, block: String },
+    /// Nothing here keeps the session any more ([`Sessions::unkept`]).
+    Left(String),
     /// The block's window is called this now.
     Title {
         session: String,
@@ -356,11 +359,6 @@ impl Sessions {
                 Vec::new()
             }
             Event::Ended { session, how } => self.ended(&session, how, open, now),
-            Event::Emptied(id) => {
-                let mut effects = self.closing(&id, KEPT, open, now);
-                effects.push(Effect::Forget(id));
-                effects
-            }
             Event::Moved {
                 endpoint,
                 block,
@@ -377,7 +375,8 @@ impl Sessions {
             Event::Arrange { session, how } => self.arrange(session, how),
             Event::End(session) => self.end(session),
             Event::Closing { session, block } => self.close_by_hand(&session, block),
-            Event::Closed { session, block } => self.closed(session, block, open),
+            Event::Closed { session, block } => self.closed(&session, block),
+            Event::Left(session) => self.leave(session),
             Event::Title {
                 session,
                 block,
@@ -411,6 +410,17 @@ impl Sessions {
     /// Nothing is attached and no server is watched.
     pub fn is_idle(&self) -> bool {
         self.attached.is_empty() && self.watches.is_empty()
+    }
+
+    /// The attached sessions that nothing here keeps, by id. What keeps one
+    /// is a block of it, `open` here or on its way, and a workspace that
+    /// `stays`. Once it ended or was detached, only its blocks do.
+    pub fn unkept(&self, open: impl Fn(&str) -> bool, stays: impl Fn(&str) -> bool) -> Vec<String> {
+        let kept = |id: &str, about: &Attached| open(id) || (about.ended.is_none() && stays(id));
+        let unkept = self.attached.iter().filter(|(id, about)| !kept(id, about));
+        let mut unkept: Vec<String> = unkept.map(|(id, _)| id.clone()).collect();
+        unkept.sort();
+        unkept
     }
 
     /// Whether the block was asked to move and its watch has not answered.
@@ -651,8 +661,8 @@ impl Sessions {
         effects
     }
 
-    /// The session is attached no more: it is kept, flagged, while its
-    /// windows here close, of which `shuts` ones are asked to.
+    /// The session is over here: it stays attached, flagged, while its
+    /// windows close, of which `shuts` ones are asked to.
     fn closing(
         &mut self,
         id: &str,
@@ -670,11 +680,7 @@ impl Sessions {
             session: session.clone(),
             block: block.clone(),
         });
-        let shut = shut.collect();
-        if !open.iter().any(|(s, _)| s == id) {
-            self.attached.remove(id);
-        }
-        shut
+        shut.collect()
     }
 
     /// An app may refuse to close, so its block waits for its window.
@@ -685,20 +691,25 @@ impl Sessions {
         asked.into_iter().collect()
     }
 
-    /// A session is attached while a window of it is here or on its way.
-    fn closed(&mut self, session: String, block: String, open: &[(String, String)]) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        if let Some(about) = self.attached.get_mut(&session) {
-            let window = |b: &mut Block| b.id == block && b.kind == Kind::Wayland;
-            if about.blocks.extract_if(.., window).next().is_some() {
-                let endpoint = about.endpoint.clone();
-                effects.extend(self.ask(endpoint, Ask::Close(block)));
-            }
-        }
-        if !open.iter().any(|(s, _)| *s == session) {
-            self.attached.remove(&session);
-        }
-        effects
+    /// The block of an app's window goes with it, however it closed.
+    fn closed(&mut self, session: &str, block: String) -> Vec<Effect> {
+        let Some(about) = self.attached.get_mut(session) else {
+            return Vec::new();
+        };
+        let window = |b: &mut Block| b.id == block && b.kind == Kind::Wayland;
+        let noted = about.blocks.extract_if(.., window).next();
+        let endpoint = noted.map(|_| about.endpoint.clone());
+        let asked = endpoint.and_then(|endpoint| self.ask(endpoint, Ask::Close(block)));
+        asked.into_iter().collect()
+    }
+
+    fn leave(&mut self, id: String) -> Vec<Effect> {
+        let left = self.attached.remove(&id);
+        let Some(about) = left.filter(|about| about.ended.is_none()) else {
+            return Vec::new();
+        };
+        let asked = self.ask(about.endpoint, Ask::EndEmpty(id.clone()));
+        asked.into_iter().chain([Effect::Forget(id)]).collect()
     }
 
     fn title(&mut self, session: &str, block: String, label: String) -> Vec<Effect> {
@@ -882,7 +893,11 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
-            Ask::Follow(_) | Ask::Close(_) | Ask::Title { .. } | Ask::Arrange { .. } => Vec::new(),
+            Ask::Follow(_)
+            | Ask::EndEmpty(_)
+            | Ask::Close(_)
+            | Ask::Title { .. }
+            | Ask::Arrange { .. } => Vec::new(),
         }
     }
 }
@@ -971,6 +986,12 @@ mod tests {
         ask(FOX, Ask::Close(block.into()))
     }
 
+    /// What comes of a session on fox that nothing here keeps.
+    fn let_go(session: &str) -> [Effect; 2] {
+        let id = session.to_owned();
+        [ask(FOX, Ask::EndEmpty(id.clone())), Effect::Forget(id)]
+    }
+
     fn news(text: &str) -> Effect {
         Effect::Say(Said::News(text.into()))
     }
@@ -1003,6 +1024,8 @@ mod tests {
         sessions: Sessions,
         now: Instant,
         open: Vec<(String, String)>,
+        /// The sessions whose workspaces stay with nothing of them open.
+        staying: Vec<&'static str>,
     }
 
     impl Desk {
@@ -1011,10 +1034,24 @@ mod tests {
                 sessions: Sessions::default(),
                 now: Instant::now(),
                 open: Vec::new(),
+                staying: Vec::new(),
             }
         }
 
         fn take(&mut self, event: Event) -> Vec<Effect> {
+            let mut effects = self.act(event);
+            effects.extend(self.let_go());
+            effects
+        }
+
+        fn let_go(&mut self) -> Vec<Effect> {
+            let open = |id: &str| self.open.iter().any(|(s, _)| s == id);
+            let unkept = self.sessions.unkept(open, |id| self.staying.contains(&id));
+            let left = unkept.into_iter().map(Event::Left);
+            left.flat_map(|event| self.act(event)).collect()
+        }
+
+        fn act(&mut self, event: Event) -> Vec<Effect> {
             let mut effects = self.sessions.transition(event, &self.open, self.now);
             let mut told = Vec::new();
             for effect in &effects {
@@ -1048,7 +1085,7 @@ mod tests {
                 }
             }
             for event in told {
-                effects.extend(self.take(event));
+                effects.extend(self.act(event));
             }
             effects
         }
@@ -1199,46 +1236,50 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_detached_with_its_last_window_and_its_watch_dropped_with_the_last() {
+    fn a_session_with_no_window_left_is_to_end_and_its_watch_goes_with_the_last() {
         let mut desk = desk();
         assert!(desk.closed("block:1").is_empty());
         assert!(desk.sessions.contains_key(A));
-        assert_eq!(desk.closed("block:2"), [follow(FOX, &[B])]);
+        let mut effects = let_go(A).to_vec();
+        effects.push(follow(FOX, &[B]));
+        assert_eq!(desk.closed("block:2"), effects);
         assert!(!desk.sessions.contains_key(A));
-        assert_eq!(
-            desk.closed("block:3"),
-            [follow(FOX, &[]), Effect::Unwatch(FOX.into())]
-        );
+        let mut effects = let_go(B).to_vec();
+        effects.extend([follow(FOX, &[]), Effect::Unwatch(FOX.into())]);
+        assert_eq!(desk.closed("block:3"), effects);
         assert!(desk.sessions.is_idle());
     }
 
     #[test]
-    fn a_session_stays_attached_while_its_windows_are_yet_to_come() {
-        let mut sessions = Sessions::default();
-        let now = Instant::now();
-        let attach = Event::Attach {
-            id: A.into(),
-            about: about("one", FOX, &["block:1", "block:2"]),
-            why: Why::Attached,
-        };
-        sessions.transition(attach, &[], now);
-        let mut seen = Seen::default();
-        seen.sessions.push((A.to_owned(), Some(Vec::new())));
-        let seen = Event::Seen {
-            endpoint: FOX.into(),
-            seen,
-        };
-        sessions.transition(seen, &[], now);
-        assert!(sessions.contains_key(A));
-        let gone = |block: &str| Event::Closed {
-            session: A.into(),
-            block: block.into(),
-        };
-        let coming = [(A.to_owned(), "block:2".to_owned())];
-        sessions.transition(gone("block:1"), &coming, now);
-        assert!(sessions.contains_key(A));
-        sessions.transition(gone("block:2"), &[], now);
-        assert!(!sessions.contains_key(A));
+    fn a_session_with_nothing_open_is_kept_while_its_workspace_stays_unless_it_ended() {
+        let mut desk = desk();
+        desk.staying = vec![A, B];
+        assert!(desk.closed("block:3").is_empty());
+        assert!(desk.sessions.contains_key(B));
+        desk.take(ended(A));
+        assert!(!desk.sessions.contains_key(A));
+        desk.staying.clear();
+        assert_eq!(desk.let_go()[..2], let_go(B));
+    }
+
+    #[test]
+    fn a_session_detached_or_ended_is_not_to_end_with_its_last_window() {
+        let mut desk = desk();
+        let mut effects = desk.take(Event::Detach(A.into()));
+        effects.extend(desk.take(ended(B)));
+        assert!(desk.open.is_empty() && desk.sessions.is_idle());
+        let ends = |ask: &Ask| matches!(ask, Ask::EndEmpty(_));
+        assert!(!effects
+            .iter()
+            .any(|e| matches!(e, Effect::Ask { ask, .. } if ends(ask))));
+    }
+
+    #[test]
+    fn a_session_that_comes_back_with_nothing_to_open_is_to_end() {
+        let mut desk = desk();
+        let effects = desk.attach("session:c", about("three", FOX, &[]));
+        assert_eq!(effects[1..3], let_go("session:c"));
+        assert!(!desk.sessions.contains_key("session:c"));
     }
 
     #[test]
@@ -1376,7 +1417,6 @@ mod tests {
         let mut desk = desk();
         let mut told = desk.close_by_hand(B, "block:3");
         told.extend(desk.closed("block:3"));
-        told.extend(desk.take(Event::Emptied(B.into())));
         assert!(!says(&told), "{told:?}");
         assert!(says(&desk.take(ended(A))));
     }
@@ -1395,10 +1435,9 @@ mod tests {
         desk.app(B, "block:gimp");
         desk.closed("block:3");
         assert!(desk.sessions.contains_key(B), "it still has a window");
-        assert_eq!(
-            desk.closed("block:gimp"),
-            [close("block:gimp"), follow(FOX, &[A])]
-        );
+        let effects = desk.closed("block:gimp");
+        assert_eq!(effects[0], close("block:gimp"), "before it is to end");
+        assert_eq!(effects[1..3], let_go(B));
     }
 
     #[test]
@@ -1410,10 +1449,8 @@ mod tests {
         assert!(desk.sessions.contains_key(B));
         desk.open.retain(|open| *open != making);
         let (session, block) = making;
-        assert_eq!(
-            desk.take(Event::Closed { session, block }),
-            [follow(FOX, &[A])]
-        );
+        let effects = desk.take(Event::Closed { session, block });
+        assert_eq!(effects[..2], let_go(B));
     }
 
     #[test]
@@ -1460,20 +1497,6 @@ mod tests {
         desk.gone(B, &[]);
         assert_eq!(desk.windows_of("block:gimp"), [B]);
         assert!(!desk.sessions.has(B, "block:gimp"));
-    }
-
-    #[test]
-    fn a_session_emptied_by_its_watch_closes() {
-        let mut desk = desk();
-        assert_eq!(
-            desk.take(Event::Emptied(B.into())),
-            [
-                shut(B, "block:3"),
-                Effect::Forget(B.into()),
-                follow(FOX, &[A]),
-            ]
-        );
-        assert!(!desk.sessions.contains_key(B));
     }
 
     #[test]
@@ -1592,8 +1615,8 @@ mod tests {
             blocks: vec![app("block:maps")],
             ..about("one", SOCK, &[])
         };
-        desk.attach(A, apps);
         desk.open.push((A.into(), "block:maps".into()));
+        desk.attach(A, apps);
         let mut seen = Seen::default();
         seen.sessions.push((A.to_owned(), None));
         let endpoint = SOCK.to_owned();
@@ -1735,16 +1758,19 @@ mod tests {
         assert_eq!(
             desk.seen_with(FOX, &[(A, &[])], &away),
             [
-                rehome("block:1", "session:c", "three", false),
-                follow(FOX, &[A, "session:c"]),
-                follow(FOX, &["session:c"]),
+                &[
+                    rehome("block:1", "session:c", "three", false),
+                    follow(FOX, &[A, "session:c"]),
+                ],
+                &let_go(A)[..],
+                &[follow(FOX, &["session:c"])],
             ]
+            .concat()
         );
         let taken = desk.sessions.get("session:c").unwrap();
         assert_eq!((taken.name.as_str(), taken.host.as_str()), ("three", "fox"));
         assert_eq!(desk.blocks("session:c"), ["block:1"]);
         assert!(!desk.sessions.contains_key(A));
-        desk.take(Event::Emptied(A.into()));
         assert_eq!(desk.open, [("session:c".to_owned(), "block:1".to_owned())]);
         assert!(desk.seen_with(FOX, &[], &away).is_empty());
     }

@@ -464,7 +464,7 @@ impl State {
     }
 
     /// The session made for workspace `row` is that workspace's, if it still
-    /// has none. One nothing comes of is empty, and its watch ends it.
+    /// has none.
     pub(crate) fn rex_founded(&mut self, row: RowId, founded: Result<String, Unmade>) {
         let Some(founding) = self.rex.blocks.founding.remove(&row) else {
             return;
@@ -700,11 +700,6 @@ impl State {
     /// Once per loop turn: asks for what the workspaces lack to be their
     /// sessions' blocks through and through.
     pub(crate) fn rex_settle(&mut self, now: Instant) {
-        let attached = &self.rex.attached;
-        let was = (self.workspaces.current_id(), self.workspaces.layout().1);
-        if self.workspaces.keep_sessions(|s| attached.holds(s, now)) {
-            self.rows_went(was);
-        }
         let closing = |at: &mut Instant| now.saturating_duration_since(*at) < CLOSES;
         self.rex.blocks.shut.retain(|_, at| closing(at));
         for want in self.rex_wants() {
@@ -712,10 +707,7 @@ impl State {
                 (row, Want::Session { with, .. }) => self.session_for_windows(row, with, now),
                 (_, Want::Block(id, session)) => self.block_for_window(id, session, now),
                 (_, Want::Move(id, to)) => self.block_to(id, to),
-                (_, Want::Drop(id)) => {
-                    self.rex_windows.remove(&id);
-                    self.rex_closed(now);
-                }
+                (_, Want::Drop(id)) => drop(self.rex_windows.remove(&id)),
             }
         }
         let waiting = self.rex.blocks.makings.iter();

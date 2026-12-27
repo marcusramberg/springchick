@@ -78,15 +78,13 @@ impl Desktop {
 }
 
 /// Closes the blocks of windows that went with a desktop of this machine,
-/// `here`'s, which had no time to, and ends the sessions that held nothing
-/// else.
+/// `here`'s, which had no time to.
 pub fn sweep<S: Transport>(control: &mut Control<S>, here: &Desktop) -> Result<(), Error> {
     let (list, _) = verbs::list(control)?;
     for (session, _) in verbs::sessions(&list) {
         let Some((shown, _)) = answered(verbs::view(control, session))? else {
             continue;
         };
-        let mut closed = false;
         for block in view::blocks(&shown) {
             if block.kind != Kind::Wayland {
                 continue;
@@ -94,13 +92,7 @@ pub fn sweep<S: Transport>(control: &mut Control<S>, here: &Desktop) -> Result<(
             let ask = proto::block(session, &block.id, json!({}));
             let about = answered(control.call(ABOUT, ask))?;
             if about.is_some_and(|(options, _)| here.left(&options)) {
-                closed |= answered(verbs::close_block(control, session, &block.id))?.is_some();
-            }
-        }
-        if closed {
-            let left = answered(verbs::view(control, session))?;
-            if left.is_some_and(|(left, _)| view::is_empty(&left, session)) {
-                answered(verbs::end(control, session))?;
+                answered(verbs::close_block(control, session, &block.id))?;
             }
         }
     }
@@ -240,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_closes_what_a_dead_desktop_here_left_and_ends_the_sessions_it_emptied() {
+    fn a_sweep_closes_what_a_dead_desktop_here_left_and_ends_no_session() {
         let here = desktop(1, "today", 50, 9);
         let options = |of: Desktop| of.block("app", "")["options"].clone();
         let mut held = HashMap::from([
@@ -298,7 +290,7 @@ mod tests {
         });
         sweep(&mut control, &here).unwrap();
         let told: Vec<String> = told.try_iter().collect();
-        assert_eq!(told, ["block:a", "session:left", "block:b"]);
+        assert_eq!(told, ["block:a", "block:b"]);
     }
 
     #[test]

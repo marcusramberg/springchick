@@ -51,8 +51,6 @@ pub(crate) enum Told {
     Seen(Box<Seen>),
     /// The session asked to end.
     Ended(String, Result<(), String>),
-    /// The session had no window left, and the watch ended it.
-    Emptied(String),
     /// The label asked for the session went to its server, or failed to.
     Labelled(String),
     /// The block asked to move, or why it stayed.
@@ -112,7 +110,7 @@ impl Watch {
                 following: Vec::new(),
                 server: None,
                 token: None,
-                owed: Owed::new(),
+                owed: Owed::default(),
                 sweep: (!here).then(|| Instant::now() + link::BEAT),
                 unanswered: Vec::new(),
             };
@@ -168,7 +166,7 @@ struct Joined {
 
 impl Joined {
     fn take(&mut self, input: Input) {
-        for effect in self.sessions.transition(input, Instant::now()) {
+        for effect in self.sessions.transition(input) {
             if !self.calls.contains(&effect) {
                 self.calls.push_back(effect);
             }
@@ -216,7 +214,7 @@ impl Joined {
     }
 
     /// False once the server let the call's time run out.
-    fn make(&mut self, call: Call, told: &Teller) -> Result<bool, Error> {
+    fn make(&mut self, call: Call) -> Result<bool, Error> {
         match call {
             Call::List => {
                 let (list, seq) = verbs::list(&mut self.control)?;
@@ -231,7 +229,7 @@ impl Joined {
                         seq,
                     }),
                     Err(e) if verbs::gone(&e) => self.take(Input::Gone(id)),
-                    Err(Error::Rpc(_)) => self.take(Input::Unread(id)),
+                    Err(Error::Rpc(_)) => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -273,36 +271,25 @@ impl Joined {
                     program,
                 });
             }
-            Call::End(id) => match verbs::end(&mut self.control, &id) {
-                Ok(()) => {
-                    info!(id, "ended a Rex session with no window left");
-                    self.take(Input::Ended(&id));
-                    told.tell(Told::Emptied(id));
-                }
-                Err(e @ Error::Rpc(_)) => {
-                    debug!(%e, id, "an empty Rex session did not end");
-                    if verbs::gone(&e) {
-                        self.take(Input::Gone(&id));
-                    }
-                }
-                Err(e) => return Err(e),
-            },
         }
         Ok(true)
     }
 
     /// Stops once the server let a call's time run out: the beat is due by then,
     /// and its ping tells a slow server from one that is gone.
-    fn settle(&mut self, told: &Teller, owed: &mut Owed) -> Result<(), Error> {
+    fn settle(&mut self, owed: &mut Owed) -> Result<(), Error> {
         loop {
             self.drain()?;
             if let Some(call) = Call::next(&mut self.calls) {
-                if !self.make(call, told)? {
+                if !self.make(call)? {
                     return Ok(());
                 }
-            } else if let Some((block, label)) = owed.first_key_value() {
+            } else if let Some((block, label)) = owed.blocks.first_key_value() {
                 self.pay(block, label.as_deref())?;
-                owed.pop_first();
+                owed.blocks.pop_first();
+            } else if let Some(session) = owed.due(Instant::now()) {
+                self.end_empty(&session)?;
+                owed.sessions.remove(&session);
             } else {
                 return Ok(());
             }
@@ -321,8 +308,18 @@ impl Joined {
         match done {
             Err(e) if refused(&e) => debug!(%e, block, "the Rex server would not"),
             Err(e) => return Err(e),
-            Ok(()) if label.is_none() => self.take(Input::Closed(&session)),
             Ok(()) => {}
+        }
+        Ok(())
+    }
+
+    /// Fails only when the session may be there still, with no window.
+    fn end_empty(&mut self, session: &str) -> Result<(), Error> {
+        match verbs::end_empty(&mut self.control, session) {
+            Ok(true) => info!(session, "ended a Rex session with no window left"),
+            Ok(false) => {}
+            Err(e) if refused(&e) => debug!(%e, session, "the Rex server would not end it"),
+            Err(e) => return Err(e),
         }
         Ok(())
     }
@@ -341,9 +338,27 @@ impl Joined {
     }
 }
 
-/// The blocks to give a label or, without one, to close, as soon as the
-/// server says which session has them.
-type Owed = BTreeMap<String, Option<String>>;
+/// What a server is told however often the connection to it is lost.
+#[derive(Default)]
+struct Owed {
+    /// The blocks to give a label or, without one, to close, as soon as the
+    /// server says which session has them.
+    blocks: BTreeMap<String, Option<String>>,
+    /// The sessions let go of, and when each is to end if it has no window.
+    sessions: BTreeMap<String, Instant>,
+}
+
+impl Owed {
+    fn is_empty(&self) -> bool {
+        self.blocks.is_empty() && self.sessions.is_empty()
+    }
+
+    fn due(&self, now: Instant) -> Option<String> {
+        let mut sessions = self.sessions.iter();
+        let due = sessions.find(|(_, at)| **at <= now);
+        due.map(|(session, _)| session.clone())
+    }
+}
 
 struct Watcher {
     told: Teller,
@@ -361,9 +376,8 @@ struct Watcher {
 }
 
 impl Watcher {
-    /// Lasts until every handle is dropped, nothing is owed or unanswered, and
-    /// the sessions it followed last have a window, or ended. A silent server
-    /// is rejoined on each beat.
+    /// Lasts until every handle is dropped and nothing is owed or unanswered.
+    /// A silent server is rejoined on each beat.
     fn run(mut self, asked: &Receiver<Ask>, wake: &UnixStream) {
         let mut beat = Instant::now();
         let mut closing = false;
@@ -383,22 +397,19 @@ impl Watcher {
                     Ok(ask) => self.take(ask),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        // Their last window may have just gone.
-                        if !std::mem::replace(&mut closing, true) {
-                            self.follow(Vec::new());
-                        }
+                        closing = true;
                         break;
                     }
                 }
             }
             self.hear(due);
-            let next = self.server.as_ref().and_then(|j| j.sessions.next());
-            let done = self.owed.is_empty() && self.unanswered.is_empty();
-            if closing && next.is_none() && done {
+            if closing && self.owed.is_empty() && self.unanswered.is_empty() {
                 break;
             }
             let socket = self.server.as_ref().map(|joined| &joined.socket);
-            let until = next.map_or(beat, |next| next.min(beat));
+            let due = self.owed.sessions.values().min();
+            let due = due.filter(|_| socket.is_some());
+            let until = due.map_or(beat, |due| beat.min(*due));
             wait(socket, (!closing).then_some(wake), until);
         }
         if let Some(joined) = self.server {
@@ -461,6 +472,7 @@ impl Watcher {
     }
 
     fn follow(&mut self, sessions: Vec<String>) {
+        self.owed.sessions.retain(|id, _| !sessions.contains(id));
         self.following = sessions;
         if let Some(joined) = &mut self.server {
             joined.take(Input::Watch(&self.following));
@@ -511,7 +523,7 @@ impl Watcher {
             let id = &make.session;
             joined.take(Input::Made { id, block });
             if make.ask.is_none() {
-                self.owed.insert(block.clone(), None);
+                self.owed.blocks.insert(block.clone(), None);
             }
         }
         self.told.made(make.ask, made);
@@ -561,12 +573,16 @@ impl Watcher {
                 }
                 Some(Told::Ended(id, ended.map_err(why)))
             }
+            Ask::EndEmpty(id) => {
+                self.owed.sessions.insert(id, Instant::now() + link::BEAT);
+                None
+            }
             Ask::Close(block) => {
-                self.owed.insert(block, None);
+                self.owed.blocks.insert(block, None);
                 None
             }
             Ask::Title { block, label } => {
-                self.owed.insert(block, Some(label));
+                self.owed.blocks.insert(block, Some(label));
                 None
             }
         }
@@ -585,8 +601,7 @@ impl Watcher {
             if let Some(rtt) = rtt {
                 self.told.tell(Told::Heard(rtt));
             }
-            joined.take(Input::Tick);
-            joined.settle(&self.told, &mut self.owed)
+            joined.settle(&mut self.owed)
         });
         if let Err(e) = settled {
             return self.lost(&e);
@@ -777,6 +792,10 @@ mod tests {
                             let windows: Vec<Value> = held[&session].iter().map(window).collect();
                             json!({"session_id": session, "revision": 1, "windows": windows})
                         }
+                        "block.close" => {
+                            held.get_mut(&session).unwrap().retain(|b| *b != block);
+                            json!({})
+                        }
                         "session.transfer_window" => {
                             let window = of("window_id");
                             held.get_mut(&session).unwrap().retain(|b| *b != window);
@@ -798,7 +817,7 @@ mod tests {
         let socket = dir.path().join("rex.sock");
         let asked = holding(&socket, &[("session:a", &["block:1"]), ("session:b", &[])]);
         let (news, _told) = calloop::channel::channel();
-        let watch = Watch::start(socket.to_str().unwrap(), 1, news).unwrap();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
         let calls = || std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
         assert_eq!(calls().take(2).count(), 2, "both sessions are read");
         let moved = sessions::Ask::Move {
@@ -815,5 +834,60 @@ mod tests {
             .map(|(m, s, b)| (m.as_str(), s.as_str(), b.as_str()));
         let there = ("block.close", "session:b", "block:1");
         assert_eq!(closed, Some(there));
+    }
+
+    #[test]
+    fn only_an_empty_session_let_go_of_a_beat_ago_and_not_opened_since_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let held: &[(&str, &[&str])] = &[
+            ("session:empty", &[]),
+            ("session:full", &["block:1"]),
+            ("session:again", &[]),
+            ("session:theirs", &[]),
+        ];
+        let asked = holding(&socket, held);
+        let (news, _told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let start = Instant::now();
+        for id in ["session:empty", "session:full", "session:again"] {
+            let let_go = sessions::Ask::EndEmpty(id.into());
+            watch.ask(Ask::Session(let_go)).unwrap();
+        }
+        let again = sessions::Ask::Follow(vec!["session:again".into()]);
+        watch.ask(Ask::Session(again)).unwrap();
+        let mut ended = Vec::new();
+        while let Some(left) = (link::BEAT * 2).checked_sub(start.elapsed()) {
+            match asked.recv_timeout(left) {
+                Ok((method, id, _)) if method == "session.destroy" => {
+                    assert!(start.elapsed() >= link::BEAT);
+                    ended.push(id);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(ended, ["session:empty"]);
+    }
+
+    #[test]
+    fn a_session_let_go_of_while_its_server_was_away_ends_after_its_last_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let (news, _told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        for ask in [
+            sessions::Ask::EndEmpty("session:a".into()),
+            sessions::Ask::Close("block:1".into()),
+        ] {
+            watch.ask(Ask::Session(ask)).unwrap();
+        }
+        drop(watch);
+        std::thread::sleep(link::BEAT);
+        let asked = holding(&socket, &[("session:a", &["block:1"])]);
+        let calls = std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
+        let methods = calls.map(|(method, ..)| method);
+        let done = methods.filter(|m| ["block.close", "session.destroy"].contains(&m.as_str()));
+        let done: Vec<String> = done.take(2).collect();
+        assert_eq!(done, ["block.close", "session.destroy"]);
     }
 }

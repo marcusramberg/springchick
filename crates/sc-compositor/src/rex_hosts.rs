@@ -164,26 +164,21 @@ fn opening(blocks: &[Block]) -> usize {
     blocks.iter().filter(|b| b.kind.portable()).count()
 }
 
-/// Session `id` as its `view` shows it; `None` when attaching it would open
-/// nothing.
-fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
+/// Session `id` as its `view` shows it.
+fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found {
     let blocks = sc_rex::view::blocks(view);
-    let opens = opening(&blocks);
-    if opens == 0 {
-        return None;
-    }
-    Some(Found {
+    Found {
         session: Session {
             id: id.to_owned(),
             name: view["label"].as_str().unwrap_or_default().to_owned(),
             host: host.to_owned(),
-            blocks: opens,
+            blocks: opening(&blocks),
             attached: false,
             workspace: None,
         },
         endpoint: endpoint.to_owned(),
         blocks,
-    })
+    }
 }
 
 fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
@@ -206,7 +201,7 @@ fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> 
                 break;
             }
         };
-        found_here.extend(found(host, endpoint, id, &view));
+        found_here.push(found(host, endpoint, id, &view));
     }
     control.close();
     Ok(found_here)
@@ -311,13 +306,14 @@ fn reach_of(answer: Result<String, Answer>) -> (Reach, Option<String>) {
     }
 }
 
-/// The sessions the servers answered with, in the order asked, each once.
+/// The sessions the servers answered with, in the order asked, each once,
+/// and none that would open nothing when attached.
 fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
     let mut answers: Vec<&(usize, Vec<Found>)> = answers.iter().collect();
     answers.sort_by_key(|(i, _)| *i);
     let mut found: Vec<Found> = Vec::new();
     for s in answers.into_iter().flat_map(|(_, sessions)| sessions) {
-        if !found.iter().any(|f| f.session.id == s.session.id) {
+        if s.session.blocks > 0 && !found.iter().any(|f| f.session.id == s.session.id) {
             found.push(s.clone());
         }
     }
@@ -708,18 +704,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_is_found_only_with_a_block_that_opens_anywhere() {
-        let of = |blocks: Value| {
+    fn a_search_finds_only_sessions_with_a_block_that_opens_anywhere() {
+        let of = |id: &str, blocks: Value| {
             let layer = json!({"blocks": blocks});
             let view = json!({"label": "work", "windows": [{"layers": [layer]}]});
-            found(HERE, "/run/rex.sock", "session:a", &view)
+            found(HERE, "/run/rex.sock", id, &view)
         };
         let window = json!({"block_id": "block:w", "creator_name": "com.fjordxy.wayland"});
-        assert!(of(json!([])).is_none());
-        assert!(of(json!([window])).is_none());
         let shell = json!({"block_id": "block:t", "creator_name": "com.superlogical.terminal"});
-        let found = of(json!([window, shell])).unwrap();
-        assert_eq!((found.session.blocks, found.blocks.len()), (1, 2));
+        let answered = vec![
+            of("session:empty", json!([])),
+            of("session:app", json!([window])),
+            of("session:both", json!([window, shell])),
+        ];
+        let found = merge(&[(0, answered)]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].session.id, "session:both");
+        assert_eq!((found[0].session.blocks, found[0].blocks.len()), (1, 2));
     }
 
     #[test]
@@ -729,7 +730,7 @@ mod tests {
         let files = json!({"block_id": "block:f", "creator_name": "com.superlogical.fs"});
         let layer = json!({"layout": {"block_id": "block:p"}, "blocks": [page, files]});
         let view = json!({"label": "read", "windows": [{"layers": [layer]}]});
-        let found = found(HERE, "/run/rex.sock", "session:a", &view).unwrap();
+        let found = found(HERE, "/run/rex.sock", "session:a", &view);
         assert_eq!(found.session.blocks, 1);
         assert_eq!(found.blocks[0].kind, Kind::Web);
     }

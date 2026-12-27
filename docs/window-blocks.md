@@ -106,7 +106,9 @@ alone.
   A server that is away is told when it is back, if springchick still runs.
 - A block closed on the server closes its window. An app may refuse, to ask
   about unsaved work: the window stays and gets a new block.
-- A session with no window left ends after two seconds.
+- A session with no window left ends after two seconds, if it was open on this
+  desktop. One that is empty when springchick starts ends too, on this
+  machine's server.
 - Ending a session closes every window of its workspace. Detaching another
   machine's closes its terminals and pages; the other windows stay.
 - After a restart of springchick this machine's terminals and pages are back.

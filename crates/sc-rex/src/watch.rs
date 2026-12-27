@@ -6,12 +6,9 @@
 //! listen on are asked for once, and then kept from the terminals' events.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::empty::Empties;
-use crate::link::BEAT;
 use crate::program::Program;
 use crate::view::{self, Block, Kind};
 
@@ -49,8 +46,6 @@ pub enum Input<'a> {
         id: &'a str,
         block: &'a str,
     },
-    /// The server would not show the session's view.
-    Unread(&'a str),
     /// The server has no such session.
     Gone(&'a str),
     /// The session was ended from here.
@@ -61,15 +56,11 @@ pub enum Input<'a> {
         id: &'a str,
         block: &'a str,
     },
-    /// A block of the session was closed from here: it may have been the last.
-    Closed(&'a str),
     /// An event as the server sent it, with its `type` and `payload`.
     Event {
         seq: u64,
         event: &'a Value,
     },
-    /// Time passed.
-    Tick,
 }
 
 /// A call to make. Its answer is an [`Input`].
@@ -87,8 +78,6 @@ pub enum Effect {
         session: String,
         block: String,
     },
-    /// End the session: it had no window for a beat.
-    End(String),
 }
 
 impl Effect {
@@ -141,9 +130,6 @@ pub struct Server {
     watched: BTreeSet<String>,
     /// Watched, and no longer on the server.
     gone: BTreeSet<String>,
-    /// Watched until then: their last window may be closing still.
-    left: BTreeMap<String, Instant>,
-    empties: Empties,
     /// Each block's session, for every session.
     homes: HashMap<String, String>,
     closed: HashSet<String>,
@@ -157,11 +143,11 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn transition(&mut self, input: Input, now: Instant) -> Vec<Effect> {
+    pub fn transition(&mut self, input: Input) -> Vec<Effect> {
         match input {
-            Input::Watch(ids) => self.watch(ids, now),
+            Input::Watch(ids) => self.watch(ids),
             Input::Listed { list, seq } => self.listed(list, seq),
-            Input::Viewed { id, view, seq } => self.viewed(id, view, seq, now),
+            Input::Viewed { id, view, seq } => self.viewed(id, view, seq),
             Input::Clients { id, others, seq } => {
                 if self.watched.contains(id) {
                     self.gone.remove(id);
@@ -185,10 +171,6 @@ impl Server {
                 self.clients.insert(id.to_owned(), block.to_owned());
                 Vec::new()
             }
-            Input::Unread(id) => {
-                self.empties.forget(id);
-                Vec::new()
-            }
             Input::Gone(id) => {
                 // An answer can overtake the events that say which of the
                 // session's blocks were closed; its own end comes after them.
@@ -204,12 +186,11 @@ impl Server {
             }
             Input::Made { id, block } => {
                 self.homes.insert(block.to_owned(), id.to_owned());
-                let view = self.follows(id).then(|| Effect::View(id.to_owned()));
-                view.into_iter().collect()
+                let watched = self.watched.contains(id);
+                let read = watched.then(|| Effect::View(id.to_owned()));
+                read.into_iter().collect()
             }
-            Input::Closed(id) => vec![Effect::View(id.to_owned())],
             Input::Event { seq, event } => self.event(seq, event),
-            Input::Tick => self.tick(now),
         }
     }
 
@@ -253,20 +234,8 @@ impl Server {
         self.closed.clear();
     }
 
-    /// When [`Input::Tick`] next has something to read.
-    pub fn next(&self) -> Option<Instant> {
-        let left = self.left.values().min().map(|at| *at + BEAT);
-        [left, self.empties.next(BEAT)].into_iter().flatten().min()
-    }
-
-    fn follows(&self, id: &str) -> bool {
-        self.watched.contains(id) || self.left.contains_key(id) || self.empties.waits(id)
-    }
-
     fn lose(&mut self, id: &str) {
         self.sessions.remove(id);
-        self.left.remove(id);
-        self.empties.forget(id);
         self.forget_terminals(id);
         self.homes.retain(|_, home| home != id);
         if self.watched.contains(id) {
@@ -286,22 +255,18 @@ impl Server {
         self.programs.retain(|block, _| !lives_in(homes, block, id));
     }
 
-    fn watch(&mut self, ids: &[String], now: Instant) -> Vec<Effect> {
+    fn watch(&mut self, ids: &[String]) -> Vec<Effect> {
         let latest: BTreeSet<String> = ids.iter().cloned().collect();
-        let mut effects = Vec::new();
         let dropped: Vec<String> = self.watched.difference(&latest).cloned().collect();
         for id in &dropped {
             self.forget_terminals(id);
             if let Some(session) = self.sessions.get_mut(id) {
                 (session.blocks, session.others) = (None, None);
-                self.left.insert(id.clone(), now);
-                effects.push(Effect::View(id.clone()));
             }
         }
-        for id in latest.difference(&self.watched) {
-            self.left.remove(id);
-            effects.extend([Effect::View(id.clone()), Effect::Clients(id.clone())]);
-        }
+        let added = latest.difference(&self.watched);
+        let reads = |id: &String| [Effect::View(id.clone()), Effect::Clients(id.clone())];
+        let effects = added.flat_map(reads).collect();
         self.gone.retain(|id| latest.contains(id));
         self.watched = latest;
         effects
@@ -315,10 +280,8 @@ impl Server {
             .filter_map(|s| Some((s["session_id"].as_str()?, s["label"].as_str()?)))
             .collect();
         self.listed = seq;
-        self.empties.clear();
         self.sessions
             .retain(|id, _| listed.contains_key(id.as_str()));
-        self.left.retain(|id, _| listed.contains_key(id.as_str()));
         self.homes
             .retain(|_, home| listed.contains_key(home.as_str()));
         for (id, label) in &listed {
@@ -335,10 +298,9 @@ impl Server {
         effects
     }
 
-    fn viewed(&mut self, id: &str, view: &Value, seq: u64, now: Instant) -> Vec<Effect> {
+    fn viewed(&mut self, id: &str, view: &Value, seq: u64) -> Vec<Effect> {
         let revision = view["revision"].as_u64();
         let Some(revision) = revision.filter(|_| view["session_id"] == id) else {
-            self.empties.forget(id);
             return Vec::new();
         };
         self.gone.remove(id);
@@ -368,9 +330,6 @@ impl Server {
             }
         }
         session.blocks = watched.then_some((blocks, seq));
-        if self.empties.read(id, view::is_empty(view, id), now, BEAT) {
-            effects.push(Effect::End(id.to_owned()));
-        }
         effects
     }
 
@@ -387,19 +346,6 @@ impl Server {
             Some(program) => drop(self.programs.insert(block.to_owned(), program)),
             None => drop(self.programs.remove(block)),
         }
-    }
-
-    fn tick(&mut self, now: Instant) -> Vec<Effect> {
-        let mut ids = self.empties.due(now, BEAT);
-        let lingered = |at: &Instant| now.saturating_duration_since(*at) >= BEAT;
-        self.left.retain(|id, at| {
-            let over = lingered(at);
-            if over && !ids.contains(id) {
-                ids.push(id.clone());
-            }
-            !over
-        });
-        ids.into_iter().map(Effect::View).collect()
     }
 
     fn event(&mut self, seq: u64, event: &Value) -> Vec<Effect> {
@@ -512,7 +458,7 @@ impl Server {
             }
             _ => false,
         };
-        let ask = view && self.follows(id);
+        let ask = view && self.watched.contains(id);
         ask.then(|| Effect::View(id.to_owned()))
             .into_iter()
             .collect()
@@ -538,14 +484,10 @@ impl Server {
     }
 
     fn reread(&self, id: &str) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        if self.follows(id) {
-            effects.push(Effect::View(id.to_owned()));
+        match self.watched.contains(id) {
+            true => vec![Effect::View(id.to_owned()), Effect::Clients(id.to_owned())],
+            false => Vec::new(),
         }
-        if self.watched.contains(id) {
-            effects.push(Effect::Clients(id.to_owned()));
-        }
-        effects
     }
 }
 
@@ -596,13 +538,12 @@ mod tests {
 
     struct Watch {
         server: Server,
-        now: Instant,
         seq: u64,
     }
 
     impl Watch {
         fn take(&mut self, input: Input) -> Vec<Effect> {
-            self.server.transition(input, self.now)
+            self.server.transition(input)
         }
 
         fn event(&mut self, event: Value) -> Vec<Effect> {
@@ -625,11 +566,6 @@ mod tests {
             let seq = self.seq;
             self.take(Input::Clients { id, others, seq });
         }
-
-        fn later(&mut self, by: std::time::Duration) -> Vec<Effect> {
-            self.now += by;
-            self.take(Input::Tick)
-        }
     }
 
     /// Watching `A` on a server that has `A` with block `block:1` and `B`
@@ -637,7 +573,6 @@ mod tests {
     fn watching() -> Watch {
         let mut watch = Watch {
             server: Server::default(),
-            now: Instant::now(),
             seq: 0,
         };
         watch.take(Input::Watch(&[A.to_owned()]));
@@ -804,7 +739,7 @@ mod tests {
         let tail = |id: &str| id[id.len() - 6..].to_owned();
         for (seq, line) in (1..).zip(events) {
             let event: Value = serde_json::from_str(line).unwrap();
-            server.transition(Input::Event { seq, event: &event }, Instant::now());
+            server.transition(Input::Event { seq, event: &event });
             let now = server.seen().homes;
             let mut gone: Vec<&String> = homes.keys().filter(|b| !now.contains_key(*b)).collect();
             let mut here: Vec<_> = now
@@ -871,15 +806,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_left_empty_by_a_close_from_here_ends_though_nobody_follows_it() {
-        let mut watch = watching();
-        assert_eq!(watch.take(Input::Closed(B)), view_of(B));
-        assert!(watch.viewed(B, 3, &[]).is_empty());
-        assert_eq!(watch.later(BEAT), view_of(B));
-        assert_eq!(watch.viewed(B, 3, &[]), [Effect::End(B.into())]);
-    }
-
-    #[test]
     fn after_a_gap_where_each_block_is_is_read_again() {
         let mut watch = watching();
         watch.seq += 1;
@@ -913,7 +839,6 @@ mod tests {
     #[test]
     fn a_gap_in_the_events_reads_everything_again() {
         let mut watch = watching();
-        watch.viewed(B, 2, &[]);
         watch.seq += 1;
         let renamed = in_session(B, "session_label_changed", json!({"label": "dos"}));
         assert_eq!(watch.event(renamed.clone()), [Effect::List]);
@@ -923,7 +848,6 @@ mod tests {
         let effects = watch.take(Input::Listed { list: &list, seq });
         assert_eq!(effects, view_of(B));
         assert_eq!(watch.server.seen().sessions, [(A.to_owned(), None)]);
-        assert!(watch.later(BEAT).is_empty());
     }
 
     #[test]
@@ -941,97 +865,13 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_session_empty_for_a_beat_ends() {
+    fn a_session_no_longer_followed_is_told_and_read_no_more() {
         let mut watch = watching();
-        let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
-        assert_eq!(watch.event(changed), view_of(A));
-        assert!(watch.viewed(A, 2, &[]).is_empty());
-        assert_eq!(watch.server.next(), Some(watch.now + BEAT));
-        assert!(watch.later(BEAT / 2).is_empty());
-        assert_eq!(watch.later(BEAT / 2), view_of(A));
-        assert_eq!(watch.viewed(A, 2, &[]), [Effect::End(A.into())]);
-        watch.take(Input::Ended(A));
-        assert!(watch.server.seen().sessions.is_empty());
-        assert_eq!(watch.server.next(), None);
-    }
-
-    #[test]
-    fn a_window_within_the_beat_keeps_the_session() {
-        let mut watch = watching();
-        watch.viewed(A, 2, &[]);
-        watch.later(BEAT / 2);
-        let changed = in_session(A, "session_view_changed", json!({"revision": 3}));
-        assert_eq!(watch.event(changed), view_of(A));
-        assert_eq!(watch.viewed(A, 3, &["block:4"]), asks_of(A, "block:4"));
-        assert!(watch.later(BEAT).is_empty());
-        assert_eq!(watch.server.next(), None);
-    }
-
-    #[test]
-    fn a_session_the_server_would_not_show_starts_over() {
-        let mut watch = watching();
-        watch.viewed(A, 2, &[]);
-        assert_eq!(watch.later(BEAT), view_of(A));
-        watch.take(Input::Unread(A));
-        assert!(watch.later(BEAT).is_empty());
-        assert!(watch.viewed(A, 2, &[]).is_empty());
-        let other = view(B, 2, &[]);
-        watch.now += BEAT;
-        assert!(watch
-            .take(Input::Viewed {
-                id: A,
-                view: &other,
-                seq: 0
-            })
-            .is_empty());
-        assert!(watch.later(BEAT).is_empty());
-    }
-
-    #[test]
-    fn every_session_empty_on_connecting_ends_a_beat_later() {
-        let mut watch = watching();
-        let list = json!({"sessions": [
-            {"session_id": A, "label": "one"},
-            {"session_id": B, "label": "two"},
-        ]});
-        watch.take(Input::Listed {
-            list: &list,
-            seq: 0,
-        });
-        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
-        assert!(watch.viewed(B, 2, &[]).is_empty());
-        // Not followed, yet waited on: a window in time keeps it.
-        let changed = in_session(B, "session_view_changed", json!({"revision": 3}));
-        assert_eq!(watch.event(changed), view_of(B));
-        assert!(watch.viewed(B, 3, &[]).is_empty());
-        assert_eq!(watch.later(BEAT), view_of(B));
-        assert_eq!(watch.viewed(B, 3, &[]), [Effect::End(B.into())]);
-    }
-
-    #[test]
-    fn a_session_no_longer_followed_is_read_for_a_beat_more() {
-        let mut watch = watching();
-        assert_eq!(watch.take(Input::Watch(&[])), view_of(A));
-        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
-        assert!(watch.server.seen().sessions.is_empty());
-        // Its last window closes after the compositor let go of it.
-        let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
-        watch.now += BEAT / 2;
-        assert_eq!(watch.event(changed), view_of(A));
-        assert!(watch.viewed(A, 2, &[]).is_empty());
-        assert_eq!(watch.later(BEAT / 2), view_of(A));
-        assert!(watch.viewed(A, 2, &[]).is_empty());
-        assert_eq!(watch.later(BEAT / 2), view_of(A));
-        assert_eq!(watch.viewed(A, 2, &[]), [Effect::End(A.into())]);
-
-        let mut watch = watching();
-        watch.take(Input::Watch(&[]));
-        watch.viewed(A, 1, &["block:1"]);
-        assert_eq!(watch.later(BEAT), view_of(A));
-        assert!(watch.viewed(A, 1, &["block:1"]).is_empty());
-        assert_eq!(watch.server.next(), None);
+        assert!(watch.take(Input::Watch(&[])).is_empty());
+        assert_eq!(watch.server.seen().sessions, []);
         let changed = in_session(A, "session_view_changed", json!({"revision": 2}));
         assert!(watch.event(changed).is_empty());
+        assert_eq!(watch.server.seen().homes["block:1"], A);
     }
 
     #[test]

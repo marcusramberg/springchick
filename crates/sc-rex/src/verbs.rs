@@ -228,6 +228,16 @@ pub fn end<S: Transport>(control: &mut Control<S>, id: &str) -> Result<(), Error
     ended.map(|_| ())
 }
 
+/// Ends the session if it has no window; whether it did.
+pub fn end_empty<S: Transport>(control: &mut Control<S>, id: &str) -> Result<bool, Error> {
+    let (shown, _) = view(control, id)?;
+    let empty = view::is_empty(&shown, id);
+    if empty {
+        end(control, id)?;
+    }
+    Ok(empty)
+}
+
 /// What holds a window open while a block is moved into it: a block that
 /// is no terminal, so nothing opens a window for it.
 const PLACEHOLDER: &str = "com.superlogical.fs.fs";
@@ -693,6 +703,21 @@ mod tests {
         let ended = end(&mut control, "session:a");
         assert!(ended.is_err_and(|e| gone(&e)));
         assert_eq!(methods(&calls), ["session.attach"]);
+    }
+
+    #[test]
+    fn a_session_with_a_window_is_not_ended_as_empty() {
+        let (mut control, calls) = server(|method, ask| match method {
+            "session.view" => match ask["session_id"].as_str().unwrap() {
+                "session:a" => shown("session:a", vec![window("w1", &["block:1"])]),
+                empty => shown(empty, Vec::new()),
+            },
+            _ => ok(json!({})),
+        });
+        assert!(!end_empty(&mut control, "session:a").unwrap());
+        assert_eq!(methods(&calls), ["session.view"]);
+        assert!(end_empty(&mut control, "session:b").unwrap());
+        assert_eq!(methods(&calls).last().unwrap(), "session.destroy");
     }
 
     #[test]

@@ -7,7 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod empty;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod hosts;
