@@ -157,8 +157,9 @@ pub enum Told {
         typing: bool,
         /// Its PIN does in the password's place.
         pin: bool,
-        /// It would, but for too many wrong ones.
-        pin_off: bool,
+        /// Why it takes the password, where there is a reason to give.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// To a terminal, for which the drawer asks.
     Asking {

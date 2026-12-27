@@ -1,6 +1,7 @@
 //! A login being changed or added.
 
-use webxy_vault::pwdxy::{Entry, Fields};
+use sc_controls_shell as shell;
+use webxy_vault::pwdxy::{Deed, Entry, Fields, Want};
 use webxy_vault::secret::Secret;
 use zeroize::Zeroizing;
 
@@ -23,6 +24,21 @@ pub enum Key {
     End,
     Backspace,
     Delete,
+}
+
+impl Key {
+    /// As the list of logins knows it.
+    pub fn in_a_list(self) -> Option<shell::Key> {
+        Some(match self {
+            Key::Char(c) => shell::Key::Char(c),
+            Key::Enter => shell::Key::Enter,
+            Key::Escape => shell::Key::Escape,
+            Key::Up => shell::Key::Up,
+            Key::Down => shell::Key::Down,
+            Key::Backspace => shell::Key::Backspace,
+            _ => return None,
+        })
+    }
 }
 
 pub struct Text {
@@ -84,12 +100,25 @@ impl Text {
     }
 }
 
+/// What a key in a form asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    Typed,
+    Generate,
+    Save,
+    Leave,
+}
+
 pub const NAMES: [&str; 4] = ["name", "username", "password", "site"];
 pub const PASSWORD: usize = 2;
 
 pub struct Form {
-    /// The login that is changed, with its password. A new one otherwise.
-    pub of: Option<(Entry, Secret)>,
+    /// The login that is changed. A new one otherwise.
+    pub of: Option<Entry>,
+    /// Its password, for whoever may have it.
+    was: Option<Secret>,
+    /// The vault makes the password up as it saves.
+    pub made_up: bool,
     pub texts: [Text; 4],
     pub at: usize,
     pub saving: bool,
@@ -99,6 +128,8 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             of: None,
+            was: None,
+            made_up: false,
             texts: [""; 4].map(Text::new),
             at: 0,
             saving: false,
@@ -107,14 +138,22 @@ impl Default for Form {
 }
 
 impl Form {
-    pub fn of(entry: Entry, password: Secret) -> Self {
-        let texts = [&entry.title, &entry.name, password.expose(), &entry.site].map(Text::new);
+    pub fn of(entry: Entry, password: Option<Secret>) -> Self {
+        let known = password.as_ref().map_or("", Secret::expose);
+        let texts = [&entry.title, &entry.name, known, &entry.site].map(Text::new);
         Self {
-            of: Some((entry, password)),
+            of: Some(entry),
+            was: password,
             texts,
             at: PASSWORD,
-            saving: false,
+            ..Self::default()
         }
+    }
+
+    /// What was typed goes, or the next letter would add to it unseen.
+    pub fn make_up(&mut self) {
+        self.set_password(&Secret::new(""));
+        self.made_up = true;
     }
 
     pub fn step(&mut self, by: usize) {
@@ -126,11 +165,58 @@ impl Form {
         self.at = PASSWORD;
     }
 
+    pub fn key(&mut self, key: Key) -> Pressed {
+        let edit = match key {
+            Key::Escape => return Pressed::Leave,
+            Key::Ctrl('s') => return Pressed::Save,
+            Key::Ctrl('g') => return Pressed::Generate,
+            Key::Tab | Key::Down | Key::Enter => {
+                self.step(1);
+                return Pressed::Typed;
+            }
+            Key::BackTab | Key::Up => {
+                self.step(NAMES.len() - 1);
+                return Pressed::Typed;
+            }
+            Key::Char(c) => Edit::Insert(c),
+            Key::Backspace => Edit::Backspace,
+            Key::Delete => Edit::Delete,
+            Key::Left => Edit::Left,
+            Key::Right => Edit::Right,
+            Key::Home => Edit::Home,
+            Key::End => Edit::End,
+            Key::Ctrl(_) => return Pressed::Typed,
+        };
+        if !self.saving {
+            self.made_up &= self.at != PASSWORD;
+            self.texts[self.at].edit(edit);
+        }
+        Pressed::Typed
+    }
+
+    pub fn is_unnamed(&self) -> bool {
+        self.texts[0].text().trim().is_empty()
+    }
+
+    /// What to ask the vault, or nothing if all is as it was.
+    pub fn want(&self) -> Option<Want> {
+        let fields = self.changes();
+        match &self.of {
+            None => Some(Want::Add(fields)),
+            Some(_) if fields == Fields::default() => None,
+            Some(entry) => Some(Want::To {
+                entry: entry.id.clone(),
+                deed: Deed::Change(fields),
+            }),
+        }
+    }
+
     /// Only what is not as it was.
     pub fn changes(&self) -> Fields {
         let was = match &self.of {
-            Some((entry, password)) => {
-                [&entry.title, &entry.name, password.expose(), &entry.site].map(Some)
+            Some(entry) => {
+                let known = self.was.as_ref().map_or("", Secret::expose);
+                [&entry.title, &entry.name, known, &entry.site].map(Some)
             }
             None => [None; 4],
         };
@@ -142,9 +228,9 @@ impl Form {
         Fields {
             title: to(0).map(Into::into),
             name: to(1).map(Into::into),
-            password: to(PASSWORD).map(Secret::new),
+            password: to(PASSWORD).filter(|_| !self.made_up).map(Secret::new),
             site: to(3).map(Into::into),
-            generate: false,
+            generate: self.made_up,
         }
     }
 }
@@ -179,7 +265,7 @@ mod tests {
             name: "ada".into(),
             ..Entry::default()
         };
-        let mut form = Form::of(entry, Secret::new("redden"));
+        let mut form = Form::of(entry.clone(), Some(Secret::new("redden")));
         assert_eq!(form.changes(), Fields::default());
         form.texts[1] = Text::new("");
         let changes = form.changes();
@@ -187,6 +273,17 @@ mod tests {
             (changes.name.as_deref(), changes.password),
             (Some(""), None)
         );
+
+        // Whoever has not seen the password leaves it as it is, or gives another.
+        let mut form = Form::of(entry, None);
+        assert_eq!(form.want(), None);
+        form.key(Key::Char('y'));
+        form.make_up();
+        assert!(form.changes().generate);
+        form.key(Key::Char('x'));
+        let changes = form.changes();
+        assert_eq!(changes.password, Some(Secret::new("x")));
+        assert!(!changes.generate, "what is typed is what is meant");
 
         let mut form = Form::default();
         form.texts[0] = Text::new("Router");

@@ -760,7 +760,7 @@ def terminal(path):
     quiet(now)
 
 
-def tui(_path):
+def tui(path):
     opened()
     shell("run toggle-fullscreen")
     time.sleep(0.6)
@@ -779,10 +779,40 @@ def tui(_path):
     check("with no room for the drawer a terminal is refused", got[0] == 1 and "The Vault drawer did not open".lower() in got[2].lower(), got)
     shell("run toggle-fullscreen")
     time.sleep(0.6)
+    keys("e", "Tab", "Tab", "Tab")
+    typed("-b")
+    picture("47-tui-edit")
+    ctrl("s")
+    time.sleep(0.5)
+    picture("48-tui-edit-asks")
+    touch("verify-match")
+    time.sleep(1)
+    now = keepassxc("show", "-s", "-a", "UserName", "-a", "Password", path, "Havn Forge").split()
+    check("a change in the TUI is saved, and the password it never read stays", now == ["ada-b", "redden"], now)
+
+    keys("n")
+    typed("harbour")
+    ctrl("g")
+    picture("49-tui-new")
+    ctrl("s")
+    touch("verify-match")
+    time.sleep(1)
+    made = keepassxc("show", "-s", "-a", "Password", path, "harbour").strip()
+    check("a login is added with a password no terminal has seen", len(made) >= 20, len(made))
+
+    keys("j", "d")
+    picture("50-tui-delete")
+    keys("Return")
+    time.sleep(0.5)
+    check("a delete waits for its finger", "Router" in keepassxc("ls", path).splitlines())
+    touch("verify-match")
+    time.sleep(1)
+    picture("51-tui-deleted")
+    check("a login deleted in the TUI is in the recycle bin", "Router" in keepassxc("ls", path, "Recycle Bin"))
     keys("q")
     until("q ends the TUI", lambda: window.poll() is not None, 5)
 
-    quiet()
+    quiet(made)
 
 
 def clipboard(_path):
@@ -807,7 +837,7 @@ def clipboard(_path):
     quiet()
 
 
-def stocked(path):
+def stocked(path, bin_on=True):
     """A vault with what the window shows."""
     entries = ""
     for title, name, site, password, more in (
@@ -822,7 +852,7 @@ def stocked(path):
         strings = "".join(f"<String><Key>{k}</Key><Value>{v}</Value></String>" for k, v in fields.items())
         entries += f"<Entry><UUID>{base64.b64encode(os.urandom(16)).decode()}</UUID>{strings}</Entry>"
     (home / "stock.xml").write_text(
-        f'<?xml version="1.0" encoding="UTF-8"?><KeePassFile><Meta><RecycleBinEnabled>True</RecycleBinEnabled><HistoryMaxItems>10</HistoryMaxItems>'
+        f'<?xml version="1.0" encoding="UTF-8"?><KeePassFile><Meta><RecycleBinEnabled>{bin_on}</RecycleBinEnabled><HistoryMaxItems>10</HistoryMaxItems>'
         f'<HistoryMaxSize>6291456</HistoryMaxSize></Meta><Root><Group><UUID>{base64.b64encode(os.urandom(16)).decode()}</UUID>'
         f"<Name>Root</Name>{entries}</Group></Root></KeePassFile>")
     path.unlink()
@@ -847,8 +877,8 @@ def alive(child):
 ON_PHONE = ["--touch"] if SIZE == "1224x2700" else []
 
 
-def windowed(path):
-    stocked(path)
+def windowed(path, bin_on=True):
+    stocked(path, bin_on)
     app = start("window", BIN / "pwdxy-window", *ON_PHONE)
     time.sleep(2)
     picture("50-shut")
@@ -866,7 +896,7 @@ def window(path):
     if ON_PHONE:
         shell("tap 1116 678")
         until("a tap on the word copies", lambda: paste() == "ada", 5)
-        shell("tap 200 1221")
+        shell("tap 200 1359")
         time.sleep(0.3)
         keys("u")
         until("a tap on a row selects it", lambda: paste() == "admin", 5)
@@ -910,6 +940,17 @@ def window(path):
     check("a login is added with a password the vault made up", made[:1] == ["ada"] and len(made[-1]) >= 20, len(made))
 
     keys("slash")
+    typed("harb")
+    keys("Escape", "d")
+    time.sleep(0.3)
+    picture("60-delete")
+    keys("Escape")
+    keys("d", "Return")
+    time.sleep(1)
+    picture("60-deleted")
+    check("a deleted login is in the recycle bin", "harbour" in keepassxc("ls", path, "Recycle Bin"))
+
+    keys("slash")
     typed("kyst")
     picture("60-search")
     keys("Escape")
@@ -931,8 +972,12 @@ def window(path):
 
 
 def window_locks(path):
-    app = windowed(path)
-    keys("j", "s")
+    app = windowed(path, bin_on=False)
+    keys("j", "d", "Return")
+    time.sleep(0.5)
+    picture("53-no-bin")
+    check("with the recycle bin off nothing is deleted", "Havn Forge" in keepassxc("ls", path).splitlines())
+    keys("s")
     memory = Path(f"/proc/{app.pid}/mem")
     try:
         with open(memory, "rb"):

@@ -292,7 +292,9 @@ after it, a list in the terminal, and for the Passwords window
 - A copied password is offered with `x-kde-passwordManagerHint`, which clipboard
   managers go by if they care to. After 30 seconds the agent withdraws its offer,
   which does nothing once something else was copied.
-- KeePassXC's code moves a deleted entry to the recycle bin as it is, so its
+- The terminal's form for changing a login never has its password: it says "kept",
+  and one that is made up is made up in the core.
+- With the vault's recycle bin off, nothing is deleted. KeePassXC's code moves a deleted entry to the recycle bin as it is, so its
   passkey goes with it and no longer signs in.
 
 What this does not stop, from a program that runs as the user:
@@ -342,8 +344,8 @@ Not there yet: packages for other systems than NixOS, passkeys offered in a form
 (conditional mediation, which pages are told is missing), passkeys in frames,
 logins in frames or in a page's shadow trees, a list of sites never to offer
 for, and making up a password in a page. `pwdxy` and its window are not in the
-package. The window does not delete, and does not paste into a field, and no
-interface changes or removes the PIN.
+package. The window does not paste into a field, and no interface changes or
+removes the PIN.
 
 ### What comes from outside, and what was weighed and left
 

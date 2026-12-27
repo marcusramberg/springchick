@@ -61,7 +61,7 @@ impl Request {
                 misses: self.misses,
                 typing: self.typing,
                 pin: self.by_pin,
-                pin_off: self.pin_off,
+                why: self.why_password().map(Into::into),
             },
             _ => Reply::Asking {
                 password: self.typing,
@@ -604,7 +604,7 @@ mod tests {
             assert!(!acts(&trial.on(Event::Core(Answer::Wrong))));
             assert_eq!(
                 trial.flow.question().unwrap().trouble,
-                Some(Trouble::Password)
+                Some(Trouble::Password(1))
             );
             trial.typed();
             assert!(acts(&trial.on(Event::Core(UNLOCKED))));
@@ -814,6 +814,28 @@ mod tests {
     }
 
     #[test]
+    fn it_says_why_it_takes_the_password_when_it_knows() {
+        let why = |trial: &Trial| trial.flow.question().unwrap().why;
+        let mut trial = Trial::new();
+        trial.want(WINDOW, Wish::Open);
+        trial.on(Event::Asked(WINDOW, Said::UsePassword));
+        assert!(why(&trial).unwrap().starts_with("vault password, once."));
+        for (misses, said) in [(0, None), (5, Some("the sensor is off"))] {
+            let mut trial = Trial::unlocked();
+            trial.on(Event::Asked(WINDOW, Said::Lock));
+            let read = read(&trial.want(WINDOW, Wish::Open)).unwrap();
+            for _ in 0..misses {
+                trial.on(Event::Finger(read, Sensor::Missed));
+            }
+            trial.on(Event::Finger(read, Sensor::Off));
+            trial.on(Event::Asked(WINDOW, Said::UsePassword));
+            let why = why(&trial);
+            assert_eq!(why.is_some(), said.is_some(), "{why:?}");
+            assert!(why.unwrap_or_default().starts_with(said.unwrap_or("")));
+        }
+    }
+
+    #[test]
     fn the_window_is_told_that_five_wrong_pins_turned_it_off() {
         let mut trial = Trial::unlocked();
         trial.flow.pin = Pin::Set;
@@ -827,10 +849,10 @@ mod tests {
             told = trial.on(Event::Core(Answer::PinWrong));
         }
         let off = |d: &Do| {
-            let Do::Reply(WINDOW, Reply::Locked { pin, pin_off, .. }) = d else {
+            let Do::Reply(WINDOW, Reply::Locked { pin, why, .. }) = d else {
                 return false;
             };
-            *pin_off && !pin
+            why.as_deref() == Some(PIN_OFF) && !pin
         };
         assert!(told.iter().any(off), "{told:?}");
     }

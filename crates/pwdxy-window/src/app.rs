@@ -2,10 +2,9 @@
 
 use std::collections::VecDeque;
 
-use pwdxy::form::{Edit, Form, Key, NAMES, PASSWORD};
+use pwdxy::form::{Form, Key, Pressed, NAMES, PASSWORD};
 use pwdxy::list::{List, Took};
 use sc_config::VaultLock;
-use sc_controls_shell as shell;
 use webxy_vault::names::site_host;
 use webxy_vault::pwdxy::{Deed, Entry, Field, Said, Told, Want, CLEARS, TAKEN_BACK};
 use webxy_vault::secret::Secret;
@@ -25,6 +24,10 @@ pub enum Act {
     Site,
     Edit,
     New,
+    /// Asks whether to.
+    Remove,
+    /// Yes, do.
+    Delete,
     Settings,
     Lock,
     Generate,
@@ -79,6 +82,7 @@ enum Ask {
     Copy(String, Field),
     Generate,
     Save(Want),
+    Delete(String),
 }
 
 impl Ask {
@@ -95,6 +99,7 @@ impl Ask {
             Ask::Copy(id, field) => to(id, Deed::Copy(*field)),
             Ask::Generate => Want::Generate,
             Ask::Save(want) => want.clone(),
+            Ask::Delete(id) => to(id, Deed::Delete),
         }
     }
 }
@@ -107,7 +112,14 @@ pub struct Locked {
     pub misses: u32,
     pub typing: bool,
     pub pin: bool,
-    pub pin_off: bool,
+    /// Why it takes the password.
+    pub why: Option<String>,
+}
+
+impl Locked {
+    pub fn takes_a_finger(&self) -> bool {
+        !self.typing && !self.shut && self.finger != Finger::Off
+    }
 }
 
 pub enum View {
@@ -115,6 +127,8 @@ pub enum View {
     Locked(Locked),
     Logins,
     Form(Box<Form>),
+    /// Whether to delete the login that is selected.
+    Delete,
     /// The choice that is picked.
     Settings(usize),
 }
@@ -173,7 +187,7 @@ fn closed() -> View {
         misses: 0,
         typing: false,
         pin: false,
-        pin_off: false,
+        why: None,
     })
 }
 
@@ -207,7 +221,7 @@ impl App {
     pub fn ticks(&self) -> bool {
         let code = || self.list.selected().is_some_and(|e| e.code.is_some());
         let timed = matches!(&self.status, Some((_, until)) if *until != Now::MAX);
-        timed || (matches!(self.view, View::Logins) && code())
+        timed || (matches!(self.view, View::Logins | View::Delete) && code())
     }
 
     /// Whether letters are typed into something just now, and if that is a password.
@@ -229,11 +243,12 @@ impl App {
             View::Logins => format!("open · locks {}", choice(self.lock).0),
             View::Form(form) => match &form.of {
                 None => "a new login".into(),
-                Some((entry, _)) => format!(
+                Some(entry) => format!(
                     "editing {} · the old password is kept in its history",
                     entry.title
                 ),
             },
+            View::Delete => "KeePassXC can bring it back from the recycle bin".into(),
             View::Settings(_) if self.fixed => {
                 "config.toml is read-only on this machine, so the choice is made there".into()
             }
@@ -315,7 +330,7 @@ impl App {
                 misses,
                 typing,
                 pin,
-                pin_off,
+                why,
             } => {
                 self.status = None;
                 self.view = View::Locked(Locked {
@@ -325,7 +340,7 @@ impl App {
                     misses,
                     typing,
                     pin,
-                    pin_off,
+                    why,
                 });
                 return match self.focused {
                     true => Vec::new(),
@@ -384,7 +399,7 @@ impl App {
             (Ask::Edit(id), Told::Given { text, .. }) => {
                 let entry = self.list.selected().filter(|e| e.id == id);
                 if let (View::Logins, Some(entry)) = (&self.view, entry) {
-                    let form = Form::of(entry.clone(), text);
+                    let form = Form::of(entry.clone(), Some(text));
                     self.shown = None;
                     self.view = View::Form(Box::new(form));
                 }
@@ -410,7 +425,16 @@ impl App {
                 });
                 return self.ask(Ask::List);
             }
+            (Ask::Delete(_), Told::Done) => {
+                self.moved();
+                self.view = View::Logins;
+                self.say("deleted".into());
+                return self.ask(Ask::List);
+            }
             (ask, Told::Failed { said }) => {
+                if let (Ask::Delete(_), View::Delete) = (&ask, &self.view) {
+                    self.view = View::Logins;
+                }
                 if let (Ask::Save(_), View::Form(form)) = (&ask, &mut self.view) {
                     form.saving = false;
                 }
@@ -435,7 +459,7 @@ impl App {
 
     fn fresh_code(&mut self, now: Now) -> Vec<Do> {
         let entry = match &self.view {
-            View::Logins => self.list.selected().filter(|e| e.code.is_some()),
+            View::Logins | View::Delete => self.list.selected().filter(|e| e.code.is_some()),
             _ => None,
         };
         match entry.map(|e| e.id.clone()) {
@@ -470,39 +494,22 @@ impl App {
     fn key(&mut self, key: Key) -> Vec<Do> {
         let act = match (&mut self.view, key) {
             (View::Gone(_) | View::Locked(_), Key::Enter) => Act::Unlock,
+            (View::Locked(_), Key::Char('p')) => Act::Unlock,
+            (View::Delete, Key::Enter) => Act::Delete,
+            (View::Delete, Key::Escape) => Act::Leave,
+            (View::Delete, _) => return Vec::new(),
             (View::Gone(_) | View::Locked(_), Key::Escape) => return vec![Do::Close],
             (View::Gone(_) | View::Locked(_), _) => return Vec::new(),
             (View::Logins, key) => match self.logins(key) {
                 Some(act) => act,
                 None => return Vec::new(),
             },
-            (View::Form(form), key) => {
-                let edit = match key {
-                    Key::Escape => return self.act(Act::Leave),
-                    Key::Ctrl('s') => return self.act(Act::Save),
-                    Key::Ctrl('g') => return self.act(Act::Generate),
-                    Key::Tab | Key::Down | Key::Enter => {
-                        form.step(1);
-                        return Vec::new();
-                    }
-                    Key::BackTab | Key::Up => {
-                        form.step(NAMES.len() - 1);
-                        return Vec::new();
-                    }
-                    Key::Char(c) => Edit::Insert(c),
-                    Key::Backspace => Edit::Backspace,
-                    Key::Delete => Edit::Delete,
-                    Key::Left => Edit::Left,
-                    Key::Right => Edit::Right,
-                    Key::Home => Edit::Home,
-                    Key::End => Edit::End,
-                    Key::Ctrl(_) => return Vec::new(),
-                };
-                if !form.saving {
-                    form.texts[form.at].edit(edit);
-                }
-                return Vec::new();
-            }
+            (View::Form(form), key) => match form.key(key) {
+                Pressed::Leave => Act::Leave,
+                Pressed::Save => Act::Save,
+                Pressed::Generate => Act::Generate,
+                Pressed::Typed => return Vec::new(),
+            },
             (View::Settings(at), key) => {
                 let last = CHOICES.len() - 1;
                 match key {
@@ -520,16 +527,7 @@ impl App {
     }
 
     fn logins(&mut self, key: Key) -> Option<Act> {
-        let theirs = match key {
-            Key::Char(c) => shell::Key::Char(c),
-            Key::Enter => shell::Key::Enter,
-            Key::Escape => shell::Key::Escape,
-            Key::Up => shell::Key::Up,
-            Key::Down => shell::Key::Down,
-            Key::Backspace => shell::Key::Backspace,
-            _ => return None,
-        };
-        match self.list.key(theirs) {
+        match self.list.key(key.in_a_list()?) {
             Took::Moved => self.moved(),
             Took::Yes => {}
             Took::No => {
@@ -541,6 +539,7 @@ impl App {
                     Key::Char('o') => Act::Site,
                     Key::Char('e') => Act::Edit,
                     Key::Char('n') => Act::New,
+                    Key::Char('d') => Act::Remove,
                     Key::Char(',') => Act::Settings,
                     Key::Char('l') => Act::Lock,
                     _ => return None,
@@ -597,6 +596,13 @@ impl App {
                 self.moved();
                 self.view = View::Form(Box::default());
             }
+            (Act::Remove, View::Logins) if id.is_some() => {
+                self.status = None;
+                self.view = View::Delete;
+            }
+            (Act::Delete, View::Delete) => {
+                return id.map_or_else(Vec::new, |id| self.ask(Ask::Delete(id)));
+            }
             (Act::Settings, View::Logins) => {
                 self.moved();
                 let at = CHOICES.iter().position(|c| *c == self.lock);
@@ -608,25 +614,19 @@ impl App {
             }
             (Act::Generate, View::Form(form)) if !form.saving => return self.ask(Ask::Generate),
             (Act::Save, View::Form(form)) if !form.saving => {
-                let fields = form.changes();
-                if form.texts[0].text().trim().is_empty() {
+                if form.is_unnamed() {
                     form.at = 0;
                     self.say("a login needs a name".into());
                     return Vec::new();
                 }
-                let want = match &form.of {
-                    None => Want::Add(fields),
-                    Some(_) if fields == Default::default() => return self.act(Act::Leave),
-                    Some((entry, _)) => Want::To {
-                        entry: entry.id.clone(),
-                        deed: Deed::Change(fields),
-                    },
+                let Some(want) = form.want() else {
+                    return self.act(Act::Leave);
                 };
                 form.saving = true;
                 self.status = None;
                 return self.ask(Ask::Save(want));
             }
-            (Act::Leave, View::Form(_) | View::Settings(_)) => {
+            (Act::Leave, View::Form(_) | View::Delete | View::Settings(_)) => {
                 self.status = None;
                 self.view = View::Logins;
             }
@@ -646,7 +646,7 @@ pub mod tests {
         misses: 0,
         typing: false,
         pin: false,
-        pin_off: false,
+        why: None,
     };
 
     pub fn entries() -> Vec<Entry> {
@@ -906,5 +906,33 @@ pub mod tests {
         app.on(Event::Gone("the vault stopped".into()), 0);
         assert!(app.list.is_empty());
         assert_eq!(app.on(Event::Key(Key::Enter), 0), [Do::Restart]);
+    }
+
+    #[test]
+    fn a_login_is_deleted_after_a_yes_and_a_refusal_says_why() {
+        let mut app = opened();
+        let delete = |app: &App| {
+            let entry = app.list.selected().unwrap().id.clone();
+            let deed = Deed::Delete;
+            vec![Do::Say(Said::Want(Want::To { entry, deed }))]
+        };
+        assert_eq!(app.on(Event::Key(Key::Char('d')), 0), []);
+        assert_eq!(app.on(Event::Key(Key::Char('d')), 0), []);
+        assert_eq!(app.on(Event::Key(Key::Escape), 0), []);
+        assert!(matches!(app.view, View::Logins));
+
+        app.on(Event::Key(Key::Char('d')), 0);
+        let asked = app.on(Event::Key(Key::Enter), 0);
+        assert_eq!(asked, delete(&app));
+        let said = "The vault's recycle bin is off.".into();
+        app.on(Event::Told(Told::Failed { said }), 0);
+        assert!(matches!(app.view, View::Logins));
+        assert_eq!(app.status(), "the vault's recycle bin is off");
+
+        app.on(Event::Key(Key::Char('d')), 0);
+        app.on(Event::Key(Key::Enter), 0);
+        let out = app.on(Event::Told(Told::Done), 0);
+        assert_eq!(out, [Do::Say(Said::Want(Want::List))]);
+        assert_eq!(app.status(), "deleted");
     }
 }

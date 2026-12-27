@@ -8,7 +8,7 @@ use sc_controls_model::{
     ExposeSecret, Model, Prompt, PromptKind, Row, Scope, SecretString, Section, Status, Tone, Verb,
 };
 use sc_controls_server::{Publisher, Server, Tool};
-use webxy_vault::flow::{About, Asks, Event, Purpose, Question, Trouble, Who};
+use webxy_vault::flow::{About, Asks, Event, Purpose, Question, Trouble, Who, PIN_OFF};
 use webxy_vault::names::{plain, short_host, site_host};
 use webxy_vault::pwdxy::{Deed, Fields, Want};
 use webxy_vault::secret::Secret;
@@ -105,10 +105,16 @@ fn terminal(entry: &str, want: &Want, by: &str) -> Words {
     }
 }
 
+fn tries(count: u32) -> String {
+    match count {
+        1 => "1 try".into(),
+        _ => format!("{count} tries"),
+    }
+}
+
 fn wrong_finger(finger: Finger, misses: u32) -> Option<String> {
-    let tries = if misses == 1 { "try" } else { "tries" };
     match finger {
-        Finger::Missed => Some(format!("Not this finger · {misses} {tries}")),
+        Finger::Missed => Some(format!("Not this finger · {}", tries(misses))),
         Finger::Unclear => Some("Not read well".into()),
         Finger::Reading | Finger::Off => None,
     }
@@ -116,13 +122,9 @@ fn wrong_finger(finger: Finger, misses: u32) -> Option<String> {
 
 fn trouble(what: Trouble) -> String {
     match what {
-        Trouble::Password => "That password is wrong.".into(),
-        Trouble::Pin { left: 1 } => "That PIN is wrong. 1 try left.".into(),
-        Trouble::Pin { left } => format!("That PIN is wrong. {left} tries left."),
-        Trouble::PinOff => {
-            "That PIN is wrong, and off after five tries. The vault password turns it on again."
-                .into()
-        }
+        Trouble::Password(wrongs) => format!("Wrong password · {}", tries(wrongs)),
+        Trouble::Pin(wrongs) => format!("Wrong PIN · {}", tries(wrongs)),
+        Trouble::PinOff => format!("Wrong PIN · {PIN_OFF}"),
         Trouble::NotAPin => "A PIN has six digits or more.".into(),
         Trouble::NotTheSame => "The two were not the same. Choose it again.".into(),
         Trouble::NotSaved => "The vault did not save it. Try again.".into(),
@@ -165,7 +167,12 @@ pub fn model(question: Option<&Question>) -> Model<()> {
     let (words, prompt) = match &asked.asks {
         Asks::Password(who) => {
             let words = words(who);
-            let prompt = typed("Vault password", &words);
+            let mut prompt = typed("Vault password", &words);
+            // Said once, where the window alone asks.
+            let why = asked.why.filter(|_| matches!(who, Who::Window));
+            if let Some(why) = why.filter(|_| asked.trouble != Some(Trouble::PinOff)) {
+                prompt.label = why.into();
+            }
             (words, prompt)
         }
         Asks::Pin(who) => {
@@ -350,6 +357,7 @@ mod tests {
             id: 7,
             asks: Asks::Password(Who::Webxy(about())),
             trouble: None,
+            why: None,
             checking: false,
         }
     }
@@ -421,6 +429,36 @@ mod tests {
         assert!(prompt.secret && shown.verbs.is_empty());
         assert_eq!(prompt.label, "Vault password, for a terminal");
         assert_eq!(prompt.enter.as_deref(), Some("show"));
+    }
+
+    #[test]
+    fn wrong_tries_are_counted_up_as_the_lock_screen_does() {
+        let said = [
+            (Trouble::Password(1), "Wrong password · 1 try"),
+            (Trouble::Pin(2), "Wrong PIN · 2 tries"),
+            (
+                Trouble::PinOff,
+                "Wrong PIN · the PIN is off until you type the vault password",
+            ),
+        ];
+        for (what, says) in said {
+            assert_eq!(trouble(what), says);
+        }
+    }
+
+    #[test]
+    fn the_windows_password_is_asked_for_with_the_reason() {
+        let label = |trouble| {
+            let asked = Question {
+                asks: Asks::Password(Who::Window),
+                why: Some(PIN_OFF),
+                trouble,
+                ..asked()
+            };
+            model(Some(&asked)).prompt.unwrap().label
+        };
+        assert_eq!(label(None), PIN_OFF);
+        assert_eq!(label(Some(Trouble::PinOff)), "Vault password");
     }
 
     #[test]

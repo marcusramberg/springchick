@@ -669,7 +669,7 @@ namespace
             }
             // KeePassXC deletes for good when there is no bin.
             if (!db->metadata()->recycleBinEnabled()) {
-                return error("the vault's recycle bin is off, so the login would be gone for good");
+                return error("the vault's recycle bin is off, so the login would be gone for good. Turn it on in KeePassXC");
             }
             db->recycleEntry(entry);
             return done(*db);

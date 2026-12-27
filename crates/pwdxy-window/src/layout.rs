@@ -177,7 +177,7 @@ pub fn layout(app: &App, sheet: &Sheet, scroll: &mut Scroll) -> Picture {
     body.title(title, app);
     let logins = match &app.view {
         View::Form(form) => wide || form.of.is_some(),
-        view => matches!(view, View::Logins),
+        view => matches!(view, View::Logins | View::Delete),
     };
     if logins && !phone {
         body.search(app);
@@ -227,13 +227,13 @@ pub fn layout(app: &App, sheet: &Sheet, scroll: &mut Scroll) -> Picture {
         match (&app.view, app.list.selected()) {
             (View::Form(form), _) => {
                 let name = match &form.of {
-                    Some((entry, _)) => visible(&entry.title),
+                    Some(entry) => visible(&entry.title),
                     None => "New login".into(),
                 };
                 beside.heading(&name);
                 beside.form(form, 0.0);
             }
-            (View::Logins, Some(entry)) => beside.detail(app, entry),
+            (View::Logins | View::Delete, Some(entry)) => beside.detail(app, entry),
             _ => {}
         }
         body.out.absorb(beside.out);
@@ -467,7 +467,14 @@ impl<'a> Column<'a> {
                         let made = entry.passkey.map_or_else(String::new, date);
                         column.fact(fact("passkey", format!("made {made}")));
                     }
+                    if let (View::Logins, true) = (&app.view, column.out.phone) {
+                        let (right, y) = (column.x + column.w, column.y);
+                        let left = column.word("edit", Act::Edit, right, y, Ink::Fg);
+                        column.word("delete", Act::Remove, left - PROMPT_GAP, y, Ink::Fg);
+                        column.y += FINGER;
+                    }
                 });
+                self.delete(app, entry, PROMPT_LEFT);
             }
         }
         if app.list.found().next().is_none() {
@@ -511,6 +518,23 @@ impl<'a> Column<'a> {
         }
         self.section("history", None);
         self.fact(fact("changed", date(entry.changed)));
+        self.delete(app, entry, 0.0);
+    }
+
+    fn delete(&mut self, app: &App, entry: &Entry, left: f32) {
+        let View::Delete = app.view else {
+            return;
+        };
+        self.behind_a_rule(left, Ink::Blue, |column| {
+            column.x += PROMPT_PAD_X;
+            column.w -= 2.0 * PROMPT_PAD_X;
+            column.y += PROMPT_PAD_TOP;
+            let asks = format!("delete {}?", visible(&entry.title));
+            column.says(&asks, Face::Small, Ink::Muted);
+            column.y += LABEL_GAP;
+            column.says(pwdxy::deleted(entry), Face::Text, Ink::Fg);
+            column.y += PROMPT_PAD_BOTTOM;
+        });
     }
 
     fn code_label(&self) -> &'static str {
@@ -630,7 +654,7 @@ impl<'a> Column<'a> {
             for at in 0..NAMES.len() {
                 column.field(form, at);
             }
-            if let Some((entry, _)) = &form.of {
+            if let Some(entry) = &form.of {
                 let kept = [
                     (column.code_label(), entry.code.is_some()),
                     ("passkey", entry.passkey.is_some()),
@@ -750,13 +774,14 @@ impl<'a> Column<'a> {
     }
 
     fn lock(&mut self, locked: &Locked) {
-        self.says(why_locked(locked), Face::Small, Ink::Muted);
+        let why = locked.why.as_deref().filter(|_| !locked.typing);
+        self.says(why.unwrap_or("locked"), Face::Small, Ink::Muted);
         self.y += LABEL_GAP + PROMPT_GAP;
         let other = if locked.pin { "PIN" } else { "vault password" };
         let top = self.y;
         if locked.typing {
             self.says("Type it in the Vault drawer", Face::Text, Ink::Fg);
-        } else if locked.shut || locked.finger == Finger::Off {
+        } else if !locked.takes_a_finger() {
             self.says(&format!("It takes the {other}"), Face::Text, Ink::Fg);
         } else {
             let mark = Rect {
@@ -795,6 +820,13 @@ impl<'a> Column<'a> {
                 ("↵", "try again", Some(Act::Unlock)),
                 ("esc", "close", None),
             ],
+            View::Locked(locked) if locked.takes_a_finger() => &[
+                match locked.pin {
+                    true => ("p", "use the PIN", Some(Act::Unlock)),
+                    false => ("p", "use the password", Some(Act::Unlock)),
+                },
+                ("esc", "close", None),
+            ],
             View::Locked(_) => &[("↵", "unlock", Some(Act::Unlock)), ("esc", "close", None)],
             View::Logins => &[
                 ("j/k", "move", None),
@@ -802,6 +834,7 @@ impl<'a> Column<'a> {
                 ("/", "search", None),
                 ("e", "edit", Some(Act::Edit)),
                 ("n", "new", Some(Act::New)),
+                ("d", "delete", Some(Act::Remove)),
                 (",", "settings", Some(Act::Settings)),
                 ("l", "lock", Some(Act::Lock)),
             ],
@@ -809,6 +842,10 @@ impl<'a> Column<'a> {
                 ("tab", "next", None),
                 ("ctrl s", "save", Some(Act::Save)),
                 ("esc", "leave as it was", Some(Act::Leave)),
+            ],
+            View::Delete => &[
+                ("↵", "delete", Some(Act::Delete)),
+                ("esc", "keep it", Some(Act::Leave)),
             ],
             View::Settings(_) => &[
                 ("j/k", "move", None),
@@ -889,6 +926,10 @@ impl<'a> Column<'a> {
                 ("leave", Act::Leave, Ink::Fg),
                 ("save", Act::Save, Ink::Primary),
             ],
+            View::Delete => &[
+                ("keep it", Act::Leave, Ink::Fg),
+                ("delete", Act::Delete, Ink::Primary),
+            ],
             View::Settings(_) => &[("back", Act::Leave, Ink::Fg)],
         };
         let mut right = self.x + self.w;
@@ -920,21 +961,6 @@ fn broken(measure: &dyn Measure, text: &str, w: f32) -> Vec<String> {
         }
     }
     lines
-}
-
-fn why_locked(locked: &Locked) -> &'static str {
-    match locked {
-        Locked { shut: true, .. } => "vault password, once. The finger and PIN work after it",
-        Locked { pin_off: true, .. } => "the PIN is off until you type the vault password",
-        // With no misses there may be no sensor at all.
-        Locked {
-            finger: Finger::Off,
-            misses: 1..,
-            pin: false,
-            ..
-        } => "the sensor is off until you type the vault password",
-        _ => "locked",
-    }
 }
 
 #[cfg(test)]
@@ -1005,7 +1031,7 @@ mod tests {
             (HAND, true),
             ((330.0, 420.0), false),
         ] {
-            for keys in ["", "s", "e", "n", ",", "/"] {
+            for keys in ["", "s", "e", "n", "d", ",", "/"] {
                 let mut app = at_the_forge();
                 for c in keys.chars() {
                     app.on(Event::Key(Key::Char(c)), 100);
@@ -1116,25 +1142,6 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_window_says_why_no_finger_or_pin_opens_it() {
-        let locked = |shut, misses, pin_off| {
-            why_locked(&Locked {
-                waits: true,
-                shut,
-                finger: Finger::Off,
-                misses,
-                typing: false,
-                pin: false,
-                pin_off,
-            })
-        };
-        assert!(locked(true, 0, false).starts_with("vault password, once."));
-        assert!(locked(false, 5, false).starts_with("the sensor is off until"));
-        assert!(locked(false, 5, true).starts_with("the PIN is off until"));
-        assert_eq!(locked(false, 0, false), "locked");
-    }
-
-    #[test]
     fn a_vault_no_finger_opens_does_not_ask_for_one() {
         let locked = |shut, finger, pin| {
             let mut app = opened();
@@ -1145,7 +1152,7 @@ mod tests {
                 misses: 1,
                 typing: false,
                 pin,
-                pin_off: false,
+                why: shut.then(|| "vault password, once".into()),
             };
             app.on(Event::Told(told), 0);
             let picture = picture(&app, COLUMN, false);
@@ -1157,6 +1164,7 @@ mod tests {
         assert!(sensor && says.contains("Not this finger · 1 try"));
         let (sensor, says) = locked(true, Finger::Off, false);
         assert!(!sensor && says.contains("It takes the vault password"));
+        assert!(says.contains("vault password, once"), "{says}");
         assert!(locked(false, Finger::Off, true)
             .1
             .contains("It takes the PIN"));
@@ -1171,5 +1179,23 @@ mod tests {
             ..Entry::default()
         }]);
         assert!(!says(&picture(&app, PANES, false)).contains('\u{202e}'));
+    }
+
+    #[test]
+    fn deleting_is_asked_under_the_login_and_a_phone_has_words_for_it() {
+        for (size, touch) in [(COLUMN, false), (PANES, false), (HAND, true)] {
+            let mut app = at_the_forge();
+            if touch {
+                act(&picture(&app, size, touch), Act::Edit);
+            }
+            let word = act(&picture(&app, size, touch), Act::Remove);
+            assert!(word.h >= if touch { FINGER } else { 0.0 });
+            app.on(Event::Press(Target::Act(Act::Remove)), 100);
+            let asked = picture(&app, size, touch);
+            assert!(says(&asked).contains("delete Havn Forge?"));
+            assert!(says(&asked).contains("recycle bin"));
+            act(&asked, Act::Delete);
+            act(&asked, Act::Leave);
+        }
     }
 }

@@ -19,7 +19,8 @@ use crate::wire::{Account, Ask, Finger, Kind, Login, Said, Told};
 pub const PATIENCE: Duration = Duration::from_secs(2 * 60);
 pub const WRONGS: u32 = 5;
 pub const PENANCE: Duration = Duration::from_secs(60);
-pub const PIN_WRONGS: u32 = 5;
+pub const PIN_OFF: &str = "the PIN is off until you type the vault password";
+const PIN_WRONGS: u32 = 5;
 pub const PIN_DIGITS: usize = 6;
 
 pub type Client = u64;
@@ -254,6 +255,8 @@ struct Request {
     typing: bool,
     by_pin: bool,
     pin_off: bool,
+    /// After too many strange fingers, and not for want of a sensor.
+    sensor_off: bool,
     trouble: Option<Trouble>,
     /// "save" was pressed.
     pressed: bool,
@@ -263,8 +266,9 @@ struct Request {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
-    Password,
-    Pin { left: u32 },
+    /// How many wrong ones there have been.
+    Password(u32),
+    Pin(u32),
     PinOff,
     NotAPin,
     NotTheSame,
@@ -316,6 +320,8 @@ pub struct Question {
     pub id: u32,
     pub asks: Asks,
     pub trouble: Option<Trouble>,
+    /// Why it takes the password, where there is a reason to give.
+    pub why: Option<&'static str>,
     pub checking: bool,
 }
 
@@ -414,6 +420,18 @@ impl Request {
             self.stage,
             Stage::Unlocking | Stage::Finding | Stage::Checking | Stage::Finishing
         )
+    }
+
+    fn why_password(&self) -> Option<&'static str> {
+        if matches!(self.stage, Stage::Locked | Stage::Unlocking) {
+            Some("vault password, once. The finger and PIN work after it")
+        } else if self.pin_off {
+            Some(PIN_OFF)
+        } else if self.sensor_off && !self.by_pin {
+            Some("the sensor is off until you type the vault password")
+        } else {
+            None
+        }
     }
 
     fn lacks_account(&self) -> bool {
@@ -620,6 +638,7 @@ impl Flow {
                     again: offer.first.is_some(),
                 },
                 trouble: offer.trouble,
+                why: None,
                 checking: offer.saving,
             });
         }
@@ -653,6 +672,7 @@ impl Flow {
                 (true, false) => Asks::Password(who),
             },
             trouble: request.trouble,
+            why: request.why_password(),
             checking: request.waits_for_core(),
         })
     }
@@ -793,6 +813,7 @@ impl Flow {
             typing: false,
             by_pin: false,
             pin_off: self.pin == Pin::Off,
+            sensor_off: false,
             trouble: None,
             pressed: false,
             matches: None,
@@ -1000,9 +1021,7 @@ impl Flow {
             (Stage::Checking, Answer::PinWrong) => {
                 request.trouble = Some(match self.pin {
                     Pin::Off => Trouble::PinOff,
-                    _ => Trouble::Pin {
-                        left: PIN_WRONGS - self.pin_wrongs,
-                    },
+                    _ => Trouble::Pin(self.pin_wrongs),
                 });
                 self.approve()
             }
@@ -1015,7 +1034,7 @@ impl Flow {
                     request.stage = Stage::Approving;
                     return self.end(Some((NOT_ALLOWED, BARRED, true)));
                 }
-                request.trouble = Some(Trouble::Password);
+                request.trouble = Some(Trouble::Password(self.wrongs));
                 if matches!(request.stage, Stage::Unlocking) {
                     request.stage = Stage::Locked;
                     return vec![request.show()];
@@ -1105,6 +1124,7 @@ impl Flow {
         if !reading || request.read != read {
             return Vec::new();
         }
+        request.sensor_off = sensor == Sensor::Off && request.misses > 0;
         request.finger = match sensor {
             Sensor::Matched => {
                 request.verified = true;
@@ -1344,7 +1364,7 @@ mod tests {
         trial.on(Event::Core(Answer::Wrong));
         assert_eq!(
             trial.flow.question().unwrap().trouble,
-            Some(Trouble::Password)
+            Some(Trouble::Password(1))
         );
         trial.typed();
         trial.on(Event::Core(UNLOCKED));
@@ -1854,12 +1874,12 @@ mod tests {
     #[test]
     fn five_wrong_pins_over_any_requests_turn_the_pin_off_until_the_password_is_typed() {
         let mut trial = with_pin();
-        for left in [4, 3, 2, 1] {
+        for wrongs in 1..PIN_WRONGS {
             enter(&mut trial, "000000");
             let out = trial.on(Event::Core(Answer::PinWrong));
             assert_eq!(finishes(&out), None);
             let trouble = trial.flow.question().unwrap().trouble;
-            assert_eq!(trouble, Some(Trouble::Pin { left }));
+            assert_eq!(trouble, Some(Trouble::Pin(wrongs)));
             trial.on(Event::Gone(ME));
             trial.waiting();
             trial.on(Event::Said(ME, Said::UsePassword));

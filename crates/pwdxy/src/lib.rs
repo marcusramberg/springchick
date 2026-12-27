@@ -6,7 +6,7 @@ pub mod agent;
 pub mod form;
 pub mod list;
 
-use webxy_vault::pwdxy::{Field, CLEARS};
+use webxy_vault::pwdxy::{Entry, Field, CLEARS};
 
 /// What the agent said, as the end of a line of our own.
 pub fn because(said: &str) -> String {
@@ -15,6 +15,14 @@ pub fn because(said: &str) -> String {
     match chars.next() {
         Some(first) => first.to_lowercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+/// What comes of deleting it.
+pub fn deleted(entry: &Entry) -> &'static str {
+    match entry.passkey {
+        Some(_) => "It goes to the vault’s recycle bin, with its passkey.",
+        None => "It goes to the vault’s recycle bin.",
     }
 }
 
