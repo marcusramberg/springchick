@@ -276,6 +276,40 @@ Logins, in the same vault:
 - An update leaves the old password in the entry's history, and each save leaves
   the vault as it was in `<name>.old.kdbx`.
 
+The logins themselves are for `pwdxy`, which is a command and, with nothing
+after it, a list in the terminal, and for the Passwords window
+(`pwdxy-window`). Both are clients of the same agent. The rules are the tests of
+`flow/pwdxy.rs`. What they rest on:
+
+- Any program can run a command. So a terminal gets a finger's worth at a time:
+  one login and one deed, asked for in the Vault drawer. Only names come freely,
+  while the vault is open. The window needs no finger then.
+- The agent tells the two apart by the program at the other end of the socket,
+  which has to be the one beside the agent. What a client says of itself counts for
+  nothing.
+- The drawer says which program ran the command, from `/proc`. A program can
+  choose its own name, so that helps to recognise a request and proves nothing.
+- A copied password is offered with `x-kde-passwordManagerHint`, which clipboard
+  managers go by if they care to. After 30 seconds the agent withdraws its offer,
+  which does nothing once something else was copied.
+- KeePassXC's code moves a deleted entry to the recycle bin as it is, so its
+  passkey goes with it and no longer signs in.
+
+What this does not stop, from a program that runs as the user:
+
+- `LD_PRELOAD` puts a library into `pwdxy-window`, and the agent sees the right
+  program. With the vault open, a library made for it was given a password and
+  nobody was asked. A program can also trace the window before it has closed
+  itself to that, or connect and then become the window. `webxy`'s logins are open
+  to the same.
+- springchick's control socket presses keys, in the Passwords window too.
+- What is copied can be read by every program that reads the clipboard, and what
+  is shown by every program that takes a picture of the screen.
+- A program can ask again and again, and so keep the drawer busy.
+
+If the agent started the window itself, with an environment of its own making, and
+handed it the connection, the first of these would end. That is not built.
+
 Tried and left: the password in webxy's own drawer, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a
 KeePassXC window; and a vault of our own in Rust, as its format and its
@@ -299,15 +333,17 @@ webxy-vaultd --vault test.kdbx --core <the built webxy-vault-core>
 ```
 
 `crates/webxy-vaultd/core/check.py` tries the core alone, and
-`crates/webxy-vaultd/trial/run.py` the whole of it, springchick and `sc-lock`
-too, in a hidden sway with a sensor and a logind that are made up. springchick
+`crates/webxy-vaultd/trial/run.py` the whole of it, springchick, `sc-lock` and
+`pwdxy` too, in a hidden sway with a sensor and a logind that are made up. springchick
 finds the drawer by `crates/webxy-vaultd/share/vault.toml`, in
 `springchick/controls` of a data directory.
 
 Not there yet: packages for other systems than NixOS, passkeys offered in a form's fields
 (conditional mediation, which pages are told is missing), passkeys in frames,
 logins in frames or in a page's shadow trees, a list of sites never to offer
-for, and making up a password.
+for, and making up a password in a page. `pwdxy` and its window are not in the
+package. The window does not delete, and does not paste into a field, and no
+interface changes or removes the PIN.
 
 ### What comes from outside, and what was weighed and left
 
