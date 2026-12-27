@@ -62,6 +62,13 @@ pub enum Input<'a> {
         id: &'a str,
         block: &'a str,
     },
+    /// The server has no such block in the session: it closed there, or moved
+    /// to another.
+    Left {
+        id: &'a str,
+        block: &'a str,
+        now: Instant,
+    },
     /// An event as the server sent it, with its `type` and `payload`.
     Event {
         seq: u64,
@@ -198,6 +205,10 @@ impl Server {
                 let read = watched.then(|| Effect::View(id.to_owned()));
                 read.into_iter().collect()
             }
+            Input::Left { id, block, now } => {
+                self.left(id, block, now);
+                Vec::new()
+            }
             Input::Event { seq, event, now } => self.event(seq, event, now),
         }
     }
@@ -235,6 +246,11 @@ impl Server {
     /// The session that has the block.
     pub fn home(&self, block: &str) -> Option<String> {
         self.homes.get(block).cloned()
+    }
+
+    /// Whether the block, which left its session, may be on its way to another.
+    pub fn on_its_way(&self, block: &str, now: Instant) -> bool {
+        self.closed.get(block).is_some_and(|at| now < *at + BETWEEN)
     }
 
     /// When no block that closed can still be on its way to a session, if any
@@ -419,14 +435,7 @@ impl Server {
                 self.homes.insert(block.to_owned(), id.to_owned());
                 self.closed.remove(block);
             }
-            ("block_closed", Some(block)) if self.homes.get(block).is_none_or(|h| h == id) => {
-                self.homes.remove(block);
-                self.closed.insert(block.to_owned(), now);
-                self.ports.remove(block);
-                self.programs.remove(block);
-                self.makers.remove(block);
-                self.asked.remove(block);
-            }
+            ("block_closed", Some(block)) => self.left(id, block, now),
             ("block_owner_changed", Some(block)) if fields["reason"] == "create" => {
                 let maker = fields["owner"].as_str().and_then(|o| self.clients.get(o));
                 if let Some(maker) = maker {
@@ -476,6 +485,18 @@ impl Server {
         ask.then(|| Effect::View(id.to_owned()))
             .into_iter()
             .collect()
+    }
+
+    fn left(&mut self, id: &str, block: &str, now: Instant) {
+        if self.homes.get(block).is_some_and(|home| home != id) {
+            return;
+        }
+        self.homes.remove(block);
+        self.closed.insert(block.to_owned(), now);
+        self.ports.remove(block);
+        self.programs.remove(block);
+        self.makers.remove(block);
+        self.asked.remove(block);
     }
 
     fn terminal_event(&mut self, block: &str, name: Option<&str>, told: &Value) {
@@ -1102,6 +1123,22 @@ mod tests {
         assert!(watch.server.settles().unwrap() >= start + BETWEEN);
         watch.event(in_session(B, "block_created", block));
         assert_eq!(watch.server.settles(), None);
+    }
+
+    #[test]
+    fn a_block_its_session_lacks_is_on_its_way_until_another_has_it_or_none_got_it() {
+        let mut watch = watching();
+        let (block, now) = ("block:1", Instant::now());
+        watch.take(Input::Left { id: B, block, now });
+        assert_eq!(watch.server.home(block).unwrap(), A, "it left another");
+        watch.take(Input::Left { id: A, block, now });
+        assert_eq!(watch.server.home(block), None);
+        assert!(watch.server.on_its_way(block, now));
+        assert!(!watch.server.on_its_way(block, now + BETWEEN));
+        let made = json!({"block_id": block});
+        watch.event(in_session(B, "block_created", made));
+        assert_eq!(watch.server.home(block).unwrap(), B);
+        assert!(!watch.server.on_its_way(block, now));
     }
 
     #[test]

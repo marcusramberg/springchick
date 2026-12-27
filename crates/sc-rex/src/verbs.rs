@@ -23,6 +23,11 @@ pub fn gone(e: &Error) -> bool {
     matches!(e, Error::Rpc(e) if e.code == "session_not_found")
 }
 
+/// Whether the server answered that the session has no such block, or is gone.
+pub fn lacks(e: &Error) -> bool {
+    gone(e) || matches!(e, Error::Rpc(e) if e.code == "not_found")
+}
+
 /// Why a session or a block that was asked for was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unmade {

@@ -284,9 +284,10 @@ impl Joined {
                 if !self.make(call)? {
                     return Ok(());
                 }
-            } else if let Some((block, label)) = owed.blocks.first_key_value() {
-                self.pay(block, label.as_deref())?;
-                owed.blocks.pop_first();
+            } else if let Some(block) = owed.block(&self.sessions) {
+                if self.pay(&block, owed.blocks[&block].as_deref())? {
+                    owed.blocks.remove(&block);
+                }
             } else if let Some(session) = owed.due(Instant::now()) {
                 self.end_empty(&session)?;
                 owed.sessions.remove(&session);
@@ -296,21 +297,27 @@ impl Joined {
         }
     }
 
-    /// Fails only when the server may not have been told.
-    fn pay(&mut self, block: &str, label: Option<&str>) -> Result<(), Error> {
+    /// False when the block has left the session it was in. Fails only when
+    /// the server may not have been told.
+    fn pay(&mut self, block: &str, label: Option<&str>) -> Result<bool, Error> {
         let Some(session) = self.sessions.home(block) else {
-            return Ok(());
+            return Ok(true);
         };
         let done = match label {
             Some(label) => verbs::set_block_label(&mut self.control, &session, block, label),
             None => verbs::close_block(&mut self.control, &session, block),
         };
         match done {
+            Err(e) if verbs::lacks(&e) => {
+                let (id, now) = (session.as_str(), Instant::now());
+                self.take(Input::Left { id, block, now });
+                return Ok(false);
+            }
             Err(e) if refused(&e) => debug!(%e, block, "the Rex server would not"),
             Err(e) => return Err(e),
             Ok(()) => {}
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Fails only when the session may be there still, with no block.
@@ -351,6 +358,13 @@ struct Owed {
 impl Owed {
     fn is_empty(&self) -> bool {
         self.blocks.is_empty() && self.sessions.is_empty()
+    }
+
+    /// The next block that is in a session, or will be in none.
+    fn block(&self, sessions: &watch::Server) -> Option<String> {
+        let now = Instant::now();
+        let mut blocks = self.blocks.keys();
+        blocks.find(|b| !sessions.on_its_way(b, now)).cloned()
     }
 
     fn due(&self, now: Instant) -> Option<String> {
@@ -844,6 +858,54 @@ mod tests {
             .map(|(m, s, b)| (m.as_str(), s.as_str(), b.as_str()));
         let there = ("block.close", "session:b", "block:1");
         assert_eq!(closed, Some(there));
+    }
+
+    #[test]
+    fn a_close_goes_after_a_block_that_another_client_moves_just_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        let (tell, closed_in) = channel();
+        std::thread::spawn(move || {
+            let (stream, _) = server.accept().unwrap();
+            sc_rex::fake::serve(stream, |msg| {
+                let session = msg["payload"]["session_id"].as_str();
+                let went = session == Some("session:a");
+                let block = json!({"block_id": "block:1", "creator_name": CREATOR});
+                Some(match msg["method"].as_str().unwrap() {
+                    "session.attach_all" => {
+                        let of = |id: &str| json!({"session_id": id, "label": "x"});
+                        json!({"payload": {"sessions": [of("session:a"), of("session:b")]}})
+                    }
+                    "session.view" if went => {
+                        let window = json!({"layers": [{"blocks": [block]}]});
+                        let view = json!({"revision": 1, "windows": [window],
+                            "session_id": "session:a"});
+                        json!({"payload": view})
+                    }
+                    "block.close" => {
+                        tell.send(session.unwrap().to_owned()).unwrap();
+                        let event = json!({"type": "session_event", "payload": {
+                            "session_id": "session:b",
+                            "event": {"type": "block_created", "payload": block},
+                        }});
+                        match went {
+                            true => json!({"error": {"code": "not_found", "message": "gone"},
+                                "then": [event]}),
+                            false => json!({"payload": {}}),
+                        }
+                    }
+                    _ => json!({"payload": {}}),
+                })
+            });
+        });
+        let (news, _told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let close = sessions::Ask::Close("block:1".into());
+        watch.ask(Ask::Session(close)).unwrap();
+        drop(watch);
+        let closed_in: Vec<String> = closed_in.iter().collect();
+        assert_eq!(closed_in, ["session:a", "session:b"]);
     }
 
     #[test]
