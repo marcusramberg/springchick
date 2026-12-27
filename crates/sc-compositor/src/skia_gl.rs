@@ -1057,7 +1057,7 @@ impl SkiaGl {
     }
 
     /// What Rex sessions draw over their workspace; see [`crate::rex_draw`].
-    pub fn draw_rex_overlay(&mut self, view: &crate::rex::RexView) {
+    pub fn draw_rex_overlay(&mut self, view: &crate::rex_view::RexView) {
         let Some(font) = self.mono_font() else {
             return;
         };

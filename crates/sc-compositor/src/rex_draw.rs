@@ -8,7 +8,7 @@ use sc_skia::{fill, rgba, skia, stroke};
 use skia_safe::{Canvas, Font, RRect, Rect};
 
 use crate::omnibar_draw::{measure, text};
-use crate::rex::{Notice, RexView};
+use crate::rex_view::{Notice, RexView};
 use crate::skia_gl::argb;
 
 const LINE: f32 = 20.0;
