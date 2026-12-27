@@ -26,12 +26,14 @@ let
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
 
   # Two windows; SIGUSR1 presents the first, which is how GTK asks for
-  # activation.
+  # activation. SIGUSR2 opens one of the entry One, then one of the entry
+  # Other, and each says so a while after, as LibreOffice's one process does.
   pingPy = pkgs.writeText "gtk-ping-demo.py" ''
     import signal
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk, GLib
+    gi.require_version("GdkWayland", "4.0")
+    from gi.repository import GdkWayland, Gtk, GLib  # noqa: F401
 
     def on_activate(app):
         first = Gtk.ApplicationWindow(application=app, title="ping-first")
@@ -48,7 +50,22 @@ let
             first.present()
             return True
 
+        entries = iter(["org.springchick.One", "org.springchick.Other"])
+
+        def open_next():
+            entry = next(entries)
+            window = Gtk.ApplicationWindow(application=app, title=entry)
+
+            def say():
+                window.get_surface().set_application_id(entry)
+                return False
+
+            window.connect("map", lambda _: GLib.timeout_add(150, say))
+            window.present()
+            return True
+
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, ping)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, open_next)
 
     app = Gtk.Application(application_id="org.springchick.PingDemo")
     app.connect("activate", on_activate)
@@ -66,6 +83,14 @@ let
       exec python3 ${pingPy}
     '';
   };
+
+  entry =
+    name:
+    pkgs.makeDesktopItem {
+      name = "org.springchick.${name}";
+      desktopName = name;
+      exec = "systemctl --user kill -s USR2 gtk-ping.service";
+    };
 in
 mkTest {
   name = "springchick-activation";
@@ -73,6 +98,8 @@ mkTest {
   packages = [
     pkgs.foot
     gtkPingApp
+    (entry "One")
+    (entry "Other")
   ];
 
   testScript = ''
@@ -143,6 +170,15 @@ mkTest {
     assert workspaces() == "ok app *[0] 1 2 /", workspaces()
     assert refusals() == before, refusals()
     machine.screenshot("02-front-app-raised-its-window")
+
+    # Launched with another app in front, each comes forward as what it is.
+    for tid, name in [(3, "org.springchick.One"), (4, "org.springchick.Other")]:
+        dbg("focus 2")
+        wait_front(2)
+        dbg(f"open {name}")
+        wait_front(tid)
+        front = [line for line in dbg("windows").splitlines() if f"*{tid} " in line]
+        assert front and f" {name} " in front[0], dbg("windows")
 
     machine.fail(
         "journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"

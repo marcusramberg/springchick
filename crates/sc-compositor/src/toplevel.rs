@@ -1679,10 +1679,10 @@ impl State {
         self.toplevels[id].as_mut()
     }
 
-    /// The xdg parent, else the window it opened after (portal dialogs have
-    /// no in-process parent).
+    /// A dialog's xdg parent, else the window it opened after (portal dialogs
+    /// have no in-process parent).
     pub(crate) fn dialog_parent(&self, id: ToplevelId) -> Option<ToplevelId> {
-        let tl = self.toplevels.get(id)?.as_ref()?;
+        let tl = self.toplevels.get(id)?.as_ref().filter(|tl| tl.dialog)?;
         tl.surface
             .parent()
             .and_then(|p| self.toplevel_id(&p))
