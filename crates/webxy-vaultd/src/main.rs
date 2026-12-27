@@ -12,12 +12,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustix::process::{set_dumpable_behavior, DumpableBehavior};
+use rustix::time::{clock_gettime, ClockId};
 use sc_fingerprint::verify;
 use screen::Heard;
-use webxy_vault::flow::{Client, Do, Event, Flow, Screen, Sensor};
+use webxy_vault::flow::{Client, Do, Event, Flow, Now, Screen, Sensor};
 use webxy_vault::wire;
 
 const USAGE: &str = "\
@@ -92,6 +93,11 @@ impl Sensors {
     }
 }
 
+fn now() -> Now {
+    let now = clock_gettime(ClockId::Boottime);
+    Now::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
 fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
     let agent = std::env::current_exe().map_err(|e| format!("/proc/self/exe: {e}"))?;
     let core = core.unwrap_or_else(|| agent.with_file_name("webxy-vault-core"));
@@ -131,17 +137,18 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
     });
 
     let mut flow = Flow::default();
+    flow.lock_after(sc_config::VaultLock::TenMinutes.after());
     let mut sensors = Sensors::new(tx.clone());
     let mut clients: HashMap<Client, UnixStream> = HashMap::new();
     let mut last: Client = 0;
-    let mut doubt: Option<Instant> = None;
+    let mut doubt: Option<Now> = None;
     loop {
         let input = match rx.recv_timeout(TICK) {
             Ok(input) => Some(input),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
-        let now = Instant::now();
+        let now = now();
         let mut todo = Vec::new();
         if doubt.is_some_and(|until| now >= until) {
             doubt = None;
@@ -185,8 +192,17 @@ fn serve(vault: PathBuf, core: Option<PathBuf>) -> Result<(), String> {
                 todo.extend(flow.on(Event::Screen(screen), now));
             }
             Some(Input::Flow(event)) => {
-                if let Event::Gone(client) = event {
-                    clients.remove(&client);
+                match event {
+                    Event::Gone(client) => {
+                        clients.remove(&client);
+                    }
+                    Event::Said(..) => match sc_config::try_load() {
+                        Ok(config) => flow.lock_after(config.vault_lock.after()),
+                        Err(why) => eprintln!(
+                            "webxy-vaultd: the config was not read, and the lock stays as it was: {why}"
+                        ),
+                    },
+                    _ => {}
                 }
                 todo.extend(flow.on(event, now));
             }

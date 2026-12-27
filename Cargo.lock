@@ -5436,6 +5436,7 @@ version = "0.1.0"
 dependencies = [
  "dbus",
  "rustix 1.1.4",
+ "sc-config",
  "sc-controls-model",
  "sc-controls-server",
  "sc-fingerprint",

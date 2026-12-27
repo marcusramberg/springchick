@@ -1,13 +1,14 @@
 //! Whether a passkey may be used, a login filled in or saved. Pure: [`Flow::on`] takes what happened and
 //! answers what to do.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::names::host;
 use crate::refusal::{dom_name, NOT_ALLOWED};
 use crate::secret::Secret;
+pub use crate::wire::Purpose;
 use crate::wire::{Account, Ask, Finger, Kind, Login, Said, Told};
 
 pub const PATIENCE: Duration = Duration::from_secs(2 * 60);
@@ -15,6 +16,9 @@ pub const WRONGS: u32 = 5;
 pub const PENANCE: Duration = Duration::from_secs(60);
 
 pub type Client = u64;
+
+/// Since the machine started, with the time it slept.
+pub type Now = Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -124,13 +128,6 @@ impl Want {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Purpose {
-    Passkey(Kind),
-    Fill,
-    Save,
-}
-
 #[derive(Clone, Debug)]
 enum Stage {
     Locked,
@@ -146,7 +143,7 @@ struct Request {
     id: u32,
     client: Client,
     want: Want,
-    since: Instant,
+    since: Now,
     stage: Stage,
     verified: bool,
     site: String,
@@ -183,7 +180,10 @@ pub struct Flow {
     /// passed over by count.
     stale: u32,
     wrongs: u32,
-    barred_until: Option<Instant>,
+    barred_until: Option<Now>,
+    /// Without use for this long, a login takes a finger or the password too.
+    lock_after: Option<Duration>,
+    used: Now,
     reads: u32,
     asks: u32,
 }
@@ -197,6 +197,8 @@ impl Default for Flow {
             stale: 0,
             wrongs: 0,
             barred_until: None,
+            lock_after: None,
+            used: Now::ZERO,
             reads: 0,
             asks: 0,
         }
@@ -240,26 +242,37 @@ impl Request {
             )
     }
 
+    /// "save" was pressed, and the vault is locked.
+    fn asks_who(&self) -> bool {
+        matches!(self.stage, Stage::Approving) && self.pressed && !self.verified
+    }
+
     fn show(&self) -> Do {
         let told = match (&self.stage, &self.want) {
-            (Stage::Locked | Stage::Approving, Want::Save(login)) => Told::Offer {
-                site: host(&login.origin).to_owned(),
-                name: self.name.clone(),
-                known: !self.chosen.is_empty(),
-                locked: matches!(self.stage, Stage::Locked),
-                typing: self.typing,
-            },
+            (Stage::Locked | Stage::Approving, Want::Save(login)) if !self.asks_who() => {
+                Told::Offer {
+                    site: host(&login.origin).to_owned(),
+                    name: self.name.clone(),
+                    known: !self.chosen.is_empty(),
+                    locked: matches!(self.stage, Stage::Locked),
+                    typing: self.typing,
+                }
+            }
             (Stage::Locked, want) => Told::Unlock {
                 origin: want.origin().to_owned(),
                 typing: self.typing,
             },
-            (Stage::Approving, Want::Fill { .. }) => Told::Accounts {
+            (Stage::Approving, Want::Fill { .. }) if self.lacks_account() => Told::Accounts {
                 site: self.site.clone(),
                 accounts: self.accounts.clone(),
             },
-            (Stage::Approving, Want::Passkey(ask)) => Told::Approve {
-                kind: ask.kind,
-                site: self.site.clone(),
+            (Stage::Approving, want) => Told::Approve {
+                what: want.purpose(),
+                site: if self.site.is_empty() {
+                    host(want.origin()).to_owned()
+                } else {
+                    self.site.clone()
+                },
                 accounts: self.accounts.clone(),
                 chosen: self.chosen.clone(),
                 name: self.name.clone(),
@@ -275,7 +288,25 @@ impl Request {
 }
 
 impl Flow {
-    pub fn on(&mut self, event: Event, now: Instant) -> Vec<Do> {
+    pub fn lock_after(&mut self, unused: Option<Duration>) {
+        self.lock_after = unused;
+    }
+
+    fn locked(&self, now: Now) -> bool {
+        let unused = now.saturating_sub(self.used);
+        self.lock_after.is_some_and(|limit| unused >= limit)
+    }
+
+    pub fn on(&mut self, event: Event, now: Now) -> Vec<Do> {
+        let out = self.react(event, now);
+        let used = |one: &Do| matches!(one, Do::Finish(_) | Do::Login { .. } | Do::Save(..));
+        if out.iter().any(used) {
+            self.used = now;
+        }
+        out
+    }
+
+    fn react(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Said(client, Said::Ask(ask)) => self.asked(client, Want::Passkey(ask), now),
             Event::Said(client, Said::Fill { origin }) => {
@@ -296,12 +327,14 @@ impl Flow {
             Event::Typed(id, text) => self.typed(id, text, now),
             Event::Dismissed(id) => match &mut self.request {
                 Some(request) if request.id == id && request.typing => {
+                    let shut = matches!(request.stage, Stage::Locked);
                     // The key button is still there to press.
-                    if request.waits_for_core() || matches!(request.want, Want::Fill { .. }) {
+                    let again = shut && matches!(request.want, Want::Fill { .. });
+                    if request.waits_for_core() || again {
                         return self.end(Some((NOT_ALLOWED, "It was cancelled.", false)));
                     }
                     request.typing = false;
-                    request.pressed = false;
+                    request.pressed &= !shut;
                     request.wrong = false;
                     vec![request.show()]
                 }
@@ -371,7 +404,7 @@ impl Flow {
         out
     }
 
-    fn asked(&mut self, client: Client, want: Want, now: Instant) -> Vec<Do> {
+    fn asked(&mut self, client: Client, want: Want, now: Now) -> Vec<Do> {
         // Nobody asked for an offer, so nobody is told that there is none.
         let show = !matches!(want, Want::Save(_));
         match self.screen {
@@ -401,8 +434,7 @@ impl Flow {
             client,
             since: now,
             stage: if open { Stage::Finding } else { Stage::Locked },
-            // A login needs no finger while the vault is open.
-            verified: !matches!(want, Want::Passkey(_)),
+            verified: !matches!(want, Want::Passkey(_)) && !self.locked(now),
             site: String::new(),
             name: match &want {
                 Want::Save(login) => login.name.clone(),
@@ -462,7 +494,7 @@ impl Flow {
         vec![request.show(), Do::OpenDrawer(request.id)]
     }
 
-    fn typed(&mut self, id: u32, text: Secret, now: Instant) -> Vec<Do> {
+    fn typed(&mut self, id: u32, text: Secret, now: Now) -> Vec<Do> {
         let Some(request) = &mut self.request else {
             return Vec::new();
         };
@@ -482,13 +514,16 @@ impl Flow {
     }
 
     fn approved(&mut self) -> Vec<Do> {
-        match &self.request {
+        match &mut self.request {
             Some(request)
-                if request.verified
-                    && !request.lacks_account()
-                    && matches!(request.stage, Stage::Approving) =>
+                if request.lacks_account() || !matches!(request.stage, Stage::Approving) =>
             {
-                self.finish()
+                Vec::new()
+            }
+            Some(request) if request.verified => self.finish(),
+            Some(request) if request.is_offer() => {
+                request.pressed = true;
+                self.approve()
             }
             _ => Vec::new(),
         }
@@ -517,7 +552,7 @@ impl Flow {
             return Vec::new();
         };
         request.stage = Stage::Approving;
-        if request.verified || request.lacks_account() {
+        if request.verified || request.lacks_account() || request.is_offer() {
             return vec![request.show()];
         }
         self.reads += 1;
@@ -526,7 +561,7 @@ impl Flow {
         vec![request.show(), Do::Read(request.read)]
     }
 
-    fn answered(&mut self, answer: Answer, now: Instant) -> Vec<Do> {
+    fn answered(&mut self, answer: Answer, now: Now) -> Vec<Do> {
         let after_the_end = self.stale > 0;
         if after_the_end {
             self.stale -= 1;
@@ -540,6 +575,7 @@ impl Flow {
             Answer::Unlocked => {
                 self.wrongs = 0;
                 self.open = true;
+                self.used = now;
             }
             Answer::Wrong => {
                 self.wrongs += 1;
@@ -606,7 +642,7 @@ impl Flow {
                     _ => String::new(),
                 };
                 (request.site, request.name, request.accounts) = (site, name, accounts);
-                if purpose == Purpose::Fill && !request.lacks_account() {
+                if purpose == Purpose::Fill && request.verified && !request.lacks_account() {
                     return self.finish();
                 }
                 self.approve()
@@ -614,7 +650,8 @@ impl Flow {
             (Stage::Finding, Answer::New) if request.pressed => self.finish(),
             (Stage::Finding, Answer::New) => self.approve(),
             (Stage::Finding, Answer::Differs(account)) => {
-                (request.chosen, request.name) = (account.id, account.name);
+                (request.chosen, request.name) = (account.id.clone(), account.name.clone());
+                request.accounts = vec![account];
                 self.approve()
             }
             (Stage::Finding, Answer::Same) | (Stage::Finishing, Answer::Saved) => {
@@ -680,7 +717,7 @@ impl Flow {
         vec![request.show()]
     }
 
-    fn tick(&mut self, now: Instant) -> Vec<Do> {
+    fn tick(&mut self, now: Now) -> Vec<Do> {
         match &self.request {
             Some(request)
                 if matches!(request.stage, Stage::Locked | Stage::Approving)
@@ -706,16 +743,16 @@ mod tests {
 
     struct Trial {
         flow: Flow,
-        now: Instant,
+        now: Now,
     }
 
     impl Trial {
         fn new() -> Self {
             let mut flow = Flow::default();
-            flow.on(Event::Screen(Screen::Open), Instant::now());
+            flow.on(Event::Screen(Screen::Open), Now::ZERO);
             Self {
                 flow,
-                now: Instant::now(),
+                now: Now::ZERO,
             }
         }
 
@@ -771,6 +808,7 @@ mod tests {
         let account = |id: &&str| Account {
             id: (*id).into(),
             name: format!("user {id}"),
+            title: String::new(),
         };
         Event::Core(Answer::Found {
             site: "a.test".into(),
@@ -807,7 +845,7 @@ mod tests {
             assert!(failure(&out).is_some());
             assert_eq!(out.len(), 1, "{out:?}");
         }
-        let out = Flow::default().on(Event::Said(ME, Said::Ask(ask(Kind::Get))), Instant::now());
+        let out = Flow::default().on(Event::Said(ME, Said::Ask(ask(Kind::Get))), Now::ZERO);
         assert!(failure(&out).unwrap().contains("systemd-logind"));
     }
 
@@ -954,6 +992,7 @@ mod tests {
         Event::Core(Answer::Differs(Account {
             id: "old".into(),
             name: "fox".into(),
+            title: String::new(),
         }))
     }
 
@@ -1153,6 +1192,87 @@ mod tests {
         trial.now += Duration::from_secs(30 * 24 * 60 * 60);
         assert_eq!(trial.on(Event::Tick), []);
         assert!(!asks_password(&trial.ask(Kind::Get)));
+    }
+
+    #[test]
+    fn a_vault_unused_for_its_time_asks_who_fills_and_saves_and_a_used_one_does_not() {
+        const LIMIT: Duration = Duration::from_secs(600);
+        let fill = || Said::Fill {
+            origin: "https://a.test".into(),
+        };
+        let read = |out: &[Do]| {
+            out.iter().find_map(|d| match d {
+                Do::Read(read) => Some(*read),
+                _ => None,
+            })
+        };
+        let gives = |out: &[Do]| out.iter().any(|d| matches!(d, Do::Login { .. }));
+        let given = || {
+            Event::Core(Answer::Login {
+                name: "fox".into(),
+                password: Secret::new("site-pw"),
+            })
+        };
+        let mut trial = Trial::unlocked();
+        trial.flow.lock_after(Some(LIMIT));
+        for _ in 0..3 {
+            trial.now += LIMIT - Duration::from_secs(1);
+            trial.on(Event::Said(ME, fill()));
+            assert!(gives(&trial.on(found(&["a"]))));
+            trial.on(given());
+        }
+
+        trial.now += LIMIT;
+        trial.on(Event::Said(ME, fill()));
+        let out = trial.on(found(&["a"]));
+        assert!(!gives(&out));
+        assert_eq!(trial.on(Event::Said(ME, Said::Approve)), []);
+        let out = trial.on(Event::Finger(read(&out).unwrap(), Sensor::Matched));
+        assert!(gives(&out));
+        trial.on(given());
+
+        trial.now += LIMIT;
+        let out = trial.on(Event::Said(ME, Said::Save(login())));
+        assert_eq!(offers(&out), None);
+        let out = trial.on(Event::Core(Answer::New));
+        assert_eq!((offers(&out), read(&out)), (Some(false), None));
+        let out = trial.on(Event::Said(ME, Said::Approve));
+        assert_eq!((saves(&out), offers(&out)), (None, None));
+        let out = trial.on(Event::Finger(read(&out).unwrap(), Sensor::Matched));
+        assert_eq!(saves(&out), Some(None));
+    }
+
+    #[test]
+    fn a_locked_vault_takes_the_password_in_the_fingers_place_and_escape_goes_back_to_the_finger() {
+        for want in [
+            Said::Save(login()),
+            Said::Fill {
+                origin: "https://a.test".into(),
+            },
+        ] {
+            let mut trial = Trial::unlocked();
+            trial.flow.lock_after(Some(Duration::from_secs(600)));
+            trial.now += Duration::from_secs(600);
+            let saving = matches!(want, Said::Save(_));
+            trial.on(Event::Said(ME, want));
+            if saving {
+                trial.on(Event::Core(Answer::New));
+                trial.on(Event::Said(ME, Said::Approve));
+            } else {
+                trial.on(found(&["a"]));
+            }
+            trial.on(Event::Said(ME, Said::UsePassword));
+            let id = trial.flow.question().unwrap().id;
+            let out = trial.on(Event::Dismissed(id));
+            assert!(matches!(
+                out.as_slice(),
+                [Do::Tell(ME, Told::Approve { typing: false, .. })]
+            ));
+            trial.password();
+            let out = trial.on(Event::Core(Answer::Unlocked));
+            let done = |d: &Do| matches!(d, Do::Login { .. } | Do::Save(..));
+            assert!(out.iter().any(done), "{out:?}");
+        }
     }
 
     #[test]

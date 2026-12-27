@@ -180,7 +180,7 @@ namespace
                                         ? entry->attributes()->value(Attr::KPEX_PASSKEY_USER_HANDLE) == user["id"].toString()
                                         : allowed.isEmpty() || names(allowed, id);
                 if (wanted) {
-                    accounts.append(QJsonObject{{"id", id}, {"name", passkeyUtils()->getUsernameFromEntry(entry)}});
+                    accounts.append(QJsonObject{{"id", id}, {"name", passkeyUtils()->getUsernameFromEntry(entry)}, {"title", entry->title()}});
                 }
             }
             m_pending = next;
@@ -263,7 +263,8 @@ namespace
             }
             QJsonArray accounts;
             for (const auto* entry : loginsFor(*next.db, page(origin))) {
-                accounts.append(QJsonObject{{"id", entry->uuidToHex()}, {"name", filled(entry, entry->username())}});
+                accounts.append(QJsonObject{
+                    {"id", entry->uuidToHex()}, {"name", filled(entry, entry->username())}, {"title", filled(entry, entry->title())}});
             }
             m_pending = next;
             return {{"site", page(origin).host()}, {"accounts", accounts}};

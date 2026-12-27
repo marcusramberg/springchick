@@ -75,6 +75,7 @@ pub fn read(line: &str) -> Answer {
                 .map(|a| Account {
                     id: text(a, "id"),
                     name: text(a, "name"),
+                    title: text(a, "title"),
                 })
                 .collect(),
         };
@@ -93,6 +94,7 @@ pub fn read(line: &str) -> Answer {
             return Answer::Differs(Account {
                 id: text(&said, "id"),
                 name: text(&said, "name"),
+                title: String::new(),
             })
         }
         _ => {}

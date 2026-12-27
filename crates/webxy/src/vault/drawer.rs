@@ -6,7 +6,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use sc_fingerprint::ridges::{RIDGES, SQUEEZE};
 use webxy_vault::names::{host, plain, short_host};
-use webxy_vault::wire::{Account, Finger, Kind, Said, Told};
+use webxy_vault::wire::{Account, Finger, Kind, Purpose, Said, Told};
 
 use crate::chrome;
 use crate::wire::Window;
@@ -17,6 +17,8 @@ const WIDTH: i32 = 312;
 /// A window under this gets the drawer as a sheet at its foot.
 const SHEET: i32 = 480;
 const MARK: i32 = 44;
+const SAVE: &str = "Save this login?";
+const UPDATE: &str = "Update the password?";
 /// A page opened it, maybe in the middle of a word.
 const DEAF: Duration = Duration::from_millis(500);
 
@@ -64,7 +66,7 @@ struct Row {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Prompt {
-    asks: &'static str,
+    asks: String,
     finger: bool,
     says: &'static str,
     wrong: Option<String>,
@@ -115,9 +117,17 @@ fn row(account: &Account, sub: Option<String>) -> Row {
     }
 }
 
+/// The entry's title, where it says more than the site does.
+fn entry(title: &str, site: &str) -> Option<String> {
+    let host = site.split(':').next().unwrap_or(site);
+    let title = plain(title);
+    let own = title.is_empty() || title == host || title == format!("{host} (Passkey)");
+    (!own).then_some(title)
+}
+
 fn typed_elsewhere(asks: &'static str, typing: bool) -> Prompt {
     Prompt {
-        asks,
+        asks: asks.into(),
         says: if typing {
             "Type it in the Vault drawer."
         } else {
@@ -130,13 +140,17 @@ fn typed_elsewhere(asks: &'static str, typing: bool) -> Prompt {
 fn choosing(
     title: String,
     section: &'static str,
+    site: &str,
     accounts: &[Account],
     label: &'static str,
 ) -> Drawer {
     Drawer {
         title,
         section: Some(section),
-        rows: accounts.iter().map(|a| row(a, None)).collect(),
+        rows: accounts
+            .iter()
+            .map(|a| row(a, entry(&a.title, site)))
+            .collect(),
         acts: vec![
             act(Key::Move, "choose", Does::Move),
             act(Key::Enter, label, Does::Choose),
@@ -159,7 +173,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             ..Drawer::default()
         },
         Told::Approve {
-            kind,
+            what,
             site,
             accounts,
             chosen,
@@ -171,39 +185,61 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
         } => {
             let short = short_host(site, HOST);
             let account = accounts.iter().find(|a| a.id == *chosen);
-            if (kind, account) == (&Kind::Get, None) {
-                return Some(choosing(
-                    format!("Sign in to {short}?"),
-                    "passkeys",
-                    accounts,
-                    "use",
-                ));
+            if (what, account) == (&Purpose::Passkey(Kind::Get), None) {
+                let title = format!("Sign in to {short}?");
+                return Some(choosing(title, "passkeys", site, accounts, "use"));
             }
             let new = Account {
                 id: String::new(),
                 name: name.clone(),
+                title: String::new(),
             };
-            let (title, section, sub, asks, yes) = match (kind, account) {
-                (Kind::Get, _) => (
+            let titled = account.and_then(|a| entry(&a.title, site));
+            let (title, section, sub, asks, yes) = match (what, account) {
+                (Purpose::Passkey(Kind::Get), _) => (
                     format!("Sign in to {short}?"),
                     Some("passkeys"),
-                    None,
-                    "webxy asks to use this passkey",
+                    titled,
+                    "webxy asks to use this passkey".into(),
                     "sign in",
                 ),
-                (Kind::Create, None) => (
+                (Purpose::Passkey(Kind::Create), None) => (
                     "Make a passkey?".into(),
                     None,
                     Some(short),
-                    "it is kept in your vault",
+                    "it is kept in your vault".into(),
                     "make it",
                 ),
-                (Kind::Create, Some(_)) => (
+                (Purpose::Passkey(Kind::Create), Some(_)) => (
                     "Replace your passkey?".into(),
                     None,
                     Some(short),
-                    "the one you have stops working",
+                    "the one you have stops working".into(),
                     "replace",
+                ),
+                (Purpose::Fill, account) => (
+                    short,
+                    Some("logins"),
+                    titled,
+                    match account.map(|a| plain(&a.name)).unwrap_or_default() {
+                        name if name.is_empty() => "locked, and needed to fill it in".into(),
+                        name => format!("locked, and needed to fill {name}"),
+                    },
+                    "fill in",
+                ),
+                (Purpose::Save, None) => (
+                    SAVE.into(),
+                    None,
+                    Some(short),
+                    "locked, and needed to save it".into(),
+                    "save",
+                ),
+                (Purpose::Save, Some(_)) => (
+                    UPDATE.into(),
+                    None,
+                    Some(short),
+                    "locked, and needed to update it".into(),
+                    "update",
                 ),
             };
             let (prompt, first) = if *verified {
@@ -235,7 +271,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             }
         }
         Told::Accounts { site, accounts } => {
-            choosing(short_host(site, HOST), "logins", accounts, "fill in")
+            choosing(short_host(site, HOST), "logins", site, accounts, "fill in")
         }
         Told::Offer {
             site,
@@ -257,9 +293,10 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 let account = Account {
                     id: String::new(),
                     name,
+                    title: String::new(),
                 };
                 return Some(Drawer {
-                    title: "Update the password?".into(),
+                    title: UPDATE.into(),
                     rows: vec![row(&account, Some(short_host(site, HOST)))],
                     note: Some(
                         "It differs from the saved one. The old one is kept in its history.",
@@ -276,7 +313,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             // As many dots whatever its length.
             fields.push(("password", "•".repeat(12)));
             Drawer {
-                title: "Save this login?".into(),
+                title: SAVE.into(),
                 fields,
                 note: match (locked, typing) {
                     (_, true) => Some("Type the vault password in the Vault drawer."),
@@ -647,7 +684,7 @@ impl Panel {
         if let Some(prompt) = &now.prompt {
             let ask = gtk::Box::new(gtk::Orientation::Vertical, 0);
             ask.add_css_class("webxy-prompt");
-            ask.append(&label(prompt.asks, "webxy-small"));
+            ask.append(&label(&prompt.asks, "webxy-small"));
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             if prompt.finger {
                 line.append(&mark());
@@ -760,13 +797,20 @@ fn perform(state: &Rc<RefCell<State>>, window: Window, does: &Does) {
 mod tests {
     use super::*;
 
-    fn approve(kind: Kind, names: &[&str], chosen: &str, finger: Finger, typing: bool) -> Drawer {
+    fn approve(
+        what: Purpose,
+        names: &[&str],
+        chosen: &str,
+        finger: Finger,
+        typing: bool,
+    ) -> Drawer {
         let accounts = names.iter().map(|name| Account {
             id: (*name).into(),
             name: (*name).into(),
+            title: format!("{name}'s"),
         });
         let told = Told::Approve {
-            kind,
+            what,
             site: "a.test".into(),
             accounts: accounts.collect(),
             chosen: chosen.into(),
@@ -785,57 +829,86 @@ mod tests {
 
     #[test]
     fn the_drawer_names_the_site_and_the_account() {
-        let shown = |kind, names: &[&str], chosen| {
-            let shown = approve(kind, names, chosen, Finger::Reading, false);
+        let shown = |what, names: &[&str], chosen| {
+            let shown = approve(what, names, chosen, Finger::Reading, false);
             (shown.title, shown.rows[0].name.clone())
         };
         let both = |title: &str, name: &str| (title.to_owned(), name.to_owned());
         assert_eq!(
-            shown(Kind::Get, &["fox"], "fox"),
+            shown(Purpose::Passkey(Kind::Get), &["fox"], "fox"),
             both("Sign in to a.test?", "fox")
         );
-        assert_eq!(shown(Kind::Create, &[], ""), both("Make a passkey?", "new"));
         assert_eq!(
-            shown(Kind::Create, &["fox"], "fox"),
+            shown(Purpose::Passkey(Kind::Create), &[], ""),
+            both("Make a passkey?", "new")
+        );
+        assert_eq!(
+            shown(Purpose::Passkey(Kind::Create), &["fox"], "fox"),
             both("Replace your passkey?", "fox")
         );
-        let made = approve(Kind::Create, &[], "", Finger::Reading, false);
+        let made = approve(
+            Purpose::Passkey(Kind::Create),
+            &[],
+            "",
+            Finger::Reading,
+            false,
+        );
         assert_eq!(made.rows[0].sub.as_deref(), Some("a.test"));
     }
 
     #[test]
     fn of_several_accounts_one_is_chosen_before_anything_else_is_offered() {
-        let shown = approve(Kind::Get, &["fox", "hen"], "", Finger::Off, false);
+        let shown = approve(
+            Purpose::Passkey(Kind::Get),
+            &["fox", "hen"],
+            "",
+            Finger::Off,
+            false,
+        );
         assert_eq!(shown.rows.len(), 2);
         assert_eq!(does(&shown, Key::Enter), Some(Does::Choose));
         assert!(shown.prompt.is_none() && does(&shown, Key::P).is_none());
-        let shown = approve(Kind::Get, &["fox", "hen"], "hen", Finger::Reading, false);
+        let shown = approve(
+            Purpose::Passkey(Kind::Get),
+            &["fox", "hen"],
+            "hen",
+            Finger::Reading,
+            false,
+        );
         assert_eq!((shown.rows.len(), shown.rows[0].name.as_str()), (1, "hen"));
     }
 
     #[test]
     fn before_a_finger_or_the_password_no_key_approves() {
-        for finger in [
-            Finger::Off,
-            Finger::Reading,
-            Finger::Missed,
-            Finger::Unclear,
-        ] {
-            for typing in [true, false] {
-                let shown = approve(Kind::Get, &["fox"], "fox", finger, typing);
-                let said = |wanted: Said| {
-                    let wanted = Does::Say(wanted);
-                    shown.acts.iter().any(|act| act.does == wanted)
-                };
-                assert!(!said(Said::Approve), "{finger:?} {typing}");
-                assert!(said(Said::UsePassword), "{finger:?} {typing}");
+        for what in [Purpose::Passkey(Kind::Get), Purpose::Fill, Purpose::Save] {
+            for finger in [
+                Finger::Off,
+                Finger::Reading,
+                Finger::Missed,
+                Finger::Unclear,
+            ] {
+                for typing in [true, false] {
+                    let shown = approve(what, &["fox"], "fox", finger, typing);
+                    let said = |wanted: Said| {
+                        let wanted = Does::Say(wanted);
+                        shown.acts.iter().any(|act| act.does == wanted)
+                    };
+                    assert!(!said(Said::Approve), "{finger:?} {typing}");
+                    assert!(said(Said::UsePassword), "{finger:?} {typing}");
+                }
             }
         }
     }
 
     #[test]
     fn a_word_that_was_being_typed_as_it_opened_does_nothing() {
-        let shown = approve(Kind::Get, &["fox"], "fox", Finger::Reading, false);
+        let shown = approve(
+            Purpose::Passkey(Kind::Get),
+            &["fox"],
+            "fox",
+            Finger::Reading,
+            false,
+        );
         let early = DEAF - Duration::from_millis(1);
         assert_eq!(shown.does(Key::P, early), None);
         assert_eq!(shown.does(Key::P, DEAF), Some(Does::Say(Said::UsePassword)));
@@ -843,8 +916,45 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_vault_says_what_the_finger_is_for() {
+        let asks = |what, chosen| {
+            let shown = approve(what, &["fox"], chosen, Finger::Reading, false);
+            assert!(!shown.offer);
+            (shown.title, shown.prompt.unwrap().asks)
+        };
+        let both = |title: &str, asks: &str| (title.to_owned(), asks.to_owned());
+        assert_eq!(
+            asks(Purpose::Fill, "fox"),
+            both("a.test", "locked, and needed to fill fox")
+        );
+        assert_eq!(
+            asks(Purpose::Save, ""),
+            both(SAVE, "locked, and needed to save it")
+        );
+        assert_eq!(
+            asks(Purpose::Save, "fox"),
+            both(UPDATE, "locked, and needed to update it")
+        );
+    }
+
+    #[test]
+    fn an_entrys_title_is_shown_where_it_is_not_the_site_again() {
+        let title = |title| entry(title, "a.test:8443");
+        assert_eq!(title("Fox Forge").as_deref(), Some("Fox Forge"));
+        for own in ["", "a.test", "a.test (Passkey)"] {
+            assert_eq!(title(own), None);
+        }
+    }
+
+    #[test]
     fn a_strange_finger_is_said_as_the_lock_screen_says_it() {
-        let shown = approve(Kind::Get, &["fox"], "fox", Finger::Missed, false);
+        let shown = approve(
+            Purpose::Passkey(Kind::Get),
+            &["fox"],
+            "fox",
+            Finger::Missed,
+            false,
+        );
         let wrong = shown.prompt.unwrap().wrong;
         assert_eq!(wrong.as_deref(), Some("Not this finger · 4 tries"));
     }

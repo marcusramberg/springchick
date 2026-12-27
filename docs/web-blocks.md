@@ -260,7 +260,11 @@ Logins, in the same vault:
   taken over could ask for site after site.
 - A login is offered once the site seems to have taken it: the page that comes
   next, or the same one, no longer asks for a password.
-- A login is filled in with one press and no finger while the vault is open.
+- A login is filled in with one press and no finger while the vault is open. It
+  locks after ten minutes or a day without use, or not before a restart
+  (`[vault] lock_after`: `10m`, `24h`, `restart`). Locked, a login takes a finger or
+  the vault's password as a passkey always does. The key stays in the core, or the
+  finger could not open it again. The time is counted while the machine sleeps too.
 - The page's own events do not count as the person typing, and the script that
   reads and fills forms is in the relay's world.
 - An update leaves the old password in the entry's history, and each save leaves

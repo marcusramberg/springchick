@@ -13,6 +13,14 @@ pub enum Kind {
     Get,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Passkey(Kind),
+    Fill,
+    Save,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub kind: Kind,
@@ -50,6 +58,8 @@ pub enum Said {
 pub struct Account {
     pub id: String,
     pub name: String,
+    /// What the vault calls the entry.
+    pub title: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +79,7 @@ pub enum Told {
         typing: bool,
     },
     Approve {
-        kind: Kind,
+        what: Purpose,
         site: String,
         accounts: Vec<Account>,
         chosen: String,

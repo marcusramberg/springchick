@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock
 
 springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
 in it, with a vault, a profile, a sensor and a logind made for the trial.
@@ -498,6 +498,64 @@ def logins(path, _agent, _site):
     check("until its password is typed in the drawer", got["password"] == "newden", got)
 
 
+def lock(path, _agent, _site):
+    """Waits the ten minutes out: the agent's clock is the kernel's."""
+    global step
+    (home / "config/springchick/config.toml").write_text('[main]\nlocker = "sc-lock"\n[vault]\nlock_after = "10m"\n')
+
+    def kept():
+        got = subprocess.run([CLI, "show", "-q", "-s", "-a", "Password", path, "localhost"],
+                             input=PASSWORD + "\n", text=True, env=env, capture_output=True)
+        return got.stdout.strip()
+
+    def again():
+        came = {heard.get(timeout=15)["kind"] for _ in range(2)}
+        if came != {"open", "focus"}:
+            raise SystemExit(f"the page said {came}")
+
+    step = "login"
+    keys("Return")
+    sign_in("fox", "redden")
+    again()
+    press_green("save")
+    password(PASSWORD)
+    until("the login is saved", lambda: kept() == "redden", 8)
+    keys("Return")
+    said("login")
+    time.sleep(0.6)
+    fill()
+    check("a vault just used fills in with one press", said("changed")["password"] == "redden")
+    keys("Return")
+    said("in")
+    again()
+
+    time.sleep(10 * 60 + 2)
+    keys("Return")
+    said("login")
+    time.sleep(0.6)
+    fill()
+    until("a finger is read", lambda: hand("Touch", "string:verify-retry-scan"))
+    picture("20-locked-fill")
+    check("after ten minutes nothing is filled in without a finger", heard.empty())
+    keys("Escape")
+    time.sleep(0.5)
+    keys(*"fox", "Tab", *"newden", "Return")
+    check("Escape gives the page its keyboard back", said("in")["password"] == "newden")
+    again()
+    press_green("update")
+    until("a finger is read", lambda: hand("Touch", "string:verify-retry-scan"))
+    picture("21-locked-update")
+    check("nor is anything saved", kept() == "redden")
+    touch("verify-match")
+    until("the update is saved", lambda: kept() == "newden", 8)
+    check("a finger opens it, with no password typed", True)
+    keys("Return")
+    said("login")
+    time.sleep(0.6)
+    fill()
+    check("and it is open again", said("changed")["password"] == "newden")
+
+
 def mine():
     """The trial's processes, known by the runtime folder made for it."""
     mark = f"XDG_RUNTIME_DIR={run_dir}".encode()
@@ -512,7 +570,7 @@ def mine():
 
 try:
     desk()
-    trial({"passkeys": passkeys, "logins": logins}[sys.argv[5]])
+    trial({"passkeys": passkeys, "logins": logins, "lock": lock}[sys.argv[5]])
 finally:
     for log in run_dir.glob("webxy/*.log"):
         shutil.copy(log, OUT)

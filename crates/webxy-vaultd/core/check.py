@@ -55,7 +55,9 @@ def passwords(ask, cli, vault, check):
         got = names(origin)
         check(f"logins for {origin or 'nothing'}: {want}", got == want, got)
 
-    first = ask("logins", origin="https://login.shop.test")["accounts"][0]["id"]
+    first = ask("logins", origin="https://login.shop.test")["accounts"][0]
+    check("a login comes with its entry's title", first["title"] == "Exact", first)
+    first = first["id"]
     check("no password comes with the names", "-pw" not in json.dumps(ask("logins", origin="https://login.shop.test")))
     got = ask("login", origin="https://login.shop.test", id=first)
     check("a login is given for its site", got.get("login") == {"name": "exact", "password": "exact-pw"}, got)
@@ -170,7 +172,7 @@ def trial(alg):
         for name, allowed in (("by its id", [made["id"]]), ("with no id given", [])):
             asked = request(allowed=allowed)
             got = find("get", asked)
-            check(f"it is found {name}", got.get("accounts") == [{"id": made["id"], "name": "tester"}], got)
+            check(f"it is found {name}", got.get("accounts") == [{"id": made["id"], "name": "tester", "title": f"{RP} (Passkey)"}], got)
             answer = ask("finish", credential=made["id"]).get("response", {}).get("response")
             if not answer:
                 check(f"it signs {name}", False)
