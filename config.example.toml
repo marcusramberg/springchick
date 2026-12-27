@@ -154,7 +154,7 @@ zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 
 [vault]
 
-lock_after = "restart"
+lock_after = "24h"
 
 [bar]
 

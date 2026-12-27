@@ -1081,8 +1081,8 @@ fn is_memory_size(s: &str) -> bool {
 fn parse_vault_lock(raw: Option<RawVault>) -> VaultLock {
     let lock_after = raw.and_then(|vault| vault.lock_after);
     match lock_after.as_ref().map(toml::Value::as_str) {
-        None | Some(Some("restart")) => VaultLock::Restart,
-        Some(Some("24h")) => VaultLock::Day,
+        Some(Some("restart")) => VaultLock::Restart,
+        None | Some(Some("24h")) => VaultLock::Day,
         Some(Some("10m")) => VaultLock::TenMinutes,
         Some(_) => {
             warn!("[vault] lock_after must be \"10m\", \"24h\" or \"restart\"; taken as \"10m\"");
@@ -2655,8 +2655,8 @@ mod tests {
     #[test]
     fn a_vault_lock_that_is_misspelled_is_the_shortest() {
         let p = |s: &str| Config::parse(&format!("[vault]\nlock_after = {s}\n")).vault_lock;
-        assert_eq!(Config::parse("").vault_lock, VaultLock::Restart);
-        assert_eq!(Config::defaults().vault_lock, VaultLock::Restart);
+        assert_eq!(Config::parse("").vault_lock, VaultLock::Day);
+        assert_eq!(Config::defaults().vault_lock, VaultLock::Day);
         assert_eq!(p("\"restart\""), VaultLock::Restart);
         assert_eq!(p("\"24h\""), VaultLock::Day);
         for text in ["\"10m\"", "\"10min\"", "10"] {
