@@ -113,6 +113,36 @@ pub fn lock_session() {
     });
 }
 
+/// The session's `LockedHint`, for programs that keep secrets only while the
+/// screen is open. One thread, so that a lock and an unlock arrive in order.
+pub fn hint_locked(locked: bool) {
+    static TO: std::sync::OnceLock<Sender<bool>> = std::sync::OnceLock::new();
+    let to = TO.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for locked in rx {
+                let call = Connection::new_system().and_then(|conn| {
+                    conn.with_proxy(
+                        SERVICE,
+                        "/org/freedesktop/login1/session/auto",
+                        CALL_TIMEOUT,
+                    )
+                    .method_call::<(), _, _, _>(
+                        "org.freedesktop.login1.Session",
+                        "SetLockedHint",
+                        (locked,),
+                    )
+                });
+                if let Err(e) = call {
+                    warn!(%e, locked, "logind did not take the session's lock hint");
+                }
+            }
+        });
+        tx
+    });
+    let _ = to.send(locked);
+}
+
 /// logind's `Suspend`, `Reboot` or `PowerOff`, as `systemctl` asks for them.
 /// Not interactive: no polkit prompt has anywhere to show.
 pub fn power(method: &'static str) {
