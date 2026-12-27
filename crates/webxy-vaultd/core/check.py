@@ -175,7 +175,13 @@ def entries(ask, cli, vault, check):
     keyed = next(e for e in ask("list")["entries"] if "passkey" in e)
     held = "/".join(("Recycle Bin", keyed["title"]))
     credential = shown(keyed["title"], "KPEX_PASSKEY_CREDENTIAL_ID")
+    def signs_in():
+        found = ask("find", kind="get", origin=ORIGIN, publicKey={"challenge": b64(b"x" * 32), "rpId": RP})
+        return credential[0] in [one["id"] for one in found["accounts"]]
+
+    before = signs_in()
     ask("remove", id=keyed["id"])
+    check("a deleted login's passkey no longer signs in", before and not signs_in())
     check("and a login's passkey goes there with it", credential and shown(held, "KPEX_PASSKEY_CREDENTIAL_ID") == credential, credential)
 
     seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
