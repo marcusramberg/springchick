@@ -81,6 +81,10 @@ class Sensor(dbus.service.Object):
             device.VerifyStatus(result, not result.startswith("verify-retry"))
         return device.reading
 
+    @dbus.service.method("trial.Hand", out_signature="b")
+    def Reads(self):
+        return device.reading
+
     @dbus.service.method("trial.Hand")
     def AskToLock(self):
         real.Lock()

@@ -207,7 +207,7 @@ impl Tool {
     fn take(&mut self, model: Option<Model>) {
         let why = model.as_ref().and_then(|model| model.absent.clone());
         self.unlisted = model.as_ref().is_some_and(|model| model.unlisted);
-        self.vanished |= why.is_some() && self.why.is_none();
+        self.vanished = why.is_some() && (self.vanished || self.why.is_none());
         self.absent = why.as_ref().map(|why| {
             let title = model.as_ref().map_or(&self.manifest.name, |m| &m.title);
             notice(title, why.clone())
@@ -1540,6 +1540,12 @@ mod tests {
         assert_eq!(shown.verbs.len(), 1);
         // Said again, it is no news.
         drawer.tools[0].take(said(stopped));
+        assert!(!drawer.tools[0].vanished);
+
+        // Stopped and started within one frame, the drawer stays.
+        drawer.tools[0].take(said(running));
+        drawer.tools[0].take(said(stopped));
+        drawer.tools[0].take(said(running));
         assert!(!drawer.tools[0].vanished);
 
         // With no Tailscale on the machine there is nothing to list.
