@@ -19,15 +19,12 @@ use sc_rex::view::Kind;
 use tracing::{info, warn};
 
 use crate::launcher::spawn_command;
-use crate::opening::{By, Opening};
+use crate::opening::{By, Opening, TOKEN_LIFE};
 use crate::provenance::Origin;
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
-
-/// How long a token from [`State::origin_token`] waits for a window.
-const ORIGIN_TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl State {
     pub(crate) fn handle_return_home(&mut self) {
@@ -316,6 +313,8 @@ impl State {
     pub(crate) fn poll_launching(&mut self) {
         // Every launch outcome funnels through here, so reap here.
         keybinds::reap(&mut self.children);
+        self.xdg_activation_state
+            .retain_tokens(|_, data| data.timestamp.elapsed() < TOKEN_LIFE);
 
         if !self.uninstalling.is_empty() {
             let before = self.uninstalling.len();
@@ -361,7 +360,7 @@ impl State {
     fn named_opening(&self, surface: &WlSurface) -> Option<Opening> {
         let token = XdgActivationToken::from(self.pending_activation.get(surface)?.clone());
         let data = self.xdg_activation_state.data_for_token(&token)?;
-        Some(self.token_opening(&token, data, None)?.1)
+        self.token_opening(&token, data, None)
     }
 
     /// Where a client's new window came from.
@@ -373,26 +372,13 @@ impl State {
     }
 
     /// A token for `XDG_ACTIVATION_TOKEN` whose origin is the window process
-    /// `pid` runs in. Tokens no window took are dropped after a while.
+    /// `pid` runs in.
     pub(crate) fn origin_token(&mut self, pid: u32) -> Option<String> {
-        let Origin::Window(origin) = self.origin_of_pid(pid) else {
+        let origin @ Origin::Window(_) = self.origin_of_pid(pid) else {
             return None;
         };
-        let surface = self
-            .toplevels
-            .get(origin)?
-            .as_ref()?
-            .surface
-            .wl_surface()
-            .clone();
-        let stale = |d: &XdgActivationTokenData| {
-            d.surface.is_some() && d.timestamp.elapsed() > ORIGIN_TOKEN_LIFE
-        };
-        self.xdg_activation_state.retain_tokens(|_, d| !stale(d));
-        let data = XdgActivationTokenData {
-            surface: Some(surface),
-            ..Default::default()
-        };
+        let data = XdgActivationTokenData::default();
+        data.user_data.insert_if_missing_threadsafe(|| origin);
         let (token, _) = self.xdg_activation_state.create_external_token(data);
         Some(token.as_str().to_string())
     }

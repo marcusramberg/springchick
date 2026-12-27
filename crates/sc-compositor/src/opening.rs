@@ -22,6 +22,9 @@ use crate::workspaces::RowId;
 /// it came from.
 const JUST_OPENED: Duration = Duration::from_secs(5);
 
+/// How long a token is good for.
+pub(crate) const TOKEN_LIFE: Duration = Duration::from_secs(120);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     /// Forward, right of the focused window, or `left_of` this one while
@@ -88,6 +91,22 @@ fn forward(by: By, in_front: bool, agent: bool) -> bool {
         By::Program => in_front && !agent,
         By::Launch => !agent,
     }
+}
+
+/// Whether a client's token counts. `made_in` is the window it names, which
+/// [`State::token_opening`] judges it by; `in_use`, the person is in its
+/// client.
+pub(crate) fn heard(made_in: Option<ToplevelId>, in_use: bool) -> bool {
+    made_in.is_some() || in_use
+}
+
+/// Where a token was made, if it says, and who by.
+fn made(data: &XdgActivationTokenData) -> Option<(Origin, By)> {
+    let by = match data.serial {
+        Some(_) => By::Press,
+        None => By::Program,
+    };
+    Some((*data.user_data.get()?, by))
 }
 
 /// Whether the program that said so of itself is still there: by its
@@ -243,27 +262,21 @@ impl State {
         last.map(|(id, _)| id)
     }
 
-    /// What a token says of the window it is presented for, `id` if that is
-    /// open: the window it was made in, and how what that opens is to open. A
-    /// launch's own token was made in none.
+    /// How the window a token is presented for is to open, `id` if that is
+    /// open, when the token says.
     pub(crate) fn token_opening(
         &self,
         token: &XdgActivationToken,
         data: &XdgActivationTokenData,
         id: Option<ToplevelId>,
-    ) -> Option<(Option<ToplevelId>, Opening)> {
+    ) -> Option<Opening> {
         let mut launches = self.launching.iter();
         if let Some(launch) = launches.find(|l| l.token == token.as_str()) {
-            return Some((None, launch.opening));
+            return Some(launch.opening);
         }
-        let origin = self.toplevel_id(data.surface.as_ref()?)?;
-        let by = match data.serial {
-            Some(_) => By::Press,
-            None => By::Program,
-        };
+        let (origin, by) = made(data)?;
         let front = id.map_or(self.in_front(), |id| self.in_front_but_for(id));
-        let opening = self.opening_from(Origin::Window(origin), by, front);
-        Some((Some(origin), opening))
+        Some(self.opening_from(origin, by, front))
     }
 
     /// Puts window `id` on its workspace as its opening says.
@@ -350,14 +363,9 @@ impl State {
     /// Window `id` is open, and only now its token names the window it came
     /// from: a browser that was running, a client that activates after its
     /// first commit. Whether it moved to where that has it open, `to`.
-    pub(crate) fn reopen(
-        &mut self,
-        id: ToplevelId,
-        origin: Option<ToplevelId>,
-        to: Opening,
-    ) -> bool {
+    pub(crate) fn reopen(&mut self, id: ToplevelId, to: Opening) -> bool {
         // A block's place is its session's to say.
-        if origin == Some(id) || self.is_kept_by_rex(id) {
+        if to.origin() == Some(id) || self.is_kept_by_rex(id) {
             return false;
         }
         let Some(Some(tl)) = self.toplevels.get_mut(id) else {
@@ -422,6 +430,34 @@ mod tests {
     fn a_link_the_person_presses_in_an_agent_s_terminal_comes_forward() {
         assert!(forward(By::Press, true, AGENT));
         assert!(!forward(By::Press, false, AGENT));
+    }
+
+    #[test]
+    fn a_token_that_names_its_window_is_heard_from_an_app_the_person_is_not_in() {
+        assert!(heard(Some(3), false));
+        assert!(heard(Some(3), true));
+    }
+
+    #[test]
+    fn a_token_that_names_no_window_is_heard_only_from_the_app_the_person_is_in() {
+        assert!(heard(None, true));
+        assert!(!heard(None, false));
+    }
+
+    #[test]
+    fn a_token_is_made_where_it_says_whatever_became_of_that_window() {
+        let data = XdgActivationTokenData::default();
+        assert_eq!(made(&data), None);
+        data.user_data.insert_if_missing(|| Origin::Window(3));
+        assert_eq!(data.surface, None);
+        assert_eq!(made(&data), Some((Origin::Window(3), By::Program)));
+    }
+
+    #[test]
+    fn a_launch_s_token_is_good_for_as_long_as_its_window_is_waited_for() {
+        assert!(TOKEN_LIFE > provenance::PULSE);
+        assert!(TOKEN_LIFE > sc_rex::page::PATIENCE);
+        assert!(TOKEN_LIFE > sc_web::browser::PATIENCE);
     }
 
     #[test]
