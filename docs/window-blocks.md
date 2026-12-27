@@ -9,10 +9,10 @@ workspace is that session. There are three kinds:
 | A web page | `com.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
 | Any other | `com.fjordxy.wayland.window` | the app itself | only where the app runs |
 
-A terminal or a page is the server's: it is there before its window and stays
-after it. The block of any other window is a note about it. The server is told
-the app, the title and the machine, and never what the window shows.
-A picture-in-picture panel is on no workspace and is no block.
+A terminal or a page is the server's, and its window only shows it. The block
+of any other window is a note about it: the server is told the app, the title
+and the machine, and never what the window shows. A picture-in-picture panel
+is on no workspace and is no block.
 
 ## Setting it up
 
@@ -91,9 +91,7 @@ alone.
 
 ## Closing
 
-- A window that closes takes its block along, unless it is a terminal or a
-  page, which its session keeps. The last terminal or page of a session closed
-  by hand closes the ones closed before it: nothing would bring them back.
+- A window you close takes its block along: a terminal's shell ends with it.
 - A block closed on the server closes its window. An app may refuse, to ask
   about unsaved work: the window stays and gets a new block.
 - A session with no window left ends after two seconds.

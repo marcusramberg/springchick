@@ -437,8 +437,7 @@ impl State {
         }
     }
 
-    /// Opens the blocks of a session the search found that aren't open yet,
-    /// on a workspace of the session's own.
+    /// Opens a session the search found on a workspace of its own.
     pub(crate) fn attach_session(&mut self, id: &str) {
         let mut found = self.rex.servers.found.iter();
         let Some(found) = found.find(|f| f.session.id == id).cloned() else {

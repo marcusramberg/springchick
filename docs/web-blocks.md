@@ -485,10 +485,6 @@ that is said and the address opens in a plain window of webxy. So does a link
 another program opens. `webxy` itself goes nowhere with a path or an address
 of another scheme (`file:`, `mailto:`): it is not searched for.
 
-- Closing a page's window by hand closes the window only, as with a
-  terminal: the block stays in its session, and no window comes back for it
-  until the session is attached again (a restart of springchick attaches
-  it). Closing the last of a session's terminals and pages closes them all.
 - A block that is closed on its server (`rex block close`), or taken out of
   every window there, has its window closed: `webxy` closes it on
   `block_closed`, and springchick asks the toplevel to close. It never stops
@@ -536,8 +532,8 @@ and an omnibar row that has since gone; several pages asked for at once, with a 
 focus and without, each window its own block's; one host, one drawing
 process and one hold on the storage for all of them; `navigate` and the
 page's own address field, each told to the block; `rex block close` closing
-one column; closing a window by hand leaving its block, and the last one
-ending the session; a restart bringing terminals and pages back; the page
+one column; closing a window by hand, and the last one ending the session;
+a restart bringing terminals and pages back; the page
 whose `webxy` started the host closed and a new page opened after; a `webxy`
 slow to show its window; a plain `webxy` joining the host; a layout as the
 package installs it, with `webxy` a wrapper around `.webxy-wrapped`.

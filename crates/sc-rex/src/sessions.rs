@@ -139,7 +139,7 @@ pub enum Said {
 
 #[derive(Debug)]
 pub enum Event {
-    /// Open the session's blocks that aren't open yet.
+    /// Open the session's blocks.
     Attach {
         id: String,
         about: Attached,
@@ -301,13 +301,6 @@ const ALL: Shuts = |_| true;
 const KEPT: Shuts = |kind| kind.is_some_and(Kind::portable);
 const NONE: Shuts = |_| false;
 
-/// The blocks in `seen` that aren't in `known`, in `seen`'s order.
-fn unknown_blocks(known: &[Block], seen: Vec<Block>) -> Vec<Block> {
-    seen.into_iter()
-        .filter(|b| !known.iter().any(|k| k.id == b.id))
-        .collect()
-}
-
 /// Whether a watch's `label` renames the session: none of ours is on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
     session.endpoint == endpoint
@@ -389,7 +382,7 @@ impl Sessions {
             Event::Relabel { session, label } => self.relabel(session, label),
             Event::Arrange { session, how } => self.arrange(session, how),
             Event::End(session) => self.end(session),
-            Event::Closing { session, block } => self.close_by_hand(session, &block, open),
+            Event::Closing { session, block } => self.close_by_hand(session, block),
             Event::Closed { session, block } => self.closed(session, block, open),
             Event::Title {
                 session,
@@ -484,16 +477,12 @@ impl Sessions {
     }
 
     fn attach(&mut self, id: &str, about: Attached, why: Why) -> Vec<Effect> {
-        let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
-        // One still closing after it was ended is not the one attached now.
-        match self.attached.get_mut(id) {
-            Some(known) if known.ended.is_none() => {
-                let new = unknown_blocks(&known.blocks, about.blocks);
-                known.blocks.extend(new);
-            }
-            Some(known) => *known = about,
-            None => drop(self.attached.insert(id.to_owned(), about)),
+        let known = self.attached.get(id);
+        if known.is_some_and(|known| known.ended.is_none()) {
+            return Vec::new();
         }
+        let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
+        self.attached.insert(id.to_owned(), about);
         let mut effects = Vec::new();
         if !self.watches.contains_key(&endpoint) {
             effects.push(Effect::Watch(endpoint));
@@ -573,8 +562,8 @@ impl Sessions {
                     blocks: restacked,
                 });
             }
-            let mut new = unknown_blocks(&session.blocks, blocks);
-            new.retain(|b| !seen.closed.contains(&b.id));
+            let mut new = blocks;
+            new.retain(|b| session.block(&b.id).is_none() && !seen.closed.contains(&b.id));
             session.blocks.extend(new.iter().cloned());
             for block in new {
                 let key = (endpoint.to_owned(), block.id);
@@ -689,33 +678,12 @@ impl Sessions {
         shut
     }
 
-    /// The last window here on a terminal or a page closes all of those: one
-    /// closed before is running still, with no window left to come back from.
-    /// So does the last of all, an app's. An app may refuse to close, so its
-    /// own block waits for its window. The watch ends an emptied session.
-    fn close_by_hand(
-        &self,
-        session: String,
-        block: &str,
-        open: &[(String, String)],
-    ) -> Vec<Effect> {
-        let Some(about) = self.attached.get(&session).filter(|a| a.ended.is_none()) else {
-            return Vec::new();
-        };
-        let portable = |id: &str| about.block(id).is_some_and(|b| b.kind.portable());
-        let counts = |id: &str| portable(id) || !portable(block);
-        let mut left = open.iter().filter(|(s, b)| *s == session && b != block);
-        if about.block(block).is_none() || left.any(|(_, b)| counts(b)) {
-            return Vec::new();
-        }
-        let running = about.blocks.iter().filter(|b| b.kind.portable());
-        let close = |b: &Block| Ask::Close {
-            session: session.clone(),
-            block: b.id.clone(),
-        };
-        running
-            .filter_map(|b| self.ask(about.endpoint.clone(), close(b)))
-            .collect()
+    /// An app may refuse to close, so its block waits for its window.
+    fn close_by_hand(&self, session: String, block: String) -> Vec<Effect> {
+        let about = self.attached.get(&session).filter(|a| a.ended.is_none());
+        let shown = about.filter(|a| a.block(&block).is_some_and(|b| b.kind.portable()));
+        let asked = shown.and_then(|a| self.ask(a.endpoint.clone(), Ask::Close { session, block }));
+        asked.into_iter().collect()
     }
 
     /// A session is attached while a window of it is here or on its way.
@@ -1241,17 +1209,12 @@ mod tests {
     }
 
     #[test]
-    fn a_session_attached_again_opens_what_is_new_and_is_as_it_was_known() {
+    fn a_session_attached_already_is_as_it_was_known() {
         let mut desk = desk();
-        let more = Attached {
-            blocks: vec![page("block:p"), block("block:1")],
-            ..about("renamed", FOX, &[])
-        };
-        desk.attach(A, more);
-        let known = desk.sessions.get(A).unwrap();
-        assert_eq!(known.name, "one");
-        assert_eq!(desk.blocks(A), ["block:1", "block:2", "block:p"]);
-        assert_eq!(desk.sessions.get(A).unwrap().blocks[2].kind, Kind::Web);
+        let again = about("renamed", FOX, &["block:1", "block:9"]);
+        assert!(desk.attach(A, again).is_empty(), "its watch tells the rest");
+        assert_eq!(desk.sessions.get(A).unwrap().name, "one");
+        assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
     }
 
     #[test]
@@ -1425,36 +1388,20 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_last_terminal_by_hand_closes_the_ones_left_running() {
+    fn a_terminal_or_a_page_takes_its_block_along_only_when_closed_by_hand() {
         let mut desk = desk();
-        assert!(desk.close_by_hand(A, "block:1").is_empty(), "one is left");
+        let kept = || vec![block("block:1"), page("block:p"), app("block:theirs")];
+        let mut all = kept();
+        all.push(block("block:2"));
+        desk.shows(A, all, &[]);
+        assert!(desk.closed("block:2").is_empty(), "as at logout");
+        for closed in ["block:1", "block:p"] {
+            assert_eq!(desk.close_by_hand(A, closed), [close(A, closed)]);
+        }
         desk.closed("block:1");
-        let all = [close(A, "block:1"), close(A, "block:2")];
-        assert_eq!(desk.close_by_hand(A, "block:2"), all);
-        desk.app(A, "block:maps");
-        assert_eq!(desk.close_by_hand(A, "block:2"), all, "beside an app too");
+        assert!(desk.shows(A, kept(), &[]).is_empty(), "yet to be told");
+        assert!(desk.close_by_hand(A, "block:none").is_empty());
         assert!(desk.close_by_hand("session:none", "block:1").is_empty());
-    }
-
-    #[test]
-    fn an_app_closed_by_hand_closes_terminals_only_when_no_window_is_left() {
-        let mut desk = desk();
-        desk.app(B, "block:maps");
-        assert!(desk.close_by_hand(B, "block:maps").is_empty());
-        desk.closed("block:3");
-        assert_eq!(
-            desk.close_by_hand(B, "block:maps"),
-            [close(B, "block:3")],
-            "its own block goes when its window does: it may refuse"
-        );
-    }
-
-    #[test]
-    fn a_window_closed_by_hand_closes_no_block_of_another_desktop_s_window() {
-        let mut desk = desk();
-        let theirs = vec![block("block:3"), app("block:theirs")];
-        assert!(desk.shows(B, theirs, &[]).is_empty());
-        assert_eq!(desk.close_by_hand(B, "block:3"), [close(B, "block:3")]);
     }
 
     #[test]
@@ -1473,6 +1420,10 @@ mod tests {
         let mut desk = desk();
         desk.app(B, "block:maps");
         assert_eq!(desk.blocks(B), ["block:3", "block:maps"]);
+        assert!(
+            desk.close_by_hand(B, "block:maps").is_empty(),
+            "it may refuse"
+        );
         assert_eq!(desk.closed("block:maps"), [close(B, "block:maps")]);
         assert_eq!(desk.blocks(B), ["block:3"]);
         desk.app(B, "block:gimp");
@@ -1880,10 +1831,7 @@ mod tests {
         assert_eq!(desk.seen(FOX, run), [opens(A, "block:run", ELSEWHERE)]);
         assert_eq!(desk.blocks(A), ["block:1", "block:2", "block:run"]);
         desk.closed("block:run");
-        assert!(
-            desk.seen(FOX, run).is_empty(),
-            "closed here, it stays closed"
-        );
+        assert!(desk.seen(FOX, run).is_empty(), "its window went by itself");
     }
 
     #[test]
@@ -2046,22 +1994,6 @@ mod tests {
         assert!(!takes_label(&session, FOX, ""));
         session.labelling = 1;
         assert!(!takes_label(&session, FOX, "play"));
-    }
-
-    #[test]
-    fn a_watch_brings_only_blocks_not_known_here() {
-        let known = [block("a"), block("closed-here")];
-        let seen = vec![
-            block("a"),
-            block("run"),
-            block("closed-here"),
-            block("run-2"),
-        ];
-        let ids: Vec<String> = unknown_blocks(&known, seen)
-            .into_iter()
-            .map(|b| b.id)
-            .collect();
-        assert_eq!(ids, ["run", "run-2"]);
     }
 
     #[test]

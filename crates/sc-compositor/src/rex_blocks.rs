@@ -306,10 +306,8 @@ impl State {
         true
     }
 
-    /// Opens a terminal app from the catalog in a block on this machine, so
-    /// it lives in the server's session: it stays when its window goes,
-    /// comes back when the desktop does, and is resumed after a restart if it
-    /// asks to be. False leaves it to a plain terminal.
+    /// Opens a terminal app from the catalog in a block on this machine.
+    /// False leaves it to a plain terminal.
     pub(crate) fn rex_app(&mut self, app: App, opening: Opening) -> bool {
         let row = self.row_for(opening);
         let here = self.rex_here().filter(|here| Path::new(here).exists());
