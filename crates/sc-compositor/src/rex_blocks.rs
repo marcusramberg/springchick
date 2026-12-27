@@ -138,6 +138,11 @@ impl Blocks {
         makings.chain(windows)
     }
 
+    /// Whether something new was asked for on the workspace.
+    pub(crate) fn asked_on(&self, row: RowId) -> bool {
+        self.makings.values().any(|m| m.row == row)
+    }
+
     fn lets_be(&self, endpoint: &str, now: Instant) -> bool {
         self.refused.get(endpoint).is_some_and(|until| now < *until)
     }
@@ -608,19 +613,20 @@ impl State {
     }
 
     fn know_block(&mut self, session: &str, block: &str, label: String, kind: Kind) {
+        let (session, id) = (session.to_owned(), block.to_owned());
+        self.rex.open.insert((session.clone(), id.clone()));
         let block = Block {
-            id: block.to_owned(),
+            id,
             label,
             kind,
             over: None,
             alone: true,
         };
-        let session = session.to_owned();
         self.rex_take(Event::Made { session, block });
     }
 
-    /// Window `id` is the block made for it, unless it closed or got another
-    /// meanwhile.
+    /// Window `id` is the block made for it, if its workspace is that session
+    /// still.
     fn window_made(&mut self, id: ToplevelId, session: String, made: Result<String, Unmade>) {
         let block = match made {
             Ok(block) => block,
@@ -632,9 +638,10 @@ impl State {
                 return;
             }
         };
-        let open = matches!(self.toplevels.get(id), Some(Some(_)));
-        if !open || self.rex_windows.contains_key(&id) {
-            return self.rex_take(Event::Closed { session, block });
+        let on = self.workspaces.row_of_any(&[id]);
+        let on = on.and_then(|row| self.workspaces.session_at(row));
+        if on != Some(session.as_str()) {
+            return;
         }
         let kind = Kind::Wayland;
         let shown = Shown {

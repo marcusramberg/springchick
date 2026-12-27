@@ -227,10 +227,11 @@ impl Workspaces {
     }
 
     /// Whether Rex session `session` has a workspace that is there without
-    /// it: a locked one, or one with a window, whose block may be on its way.
-    pub fn stays(&self, session: &str) -> bool {
+    /// it: a locked one, one with a window, whose block may be on its way, or
+    /// one that something was `asked` for on.
+    pub fn stays(&self, session: &str, asked: impl Fn(RowId) -> bool) -> bool {
         let row = self.row_of_session(session).map(|row| &self.rows[row]);
-        row.is_some_and(|row| row.locked || !row.windows.is_empty())
+        row.is_some_and(|row| row.locked || !row.windows.is_empty() || asked(row.id))
     }
 
     /// The workspace that is Rex session `session`, else the locked one with
@@ -1780,18 +1781,20 @@ mod tests {
     }
 
     #[test]
-    fn a_session_s_workspace_stays_while_it_has_a_window_or_is_locked() {
+    fn a_session_s_workspace_stays_while_it_has_a_window_or_awaits_one_or_is_locked() {
         let mut w = with(&[1]);
         w.host("s:1", "chat", Some(w.current_id()));
         w.host("s:2", "more", None);
-        assert!(w.stays("s:1"));
-        assert!(!w.stays("s:2"), "its windows are yet to come");
-        assert!(!w.stays("s:3"), "it has no workspace");
+        assert!(w.stays("s:1", |_| false));
+        assert!(!w.stays("s:2", |_| false), "its windows are yet to come");
+        assert!(!w.stays("s:3", |_| true), "it has no workspace");
         w.go_to(1);
+        let row = w.current_id();
+        assert!(w.stays("s:2", |asked| asked == row));
         w.toggle_lock();
-        assert!(w.stays("s:2"));
+        assert!(w.stays("s:2", |_| false));
         w.toggle_lock();
-        assert!(!w.stays("s:2"));
+        assert!(!w.stays("s:2", |_| false));
     }
 
     #[test]

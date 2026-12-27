@@ -97,9 +97,9 @@ pub(crate) struct Rex {
     pub blocks: Blocks,
     pub term: crate::term_link::TermLink,
     pub pages: crate::rex_page::Pages,
-    /// The session and block of each window, here or on its way, that the
-    /// sessions are yet to be told went.
-    open: HashSet<(String, String)>,
+    /// The session and block of each window, here or on its way, and of each
+    /// block made here, that the sessions are yet to be told went.
+    pub open: HashSet<(String, String)>,
     /// The window that said no, and when.
     pub shake: Option<(ToplevelId, Instant)>,
     /// What the last frame was told to draw.
@@ -198,8 +198,6 @@ impl State {
         let now = Instant::now();
         self.poll_term(now);
         self.poll_pages(now);
-        // What is lacking is asked for first: nothing else keeps a session
-        // just made for a new block.
         self.rex_settle(now);
         self.rex_closed(now);
         let view = self.rex_view(now);
@@ -311,7 +309,8 @@ impl State {
             }
         }
         let open = |session: &str| self.rex_open().any(|(of, _)| of == session);
-        let stays = |session: &str| self.workspaces.stays(session);
+        let asked = |row| self.rex.blocks.asked_on(row);
+        let stays = |session: &str| self.workspaces.stays(session, asked);
         let left = self.rex.attached.unkept(open, stays);
         let attached = &self.rex.attached;
         let holds = |s: &str| attached.holds(s, now) && !left.iter().any(|left| left == s);
