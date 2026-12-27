@@ -290,7 +290,6 @@ const ALL: Shuts = |_| true;
 /// The terminals and pages, which the session keeps. An app stays, in
 /// another session.
 const KEPT: Shuts = |kind| kind.is_some_and(Kind::portable);
-const NONE: Shuts = |_| false;
 
 /// Whether a watch's `label` renames the session: none of ours is on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
@@ -515,7 +514,7 @@ impl Sessions {
                         let text = format!("{} was ended on {}", session.name, session.machine());
                         effects.push(Effect::Say(Said::News(text)));
                     }
-                    self.closing(id, NONE, open, now);
+                    session.ended = Some(now);
                 }
                 None => {}
             }
