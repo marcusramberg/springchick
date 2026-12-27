@@ -648,8 +648,6 @@ impl State {
         let row = rows[row].iter().filter_map(|w| self.rex_windows.get(w));
         let blocks = row.filter(|other| other.session == shown.session);
         let blocks: Vec<String> = blocks.map(|other| other.block.clone()).collect();
-        // Whether they are in that order already is the server's to say: what
-        // is known of the blocks here keeps the order they were attached in.
         if blocks.len() < 2 {
             return;
         }

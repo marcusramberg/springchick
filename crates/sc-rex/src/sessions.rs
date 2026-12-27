@@ -558,9 +558,14 @@ impl Sessions {
                     blocks: restacked,
                 });
             }
+            let order: Vec<String> = blocks.iter().map(|b| b.id.clone()).collect();
             let mut new = blocks;
             new.retain(|b| session.block(&b.id).is_none() && !seen.closed.contains(&b.id));
             session.blocks.extend(new.iter().cloned());
+            session.blocks.sort_by_key(|known| {
+                let place = order.iter().position(|id| *id == known.id);
+                place.unwrap_or(order.len())
+            });
             for block in new {
                 let key = (endpoint.to_owned(), block.id);
                 let elsewhere = open_in.get(&key).is_some_and(|from| *from != id);
@@ -1810,9 +1815,20 @@ mod tests {
         let mut desk = desk();
         let run: &[(&str, &[&str])] = &[(A, &["block:1", "block:run", "block:2"])];
         assert_eq!(desk.seen(FOX, run), [opens(A, "block:run", ELSEWHERE)]);
-        assert_eq!(desk.blocks(A), ["block:1", "block:2", "block:run"]);
         desk.closed("block:run");
         assert!(desk.seen(FOX, run).is_empty(), "its window went by itself");
+    }
+
+    #[test]
+    fn a_session_s_blocks_go_in_the_server_s_order_and_one_it_shows_not_yet_is_last() {
+        let mut desk = desk();
+        desk.app(A, "block:app");
+        let view: &[(&str, &[&str])] = &[(A, &["block:2", "block:split", "block:1"])];
+        desk.seen_with(FOX, view, &[("block:app", A)]);
+        assert_eq!(
+            desk.blocks(A),
+            ["block:2", "block:split", "block:1", "block:app"]
+        );
     }
 
     #[test]
@@ -1874,8 +1890,7 @@ mod tests {
         let mut desk = desk();
         let all = vec![block("block:1"), page("block:p"), block("block:2")];
         assert_eq!(desk.shows(A, all, &[]), [opens(A, "block:p", ELSEWHERE)]);
-        let known = &desk.sessions.get(A).unwrap().blocks;
-        assert_eq!(known.last().map(|b| b.kind), Some(Kind::Web));
+        assert_eq!(desk.sessions.get(A).unwrap().blocks[1].kind, Kind::Web);
     }
 
     #[test]
