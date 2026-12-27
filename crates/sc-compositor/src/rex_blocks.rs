@@ -265,16 +265,6 @@ impl State {
         cut.then(|| about.machine())
     }
 
-    /// The workspace what is opened so goes on.
-    fn row_for(&self, opening: Opening) -> usize {
-        let (_, current) = self.workspaces.layout();
-        match opening {
-            Opening::Behind(origin) => self.workspaces.row_of_any(&[origin]),
-            _ => None,
-        }
-        .unwrap_or(current)
-    }
-
     /// Whether window `id` may go to workspace `row` ([`place::may_go`]).
     pub(crate) fn may_move_to(&self, id: ToplevelId, row: usize) -> bool {
         let kept = self.rex_windows.get(&id).filter(|s| s.kind.portable());
@@ -303,14 +293,14 @@ impl State {
             return true;
         }
         let cmd = Some(cmd.to_owned());
-        self.rex_make(row, What::Shell { cmd }, Opening::FRONT);
+        self.rex_make(row, What::Shell { cmd }, self.opening_here());
         true
     }
 
     /// Opens a terminal app from the catalog in a block on this machine.
     /// False leaves it to a plain terminal.
     pub(crate) fn rex_app(&mut self, app: App, opening: Opening) -> bool {
-        let row = self.row_for(opening);
+        let row = self.row_for(&opening);
         let here = self.rex_here().filter(|here| Path::new(here).exists());
         let elsewhere = self
             .row_server(row)
@@ -330,7 +320,7 @@ impl State {
         opening: Opening,
     ) -> Result<(), String> {
         let url = page_address(url).ok_or(format!("{url} is not a web address"))?;
-        let row = self.row_for(opening);
+        let row = self.row_for(&opening);
         let here = || self.rex_here().filter(|here| Path::new(here).exists());
         if self.row_server(row).is_none() && here().is_none() {
             return Err("no Rex session on this workspace".into());
@@ -362,7 +352,7 @@ impl State {
             return self.say("rex", Said::News(text));
         }
         self.found_session(id, endpoint, host, None);
-        self.rex_make(row, What::Shell { cmd: None }, Opening::FRONT);
+        self.rex_make(row, What::Shell { cmd: None }, self.opening_here());
     }
 
     fn rex_make(&mut self, row: usize, what: What, opening: Opening) {

@@ -10,7 +10,7 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
 use smithay::wayland::text_input::TextInputSeat;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
-use smithay::wayland::xdg_activation::{XdgActivationToken, XdgActivationTokenData};
+use smithay::wayland::xdg_activation::XdgActivationToken;
 
 use sc_shell_model::persist;
 
@@ -19,7 +19,7 @@ use sc_rex::view::Kind;
 use tracing::{info, warn};
 
 use crate::launcher::spawn_command;
-use crate::opening::{By, Opening, TOKEN_LIFE};
+use crate::opening::{Asked, Opening, TOKEN_LIFE};
 use crate::provenance::Origin;
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
@@ -152,7 +152,7 @@ impl State {
             return;
         }
 
-        self.spawn_instance(app_id, origin, Opening::FRONT);
+        self.spawn_instance(app_id, origin, self.opening_here());
     }
 
     /// Whether a window of the app is open.
@@ -190,7 +190,7 @@ impl State {
     pub(crate) fn open_url(&mut self, url: &str, opening: Opening) {
         let browser = self.browser_for(url);
         let page = browser.is_some_and(|entry| sc_rex::page::is_browser(&entry.id));
-        if !page || self.rex_page(url, None, opening).is_err() {
+        if !page || self.rex_page(url, None, opening.clone()).is_err() {
             self.browse(url, opening);
         }
     }
@@ -232,7 +232,7 @@ impl State {
                     argv: command.argv,
                     cwd: command.cwd,
                 };
-                if self.rex_app(app, opening) {
+                if self.rex_app(app, opening.clone()) {
                     return;
                 }
             }
@@ -255,7 +255,7 @@ impl State {
         app_id: &str,
         opening: Opening,
     ) -> bool {
-        let token = self.mint_activation_token(app_id);
+        let token = self.token_for(opening);
         let scope = crate::launcher::next_scope(app_id);
         let socket = &self.wayland_socket;
         if let Some(child) = spawn_command(entry, command, socket, &token, scope.as_deref()) {
@@ -265,22 +265,11 @@ impl State {
                 child,
                 token,
                 started: std::time::Instant::now(),
-                opening,
                 block: None,
             });
             return true;
         }
         false
-    }
-
-    /// Tagged with our catalog id, which is what attribution needs back.
-    fn mint_activation_token(&mut self, app_id: &str) -> String {
-        let data = XdgActivationTokenData {
-            app_id: Some(app_id.to_string()),
-            ..Default::default()
-        };
-        let (token, _) = self.xdg_activation_state.create_external_token(data);
-        token.as_str().to_string()
     }
 
     /// Activation token for this surface first, then process ancestry (which
@@ -347,13 +336,6 @@ impl State {
         }
     }
 
-    /// How the token presented for `surface` has it open.
-    fn named_opening(&self, surface: &WlSurface) -> Option<Opening> {
-        let token = XdgActivationToken::from(self.pending_activation.get(surface)?.clone());
-        let data = self.xdg_activation_state.data_for_token(&token)?;
-        self.token_opening(&token, data, None)
-    }
-
     /// Where a client's new window came from.
     fn origin_of(&self, surface: &WlSurface) -> Origin {
         let client = surface.client();
@@ -377,30 +359,11 @@ impl State {
                 let tl = self.toplevels.get(t)?.as_ref()?;
                 let client = tl.surface.wl_surface().client()?;
                 let pid = client.get_credentials(&self.dh).ok()?.pid;
-                Some((self.beside(t)?, u32::try_from(pid).ok()?))
+                Some((t, u32::try_from(pid).ok()?))
             })
             .collect();
         let chain = provenance::inside(provenance::ancestry(pid), provenance::block_of);
         provenance::origin(&chain, &windows, provenance::block_of(pid))
-    }
-
-    /// The window to open beside for what comes from Rex `block`.
-    pub(crate) fn beside_block(&self, block: &str) -> Option<ToplevelId> {
-        let mut shown = self.rex_windows.iter();
-        if let Some((id, _)) = shown.find(|(_, s)| s.block == block) {
-            return self.beside(*id);
-        }
-        let mut coming = self.rex.term.coming.iter();
-        coming.find(|c| c.block.1 == block)?.opening.origin()
-    }
-
-    /// The window to open beside for what comes from window `id`. One that has
-    /// yet to come is nowhere, so the one it is from stands in.
-    pub(crate) fn beside(&self, id: ToplevelId) -> Option<ToplevelId> {
-        match self.awaiting_buffer.contains(&id) {
-            true => self.opened_from(id),
-            false => Some(id),
-        }
     }
 
     fn forget_token(&mut self, token: &str) {
@@ -422,19 +385,20 @@ impl State {
         // matches the catalog; `resolve_app_id` may still fix them.
         let coming = self.claim_coming(surface.wl_surface());
         // Read before a launch takes the token.
-        let named = self.named_opening(surface.wl_surface());
+        let presented = self.pending_activation.get(surface.wl_surface()).cloned();
         let claimed = match coming {
             Some(_) => None,
             None => self.claim_launch(surface.wl_surface()),
         };
-        let opening = match (&coming, &claimed) {
-            (Some(coming), _) => coming.opening,
-            (_, Some(launch)) => launch.opening,
-            _ => named.unwrap_or_else(|| {
-                let origin = self.origin_of(surface.wl_surface());
-                self.opening_from(origin, By::Program, self.in_front())
-            }),
+        let token = claimed.as_ref().map(|l| l.token.clone()).or(presented);
+        let opening = match &coming {
+            Some(coming) => Some(coming.opening.clone()),
+            None => token.and_then(|token| self.signed(&token)),
         };
+        let opening = opening.unwrap_or_else(|| {
+            let origin = self.origin_of(surface.wl_surface());
+            self.opening_by(origin, false)
+        });
         let id = self.toplevels.len();
         let kept = match (&coming, &claimed) {
             (Some(coming), _) => Some((coming.block.clone(), Kind::Terminal)),
@@ -490,6 +454,7 @@ impl State {
             shown_at: None,
             opening,
             opened_at: std::time::Instant::now(),
+            came_forward: false,
         }));
         if let Some(((session, block), kind)) = kept {
             match kind {
@@ -958,9 +923,11 @@ impl State {
         self.record_launch(&app_id);
         self.ui.retag_app(id, &app_id);
         if let Some(i) = launch {
-            let opening = self.launching[i].opening;
+            let opening = self.signed(&self.launching[i].token);
             self.end_launch(i);
-            self.reopen(id, opening);
+            if let Some(Opening::Asked(asked)) = opening {
+                self.reopen(id, asked);
+            }
         }
     }
 
@@ -969,8 +936,16 @@ impl State {
         let shown = |id: ToplevelId| self.toplevels.get(id)?.as_ref();
         let client = |tl: &AppToplevel| tl.surface.wl_surface().client();
         let tl = shown(id)?;
-        let from = tl.opening.origin().and_then(shown);
-        let from = from.map(|from| (from.app_id.as_str(), client(from) == client(tl)));
+        let Opening::Asked(Asked { by, .. }) = &tl.opening else {
+            return None;
+        };
+        let from = match by {
+            Origin::Unknown => None,
+            Origin::Window(by) => {
+                shown(*by).map(|by| (by.app_id.as_str(), client(by) == client(tl)))
+            }
+            Origin::Block(_) => Some(("", false)),
+        };
         let app = provenance::app_of(says, from)?;
         self.launching.iter().position(|l| l.app_id == app)
     }

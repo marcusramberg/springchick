@@ -77,8 +77,10 @@ pub(crate) struct AppToplevel {
     pub shown_at: Option<std::time::Instant>,
     /// For when it is placed ([`State::place`]).
     pub opening: Opening,
-    /// When it was registered, for [`State::reopen`].
+    /// When it was placed.
     pub opened_at: std::time::Instant,
+    /// Whether it came forward then.
+    pub came_forward: bool,
 }
 
 /// Spawned but not yet mapped; its icon pulses. Several can overlap ("new
@@ -91,7 +93,6 @@ pub(crate) struct Launching {
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,
-    pub opening: Opening,
     /// The session and block of a page, which it opens the window of.
     pub block: Option<(String, String)>,
 }

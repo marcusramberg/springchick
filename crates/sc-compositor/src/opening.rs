@@ -1,9 +1,8 @@
-//! Where a new window opens, and whether the screen goes to it. What the
-//! person opens goes right of the window they are in, and comes forward.
-//! What an agent opens goes right of the agent's own terminal, and the
-//! person stays where they are.
+//! Where a new window opens, and whether the screen goes to it: beside the
+//! window it was asked from, and forward while the person is still there,
+//! unless an agent asked.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sc_layout::Side;
 use sc_rex::program::Program;
@@ -15,101 +14,86 @@ use crate::layer_shell;
 use crate::provenance::{self, Origin};
 use crate::state::State;
 use crate::ui_state::{self, transition, OpenMode, ToplevelId, UiEvent, UiState};
-use crate::workspaces::RowId;
+use crate::workspaces::{Place, RowId};
 
-/// How long a window has just opened. It may still move to the origin its
-/// token names, and while it is in front the person has not left the window
-/// it came from.
+/// How long a window has just opened. It may still move to where its token
+/// was asked from, and while it is in front the person has not left the
+/// window it came from.
 const JUST_OPENED: Duration = Duration::from_secs(5);
 
 pub(crate) const TOKEN_LIFE: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
-    /// Forward, right of the focused window, or `left_of` this one while
-    /// that is the focused one. `from` the window it came from, if any did.
-    Front {
-        left_of: Option<ToplevelId>,
-        from: Option<ToplevelId>,
-    },
-    /// Right of this window, while the screen and the focus stay.
-    Behind(ToplevelId),
-    /// A block, where its session's layout has it.
-    Placed { front: bool },
+    Asked(Asked),
     /// A block of a session that was attached or came back on start, where
     /// the session's layout has it. A screen that is on the session, or on
     /// nothing, shows the session's first window.
     WithSession,
 }
 
-impl Opening {
-    pub(crate) const FRONT: Opening = Opening::Front {
-        left_of: None,
-        from: None,
+/// Who asked for a window, as it was then: by default nobody who is here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The person, when it is unknown.
+    pub by: Origin,
+    /// Where they were.
+    pub from: Option<Place>,
+    pub side: Side,
+    /// Whether the person was there.
+    pub there: bool,
+    pub agent: bool,
+    /// When, if it was the person.
+    pub at: Option<Instant>,
+}
+
+/// Where a window that just came forward was asked from, and when if it was
+/// by the person.
+type Came = (Place, Option<Instant>);
+
+/// Where a window opens and whether it comes forward, with the person
+/// `here`. `open` is where it was asked from, while that is there.
+fn judge(
+    asked: &Asked,
+    open: Option<Place>,
+    here: Place,
+    came: impl Fn(ToplevelId) -> Option<Came>,
+) -> (Option<Place>, bool) {
+    let there = open.map_or(asked.there, |from| is_in(from, here, asked.at, came));
+    let forward = there && !asked.agent;
+    let beside = match open {
+        Some(_) if forward => Some(here),
+        open => open.or(asked.from),
     };
-
-    /// The window that what opens so came from, if that is known.
-    pub(crate) fn origin(self) -> Option<ToplevelId> {
-        match self {
-            Opening::Front { from, .. } => from,
-            Opening::Behind(origin) => Some(origin),
-            Opening::Placed { .. } | Opening::WithSession => None,
-        }
-    }
+    (beside, forward)
 }
 
-/// Who had a window open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum By {
-    /// The person, by a press in the window it came from.
-    Press,
-    /// A program.
-    Program,
-}
-
-/// Whether the person, with window `front` in front, is in `origin`: the two
-/// are one, or `front` came forward `from` it, by way of others or not.
+/// Whether the person, `here`, is in `from`: the two are one, or the window
+/// they are in just came forward from it, by way of others or not, and is
+/// none that they asked for later than `at`.
 fn is_in(
-    origin: ToplevelId,
-    front: Option<ToplevelId>,
-    from: impl Fn(ToplevelId) -> Option<ToplevelId>,
+    from: Place,
+    here: Place,
+    at: Option<Instant>,
+    came: impl Fn(ToplevelId) -> Option<Came>,
 ) -> bool {
-    // A window can only be from an older one, but for a token that says else.
-    let older = |id: &ToplevelId| from(*id).filter(|from| from < id);
-    std::iter::successors(front, older).any(|id| id == origin)
-}
-
-/// Whether a window comes forward. `in_front`, the person is in the window
-/// it came from, which is an `agent`'s terminal or not.
-fn forward(by: By, in_front: bool, agent: bool) -> bool {
-    match by {
-        By::Press => in_front,
-        By::Program => in_front && !agent,
-    }
+    let back = |place: &Place| {
+        let Place::Window(id) = *place else {
+            return None;
+        };
+        let (from, _) = came(id).filter(|(_, asked)| *asked <= at)?;
+        // A window can only be from an older one, but for a token that says
+        // else.
+        let older = !matches!(from, Place::Window(other) if other >= id);
+        older.then_some(from)
+    };
+    std::iter::successors(Some(here), back).any(|place| place == from)
 }
 
 /// Whether a client's token counts. `made_in` is the window it names, which
-/// [`State::token_opening`] judges it by; `in_use`, the person is in its
-/// client.
+/// says what it opens is from there; `in_use`, the person is in its client.
 pub(crate) fn heard(made_in: Option<ToplevelId>, in_use: bool) -> bool {
     made_in.is_some() || in_use
-}
-
-/// What a token says of what it opens: where that is from, who by, and how
-/// it was to open `then`, as the token was made.
-struct Made {
-    origin: Origin,
-    by: By,
-    then: Opening,
-}
-
-/// How what comes from a window that is gone opens: as it was to while that
-/// was there, with the window that one was `from` in its place.
-fn outlived(then: Opening, from: impl Fn(ToplevelId) -> Option<ToplevelId>) -> Opening {
-    match then {
-        Opening::Behind(gone) => Opening::Behind(from(gone).unwrap_or(gone)),
-        then => then,
-    }
 }
 
 /// Whether the program that said so of itself is still there: by its
@@ -121,129 +105,151 @@ fn runs(program: &Program, here: bool, is_running: impl Fn(u32) -> bool) -> bool
     }
 }
 
-/// What `opening` comes to as the window is placed. `home` is a block's
-/// workspace, its session's, and `row_of` any window's.
-fn settled(
-    opening: Opening,
-    home: Option<usize>,
-    row_of: impl Fn(ToplevelId) -> Option<usize>,
-    focused: Option<ToplevelId>,
-) -> Opening {
-    let Opening::Behind(origin) = opening else {
-        return opening;
-    };
-    match (row_of(origin), home) {
-        (Some(_), None) => opening,
-        (Some(row), Some(home)) if row == home => opening,
-        (_, Some(_)) => Opening::Placed { front: false },
-        (None, None) => focused.map_or(Opening::FRONT, Opening::Behind),
-    }
-}
-
-/// Whether a window that opened as `was`, `age` ago, opens anew now that its
-/// token has it open as `to`. `unseen`, nobody has seen it where it is.
-fn reopens(was: Opening, to: Opening, unseen: bool, age: Duration) -> bool {
-    match (was, to) {
-        (Opening::Behind(_), _) => to != was && (unseen || age <= JUST_OPENED),
-        (Opening::Front { .. }, Opening::Behind(_)) => unseen,
-        _ => false,
+/// Whether a window that opened on a guess, `age` ago, opens anew as its
+/// token has it: `forward` or not, and beside `another` than it is.
+/// `came_forward` is what it did, and `unseen`, that nobody saw it there.
+fn reopens(came_forward: bool, forward: bool, another: bool, unseen: bool, age: Duration) -> bool {
+    match came_forward {
+        true => !forward && unseen,
+        false => (forward || another) && (unseen || age <= JUST_OPENED),
     }
 }
 
 impl State {
-    /// For what the person opens on `side` of the window they are in.
-    pub(crate) fn opening_on(&self, side: Side) -> Opening {
-        let left_of = match side {
-            Side::Left => self.workspaces.focused(),
-            Side::Right => None,
-        };
-        let from = None;
-        Opening::Front { left_of, from }
-    }
-
-    /// For what process `pid` asks for over the control socket.
-    pub(crate) fn opening_for(&self, pid: Option<u32>) -> Opening {
-        self.opening_from(self.origin_of_pid(pid), By::Program, self.in_front())
-    }
-
-    /// For a window from `origin`, as window `front` was in front.
-    pub(crate) fn opening_from(
-        &self,
-        origin: Origin,
-        by: By,
-        front: Option<ToplevelId>,
-    ) -> Opening {
-        let Some(origin) = self.shown(&origin) else {
-            let focused = self.workspaces.focused();
-            let focused = focused.filter(|_| origin != Origin::Unknown);
-            return focused.map_or(Opening::FRONT, Opening::Behind);
-        };
-        let in_front = is_in(origin, front, |id| self.came_from(id)) || self.pip(origin);
-        match forward(by, in_front, self.is_agent(origin)) {
-            true => Opening::Front {
-                left_of: None,
-                from: Some(origin),
-            },
-            false => Opening::Behind(origin),
-        }
-    }
-
-    /// The window that `origin` is, while there is one.
-    fn shown(&self, origin: &Origin) -> Option<ToplevelId> {
-        match origin {
-            Origin::Unknown => None,
-            Origin::Window(id) => self.toplevels.get(*id)?.as_ref().map(|_| *id),
-            Origin::Block(block) => self.beside_block(block),
-        }
-    }
-
-    /// For a block that `by`, a block of the same session, had made on their
-    /// server; `alone`, in a Rex window of its own.
-    pub(crate) fn opening_of_made(&self, session: &str, by: Option<&str>, alone: bool) -> Opening {
-        let maker = by.and_then(|by| self.rex_window(session, by));
-        let opening = match maker {
-            Some(maker) => self.opening_from(Origin::Window(maker), By::Program, self.in_front()),
-            None => match self.agent_at_work(session) {
-                Some(agent) => Opening::Behind(agent),
-                None => Opening::Placed { front: false },
-            },
-        };
-        match opening {
-            opening if alone => opening,
-            opening => Opening::Placed {
-                front: matches!(opening, Opening::Front { .. }),
-            },
-        }
-    }
-
     /// The window the user is in, if any.
     pub(crate) fn in_front(&self) -> Option<ToplevelId> {
         ui_state::keyboard_focus(&self.ui)
     }
 
-    /// The window the user is in, or was in as window `id` came forward if
-    /// that is the one in front.
-    fn in_front_but_for(&self, id: ToplevelId) -> Option<ToplevelId> {
-        let front = self.in_front();
-        match &self.before_map {
-            Some((came, before, _)) if *came == id && front == Some(id) => {
-                ui_state::keyboard_focus(before)
-            }
-            _ => front,
+    /// Where the person is, or is on the way to.
+    fn here(&self) -> Place {
+        let window = match &self.ui {
+            UiState::QuickSwitch { commit, .. } => commit.as_ref().map(|(to, _)| *to),
+            _ => self.in_front(),
+        };
+        let nowhere = Place::Workspace(self.workspaces.current_id());
+        window.map_or(nowhere, Place::Window)
+    }
+
+    /// For what the person asks for now.
+    pub(crate) fn opening_here(&self) -> Opening {
+        self.opening_on(Side::Right)
+    }
+
+    /// [`Self::opening_here`], on that side of where they are.
+    pub(crate) fn opening_on(&self, side: Side) -> Opening {
+        Opening::Asked(Asked {
+            from: Some(self.here()),
+            side,
+            there: true,
+            at: Some(Instant::now()),
+            ..Asked::default()
+        })
+    }
+
+    /// For what process `pid` asks for now.
+    pub(crate) fn opening_for(&self, pid: Option<u32>) -> Opening {
+        self.opening_by(self.origin_of_pid(pid), false)
+    }
+
+    /// For what `by` asks for now, or the person by a `press` in it. What
+    /// nobody known asks for is the person's.
+    pub(crate) fn opening_by(&self, by: Origin, press: bool) -> Opening {
+        let window = self.window_of(&by);
+        // A panel is in no row, and over whatever the person is in.
+        if by == Origin::Unknown || window.is_some_and(|id| self.pip(id)) {
+            return self.opening_here();
+        }
+        if let Some(id) = window.filter(|id| !self.awaiting_buffer.contains(id)) {
+            let (from, at) = (Place::Window(id), press.then(Instant::now));
+            return Opening::Asked(Asked {
+                by,
+                from: Some(from),
+                there: is_in(from, self.here(), at, |id| self.came(id)),
+                agent: !press && self.is_agent(id),
+                at,
+                ..Asked::default()
+            });
+        }
+        // Its window is on its way: what it asks for is asked from where that
+        // was.
+        let its = match self.opening_of(&by) {
+            Some(Opening::Asked(asked)) => asked.clone(),
+            _ => Asked::default(),
+        };
+        Opening::Asked(Asked { by, ..its })
+    }
+
+    /// For a block of `session` that `by`, if that is known, had its server
+    /// make.
+    pub(crate) fn opening_of_made(&self, session: &str, by: Option<String>) -> Opening {
+        let agent = || self.agent_at_work(session).map(Origin::Window);
+        match by.map(Origin::Block).or_else(agent) {
+            Some(by) => self.opening_by(by, false),
+            None => Opening::Asked(Asked::default()),
         }
     }
 
-    pub(crate) fn opened_from(&self, id: ToplevelId) -> Option<ToplevelId> {
-        self.toplevels.get(id)?.as_ref()?.opening.origin()
+    /// The window that `origin` is, or that shows it.
+    fn window_of(&self, origin: &Origin) -> Option<ToplevelId> {
+        match origin {
+            Origin::Unknown => None,
+            Origin::Window(id) => Some(*id),
+            Origin::Block(block) => {
+                let mut shown = self.rex_windows.iter();
+                shown.find(|(_, s)| s.block == *block).map(|(id, _)| *id)
+            }
+        }
     }
 
-    /// The window that window `id` just came forward from.
-    fn came_from(&self, id: ToplevelId) -> Option<ToplevelId> {
+    /// How the window that `origin` is opened, or is to open if it is on its
+    /// way.
+    fn opening_of(&self, origin: &Origin) -> Option<&Opening> {
+        if let Some(id) = self.window_of(origin) {
+            return Some(&self.toplevels.get(id)?.as_ref()?.opening);
+        }
+        let mut coming = self.rex.term.coming.iter();
+        let coming = coming.find(|c| Origin::Block(c.block.1.clone()) == *origin);
+        coming.map(|c| &c.opening)
+    }
+
+    /// Where `asked` was asked from, whose window may have come only since.
+    fn asked_from(&self, asked: &Asked) -> Option<Place> {
+        let by = self.window_of(&asked.by).map(Place::Window);
+        by.filter(|by| self.workspaces.is_there(*by)).or(asked.from)
+    }
+
+    /// Window `id`, if it just came forward.
+    fn came(&self, id: ToplevelId) -> Option<Came> {
         let tl = self.toplevels.get(id)?.as_ref()?;
-        match tl.opening {
-            Opening::Front { from, .. } if tl.opened_at.elapsed() <= JUST_OPENED => from,
+        match &tl.opening {
+            Opening::Asked(asked) if tl.came_forward && tl.opened_at.elapsed() <= JUST_OPENED => {
+                Some((self.asked_from(asked)?, asked.at))
+            }
             _ => None,
         }
+    }
+
+    /// [`judge`], as things are now.
+    pub(crate) fn judged(&self, asked: &Asked) -> (Option<Place>, bool) {
+        let closed = asked.by != Origin::Unknown && self.opening_of(&asked.by).is_none();
+        let open = self.asked_from(asked).filter(|_| !closed);
+        let open = open.filter(|from| self.workspaces.is_there(*from));
+        judge(asked, open, self.here(), |id| self.came(id))
+    }
+
+    /// Whether what opens so would come forward now.
+    pub(crate) fn comes_forward(&self, opening: &Opening) -> bool {
+        matches!(opening, Opening::Asked(asked) if self.judged(asked).1)
+    }
+
+    /// The workspace what opens so would be on now.
+    pub(crate) fn row_for(&self, opening: &Opening) -> usize {
+        let (beside, forward) = match opening {
+            Opening::Asked(asked) => self.judged(asked),
+            Opening::WithSession => (None, true),
+        };
+        self.workspaces.row_for(beside, forward)
     }
 
     /// The agent that runs in terminal `id`.
@@ -273,43 +279,17 @@ impl State {
         last.map(|(id, _)| id)
     }
 
-    /// How the window a token is presented for is to open, `id` if that is
-    /// open, when the token says.
-    pub(crate) fn token_opening(
-        &self,
-        token: &XdgActivationToken,
-        data: &XdgActivationTokenData,
-        id: Option<ToplevelId>,
-    ) -> Option<Opening> {
-        let mut launches = self.launching.iter();
-        if let Some(launch) = launches.find(|l| l.token == token.as_str()) {
-            return Some(launch.opening);
-        }
-        let made = data.user_data.get::<Made>()?;
-        let Some(origin) = self.shown(&made.origin) else {
-            return Some(made.then);
-        };
-        let front = id.map_or(self.in_front(), |id| self.in_front_but_for(id));
-        Some(self.opening_from(Origin::Window(origin), made.by, front))
+    /// How what is opened with a token is to open, when the token says.
+    pub(crate) fn signed(&self, token: &str) -> Option<Opening> {
+        let token = XdgActivationToken::from(token.to_owned());
+        let data = self.xdg_activation_state.data_for_token(&token)?;
+        data.user_data.get::<Opening>().cloned()
     }
 
-    /// Has a token say that what it opens is from `origin`.
-    pub(crate) fn sign(&self, data: &XdgActivationTokenData, origin: Origin) {
-        let by = match data.serial {
-            Some(_) => By::Press,
-            None => By::Program,
-        };
-        let then = self.opening_from(origin.clone(), by, self.in_front());
-        let then = outlived(then, |id| self.opened_from(id));
-        data.user_data
-            .insert_if_missing_threadsafe(|| Made { origin, by, then });
-    }
-
-    /// A token for `XDG_ACTIVATION_TOKEN`: what is opened with it is from
-    /// `origin`.
-    pub(crate) fn token_from(&mut self, origin: Origin) -> String {
+    /// A token for `XDG_ACTIVATION_TOKEN`: what is opened with it opens so.
+    pub(crate) fn token_for(&mut self, opening: Opening) -> String {
         let data = XdgActivationTokenData::default();
-        self.sign(&data, origin);
+        data.user_data.insert_if_missing_threadsafe(|| opening);
         let (token, _) = self.xdg_activation_state.create_external_token(data);
         token.as_str().to_owned()
     }
@@ -319,39 +299,43 @@ impl State {
         let Some(Some(tl)) = self.toplevels.get(id) else {
             return;
         };
-        let opening = tl.opening;
+        let opening = tl.opening.clone();
         self.pull_switcher_view();
         let home = self.rex_home(id);
-        let row_of = |w| self.workspaces.row_of_any(&[w]);
-        let opening = settled(opening, home, row_of, self.workspaces.focused());
         let was = self.workspaces.current_id();
-        let (_, current) = self.workspaces.layout();
-        let row = home.unwrap_or(current);
-        match opening {
-            Opening::Front { left_of, .. } => {
-                self.workspaces.go_to(row);
-                self.workspaces.open(id, left_of);
-                self.come_forward(id, was);
-                self.rex_reordered(id);
-            }
-            Opening::Behind(origin) => {
-                info!(toplevel = id, origin, "opened beside its origin, behind");
-                self.workspaces.open_after(id, origin);
-                self.rex_reordered(id);
-            }
-            Opening::Placed { front } => {
-                self.workspaces.open_in(id, row);
-                self.place_block(id);
-                if front {
+        let came_forward = match opening {
+            Opening::Asked(asked) => {
+                let (beside, forward) = self.judged(&asked);
+                info!(toplevel = id, ?asked, ?beside, forward, "opens");
+                let row = self.workspaces.row_for(beside, forward);
+                let nobody = asked.by == Origin::Unknown && beside.is_none();
+                let split = self.is_split_in_rex(id);
+                match home.filter(|home| nobody || split || row != *home) {
+                    Some(home) => {
+                        self.workspaces.open_in(id, home);
+                        self.place_block(id);
+                    }
+                    None => {
+                        self.workspaces.open(id, beside, asked.side, forward);
+                        self.rex_reordered(id);
+                    }
+                }
+                if forward {
                     self.workspaces.focus(id);
                     self.come_forward(id, was);
                 }
+                forward
             }
             Opening::WithSession => {
+                let row = home.unwrap_or(self.workspaces.layout().1);
                 self.workspaces.open_in(id, row);
                 self.place_block(id);
                 self.land(row, was);
+                false
             }
+        };
+        if let Some(Some(tl)) = self.toplevels.get_mut(id) {
+            (tl.came_forward, tl.opened_at) = (came_forward, Instant::now());
         }
         self.sync_switcher();
         self.refresh_omnibar(false);
@@ -397,34 +381,34 @@ impl State {
         );
     }
 
-    /// Window `id` is open, and only now its token names the window it came
-    /// from: a browser that was running, a client that activates after its
-    /// first commit. Whether it moved to where that has it open, `to`.
-    pub(crate) fn reopen(&mut self, id: ToplevelId, to: Opening) -> bool {
+    /// Window `id` is open, and only now its token says who asked for it: a
+    /// browser that was running, a client that activates after its first
+    /// commit. Whether it moved to where that has it open.
+    pub(crate) fn reopen(&mut self, id: ToplevelId, to: Asked) -> bool {
         // A block's place is its session's to say.
-        if to.origin() == Some(id) || self.is_kept_by_rex(id) {
+        if to.by == Origin::Window(id) || self.is_kept_by_rex(id) {
             return false;
         }
-        let Some(Some(tl)) = self.toplevels.get_mut(id) else {
+        let Some(Some(tl)) = self.toplevels.get(id) else {
             return false;
         };
+        let from = self.asked_from(&to);
+        let another = !matches!(&tl.opening, Opening::Asked(was) if self.asked_from(was) == from);
         let awaiting = self.awaiting_buffer.contains(&id);
         let before = self.before_map.as_ref().is_some_and(|(t, ..)| *t == id);
         let drawn = layer_shell::is_mapped(tl.surface.wl_surface());
         let opening = matches!(self.ui, UiState::AppOpening { toplevel, .. } if toplevel == id);
-        let unseen = awaiting || (before && (!drawn || opening));
-        if !reopens(tl.opening, to, unseen, tl.opened_at.elapsed()) {
-            // It came forward from a guess, if from any.
-            if let (Opening::Front { from, .. }, Some(origin)) = (&mut tl.opening, to.origin()) {
-                *from = Some(origin);
-            }
-            return false;
+        let unseen = before && (!drawn || opening);
+        let (_, forward) = self.judged(&to);
+        let age = tl.opened_at.elapsed();
+        let reopens = reopens(tl.came_forward, forward, another, unseen, age);
+        if let Some(Some(tl)) = self.toplevels.get_mut(id) {
+            tl.opening = Opening::Asked(to);
         }
-        info!(toplevel = id, ?to, "moved to where it was to open");
-        tl.opening = to;
-        if awaiting {
-            return true;
+        if awaiting || !reopens {
+            return awaiting;
         }
+        info!(toplevel = id, "moves to where it was to open");
         self.pull_switcher_view();
         self.workspaces.remove(id);
         if let Some((_, ui, was)) = self.before_map.take_if(|(t, ..)| *t == id) {
@@ -445,27 +429,117 @@ impl State {
 mod tests {
     use super::*;
 
-    const PERSON: bool = false;
-    const AGENT: bool = true;
+    const HOME: Place = Place::Workspace(RowId(1));
+    const ANOTHER: Place = Place::Workspace(RowId(2));
 
-    #[test]
-    fn what_the_person_runs_comes_forward_while_they_are_still_there() {
-        assert!(forward(By::Program, true, PERSON));
-        assert!(forward(By::Press, true, PERSON));
-        assert!(!forward(By::Program, false, PERSON));
-        assert!(!forward(By::Press, false, PERSON));
+    fn window(id: ToplevelId) -> Place {
+        Place::Window(id)
+    }
+
+    /// 7 just came forward from 3, 9 from 7, and 8 from [`HOME`].
+    fn came(id: ToplevelId) -> Option<Came> {
+        match id {
+            7 => Some((window(3), None)),
+            9 => Some((window(7), None)),
+            8 => Some((HOME, None)),
+            _ => None,
+        }
+    }
+
+    /// Asked for from `from`, `there` or not, by an `agent` or not.
+    fn asked(from: Place, there: bool, agent: bool) -> Asked {
+        Asked {
+            from: Some(from),
+            there,
+            agent,
+            ..Asked::default()
+        }
     }
 
     #[test]
-    fn what_an_agent_opens_never_comes_forward() {
-        assert!(!forward(By::Program, true, AGENT));
-        assert!(!forward(By::Program, false, AGENT));
+    fn a_window_opens_beside_the_one_it_was_asked_from_and_forward_while_the_person_is_there() {
+        for there in [true, false] {
+            let asked = asked(window(3), there, false);
+            let now = |here| judge(&asked, asked.from, here, came);
+            assert_eq!(now(window(3)), (asked.from, true));
+            for elsewhere in [window(5), HOME] {
+                assert_eq!(
+                    now(elsewhere),
+                    (asked.from, false),
+                    "whoever was there then"
+                );
+            }
+        }
     }
 
     #[test]
-    fn a_link_the_person_presses_in_an_agent_s_terminal_comes_forward() {
-        assert!(forward(By::Press, true, AGENT));
-        assert!(!forward(By::Press, false, AGENT));
+    fn at_home_or_on_an_empty_workspace_it_is_the_same() {
+        let asked = asked(HOME, true, false);
+        let now = |here| judge(&asked, asked.from, here, came);
+        assert_eq!(now(HOME), (asked.from, true));
+        assert_eq!(now(window(8)), (Some(window(8)), true));
+        assert_eq!(now(window(5)), (asked.from, false));
+        assert_eq!(now(ANOTHER), (asked.from, false));
+    }
+
+    #[test]
+    fn the_person_has_not_left_a_window_for_what_just_came_forward_from_it() {
+        let asked = asked(window(3), true, false);
+        for here in [window(7), window(9)] {
+            let now = judge(&asked, asked.from, here, came);
+            assert_eq!(now, (Some(here), true), "it is the one it opens beside");
+        }
+        assert!(!is_in(window(9), window(7), None, came), "back from 9");
+    }
+
+    #[test]
+    fn the_person_has_left_a_window_for_one_they_asked_for_since() {
+        let start = Instant::now();
+        let at = |second| Some(start + Duration::from_secs(second));
+        let came = |_| Some((window(3), at(5)));
+        let there = |at| is_in(window(3), window(7), at, came);
+        assert!(there(at(6)) && there(at(5)));
+        assert!(!there(at(4)));
+        assert!(
+            !there(None),
+            "nor does what a program asked for come forward"
+        );
+    }
+
+    #[test]
+    fn what_an_agent_asked_for_opens_beside_it_and_never_comes_forward() {
+        for there in [true, false] {
+            let asked = asked(window(3), there, true);
+            for here in [window(3), window(7), window(5), HOME] {
+                let now = judge(&asked, asked.from, here, came);
+                assert_eq!(now, (asked.from, false), "{here:?}");
+            }
+            assert_eq!(judge(&asked, None, HOME, came), (asked.from, false));
+        }
+    }
+
+    #[test]
+    fn asked_from_a_window_that_closed_it_comes_forward_if_the_person_was_in_it() {
+        for there in [true, false] {
+            let asked = asked(window(3), there, false);
+            for here in [window(5), HOME] {
+                let now = judge(&asked, None, here, came);
+                assert_eq!(now, (asked.from, there), "{here:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_nobody_here_asked_for_stays_behind() {
+        let asked = Asked::default();
+        assert_eq!(judge(&asked, None, HOME, came), (None, false));
+    }
+
+    #[test]
+    fn two_windows_whose_tokens_name_each_other_are_no_endless_way_back() {
+        let came = |id: ToplevelId| Some((window(if id == 7 { 9 } else { 7 }), None));
+        assert!(!is_in(window(3), window(9), None, came));
+        assert!(!is_in(window(3), window(7), None, came));
     }
 
     #[test]
@@ -488,18 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn what_comes_from_a_window_that_is_gone_opens_as_it_was_to_beside_where_that_one_was_from() {
-        let from = |id| (id == 4).then_some(1);
-        let front = Opening::Front {
-            left_of: None,
-            from: Some(4),
-        };
-        assert_eq!(outlived(front, from), front);
-        assert_eq!(outlived(Opening::Behind(4), from), Opening::Behind(1));
-        assert_eq!(outlived(Opening::Behind(3), from), Opening::Behind(3));
-    }
-
-    #[test]
     fn a_terminal_is_the_person_s_again_once_its_agent_exited() {
         let said = |working| Program {
             app: "claude-code".into(),
@@ -517,73 +579,25 @@ mod tests {
     }
 
     #[test]
-    fn what_comes_forward_from_a_window_takes_nobody_out_of_it() {
-        // 7 has just come forward from 3, and 9 from 7.
-        let from = |id: ToplevelId| match id {
-            7 => Some(3),
-            9 => Some(7),
-            _ => None,
-        };
-        for front in [3, 7, 9] {
-            assert!(is_in(3, Some(front), from), "{front} in front");
-        }
-        assert!(!is_in(3, Some(5), from), "the person went to 5");
-        assert!(!is_in(9, Some(7), from), "or back from 9");
-        assert!(!is_in(3, None, from), "or Home");
-    }
-
-    #[test]
-    fn two_windows_whose_tokens_name_each_other_are_no_endless_way_back() {
-        let from = |id: ToplevelId| Some(if id == 7 { 9 } else { 7 });
-        assert!(!is_in(3, Some(9), from));
-        assert!(!is_in(3, Some(7), from));
-    }
-
-    #[test]
-    fn a_window_opens_beside_its_origin_wherever_that_is() {
-        let rows = |w: ToplevelId| (w == 7).then_some(2);
-        let behind = Opening::Behind(7);
-        assert_eq!(settled(behind, None, rows, Some(3)), behind);
-        assert_eq!(settled(behind, Some(2), rows, Some(3)), behind);
-    }
-
-    #[test]
-    fn with_its_origin_gone_a_window_opens_beside_the_focused_one_and_stays_behind() {
-        let gone = |_: ToplevelId| None;
-        let behind = Opening::Behind(7);
-        assert_eq!(settled(behind, None, gone, Some(3)), Opening::Behind(3));
-        assert_eq!(settled(behind, None, gone, None), Opening::FRONT);
-    }
-
-    #[test]
-    fn a_block_stays_on_its_session_s_workspace_whoever_opened_it() {
-        let placed = Opening::Placed { front: false };
-        let elsewhere = |_: ToplevelId| Some(0);
-        assert_eq!(
-            settled(Opening::Behind(7), Some(2), elsewhere, Some(3)),
-            placed
-        );
-        let gone = |_: ToplevelId| None;
-        assert_eq!(settled(Opening::Behind(7), Some(2), gone, Some(3)), placed);
-    }
-
-    #[test]
-    fn a_window_beside_a_guess_at_its_origin_goes_where_its_token_has_it() {
+    fn a_window_that_opened_on_a_guess_opens_anew_where_its_token_has_it() {
         let soon = Duration::from_millis(300);
-        let guess = Opening::Behind(37);
-        for to in [Opening::FRONT, Opening::Behind(41)] {
-            assert!(reopens(guess, to, false, soon));
-            assert!(!reopens(guess, to, false, JUST_OPENED * 2), "long open");
+        for (forward, another) in [(true, false), (true, true), (false, true)] {
+            assert!(reopens(false, forward, another, false, soon));
+            assert!(reopens(false, forward, another, true, JUST_OPENED * 2));
+            let long_open = reopens(false, forward, another, false, JUST_OPENED * 2);
+            assert!(!long_open);
         }
-        assert!(!reopens(guess, guess, true, soon), "already there");
+        assert!(!reopens(false, false, false, true, soon), "already there");
     }
 
     #[test]
     fn a_window_in_front_goes_behind_only_until_somebody_saw_it() {
         let soon = Duration::from_millis(300);
-        let behind = Opening::Behind(41);
-        assert!(reopens(Opening::FRONT, behind, true, soon));
-        assert!(!reopens(Opening::FRONT, behind, false, soon));
-        assert!(!reopens(Opening::FRONT, Opening::FRONT, true, soon));
+        assert!(reopens(true, false, true, true, soon));
+        assert!(!reopens(true, false, true, false, soon));
+        assert!(
+            !reopens(true, true, true, true, soon),
+            "nor for another place"
+        );
     }
 }

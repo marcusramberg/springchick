@@ -422,7 +422,9 @@ impl XdgActivationHandler for State {
             && (focused == data.client_id || pip_pressed == data.client_id);
         let made_in = data.surface.as_ref().and_then(|s| self.toplevel_id(s));
         if let Some(id) = made_in {
-            self.sign(&data, Origin::Window(self.beside(id).unwrap_or(id)));
+            // A serial says the person pressed there for it, not a program.
+            let opening = self.opening_by(Origin::Window(id), data.serial.is_some());
+            data.user_data.insert_if_missing_threadsafe(|| opening);
         }
         let ok = heard(made_in.filter(|id| !self.pip(*id)), in_use);
         if !ok {
@@ -447,18 +449,15 @@ impl XdgActivationHandler for State {
             self.pending_activation.insert(surface, token);
             return;
         };
-        let opening = self.token_opening(&token, &token_data, Some(id));
+        let opening = token_data.user_data.get::<Opening>().cloned();
         // What the app opens after its launch's window is its own.
         let mut launches = self.launching.iter();
         if let Some(i) = launches.position(|l| l.token == token.as_str()) {
             self.end_launch(i);
         }
-        if let Some(to) = opening {
-            if self.reopen(id, to) {
-                return;
-            }
-            if let Opening::Behind(origin) = to {
-                debug!(target: "springchick::debug", id, origin, "activation left behind");
+        if let Some(Opening::Asked(asked)) = opening {
+            let (_, forward) = self.judged(&asked);
+            if self.reopen(id, asked) || !forward {
                 return;
             }
         }

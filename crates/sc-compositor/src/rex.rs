@@ -267,11 +267,7 @@ impl State {
                 } => {
                     let opening = match why {
                         Why::Attached | Why::Back => Opening::WithSession,
-                        Why::Made { by } => {
-                            let known = self.rex_block(&session, &block);
-                            let alone = known.is_some_and(|b| b.alone);
-                            self.opening_of_made(&session, by.as_deref(), alone)
-                        }
+                        Why::Made { by } => self.opening_of_made(&session, by),
                     };
                     self.rex_open_block(&session, &block, opening);
                 }
@@ -412,6 +408,14 @@ impl State {
     /// is then the only one for it.
     pub(crate) fn is_kept_by_rex(&self, id: ToplevelId) -> bool {
         self.rex_windows.get(&id).is_some_and(|s| s.kind.portable())
+    }
+
+    /// Whether the block window `id` shows is part of a split. One that is
+    /// gone already is part of nothing.
+    pub(crate) fn is_split_in_rex(&self, id: ToplevelId) -> bool {
+        let shown = self.rex_windows.get(&id);
+        let block = shown.and_then(|s| self.rex_block(&s.session, &s.block));
+        block.is_some_and(|b| !b.alone)
     }
 
     /// The workspace of the session that keeps what window `id` shows.

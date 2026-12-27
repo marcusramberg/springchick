@@ -59,8 +59,9 @@ pub fn awaited<'a>(mut launches: impl Iterator<Item = &'a str>, token: &str) -> 
 }
 
 /// Where a process's new window came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Origin {
+    #[default]
     Unknown,
     Window(usize),
     /// A Rex block. Whether it has a window here can change before the new
