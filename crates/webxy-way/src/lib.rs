@@ -6,11 +6,13 @@ mod pin;
 mod relay;
 #[cfg(any(feature = "server", test))]
 pub mod server;
+mod token;
 
 pub use client::{Closed, Stream, Way};
 pub use greet::{basic, greeted, greeting, window_ok, GREETING_MOST};
 pub use pin::Pin;
 pub use relay::Relay;
+pub use token::{seal, secret};
 
 pub use webxy_state::hex64;
 

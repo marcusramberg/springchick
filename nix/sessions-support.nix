@@ -70,6 +70,8 @@ let
 
   # A machine with sessions, and the site its pages are read from.
   server = flags: {
+    # Rex takes no file that would leave less than 2 GiB free.
+    virtualisation.diskSize = 4096;
     environment.systemPackages = [
       rexPackage
       agent

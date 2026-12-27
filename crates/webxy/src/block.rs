@@ -132,6 +132,10 @@ pub fn forwards(
     )
 }
 
+pub fn copies(program: &str, ids: &Ids, from: &str, to: &str) -> Vec<String> {
+    with(rex(program, ids), &["cp", from, &format!(":{to}")])
+}
+
 pub fn adds(program: &str, ids: &Ids, url: Option<&str>) -> Vec<String> {
     let options = url.map_or_else(|| json!({}), |url| json!({ "url": url }));
     let block = json!({ "flavor": FLAVOR, "label": "web", "options": options });
@@ -233,7 +237,7 @@ pub fn state(answer: &str) -> Result<Page, String> {
 pub struct Reach {
     pub address: String,
     pub port: u16,
-    pub token: String,
+    pub state: String,
     pub pin: Pin,
     pub ca_pem: String,
     pub profile: String,
@@ -245,9 +249,12 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
     let address = text("address");
     let port = loopback(address)
         .ok_or("the block's proxy is not at 127.0.0.1:PORT on its server's machine")?;
-    let token = text("token");
-    if !webxy_state::hex64(token) {
-        return Err(format!("the block's proxy token is not {HEX64}"));
+    let state = text("state");
+    if !state.starts_with('/') || state.chars().any(char::is_control) {
+        return Err(
+            "the block's proxy gave no state folder: its webxy-block is older than this webxy"
+                .to_owned(),
+        );
     }
     let pin = Pin::parse(text("pin"))
         .filter(|_| webxy_state::hex64(text("pin")))
@@ -262,7 +269,7 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
     Ok(Reach {
         address: address.to_owned(),
         port,
-        token: token.to_owned(),
+        state: state.to_owned(),
         pin,
         ca_pem: ca_pem.to_owned(),
         profile: one_line(text("profile")),
@@ -790,38 +797,39 @@ mod tests {
 
     const PIN: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-    fn proxy_answer(address: &str, token: &str, pem: &str) -> String {
-        json!({"address": address, "token": token, "pin": PIN, "ca_pem": pem, "profile": "default"})
+    fn proxy_answer(address: &str, state: &str, pem: &str) -> String {
+        json!({"address": address, "state": state, "pin": PIN, "ca_pem": pem, "profile": "default"})
             .to_string()
     }
 
     #[test]
     fn the_proxy_is_believed_only_when_all_of_its_answer_is_a_proxys() {
-        let token = "0123456789abcdef".repeat(4);
+        let state = "/home/a/.local/state/webxy";
         let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
-        let reach = proxy(&proxy_answer("127.0.0.1:7298", &token, pem)).unwrap();
+        let reach = proxy(&proxy_answer("127.0.0.1:7298", state, pem)).unwrap();
         assert_eq!(reach.address, "127.0.0.1:7298");
         assert_eq!(reach.port, 7298);
-        assert_eq!(reach.token, token);
+        assert_eq!(reach.state, state);
         assert_eq!(reach.pin.hex(), PIN);
         assert_eq!(reach.ca_pem, pem);
         assert_eq!(reach.profile, "default");
-        assert!(proxy(&proxy_answer("[::1]:7298", &token, pem)).is_ok());
+        assert!(proxy(&proxy_answer("[::1]:7298", state, pem)).is_ok());
 
-        assert!(proxy(&proxy_answer("evil.example:7298", &token, pem)).is_err());
-        assert!(proxy(&proxy_answer("0.0.0.0:7298", &token, pem)).is_err());
-        assert!(proxy(&proxy_answer("127.0.0.1:7298", &token.to_uppercase(), pem)).is_err());
-        assert!(proxy(&proxy_answer("127.0.0.1:7298", &format!("{token}\n"), pem)).is_err());
-        assert!(proxy(&proxy_answer("127.0.0.1:7298", &token[1..], pem)).is_err());
-        assert!(proxy(&proxy_answer("127.0.0.1:7298", &token, "no certificate")).is_err());
-        let whole = proxy_answer("127.0.0.1:7298", &token, pem);
+        assert!(proxy(&proxy_answer("evil.example:7298", state, pem)).is_err());
+        assert!(proxy(&proxy_answer("0.0.0.0:7298", state, pem)).is_err());
+        for state in ["", "webxy", "/home/a\n/webxy"] {
+            let why = proxy(&proxy_answer("127.0.0.1:7298", state, pem)).err();
+            assert!(why.unwrap().contains("older than this webxy"), "{state}");
+        }
+        assert!(proxy(&proxy_answer("127.0.0.1:7298", state, "no certificate")).is_err());
+        let whole = proxy_answer("127.0.0.1:7298", state, pem);
         for pin in [format!("{PIN}\n"), PIN.to_uppercase(), PIN[1..].to_owned()] {
             let why = proxy(&whole.replace(PIN, &pin.replace('\n', "\\n")))
                 .err()
                 .unwrap();
             assert!(why.contains("no pin"), "{why}");
         }
-        let unpinned = json!({"address": "127.0.0.1:7298", "token": token, "ca_pem": pem});
+        let unpinned = json!({"address": "127.0.0.1:7298", "state": state, "ca_pem": pem});
         assert!(proxy(&unpinned.to_string()).is_err());
         assert!(proxy(r#"{"address":"127.0.0.1:7298"}"#).is_err());
         assert!(proxy("Error: unknown method proxy").is_err());
