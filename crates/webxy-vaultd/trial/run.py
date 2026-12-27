@@ -119,18 +119,21 @@ def fill():
 
 
 def green():
-    """The middle of the strip's green button, if there is one."""
+    """The middle of the green word in the drawer's foot, if there is one. The rail's own green is at the left."""
     shot = home / "shot.ppm"
     tool("grim", "-t", "ppm", shot)
     head, pixels = shot.read_bytes().split(b"\n255\n", 1)
     wide = int(head.split()[1])
-    run = GREEN * 60
-    at = pixels.find(run)
+    seen = []
+    at = pixels.find(GREEN)
     while at >= 0:
-        if at % 3 == 0 and pixels[at + wide * 24:at + wide * 24 + len(run)] == run:
-            return at // 3 % wide + 30, at // 3 // wide + 8
-        at = pixels.find(run, at + 3 * wide - at % (3 * wide))
-    return None
+        if at % 3 == 0 and at // 3 % wide > wide / 6:
+            seen.append((at // 3 % wide, at // 3 // wide))
+        at = pixels.find(GREEN, at + 1)
+    if len(seen) < 40:
+        return None
+    xs, ys = zip(*seen)
+    return (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
 
 
 def press_green(what):
@@ -307,15 +310,16 @@ def passkeys(path, agent, site):
 
     keys("Return")
     touch("verify-no-match")
-    keys("Left")
-    keys("Return")
+    time.sleep(0.5)
+    keys("p")
     picture("6-fallback")
     password(PASSWORD)
     signs("the password signs in the finger's place", made)
 
     keys("Return")
     touch("verify-no-match")
-    keys("Left", "Return")
+    time.sleep(0.5)
+    keys("p")
     time.sleep(0.8)
     keys(*"wro", "Escape")
     picture("6a-put-away")
@@ -327,7 +331,7 @@ def passkeys(path, agent, site):
     touch("verify-no-match")
     shell("run toggle-fullscreen")
     time.sleep(0.6)
-    keys("Left", "Return")
+    keys("p")
     got = said("get")
     picture("6c-fullscreen")
     check("with no room for the drawer the request ends", got.get("error") == "NotAllowedError", got)
@@ -398,8 +402,7 @@ def passkeys(path, agent, site):
     keys("Return")
     picture("9-accounts")
     check("no finger is read before an account is chosen", not hand("Touch", "string:verify-match"))
-    keys("Left")
-    keys("Return")
+    keys("j", "Return")
     picture("10-chosen")
     touch("verify-match")
     got = said("get")
@@ -429,8 +432,10 @@ def logins(path, _agent, _site):
         return got.stdout.split()
 
     def again():
-        said("open")
-        said("focus")
+        # Two requests, which may overtake each other.
+        came = {heard.get(timeout=15)["kind"] for _ in range(2)}
+        if came != {"open", "focus"}:
+            raise SystemExit(f"the page said {came}")
 
     step = "login"
     keys("Return")
@@ -449,7 +454,7 @@ def logins(path, _agent, _site):
     password(PASSWORD)
     until("the login is saved", lambda: kept() == ["fox", "redden"], 8)
     check("then it is saved, as stock KeePassXC reads it", True)
-    until("the strip goes", lambda: green() is None, 5)
+    until("the drawer goes", lambda: green() is None, 5)
 
     keys("Return")
     opened = said("login")
@@ -472,10 +477,13 @@ def logins(path, _agent, _site):
     again()
     until("the offer", green, 8)
     picture("16-update")
-    press_green("update")
+    fill()
+    picture("16b-keyboard")
+    check("the keys move the keyboard into the drawer and save nothing", kept() == ["fox", "redden"])
+    keys("Return")
     until("the update is saved", lambda: kept() == ["fox", "newden"], 8)
-    check("another password updates the login it is for", True)
-    until("the strip goes", lambda: green() is None, 5)
+    check("another password updates the login it is for", heard.empty())
+    until("the drawer goes", lambda: green() is None, 5)
 
     hand("AskToLock")
     time.sleep(6.5)

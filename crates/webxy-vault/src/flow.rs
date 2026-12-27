@@ -155,6 +155,7 @@ struct Request {
     chosen: String,
     read: u32,
     finger: Finger,
+    misses: u32,
     typing: bool,
     wrong: bool,
     /// "save" was pressed.
@@ -264,6 +265,7 @@ impl Request {
                 name: self.name.clone(),
                 verified: self.verified,
                 finger: self.finger,
+                misses: self.misses,
                 typing: self.typing,
             },
             _ => Told::Working,
@@ -410,6 +412,7 @@ impl Flow {
             chosen: String::new(),
             read: 0,
             finger: Finger::Off,
+            misses: 0,
             typing: false,
             wrong: false,
             pressed: false,
@@ -667,7 +670,10 @@ impl Flow {
                 return self.finish();
             }
             Sensor::Ready => Finger::Reading,
-            Sensor::Missed => Finger::Missed,
+            Sensor::Missed => {
+                request.misses += 1;
+                Finger::Missed
+            }
             Sensor::Unclear => Finger::Unclear,
             Sensor::Off => Finger::Off,
         };
@@ -824,6 +830,21 @@ mod tests {
         trial.password();
         let out = trial.on(Event::Core(Answer::Unlocked));
         assert_eq!(finishes(&out), Some("a"));
+    }
+
+    #[test]
+    fn strange_fingers_are_counted_anew_for_each_request() {
+        let count = |out: &[Do]| match out {
+            [Do::Tell(_, Told::Approve { misses, .. })] => *misses,
+            _ => panic!("{out:?}"),
+        };
+        let mut trial = Trial::unlocked();
+        for _ in 0..2 {
+            let read = trial.waiting();
+            assert_eq!(count(&trial.on(Event::Finger(read, Sensor::Missed))), 1);
+            assert_eq!(count(&trial.on(Event::Finger(read, Sensor::Missed))), 2);
+            trial.on(Event::Gone(ME));
+        }
     }
 
     #[test]

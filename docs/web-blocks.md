@@ -219,7 +219,8 @@ build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
   site asked for. So every use takes a finger or the vault's password.
 - The vault's password is typed into springchick's drawer and never into webxy,
   whose messages have no place for one. The drawer is a tool of the agent's
-  (`docs/controls.md`), and opens only when the strip's button is pressed.
+  (`docs/controls.md`), and opens only when webxy's own drawer is told to use the
+  password.
 - fprintd tells every program of a match, whoever asked for the finger, and lets
   one program at a time hold the sensor. So `sc-fingerprint` counts nothing that
   came before its own claim, or the finger that opens the lock screen would
@@ -232,6 +233,12 @@ build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
 - The page's script can be read and changed by the page. The relay is in a
   script world of its own, and only that world has the message handler. webxy
   compares the origin it gives with the address the window shows.
+- A page can draw a copy of webxy's drawer but nothing above itself, so the drawer
+  starts inside the address bar, joined to its key button. In a window too narrow
+  for that it is a sheet at the foot, over a shade that covers the address bar too.
+- A page decides when a passkey is asked for. So the drawer does nothing with a key
+  in its first half second, and an offer to save leaves the keyboard with the page
+  until `Ctrl+Shift+L`.
 - The agent goes by logind's `LockedHint`, which springchick sets. After
   logind's `Lock` signal the key is forgotten when five seconds go by without
   the hint.
@@ -259,7 +266,7 @@ Logins, in the same vault:
 - An update leaves the old password in the entry's history, and each save leaves
   the vault as it was in `<name>.old.kdbx`.
 
-Tried and left: the password in webxy's own strip, as webxy runs the pages;
+Tried and left: the password in webxy's own drawer, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a
 KeePassXC window; and a vault of our own in Rust, as its format and its
 cryptography would be ours to get right.

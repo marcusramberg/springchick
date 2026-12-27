@@ -1892,7 +1892,6 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     let Some((app, network, context, near)) = set else {
         return say(&wire::Said::End { id });
     };
-    let vault = vault::Panel::new(&sc_config::load().theme);
     let scripts = webkit::UserContentManager::new();
     let view = webkit::WebView::builder()
         .user_content_manager(&scripts)
@@ -1944,14 +1943,15 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     bar.append(&forward);
     bar.append(&reload);
     bar.append(&field);
-    bar.append(vault.key());
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&bar);
     let label = gtk::Label::builder().wrap(true).xalign(0.0).build();
     label.add_css_class("webxy-notice");
     column.append(&label);
-    column.append(vault.widget());
+    let vault = vault::Panel::new(id, &column);
+    bar.append(vault.key());
+    let whole = vault.widget().clone();
     vault::install(id, &scripts, &view, vault);
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
@@ -1968,7 +1968,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         .css_classes(["webxy"])
         .default_width(1100)
         .default_height(800)
-        .child(&column)
+        .child(&whole)
         .build();
 
     back.connect_clicked(glib::clone!(
@@ -2142,7 +2142,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             move || view.reload()
         )),
     );
-    key("<Control><Shift>l", Box::new(move || vault::fill(id)));
+    key("<Control><Shift>l", Box::new(move || vault::keys(id)));
     key(
         "<Control>n",
         Box::new(move || {

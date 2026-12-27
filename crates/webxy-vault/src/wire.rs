@@ -76,6 +76,8 @@ pub enum Told {
         name: String,
         verified: bool,
         finger: Finger,
+        /// Strange fingers since this was asked.
+        misses: u32,
         typing: bool,
     },
     /// To choose the login from that is filled in.
