@@ -166,44 +166,15 @@ impl Rex {
 
 pub struct Forward {
     child: Child,
-    rex: Rex,
     port: u16,
-    address: String,
+    pub address: String,
 }
 
-fn forward(rex: &Rex, port: u16, on: Option<u16>) -> Result<(Child, String), String> {
-    let line = block::forwards(&rex.program, &rex.ids, port, on);
-    let mut child = rex
-        .command(&line)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", line[0]))?;
-    let (said, hears) = mpsc::channel();
-    if let Some(out) = child.stdout.take() {
-        std::thread::spawn(move || {
-            // Read to its end, so the forward never writes to no one.
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let _ = said.send(line);
-            }
-        });
-    }
-    let first = hears.recv_timeout(FORWARD_STARTS).ok();
-    match first.as_deref().and_then(block::forwarded) {
-        Some(address) => Ok((child, address)),
-        None => {
-            stop(&mut child);
-            Err(format!(
-                "no forward to the proxy on the block's server (port {port} there): \
-                 rex forward did not say where it listens"
-            ))
-        }
-    }
-}
-
-fn stop(child: &mut Child) {
-    end(child.id());
+fn stop(child: &mut Child) -> Option<i32> {
     let until = Instant::now() + ENDS;
+    if matches!(child.try_wait(), Ok(None)) {
+        end(child.id());
+    }
     while matches!(child.try_wait(), Ok(None)) {
         if Instant::now() >= until {
             let _ = child.kill();
@@ -211,41 +182,67 @@ fn stop(child: &mut Child) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let _ = child.wait();
+    child.wait().ok()?.code()
 }
 
 impl Forward {
-    pub fn open(rex: Rex, port: u16) -> Result<(Forward, String), String> {
-        let (child, address) = forward(&rex, port, None)?;
-        let forward = Forward {
-            child,
-            rex,
-            port,
-            address: address.clone(),
-        };
-        Ok((forward, address))
+    pub fn open(rex: &Rex, port: u16, on: Option<u16>) -> Result<Forward, Fail> {
+        let line = block::forwards(&rex.program, &rex.ids, port, on);
+        let mut child = rex
+            .command(&line)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", line[0]))?;
+        let (said, hears) = mpsc::channel();
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                // Read to its end, so the forward never writes to no one.
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    let _ = said.send(line);
+                }
+            });
+        }
+        let first = hears.recv_timeout(FORWARD_STARTS).ok();
+        match first.as_deref().and_then(block::forwarded) {
+            Some(address) => Ok(Forward {
+                child,
+                port,
+                address,
+            }),
+            None => Err(Fail {
+                gone: stop(&mut child) == Some(NOT_FOUND),
+                why: format!(
+                    "no forward to the proxy on the block's server (port {port} there): \
+                     rex forward did not say where it listens"
+                ),
+            }),
+        }
     }
 
     pub fn gone(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub fn reopen(&mut self) -> Result<(), String> {
-        let _ = self.child.wait();
+    pub fn reopen<'a>(&mut self, pages: impl Iterator<Item = &'a Rex>) -> Result<(), String> {
         let on = block::loopback(&self.address);
-        let (mut child, address) = forward(&self.rex, self.port, on)?;
-        if address != self.address {
-            stop(&mut child);
+        let opened = pages
+            .map(|page| Forward::open(page, self.port, on))
+            .find(|opened| !matches!(opened, Err(fail) if fail.gone));
+        let opened = opened.ok_or("no page is left on its server to open the forward for")??;
+        if opened.address != self.address {
             return Err(format!(
-                "the forward to the proxy came back on {address}, not on {}",
-                self.address
+                "the forward to the proxy came back on {}, not on {}",
+                opened.address, self.address
             ));
         }
-        self.child = child;
+        *self = opened;
         Ok(())
     }
+}
 
-    pub fn close(mut self) {
+impl Drop for Forward {
+    fn drop(&mut self) {
         stop(&mut self.child);
     }
 }
@@ -601,24 +598,75 @@ pub(crate) mod tests {
     fn a_forward_that_ended_is_seen_and_opened_again_where_it_was() {
         let (rex, dir) = stand_in("forward");
         std::fs::write(dir.join("port"), "41000").unwrap();
-        let (mut forward, address) = Forward::open(rex, 7298).unwrap();
-        assert_eq!(address, "127.0.0.1:41000");
+        let mut forward = Forward::open(&rex, 7298, None).unwrap();
+        assert_eq!(forward.address, "127.0.0.1:41000");
         assert!(!forward.gone());
 
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
         std::fs::write(dir.join("port"), "42000").unwrap();
-        forward.reopen().unwrap();
+        forward.reopen(std::iter::once(&rex)).unwrap();
         assert!(!forward.gone());
         assert_eq!(forward.address, "127.0.0.1:41000");
 
         forward.child.kill().unwrap();
         assert!(ended(&mut forward));
         std::fs::write(dir.join("moves"), "").unwrap();
-        let why = forward.reopen().unwrap_err();
+        let why = forward.reopen(std::iter::once(&rex)).unwrap_err();
         assert!(why.contains("127.0.0.1:41001"), "{why}");
         assert!(forward.gone());
-        forward.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_forward_ends_with_the_host_that_holds_it() {
+        let (rex, dir) = stand_in("held");
+        std::fs::write(dir.join("port"), "41000").unwrap();
+        let forward = Forward::open(&rex, 7298, None).unwrap();
+        let process = std::path::PathBuf::from(format!("/proc/{}", forward.child.id()));
+        assert!(process.exists());
+        drop(forward);
+        assert!(!process.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_forward_is_opened_again_by_the_first_page_that_is_there() {
+        let (first, dir) = stand_in("pages");
+        let says = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        let told = || std::fs::read_to_string(dir.join("told")).unwrap();
+        let page = |n: u32| {
+            let block = format!("block:0f8fad5b-d9cb-469f-a165-70867728950{n}");
+            first.like(Ids {
+                block,
+                ..first.ids.clone()
+            })
+        };
+        let (gone, there, another) = (page(1), page(2), page(3));
+        let pages = || [&gone, &there, &another].into_iter();
+        let asked = |page: &Rex| format!("forward {}\n", page.ids.block);
+        says("port", "41000");
+        says("ends", "");
+        let mut forward = Forward::open(&gone, 7298, None).unwrap();
+        assert!(ended(&mut forward));
+        std::fs::remove_file(dir.join("ends")).unwrap();
+
+        says("gone", &gone.ids.block);
+        says("told", "");
+        forward.reopen(pages()).unwrap();
+        assert_eq!(told(), asked(&gone) + &asked(&there));
+        assert!(!forward.gone());
+        forward.child.kill().unwrap();
+        assert!(ended(&mut forward));
+
+        says("away", "");
+        says("told", "");
+        forward.reopen(pages()).unwrap_err();
+        assert_eq!(told(), asked(&gone), "a server that is away is asked once");
+        std::fs::remove_file(dir.join("away")).unwrap();
+
+        let why = forward.reopen(std::iter::once(&gone)).unwrap_err();
+        assert!(why.contains("no page"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

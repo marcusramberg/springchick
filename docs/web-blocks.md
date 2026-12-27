@@ -171,15 +171,15 @@ it refuses is dropped, and that is said. A folder that says nothing of what
 it holds is removed. The folders are under `$XDG_RUNTIME_DIR`, so they do
 not outlive a logout or a restart of the machine.
 
-While it runs the host looks every five seconds whether its way to the
-proxy stands: the forward's `rex` for another machine's proxy, the
-listening port for this machine's. A forward that ended is opened again on
-the port it had, which is where the engine looks for the proxy; this
-machine's proxy is started again. The proxy is then met again: it answers
-with its certificate and takes the token. While the proxy cannot be
-reached, or what listens there is not the proxy, the windows say so under
-their address fields; what listens there meanwhile is told nothing by the
-host or by the engine.
+While it runs the host watches its way to the proxy: the forward's `rex`
+for another machine's proxy, and every five seconds the listening port for
+this machine's. A forward that ended is opened again at once on the port it
+had, which is where the engine looks for the proxy; this machine's proxy is
+started again. The proxy is then met again: it answers with its certificate
+and takes the token. A way that will not open is tried again every 30
+seconds. While the proxy cannot be reached, or what listens there is not
+the proxy, the windows say so under their address fields; what listens
+there meanwhile is told nothing by the host or by the engine.
 
 Ctrl+N in a window opens another on the empty page, with the address field
 ready. The host opens it in the same drawing process, so no `webxy` is run
@@ -412,7 +412,10 @@ ever given to it.
 - A server reached over a Unix socket is this machine's and its proxy is
   reached at its address. Any other server is another machine's: the host
   carries a free port of this machine to the proxy's with `rex forward
-  open`, for as long as it runs.
+  open --session BLOCK`. Rex keeps a forward in the session that has the
+  block then, and ends it with that session. So the host opens it again for
+  the first of its windows' blocks that is still there, or else for the
+  block whose window closed last.
 - The window opens on the block's `state`: the address and, when the
   engine can read them, back and forward. What it browses to it tells the
   block with `report`, at most twice a second and off its main loop, with
@@ -582,6 +585,10 @@ Limits, plainly:
 - The address is the server's loopback: a window elsewhere reaches it
   through `rex forward`, and the TLS is the window's with the proxy, inside
   the forward.
+- The storage goes back through the forward too. When the session of the
+  last page ends before it is there (springchick ends a session two seconds
+  after its last window), the folder is left for the profile's next host:
+  300 MB made it on one machine, 10 MB at 2.5 MB/s did not.
 - A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
   work with ones from after: the plugin's answer has no pin for the window,
   or the proxy answers in the clear and is told nothing. Update the three
@@ -592,6 +599,8 @@ Limits, plainly:
   sent, cut at 2000 bytes, without the answers that hold the token.
 - Run against rex 1.0.2 (API revision 47) and 1.1.0-preview.1. 1.0.2 drops
   the flavor's `ui` (`["com.fjordxy.web"]`); 1.1.0 passes it to clients.
+  That a block's ID stands for the session that has it was seen in two
+  snapshots of 1.0.2 (3275, 3291) and in 1.1.0-preview.1 to preview.4.
 - The plugin protocol has no public description; this follows what the two
   servers were seen to do.
 

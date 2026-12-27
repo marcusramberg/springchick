@@ -707,7 +707,8 @@ struct Desk {
     lost: bool,
     storage: String,
     engine: String,
-    way: String,
+    way: Way,
+    last: Option<Arc<link::Rex>>,
 }
 
 impl Desk {
@@ -721,20 +722,37 @@ impl Desk {
 
     fn say_storage(&mut self, text: String) {
         self.storage = text;
-        let text = kept::notice(&self.storage, &self.engine, &self.way);
+        let text = kept::notice(&self.storage, &self.engine, &self.way.closed);
         self.tell(&wire::Told::Storage { text });
     }
 
     fn say_way(&mut self, text: String) {
-        if self.way != text {
-            self.way = text;
-            let text = kept::notice(&self.storage, &self.engine, &self.way);
+        if self.way.closed != text {
+            self.way.closed = text;
+            let text = kept::notice(&self.storage, &self.engine, &self.way.closed);
             self.tell(&wire::Told::Storage { text });
+        }
+    }
+
+    fn mend(&mut self, proxy: &Proxy) {
+        let open = self.windows.values().filter_map(|w| w.block.as_ref());
+        let pages = open.map(|block| &*block.rex).chain(self.last.as_deref());
+        match self.way.mend(proxy, pages) {
+            Ok(false) => {}
+            Ok(true) => {
+                note!("webxy: the way to the proxy is open again");
+                self.say_way(String::new());
+            }
+            Err(why) => {
+                note!("webxy: the way to the proxy is closed: {why}");
+                self.say_way(kept::way_notice(&why));
+            }
         }
     }
 
     fn close(&mut self) {
         self.closing = true;
+        self.followers.clear();
         self.child.stdin.take();
     }
 
@@ -935,7 +953,7 @@ impl Desk {
     }
 
     fn unopened(&mut self, id: wire::Window, fail: Option<link::Fail>) {
-        let Some(Shown { asker, .. }) = self.removed(id) else {
+        let Some(asker) = self.removed(id) else {
             return;
         };
         let Some(link::Fail { why, .. }) = fail else {
@@ -981,26 +999,25 @@ impl Desk {
         }
     }
 
-    fn removed(&mut self, id: wire::Window) -> Option<Shown> {
-        let shown = self.windows.remove(&id)?;
-        if let Some(block) = &shown.block {
-            let server = &block.rex.ids.server;
-            if self.windows_of(server, None).is_empty() {
-                self.followers.remove(server);
+    fn removed(&mut self, id: wire::Window) -> Option<Asker> {
+        let Shown { asker, block, .. } = self.windows.remove(&id)?;
+        if let Some(Blocked { rex, reporter, .. }) = block {
+            if self.windows_of(&rex.ids.server, None).is_empty() {
+                self.followers.remove(&rex.ids.server);
+            }
+            if let Some(reporter) = reporter {
+                reporter.close();
+                self.done.push(reporter);
+                self.last = Some(rex);
             }
         }
-        Some(shown)
+        Some(asker)
     }
 
     fn ended(&mut self, id: wire::Window) {
-        let Some(shown) = self.removed(id) else {
-            return;
-        };
-        if let Some(reporter) = shown.block.and_then(|block| block.reporter) {
-            reporter.close();
-            self.done.push(reporter);
+        if let Some(asker) = self.removed(id) {
+            asker.say(&wire::Reply::Closed);
         }
-        shown.asker.say(&wire::Reply::Closed);
     }
 
     fn windows_of(&self, server: &Option<String>, block: Option<&str>) -> Vec<wire::Window> {
@@ -1057,21 +1074,31 @@ fn host(args: &Args, sock: &Path) -> ExitCode {
     }
 }
 
-type Reached = (Proxy, String, link::Rex, Option<link::Forward>);
+type Reached = (Proxy, String, link::Rex, Way);
 
+#[derive(Default)]
 struct Way {
     forward: Option<link::Forward>,
     local: Option<PathBuf>,
+    closed: String,
 }
 
 impl Way {
-    fn mend(&mut self, proxy: &Proxy) -> Result<bool, String> {
+    fn forward_ended(&mut self) -> bool {
+        self.forward.as_mut().is_some_and(link::Forward::gone)
+    }
+
+    fn mend<'a>(
+        &mut self,
+        proxy: &Proxy,
+        pages: impl Iterator<Item = &'a link::Rex>,
+    ) -> Result<bool, String> {
         if let Some(forward) = self.forward.as_mut() {
             if !forward.gone() {
                 return Ok(false);
             }
             note!("webxy: the forward to the proxy ended; opening it again");
-            forward.reopen()?;
+            forward.reopen(pages)?;
         } else if let Some(dir) = &self.local {
             if TcpStream::connect(LOCAL).is_ok() {
                 return Ok(false);
@@ -1100,35 +1127,32 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
         };
         proxy.meet()?;
         let pem = authority(&proxy, args.local && secret.here)?;
-        return Ok((proxy, pem, link::Rex::new(block::Ids::default()), None));
+        let way = Way {
+            local: args.local.then(|| base.to_owned()),
+            ..Way::default()
+        };
+        return Ok((proxy, pem, link::Rex::new(block::Ids::default()), way));
     };
     let rex = link::Rex::new(ids.clone());
     let reach = block::proxy(&rex.ask("proxy")?)?;
-    let (address, forward) = match block::route(ids.server.as_deref()) {
-        block::Route::Direct => (reach.address.clone(), None),
-        block::Route::Forward => {
-            let (forward, address) = link::Forward::open(rex.like(ids.clone()), reach.port)?;
-            (address, Some(forward))
-        }
+    let forward = match block::route(ids.server.as_deref()) {
+        block::Route::Direct => None,
+        block::Route::Forward => Some(link::Forward::open(&rex, reach.port, None)?),
     };
+    let address = forward.as_ref().map(|forward| forward.address.clone());
     let proxy = Proxy {
-        address,
+        address: address.unwrap_or(reach.address),
         pin: reach.pin,
         window: holder(),
         token: reach.token,
     };
-    let pem = proxy
-        .meet()
-        .and_then(|()| certificate(reach.ca_pem, "the block's answer"));
-    match pem {
-        Ok(pem) => Ok((proxy, pem, rex, forward)),
-        Err(why) => {
-            if let Some(forward) = forward {
-                forward.close();
-            }
-            Err(why)
-        }
-    }
+    proxy.meet()?;
+    let pem = certificate(reach.ca_pem, "the block's answer")?;
+    let way = Way {
+        forward,
+        ..Way::default()
+    };
+    Ok((proxy, pem, rex, way))
 }
 
 fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
@@ -1142,29 +1166,21 @@ fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
     let key = sock.file_name().and_then(|name| name.to_str());
     let key = key.unwrap_or_default().to_owned();
     let left = sweep(&base, &key);
-    let (proxy, pem, rex, forward) = reached(args, &base)?;
+    let (proxy, pem, rex, way) = reached(args, &base)?;
     offer_back(&proxy, left);
 
     let work = base.join(&proxy.window);
     let _ = std::fs::remove_dir_all(&work);
-    let way = Rc::new(RefCell::new(Way {
-        forward,
-        local: (args.local && args.block.is_none()).then(|| base.clone()),
-    }));
     let host = Host {
         proxy: &proxy,
         work: &work,
         key: &key,
-        way: way.clone(),
     };
     let served = private::dir(&work)
         .map_err(|e| format!("{}: {e}", work.display()))
-        .and_then(|()| serve(args, &host, &pem, rex, listener, sock));
+        .and_then(|()| serve(args, &host, &pem, rex, way, listener, sock));
     if !matches!(served, Ok((_, Folder::Left))) {
         let _ = std::fs::remove_dir_all(&work);
-    }
-    if let Some(forward) = way.borrow_mut().forward.take() {
-        forward.close();
     }
     // Only now may another be the host.
     drop(lock);
@@ -1175,7 +1191,6 @@ struct Host<'a> {
     proxy: &'a Proxy,
     work: &'a Path,
     key: &'a str,
-    way: Rc<RefCell<Way>>,
 }
 
 fn kept_from_engine(name: &str) -> bool {
@@ -1189,6 +1204,7 @@ fn serve(
     host: &Host,
     pem: &str,
     rex: link::Rex,
+    way: Way,
     listener: UnixListener,
     sock: &Path,
 ) -> Result<(bool, Folder), String> {
@@ -1290,20 +1306,20 @@ fn serve(
         lost: false,
         storage: String::new(),
         engine: engine_notice,
-        way: String::new(),
+        way,
+        last: None,
     };
     if notice.is_some() || !desk.engine.is_empty() {
         desk.say_storage(notice.unwrap_or_default());
     }
     let desk = Rc::new(RefCell::new(desk));
     let held = taken.as_ref().ok().map(|taken| taken.version);
-    wait(&desk, &heard, proxy, held, &host.way);
+    wait(&desk, &heard, proxy, held);
     let mut desk = desk.borrow_mut();
 
     stop.store(true, Ordering::Relaxed);
     let _ = std::fs::remove_file(sock);
     desk.close();
-    desk.followers.clear();
     let patience = Patience {
         ends: ENGINE_ENDS,
         told: ENGINE_TOLD,
@@ -1315,37 +1331,32 @@ fn serve(
         desk.take(msg);
     }
     let desk = &mut *desk;
-    for (_, shown) in std::mem::take(&mut desk.windows) {
-        if let Some(reporter) = shown.block.and_then(|block| block.reporter) {
-            reporter.close();
-            desk.done.push(reporter);
-        }
+    while let Some((&id, _)) = desk.windows.first_key_value() {
+        desk.removed(id);
     }
     let until = Instant::now() + LAST_REPORTS;
     for reporter in desk.done.drain(..) {
         reporter.join(until);
     }
 
-    let Ok(taken) = &taken else {
-        return Ok((ok, Folder::Removed));
+    let folder = match &taken {
+        Ok(taken) => {
+            desk.mend(proxy);
+            put_away(proxy, taken, desk.lost, ended, work)
+        }
+        Err(_) => Folder::Removed,
     };
-    if let Err(why) = host.way.borrow_mut().mend(proxy) {
-        note!("webxy: the way to the proxy is closed: {why}");
-    }
-    Ok((ok, put_away(proxy, taken, desk.lost, ended, work)))
+    // The desk stays for as long as GLib has the signals' closures.
+    drop(std::mem::take(&mut desk.way));
+    Ok((ok, folder))
 }
 
 fn host_done(windows: usize, served: bool, idle: Duration, gone: Option<Duration>) -> bool {
     (windows == 0 && (served || idle >= HOST_IDLE)) || gone.is_some_and(|gone| gone >= LAST_WORDS)
 }
 
-fn wait(
-    desk: &Rc<RefCell<Desk>>,
-    heard: &Rc<Receiver<Msg>>,
-    proxy: &Proxy,
-    held: Option<u64>,
-    way: &Rc<RefCell<Way>>,
-) {
+fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, proxy: &Proxy, held: Option<u64>) {
+    let proxy = proxy.clone();
     let main_loop = glib::MainLoop::new(None, false);
     for signal in [SIGHUP, SIGINT, SIGTERM] {
         glib::unix_signal_add_local(
@@ -1371,10 +1382,15 @@ fn wait(
             heard,
             #[strong]
             main_loop,
+            #[strong]
+            proxy,
             move || {
                 let mut desk = desk.borrow_mut();
                 while let Ok(msg) = heard.try_recv() {
                     desk.take(msg);
+                }
+                if desk.way.closed.is_empty() && desk.way.forward_ended() {
+                    desk.mend(&proxy);
                 }
                 if gone.get().is_none() && !matches!(desk.child.try_wait(), Ok(None)) {
                     gone.set(Some(Instant::now()));
@@ -1388,33 +1404,20 @@ fn wait(
             }
         ),
     );
-    let proxy = proxy.clone();
     let turns = Cell::new(0u32);
     glib::timeout_add_seconds_local(
         WATCH_EVERY,
         glib::clone!(
             #[strong]
             desk,
-            #[strong]
-            way,
             move || {
                 turns.set(turns.get() + 1);
                 let beat = turns.get().is_multiple_of(HOLD_EVERY / WATCH_EVERY);
                 let mut desk = desk.borrow_mut();
                 // A way that would not open is tried again on the beat, not on every
                 // turn: each try holds up the windows' asks.
-                if beat || desk.way.is_empty() {
-                    match way.borrow_mut().mend(&proxy) {
-                        Ok(false) => {}
-                        Ok(true) => {
-                            note!("webxy: the way to the proxy is open again");
-                            desk.say_way(String::new());
-                        }
-                        Err(why) => {
-                            note!("webxy: the way to the proxy is closed: {why}");
-                            desk.say_way(kept::way_notice(&why));
-                        }
-                    }
+                if beat || desk.way.closed.is_empty() {
+                    desk.mend(&proxy);
                 }
                 let Some(version) = held.filter(|_| beat && !desk.lost) else {
                     return glib::ControlFlow::Continue;
@@ -2459,7 +2462,8 @@ mod tests {
             lost: false,
             storage: String::new(),
             engine: String::new(),
-            way: String::new(),
+            way: Way::default(),
+            last: None,
         };
         (desk, told)
     }
@@ -2847,6 +2851,52 @@ mod tests {
         assert_eq!(pages.desk.followers.len(), 1);
         pages.hears_an_answer();
         assert_eq!(pages.desk.followers.len(), 0);
+        pages.told();
+        pages.ends();
+    }
+
+    #[test]
+    fn a_host_that_is_ending_follows_no_server_whose_news_would_keep_it() {
+        let (mut pages, _stub) = Pages::opened("ending");
+        assert_eq!(pages.desk.followers.len(), 1);
+        pages.desk.close();
+        assert_eq!(pages.desk.followers.len(), 0);
+        pages.ends();
+    }
+
+    #[test]
+    fn a_forward_is_opened_again_for_a_page_with_a_window_or_else_for_the_one_that_closed_last() {
+        let (mut pages, _stub) = Pages::opened("way");
+        let one = pages.ids.block.clone();
+        let two = one.replace("950e", "950f");
+        pages.ids.block.clone_from(&two);
+        let _other = pages.asks();
+        pages.hears_an_answer();
+        pages.told();
+        let end = |id| Msg::Said(wire::Said::End { id });
+
+        pages.says("port", "41000");
+        pages.says("ends", "");
+        let forward = link::Forward::open(&pages.desk.rex, 7298, None).unwrap();
+        pages.desk.way.forward = Some(forward);
+        let (proxy, _asks) = stand_in(vec![says(200, ""), says(200, ""), says(200, "")]);
+        let opens_it = |pages: &mut Pages| {
+            link::tests::until("the forward ends", || pages.desk.way.forward_ended());
+            pages.says("told", "");
+            pages.desk.mend(&proxy);
+            let told = std::fs::read_to_string(pages.dir.join("told")).unwrap();
+            told.lines().last().unwrap().to_owned()
+        };
+        assert_eq!(opens_it(&mut pages), format!("forward {one}"));
+        pages.says("gone", &one);
+        assert_eq!(opens_it(&mut pages), format!("forward {two}"));
+        pages.says("gone", "");
+        pages.desk.take(end(2));
+        assert_eq!(opens_it(&mut pages), format!("forward {one}"));
+        pages.is_told_nothing();
+        pages.desk.take(end(1));
+        assert_eq!(opens_it(&mut pages), format!("forward {one}"));
+        assert!(pages.desk.way.closed.contains("not answering"));
         pages.told();
         pages.ends();
     }

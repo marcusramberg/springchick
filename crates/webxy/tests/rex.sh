@@ -6,7 +6,9 @@
 #   forward open   prints http://localhost:PORT/ and stays, PORT being what
 #                  --port= asks for, else the contents of `port`. With `mute`
 #                  it prints nothing; with `moves` it listens one port up
-#                  from the one asked for.
+#                  from the one asked for; with `ends` it does not stay. Adds
+#                  "forward BLOCK" to `told`, BLOCK being whose session it
+#                  asks to be in, also when it is refused.
 #   block call     adds "METHOD ARGS" to `told`, a call a line, ARGS being
 #                  the argument, or the input when that is `-`; prints the
 #                  contents of `answer`.
@@ -33,6 +35,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+[ "$what" != forward ] || echo "forward $block" >>"$dir/told"
 if [ -e "$dir/away" ]; then
   echo "Error: no Rex server is running at $dir" >&2
   exit 4
@@ -48,7 +51,7 @@ case "$what" in
     port=${asked:-$(cat "$dir/port")}
     [ -z "$asked" ] || [ ! -e "$dir/moves" ] || port=$((asked + 1))
     echo "http://localhost:$port/"
-    exec sleep 60
+    [ -e "$dir/ends" ] || exec sleep 60
     ;;
   events)
     [ ! -e "$dir/events" ] || cat "$dir/events"
