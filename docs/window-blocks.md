@@ -33,7 +33,7 @@ A running springchick makes blocks for the windows already open within a
 minute. On a server that lacks the plugin it says so once: windows open, move
 and close all the same, and terminals and pages are still blocks. With no Rex
 server on this machine, or with `local_terminals = false`, its workspaces are
-no sessions and their windows no blocks.
+no sessions and their windows no blocks, and its server's sessions are left alone.
 
 ```bash
 rex block ls -s SESSION                    # its label is the window's title

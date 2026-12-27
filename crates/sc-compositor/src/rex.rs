@@ -445,15 +445,17 @@ impl State {
     /// locked one awaits it.
     fn rex_restored(&mut self, found: Vec<Found>) {
         self.rex.restored = true;
+        if !self.rex.local_terminals {
+            return;
+        }
         for found in found {
             let Session {
                 id, name, blocks, ..
             } = &found.session;
-            let back = *blocks > 0 || self.workspaces.awaits(name);
-            if self.rex.attached.contains_key(id) || (back && !self.rex.local_terminals) {
+            if self.rex.attached.contains_key(id) {
                 continue;
             }
-            if back {
+            if *blocks > 0 || self.workspaces.awaits(name) {
                 self.workspaces.host(id, name, None);
             }
             self.attach(found, Why::Back);
