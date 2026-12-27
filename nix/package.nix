@@ -36,6 +36,7 @@
   glib-networking,
   gsettings-desktop-schemas,
   adwaita-icon-theme,
+  callPackage,
   src ? ../.,
   version ? "0.1.0",
 }:
@@ -229,6 +230,9 @@ rustPlatform.buildRustPackage {
     # And the Rex plugin that makes a page a block of a session.
     "-p"
     "webxy-block"
+    # The agent that keeps the vault for webxy.
+    "-p"
+    "webxy-vaultd"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -279,6 +283,11 @@ rustPlatform.buildRustPackage {
     # nmcli's, which a system with NetworkManager has on its PATH.
     wrapProgram $out/bin/sc-controls-switches \
       --suffix PATH : "${lib.makeBinPath [ glib ]}"
+
+    # The agent looks for the vault's core beside itself.
+    ln -s ${callPackage ./vault-core.nix { }}/bin/webxy-vault-core $out/bin/
+    # Not among the others: the module puts it there where the vault is on.
+    install -Dm444 -t $out/share/webxy crates/webxy-vaultd/share/vault.toml
 
     # How a drawer's tool is found: its manifest, and its icon beside it.
     install -Dm444 -t $out/share/springchick/controls \

@@ -2,6 +2,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread;
 
 use serde_json::{json, Value};
@@ -165,7 +166,7 @@ pub fn read(line: &str) -> Answer {
 pub fn start(
     program: &Path,
     vault: &Path,
-    send: impl Fn(Option<Answer>) + Send + 'static,
+    send: impl Fn(Option<Answer>) + Send + Sync + 'static,
 ) -> io::Result<Sender<Op>> {
     let mut child = Command::new(program)
         .arg(vault)
@@ -176,6 +177,8 @@ pub fn start(
         return Err(io::Error::other("no pipe to the core"));
     };
     let (tx, rx) = mpsc::channel::<Op>();
+    let send = Arc::new(send);
+    let ended = Arc::clone(&send);
     thread::spawn(move || {
         let mut from = BufReader::new(from);
         for op in rx {
@@ -191,9 +194,10 @@ pub fn start(
                 send(Some(read(&line)));
             }
         }
-        drop(to);
+    });
+    thread::spawn(move || {
         let _ = child.wait();
-        send(None);
+        ended(None);
     });
     Ok(tx)
 }
@@ -201,6 +205,17 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_core_that_ends_is_missed_before_anything_is_asked_of_it() {
+        let (tx, rx) = mpsc::channel();
+        let ask = start(Path::new("true"), Path::new("/"), move |answer| {
+            let _ = tx.send(answer);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
+        drop(ask);
+    }
 
     #[test]
     fn what_the_core_says_is_read_and_nothing_unknown_opens_the_vault() {

@@ -33,6 +33,10 @@ def verified(spki, data, signature, alg, folder):
 def pins(ask, home, vault, check):
     got = ask("unlock", password=PASSWORD)
     check("a new vault has no PIN", got == {"ok": True, "pin": False}, got)
+    if not os.path.exists("/etc/machine-id"):
+        got = ask("set_pin", pin="246810")
+        check("without a machine-id none is set", "error" in got, got)
+        return print("no /etc/machine-id here, so the PIN is not tried")
     check("and takes none", ask("pin", pin="246810") == {"pin": "none"})
     check("a PIN is set", ask("set_pin", pin="246810") == {"pin": "set"})
     for pin, want in (("246810", "right"), ("246811", "wrong"), ("", "wrong"), ("2468100", "wrong"), (PASSWORD, "wrong")):
