@@ -19,7 +19,7 @@ use tracing::{info, warn};
 
 use crate::launcher::spawn_command;
 use crate::opening::{Asked, Opening};
-use crate::provenance::{Origin, TOKEN_LIFE};
+use crate::provenance::Origin;
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
@@ -310,7 +310,7 @@ impl State {
         // Every launch outcome funnels through here, so reap here.
         keybinds::reap(&mut self.children);
         self.xdg_activation_state
-            .retain_tokens(|_, data| data.timestamp.elapsed() < TOKEN_LIFE);
+            .retain_tokens(|_, data| data.timestamp.elapsed() < sc_env::TOKEN_LIFE);
 
         if !self.uninstalling.is_empty() {
             let before = self.uninstalling.len();

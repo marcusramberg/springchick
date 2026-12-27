@@ -20,7 +20,7 @@ use crate::wire::{self, Reply, Request};
 
 pub const HOST: &str = "WEBXY_HOST";
 pub const LAUNCH: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
-const HOST_STARTS: Duration = Duration::from_secs(60);
+pub const WAITS: Duration = Duration::from_secs(sc_env::TOKEN_LIFE.as_secs() - 20);
 const HOST_ENDS: Duration = Duration::from_secs(45);
 const ASKS: Duration = Duration::from_secs(5);
 const LOG_MOST: u64 = 1024 * 1024;
@@ -195,15 +195,16 @@ fn start(sock: &Path, log: &Path, asked: &Asked) -> Result<(Child, u64), String>
     Ok((child, from))
 }
 
-fn asks(sock: &Path, request: &Request) -> Option<(UnixStream, Reply)> {
+fn asks(sock: &Path, request: &Request, waits: impl Fn() -> bool) -> Option<(UnixStream, Reply)> {
     let stream = UnixStream::connect(sock).ok()?;
-    if !say(&stream, request) {
+    let turn = Duration::from_millis(50);
+    if stream.set_read_timeout(Some(turn)).is_err() || !say(&stream, request) {
         return None;
     }
-    let mut line = String::new();
-    BufReader::new(stream.try_clone().ok()?)
-        .read_line(&mut line)
-        .ok()?;
+    let (mut answer, mut line) = (BufReader::new(&stream), String::new());
+    let silent = |why: std::io::Error| why.kind() == ErrorKind::WouldBlock;
+    while answer.read_line(&mut line).is_err_and(silent) && waits() {}
+    stream.set_read_timeout(None).ok()?;
     Some((stream, wire::reply(&line)?))
 }
 
@@ -211,16 +212,17 @@ pub fn window(
     base: &Path,
     asked: &Asked,
     display: &Option<UnixStream>,
+    until: Instant,
 ) -> Result<UnixStream, String> {
     let sock = base.join(socket_name(&asked.key));
-    let until = Instant::now() + HOST_STARTS;
     let log = log_path(base, &asked.key);
+    let waits = || !gone(display) && Instant::now() < until;
     let mut host: Option<(Child, u64)> = None;
     let mut started = false;
     loop {
-        let answer = asks(&sock, &asked.request);
-        if gone(display) {
-            return Err("the display is gone".to_owned());
+        let answer = asks(&sock, &asked.request, waits);
+        if !waits() {
+            break;
         }
         match answer {
             Some((stream, Reply::Opened)) => {
@@ -250,14 +252,13 @@ pub fn window(
             Some((Ok(Some(_)), _)) => host = None,
             Some(_) => {}
         }
-        if Instant::now() >= until {
-            return Err(format!(
-                "the profile's host did not answer; see {}",
-                log.display()
-            ));
-        }
         std::thread::sleep(Duration::from_millis(50));
     }
+    Err(if gone(display) {
+        "the display is gone".to_owned()
+    } else {
+        format!("the profile's host did not answer; see {}", log.display())
+    })
 }
 
 pub fn stay(stream: UnixStream, signals: &[i32]) -> bool {
@@ -329,7 +330,12 @@ mod tests {
 
     #[test]
     fn a_webxy_waits_for_its_host_longer_than_that_host_waits_for_the_one_before_it() {
-        assert!(HOST_STARTS > HOST_ENDS);
+        assert!(WAITS > HOST_ENDS);
+    }
+
+    #[test]
+    fn a_webxy_gives_up_on_its_window_before_springchick_gives_up_its_launch() {
+        assert!(WAITS < sc_env::TOKEN_LIFE);
     }
 
     #[test]
@@ -405,42 +411,72 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_webxy_whose_display_went_while_it_waited_starts_no_host_and_takes_no_window() {
-        let base = std::env::temp_dir().join(format!("webxy-no-display-{}", std::process::id()));
+    /// Why a `webxy` that waits `patience` gets no window from a host that does
+    /// `with` what asks it, and whether it asked.
+    fn no_window(
+        name: &str,
+        display: &Option<UnixStream>,
+        patience: Duration,
+        with: impl Fn(&UnixStream) + Send + Sync + 'static,
+    ) -> (String, bool) {
+        let base = std::env::temp_dir().join(format!("webxy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        for (key, answer) in [("one", Reply::Closing), ("two", Reply::Opened)] {
-            let asked = Asked {
-                key: key.to_owned(),
-                request: Request {
-                    token: String::new(),
-                    address: None,
-                    block: None,
-                    springchick: false,
-                },
-                // The tests' program would run every test.
-                host: vec!["--no-host".to_owned()],
-                environment: Vec::new(),
-                take: false,
-            };
+        let asked = Asked {
+            key: name.to_owned(),
+            request: Request {
+                token: String::new(),
+                address: None,
+                block: None,
+                springchick: false,
+            },
+            // The tests' program would run every test.
+            host: vec!["--no-host".to_owned()],
+            environment: Vec::new(),
+            take: false,
+        };
+        let (_lock, listener) = claim(&base.join(socket_name(name))).unwrap().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (hung, hears) = mpsc::channel();
+        let hung = std::sync::Mutex::new(hung);
+        listen(listener, stop.clone(), move |_, mut stream| {
+            with(&stream);
+            stream.set_read_timeout(Some(ASKS)).unwrap();
+            let up = stream.read(&mut [0]).is_ok_and(|read| read == 0);
+            hung.lock().unwrap().send(up).unwrap();
+        });
+        let why = window(&base, &asked, display, Instant::now() + patience).unwrap_err();
+        stop.store(true, Ordering::Relaxed);
+        let hung_up = hears.recv();
+        assert_ne!(hung_up, Ok(false), "it holds on: {why}");
+        assert!(!log_path(&base, name).exists(), "it started a host");
+        std::fs::remove_dir_all(&base).unwrap();
+        (why, hung_up.is_ok())
+    }
+
+    #[test]
+    fn a_webxy_gives_up_on_a_host_that_never_answers() {
+        let (why, asked) = no_window("silent", &None, Duration::from_secs(1), |_| {});
+        assert!(asked && why.starts_with("the profile's host did not answer; see "));
+    }
+
+    #[test]
+    fn a_webxy_whose_display_goes_while_it_waits_starts_no_host_and_takes_no_window() {
+        let answers = [Some(Reply::Closing), Some(Reply::Opened), None];
+        for (name, answer) in ["closing", "opened", "none"].into_iter().zip(answers) {
             let (display, compositor) = UnixStream::pair().unwrap();
             display.set_nonblocking(true).unwrap();
             let (display, seen) = (Some(display.try_clone().unwrap()), Some(display));
             let compositor = std::sync::Mutex::new(Some(compositor));
-            let (_lock, listener) = claim(&base.join(socket_name(key))).unwrap().unwrap();
-            let stop = Arc::new(AtomicBool::new(false));
-            listen(listener, stop.clone(), move |_, stream| {
+            let (why, _) = no_window(name, &display, 2 * ASKS, move |stream| {
                 drop(compositor.lock().unwrap().take());
-                until("the display is gone", || gone(&seen));
-                say(&stream, &answer);
+                if let Some(answer) = &answer {
+                    until("the display is gone", || gone(&seen));
+                    say(stream, answer);
+                }
             });
-            let why = window(&base, &asked, &display).unwrap_err();
             assert_eq!(why, "the display is gone");
-            assert!(!log_path(&base, key).exists());
-            stop.store(true, Ordering::Relaxed);
         }
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -473,8 +509,10 @@ mod tests {
             block: None,
             springchick: false,
         };
-        let (_stream, reply) = asks(&sock, &request).unwrap();
+        let (stream, reply) = asks(&sock, &request, || true).unwrap();
         assert_eq!(reply, Reply::Opened);
+        let patience = stream.read_timeout().unwrap();
+        assert_eq!(patience, None, "its window is open for as long as it takes");
         assert_eq!(hears.recv().unwrap(), request);
 
         let mut odd = UnixStream::connect(&sock).unwrap();
@@ -485,7 +523,7 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(200));
-        assert!(asks(&sock, &request).is_none());
+        assert!(asks(&sock, &request, || true).is_none());
         let next = {
             let sock = sock.clone();
             std::thread::spawn(move || claim(&sock).map(|claimed| claimed.is_some()))

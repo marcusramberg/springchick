@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `key`'s value; an empty one is none, as the XDG spec has it.
 fn set<S: Into<OsString>>(
@@ -57,6 +57,9 @@ pub fn runtime_dir<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -
 pub fn runtime_dir_or_tmp<S: Into<OsString>>(env: impl Fn(&'static str) -> Option<S>) -> PathBuf {
     runtime_dir(env).unwrap_or_else(|| "/tmp".into())
 }
+
+/// How long an activation token is good, and a launch waits for its window.
+pub const TOKEN_LIFE: Duration = Duration::from_secs(120);
 
 /// Seconds since 1970.
 pub fn unix_secs() -> u64 {

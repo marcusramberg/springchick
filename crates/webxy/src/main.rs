@@ -1484,11 +1484,12 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
 }
 
 fn run(args: &Args) -> ExitCode {
+    let until = Instant::now() + host::WAITS;
     let window = private::runtime_dir()
         .and_then(|base| {
             let display = host::display(std::env::var_os);
             let asked = asked(args)?;
-            let stream = host::window(&base, &asked, &display)?;
+            let stream = host::window(&base, &asked, &display, until)?;
             Ok((stream, host::log_path(&base, &asked.key)))
         })
         .map(|(stream, log)| (host::stay(stream, &[SIGHUP, SIGINT, SIGTERM]), log));

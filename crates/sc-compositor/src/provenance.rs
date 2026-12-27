@@ -128,9 +128,6 @@ pub fn block_of(pid: u32) -> Option<String> {
 /// How long a launch's icon pulses for a window that hasn't come.
 pub const PULSE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a token is good, and a launch waits for its window.
-pub const TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
-
 /// Where a launch's child is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Child {
@@ -155,7 +152,7 @@ impl Child {
 /// is there for as long as its window may come.
 pub fn over(age: std::time::Duration, child: Child, page: bool) -> bool {
     let ended = child == Child::Failed || (page && child == Child::HandedOff);
-    ended || age >= TOKEN_LIFE
+    ended || age >= sc_env::TOKEN_LIFE
 }
 
 #[cfg(test)]
@@ -166,11 +163,11 @@ mod tests {
     fn a_launch_lives_as_long_as_its_token_unless_it_failed() {
         for page in [false, true] {
             assert!(!over(PULSE, Child::Running, page), "its icon rests by then");
-            assert!(over(TOKEN_LIFE, Child::Running, page));
+            assert!(over(sc_env::TOKEN_LIFE, Child::Running, page));
             assert!(over(PULSE, Child::Failed, page));
         }
         assert!(!over(PULSE, Child::HandedOff, false));
-        assert!(over(TOKEN_LIFE, Child::HandedOff, false));
+        assert!(over(sc_env::TOKEN_LIFE, Child::HandedOff, false));
     }
 
     #[test]

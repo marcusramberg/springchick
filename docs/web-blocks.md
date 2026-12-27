@@ -164,8 +164,9 @@ seconds at most) and starts the next.
 A host ends with its display too, or with the process that draws its
 windows. Whoever asks an ending host for a window, or still waits for one,
 is sent to the next. The host has a connection of its own to the display,
-since GTK can take its time to notice that it is gone. A `webxy` whose own
-display is gone takes no window and starts no host.
+since GTK can take its time to notice that it is gone. A `webxy` waits for
+its window for 100 seconds at most, and only while its own display is there.
+Then it hangs up: the host opens it no window, and it starts no host.
 
 The host notes in its folder which version of the storage it took and for
 which profile (`taken`). A put-back the proxy does not answer is tried three
@@ -510,7 +511,8 @@ of another scheme (`file:`, `mailto:`): it is not searched for.
   window; `webxy` waits for it. A detached block is in no view and gets no
   window.
 - A page's launch is waited for while its `webxy` runs, two minutes at most:
-  a first start takes the storage and may open a forward. A `webxy` that
+  a first start takes the storage and may open a forward. A window that came
+  later would be an app's, so `webxy` gives up before that. A `webxy` that
   ends without a window, or shows none in that time, is given up on, and
   said once. A window that goes by itself is not started again.
 - On a remote session a page's window dims and refuses keys while the
@@ -599,6 +601,8 @@ Limits, plainly:
   no other, the folder is left for the profile's next host; for as long as
   the hold of the one that ended lasts, 90 seconds at most, a page opened
   there is told that the storage is in use and keeps none.
+- A page whose storage takes longer to arrive than `webxy` waits gets no
+  window, unless it is asked for again while the storage still comes.
 - A `webxy`, a `webxy-proxy` and a `webxy-block` from before the pin do not
   work with ones from after: the plugin's answer has no pin for the window,
   or the proxy answers in the clear and is told nothing. Update the three
