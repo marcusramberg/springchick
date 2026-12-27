@@ -580,7 +580,6 @@ impl State {
             // It may name the closed window.
             self.before_map = None;
             self.forget_pip(id);
-            self.page_window_went(id);
             self.web_closed(id);
             self.close_toplevel(id);
         }

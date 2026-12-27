@@ -87,6 +87,12 @@ pub fn rex_block(environ: &[u8]) -> Option<&str> {
         .filter(|v| !v.is_empty())
 }
 
+/// Whether two processes run one program, by its name.
+pub fn same_program(a: u32, b: u32) -> bool {
+    let name = |pid: u32| std::fs::read(format!("/proc/{pid}/comm")).ok();
+    name(a).is_some_and(|a| name(b) == Some(a))
+}
+
 pub fn is_running(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
@@ -217,6 +223,32 @@ mod tests {
         assert_eq!(rex_block(env), Some("block:01a2"));
         assert_eq!(rex_block(b"REX_BLOCKS=x\0REX_BLOCK=\0"), None);
         assert_eq!(rex_block(b""), None);
+    }
+
+    #[test]
+    fn a_program_is_the_same_in_every_process_that_runs_it() {
+        use std::io::{Read, Write};
+        use std::process::{Command, Stdio};
+        // A child has its program's name a moment after `spawn` returns, and
+        // surely once it has answered.
+        let cat = || {
+            let pipe = Stdio::piped;
+            let mut child = Command::new("cat")
+                .stdin(pipe())
+                .stdout(pipe())
+                .spawn()
+                .unwrap();
+            child.stdin.as_mut().unwrap().write_all(b"?").unwrap();
+            child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+            child
+        };
+        let (mut a, mut b) = (cat(), cat());
+        let (one, other) = (a.id(), b.id());
+        assert!(same_program(one, other));
+        assert!(!same_program(one, std::process::id()));
+        a.wait().unwrap();
+        b.wait().unwrap();
+        assert!(!same_program(one, other), "neither is there any more");
     }
 
     #[test]

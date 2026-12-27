@@ -456,12 +456,12 @@ Its window is `webxy --block BLOCK --session SESSION [--server ENDPOINT]`,
 started once for each block as an app is launched, the `webxy` beside the
 compositor's binary or else from `PATH`. `--server` is left out for the
 server at `$XDG_RUNTIME_DIR/rex/server.sock`. The window is the block's by
-the activation token of its launch. One process draws every page, so a new
-window of that process waits (a quarter of a second at most) for a token
-that is a launch's, and one GTK made for itself does not end the wait. A
-window that waited it out is no page: an app's window, as a plain `webxy`
-that joined the host is, and as a dialog of the drawing process is. It never
-takes the block of a page still on its way.
+the activation token of its launch. One process draws every page, so while
+one is on its way a new window of that process waits (a quarter of a second
+at most) for a token that is a launch's, and one GTK made for itself does
+not end the wait. A window that waited it out is no page: an app's window,
+as a plain `webxy` that joined the host is, and as a dialog of the drawing
+process is. It never takes the block of a page still on its way.
 
 ```bash
 springchick page example.com    # ok block:…  a new page in the workspace's session
