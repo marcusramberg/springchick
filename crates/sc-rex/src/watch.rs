@@ -55,8 +55,8 @@ pub enum Input<'a> {
     Gone(&'a str),
     /// The session was ended from here.
     Ended(&'a str),
-    /// The block was made from here. What is told from now on has it, whether
-    /// or not its event came yet.
+    /// The block was made in the session from here, or moved there. What is
+    /// told from now on has it there, whether or not its event came yet.
     Made {
         id: &'a str,
         block: &'a str,

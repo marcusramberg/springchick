@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use sc_rex::proto::Incoming;
 use sc_rex::sessions::{self, Arrange};
-use sc_rex::verbs::{self, Went};
+use sc_rex::verbs;
 use sc_rex::watch::{self, Effect as Call, Input, Seen};
 use sc_rex::wayland;
 use sc_rex::{link, Control, Error};
@@ -56,7 +56,7 @@ pub(crate) enum Told {
     /// The label asked for the session went to its server, or failed to.
     Labelled(String),
     /// The block asked to move, or why it stayed.
-    Moved(String, Result<Went, String>),
+    Moved(String, Result<(), String>),
 }
 
 struct Teller {
@@ -532,11 +532,9 @@ impl Watcher {
             }
             Ask::Move { session, block, to } => {
                 let went = self.call(|c| verbs::move_block(c, &session, &block, &to));
-                if let Ok(Went { left: Some(e), .. }) = &went {
-                    debug!(%e, session, "the Rex session a block left was not read or ended");
-                }
-                if went.as_ref().is_ok_and(|went| went.ended) {
-                    self.ended(&session);
+                if let (Ok(()), Some(joined)) = (&went, &mut self.server) {
+                    let (id, block) = (to.as_str(), block.as_str());
+                    joined.take(Input::Made { id, block });
                 }
                 Some(Told::Moved(block, went.map_err(|e| e.to_string())))
             }
@@ -623,6 +621,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::path::Path;
 
+    use sc_rex::proto::terminal::CREATOR;
     use serde_json::json;
 
     use super::*;
@@ -740,5 +739,81 @@ mod tests {
         drop(watch);
         assert_eq!(made(&told), None);
         assert!(asked_to(&asked, "block.close").is_empty());
+    }
+
+    /// A server whose `held` says what each session has, and the calls that
+    /// name a session, as they come: the call, the session and the block.
+    fn holding(
+        socket: &std::path::Path,
+        held: &[(&str, &[&str])],
+    ) -> Receiver<(String, String, String)> {
+        let server = UnixListener::bind(socket).unwrap();
+        let own = |(id, blocks): &(&str, &[&str])| {
+            let blocks: Vec<String> = blocks.iter().map(|b| (*b).to_owned()).collect();
+            ((*id).to_owned(), blocks)
+        };
+        let mut held: BTreeMap<String, Vec<String>> = held.iter().map(own).collect();
+        let (tell, asked) = channel();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                sc_rex::fake::serve(stream.unwrap(), |msg| {
+                    let (method, ask) = (msg["method"].as_str().unwrap(), &msg["payload"]);
+                    let of = |key: &str| ask[key].as_str().unwrap_or_default().to_owned();
+                    let (session, block) = (of("session_id"), of("block_id"));
+                    if !session.is_empty() {
+                        let call = (method.to_owned(), session.clone(), block.clone());
+                        tell.send(call).unwrap();
+                    }
+                    let answer = match method {
+                        "session.attach_all" | "session.list" => {
+                            let listed = |id| json!({"session_id": id, "label": "x"});
+                            json!({"sessions": held.keys().map(listed).collect::<Vec<_>>()})
+                        }
+                        "session.view" => {
+                            let window = |id: &String| {
+                                let block = json!({"block_id": id, "creator_name": CREATOR});
+                                json!({"window_id": id, "layers": [{"blocks": [block]}]})
+                            };
+                            let windows: Vec<Value> = held[&session].iter().map(window).collect();
+                            json!({"session_id": session, "revision": 1, "windows": windows})
+                        }
+                        "session.transfer_window" => {
+                            let window = of("window_id");
+                            held.get_mut(&session).unwrap().retain(|b| *b != window);
+                            held.get_mut(&of("to_session_id")).unwrap().push(window);
+                            json!({})
+                        }
+                        _ => json!({}),
+                    };
+                    Some(json!({"payload": answer}))
+                });
+            }
+        });
+        asked
+    }
+
+    #[test]
+    fn a_block_moved_from_here_is_closed_where_it_went_before_an_event_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let asked = holding(&socket, &[("session:a", &["block:1"]), ("session:b", &[])]);
+        let (news, _told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), 1, news).unwrap();
+        let calls = || std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
+        assert_eq!(calls().take(2).count(), 2, "both sessions are read");
+        let moved = sessions::Ask::Move {
+            session: "session:a".into(),
+            block: "block:1".into(),
+            to: "session:b".into(),
+        };
+        watch.ask(Ask::Session(moved)).unwrap();
+        let close = sessions::Ask::Close("block:1".into());
+        watch.ask(Ask::Session(close)).unwrap();
+        let closed = calls().find(|(method, ..)| method == "block.close");
+        let closed = closed
+            .as_ref()
+            .map(|(m, s, b)| (m.as_str(), s.as_str(), b.as_str()));
+        let there = ("block.close", "session:b", "block:1");
+        assert_eq!(closed, Some(there));
     }
 }

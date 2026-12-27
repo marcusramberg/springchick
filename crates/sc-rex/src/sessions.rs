@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use crate::link::{self, Link};
 use crate::program::Program;
-use crate::verbs::Went;
 use crate::view::{Block, Kind};
 use crate::watch::Seen;
 
@@ -164,7 +163,7 @@ pub enum Event {
     Moved {
         endpoint: String,
         block: String,
-        went: Result<Went, String>,
+        went: Result<(), String>,
     },
     /// The server made the block, which was asked for here: whoever asked
     /// opens its window.
@@ -253,7 +252,6 @@ pub enum Effect {
 /// A block asked to move, until its watch answers.
 #[derive(Debug)]
 struct Moving {
-    from: String,
     to: String,
     host: String,
 }
@@ -367,7 +365,7 @@ impl Sessions {
                 endpoint,
                 block,
                 went,
-            } => self.moved(endpoint, block, went, now),
+            } => self.moved(endpoint, block, went),
             Event::Made { session, block } => {
                 let about = self.attached.get_mut(&session);
                 if let Some(about) = about.filter(|about| about.block(&block.id).is_none()) {
@@ -746,34 +744,20 @@ impl Sessions {
 
     /// A watch answered an [`Ask::Move`]: the window stays where it went, or
     /// goes back.
-    fn moved(
-        &mut self,
-        endpoint: String,
-        block: String,
-        went: Result<Went, String>,
-        now: Instant,
-    ) -> Vec<Effect> {
+    fn moved(&mut self, endpoint: String, block: String, went: Result<(), String>) -> Vec<Effect> {
         let key = (endpoint, block);
-        let Some(moving) = self.moving.remove(&key) else {
+        let Some(Moving { to, host }) = self.moving.remove(&key) else {
             return Vec::new();
         };
         let (endpoint, block) = key;
-        let Ok(went) = went else {
+        if went.is_err() {
             return vec![Effect::Shake { endpoint, block }];
-        };
-        let mut effects = Vec::new();
-        if went.ended {
-            // Followed no more, so no watch says it was ended.
-            if let Some(left) = self.attached.get_mut(&moving.from) {
-                left.ended.get_or_insert(now);
-            }
-            effects.push(Effect::Forget(moving.from));
         }
-        if !self.attached.contains_key(&moving.to) {
-            self.take_in(&endpoint, &moving.to, String::new(), moving.host);
+        if !self.attached.contains_key(&to) {
+            self.take_in(&endpoint, &to, String::new(), host);
         }
-        effects.extend(self.rehome(endpoint, block, moving.to, true));
-        effects
+        let rehomed = self.rehome(endpoint, block, to, true);
+        rehomed.into_iter().collect()
     }
 
     /// Attaches a session a block of ours went to.
@@ -871,7 +855,6 @@ impl Sessions {
             return vec![Effect::Shake { endpoint, block }];
         }
         let moving = Moving {
-            from: session.clone(),
             to: to.clone(),
             host: about.host.clone(),
         };
@@ -992,10 +975,6 @@ mod tests {
         Effect::Say(Said::News(text.into()))
     }
 
-    fn went(ended: bool) -> Result<Went, String> {
-        Ok(Went { ended, left: None })
-    }
-
     fn move_block(session: &str, block: &str, to: &str) -> Event {
         Event::Move {
             session: session.into(),
@@ -1004,7 +983,7 @@ mod tests {
         }
     }
 
-    fn moved(block: &str, went: Result<Went, String>) -> Event {
+    fn moved(block: &str, went: Result<(), String>) -> Event {
         Event::Moved {
             endpoint: FOX.into(),
             block: block.into(),
@@ -1666,7 +1645,7 @@ mod tests {
         assert!(desk.seen(FOX, there).is_empty());
         assert_eq!(desk.windows_of("block:2"), [A]);
         assert_eq!(
-            desk.take(moved("block:2", went(false))),
+            desk.take(moved("block:2", Ok(()))),
             [rehome("block:2", B, "two", true)]
         );
         assert!(!desk.sessions.is_moving(FOX, "block:2"));
@@ -1683,29 +1662,12 @@ mod tests {
         desk.closed("block:3");
         assert!(!desk.sessions.contains_key(B));
         assert_eq!(
-            desk.take(moved("block:2", went(false))),
+            desk.take(moved("block:2", Ok(()))),
             [rehome("block:2", B, "", true), follow(FOX, &[A, B]),]
         );
         let again = desk.sessions.get(B).unwrap();
         assert_eq!((again.host.as_str(), again.endpoint.as_str()), ("fox", FOX));
         assert_eq!(desk.blocks(B), ["block:2"]);
-    }
-
-    #[test]
-    fn the_session_a_moved_block_emptied_is_ended_here_too() {
-        let mut desk = desk();
-        desk.take(move_block(B, "block:3", A));
-        assert_eq!(
-            desk.take(moved("block:3", went(true))),
-            [
-                Effect::Forget(B.into()),
-                rehome("block:3", A, "one", true),
-                follow(FOX, &[A]),
-            ]
-        );
-        assert!(!desk.sessions.contains_key(B));
-        assert_eq!(desk.windows_of("block:3"), [A]);
-        assert_eq!(desk.take(move_block(A, "block:3", "session:c")).len(), 1);
     }
 
     #[test]
@@ -1725,7 +1687,7 @@ mod tests {
     #[test]
     fn an_answer_to_a_move_nobody_asked_for_does_nothing() {
         let mut desk = desk();
-        assert!(desk.take(moved("block:2", went(false))).is_empty());
+        assert!(desk.take(moved("block:2", Ok(()))).is_empty());
         assert_eq!(desk.blocks(A), ["block:1", "block:2"]);
     }
 
@@ -1734,7 +1696,7 @@ mod tests {
         let mut desk = desk();
         desk.sessions.attached.get_mut(A).unwrap().blocks[1].label = "vim".into();
         desk.take(move_block(A, "block:2", B));
-        desk.take(moved("block:2", went(false)));
+        desk.take(moved("block:2", Ok(())));
         assert_eq!(desk.sessions.get(B).unwrap().blocks[1].label, "vim");
     }
 
@@ -1743,7 +1705,7 @@ mod tests {
         let mut desk = desk();
         desk.take(move_block(A, "block:2", B));
         desk.take(Event::End(A.into()));
-        desk.take(moved("block:2", went(false)));
+        desk.take(moved("block:2", Ok(())));
         assert!(desk.take(ended(A)).contains(&shut(A, "block:1")));
         assert!(desk.seen(FOX, &[(B, &["block:3", "block:2"])]).is_empty());
         assert_eq!(desk.windows_of("block:1"), [""; 0]);
