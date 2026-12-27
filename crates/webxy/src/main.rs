@@ -2659,7 +2659,9 @@ mod tests {
         fn ends(mut self) {
             self.desk.close();
             assert_eq!(next_line(&mut self.told), "");
-            std::fs::remove_dir_all(&self.dir).unwrap();
+            link::tests::until("the stand-in writes no more", || {
+                std::fs::remove_dir_all(&self.dir).is_ok()
+            });
         }
     }
 
