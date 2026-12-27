@@ -120,7 +120,7 @@ Some fields change how a row looks or behaves:
   the same as pressing Enter on it. The key is shown in a box at the end of
   the row.
 
-A prompt asks in one of four ways, by its `kind`:
+A prompt asks in one of five ways, by its `kind`:
 
 | kind | the shell draws | keys |
 |---|---|---|
@@ -128,6 +128,9 @@ A prompt asks in one of four ways, by its `kind`:
 | `number` | a field that takes digits only | the same |
 | `compare` | `code`, large, with the question | ↵ sends `answer(row)` with no text, esc `cancel(row)` |
 | `show` | `code` to type on another device, its first `entered` digits lit | esc only |
+| `finger` | the finger's mark, `code` beside it | the row's verbs, each on its key, and esc. The tool reads the sensor |
+
+Where there are no keys, `finger` draws them as words to tap.
 
 The footer names Enter `join` for a secret and `send` for other text, or
 what the prompt's `enter` says.

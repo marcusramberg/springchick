@@ -66,6 +66,9 @@ pub mod metrics {
     pub const PROMPT_PAD_TOP: f32 = 6.0;
     pub const PROMPT_PAD_BOTTOM: f32 = 8.0;
     pub const PROMPT_GAP: f32 = 4.0;
+    /// The finger's mark, with what to do beside it.
+    pub const SENSOR: f32 = 44.0;
+    pub const SENSOR_GAP: f32 = 12.0;
     pub const FIELD_H: f32 = 26.25;
     pub const FIELD_PAD_X: f32 = 6.0;
     pub const FIELD_RADIUS: f32 = 3.0;
@@ -167,6 +170,8 @@ pub enum Hit {
     /// [`Layout::level_at`] says to what.
     Slider(String),
     Switch,
+    /// A word that stands for a key, where there are none to press.
+    Key(crate::Key),
     /// The drawer, where a click does nothing.
     Inside,
     Outside,
@@ -311,7 +316,18 @@ pub struct PromptBox {
     /// The code to compare or type elsewhere: its top left, and how many
     /// of its digits have been typed on the other device.
     pub code: Option<CodeLine>,
+    /// The finger's mark, and the words beside it.
+    pub sensor: Option<(Rect, String)>,
     pub error: Vec<String>,
+    /// The keys, as words to tap.
+    pub words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub rect: Rect,
+    pub label: String,
+    pub key: crate::Key,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -367,6 +383,11 @@ impl Layout {
                             true => Hit::Slider(meter.id.clone()),
                             false => Hit::Row(meter.id.clone()),
                         };
+                    }
+                    Item::Prompt(prompt) => {
+                        if let Some(word) = prompt.words.iter().find(|w| w.rect.contains(x, y)) {
+                            return Hit::Key(word.key);
+                        }
                     }
                     _ => {}
                 }
@@ -459,6 +480,7 @@ pub(crate) fn layout<I>(
     measure: &dyn Measure,
     max_height: f32,
 ) -> Layout {
+    let hints = crate::footer(model, view.selected);
     let inner = view.fit.width - 2.0 * PAD;
     let mut y = PAD + TITLE_TOP + TITLE_LINE + TITLE_BOTTOM;
 
@@ -547,7 +569,7 @@ pub(crate) fn layout<I>(
                 quiet_from = content;
             }
             if let Some(prompt) = model.prompt.as_ref().filter(|p| p.row == row.id) {
-                let boxed = prompt_box(prompt, content, view, measure);
+                let boxed = prompt_box(prompt, &hints, content, view, measure);
                 focus = Some((boxed.rect.y, boxed.rect.bottom()));
                 asked = true;
                 content = boxed.rect.bottom() + PROMPT_BOTTOM;
@@ -557,7 +579,7 @@ pub(crate) fn layout<I>(
     }
     // A question about a row that is not listed still has to be seen.
     if let Some(prompt) = model.prompt.as_ref().filter(|_| !asked) {
-        let boxed = prompt_box(prompt, content, view, measure);
+        let boxed = prompt_box(prompt, &hints, content, view, measure);
         focus = Some((boxed.rect.y, boxed.rect.bottom()));
         content = boxed.rect.bottom() + PROMPT_BOTTOM;
         items.push(Item::Prompt(boxed));
@@ -572,7 +594,6 @@ pub(crate) fn layout<I>(
 
     let mut keys = Vec::new();
     let (mut x, mut line) = (0.0, 0);
-    let hints = crate::footer(model, view.selected);
     for (key, label) in hints.into_iter().filter(|_| view.fit.keys) {
         let w = measure.mono(&format!("{key} {label}"), SMALL);
         if x > 0.0 && x + w > inner {
@@ -812,6 +833,7 @@ fn qr_box(code: crate::Qr, y: f32, measure: &dyn Measure) -> QrBox {
 
 fn prompt_box(
     prompt: &sc_controls_model::Prompt,
+    hints: &[(String, String)],
     y: f32,
     view: &View,
     measure: &dyn Measure,
@@ -828,7 +850,7 @@ fn prompt_box(
     let top = y + PROMPT_TOP;
     let below = top + PROMPT_PAD_TOP + label.len() as f32 * SMALL_LINE;
     let left = x + PROMPT_RULE + PROMPT_PAD_X;
-    let (mut bottom, mut field, mut code) = (below, None, None);
+    let (mut bottom, mut field, mut code, mut sensor) = (below, None, None, None);
     if prompt.kind.typed() {
         let at = below + PROMPT_GAP;
         field = Some(Rect {
@@ -838,6 +860,15 @@ fn prompt_box(
             h: FIELD_H,
         });
         bottom = at + FIELD_H;
+    } else if prompt.kind == PromptKind::Finger {
+        let mark = Rect {
+            x: left,
+            y: below + PROMPT_GAP,
+            w: SENSOR,
+            h: SENSOR,
+        };
+        bottom = mark.bottom();
+        sensor = Some((mark, prompt.code.clone().unwrap_or_default()));
     } else if let Some(text) = &prompt.code {
         let at = below + PROMPT_GAP;
         code = Some(CodeLine {
@@ -854,6 +885,29 @@ fn prompt_box(
     if !error.is_empty() {
         bottom += PROMPT_GAP + error.len() as f32 * SMALL_LINE;
     }
+    let mut words = Vec::new();
+    if prompt.kind == PromptKind::Finger && !view.fit.keys {
+        let mut x = left;
+        for (key, label) in hints {
+            let key = match key.chars().next() {
+                Some(c) if key.chars().count() == 1 => crate::Key::Char(c),
+                _ => crate::Key::Escape,
+            };
+            let rect = Rect {
+                x,
+                y: bottom,
+                w: measure.mono(label, TEXT) + 2.0 * PROMPT_PAD_X,
+                h: view.fit.row,
+            };
+            x += rect.w;
+            words.push(Word {
+                rect,
+                label: label.clone(),
+                key,
+            });
+        }
+        bottom += view.fit.row;
+    }
     PromptBox {
         rect: Rect {
             x,
@@ -865,7 +919,9 @@ fn prompt_box(
         field,
         typed,
         code,
+        sensor,
         error,
+        words,
     }
 }
 
@@ -1132,6 +1188,32 @@ mod tests {
         assert!(prompt.rect.bottom() <= layout.scroll + layout.list.h);
         let keys: Vec<&str> = layout.keys.iter().map(|k| k.label.as_str()).collect();
         assert_eq!(keys, ["join", "cancel"]);
+    }
+
+    #[test]
+    fn where_there_are_no_keys_a_finger_prompt_has_words_to_tap() {
+        let mut m = model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Finger,
+            ..prompt("net-0", None)
+        });
+        let words = |keys| {
+            let mut shell = Shell::default();
+            shell.fit = Fit::phone(400.0, keys);
+            let layout = shell.layout(&m, &Mono, TALL);
+            let prompt = layout.items.iter().find_map(|item| match item {
+                Item::Prompt(prompt) => Some(prompt.clone()),
+                _ => None,
+            });
+            (layout, prompt.unwrap().words)
+        };
+        assert_eq!(words(true).1, []);
+        let (layout, words) = words(false);
+        let cancel = words.last().unwrap();
+        assert_eq!((cancel.label.as_str(), cancel.rect.h), ("cancel", FINGER));
+        let y = cancel.rect.y + layout.list.y - layout.scroll;
+        let hit = layout.hit(cancel.rect.x + 1.0, y + 1.0);
+        assert_eq!(hit, Hit::Key(Key::Escape));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use sc_controls_shell::metrics::*;
 use sc_controls_shell::{
     ChartBox, CodeLine, Grade, Hint, Item, Layout, MeterBox, PromptBox, QrBox, RowBox, SwitchRow,
 };
+use sc_fingerprint::mark::{self, Mark, REACH};
 use sc_skia::{fill, rgba, stroke};
 use skia_safe::gradient::{shaders, Colors, Gradient, Interpolation};
 use skia_safe::{
@@ -22,6 +23,8 @@ const SHADOW_ALPHA: f32 = 0.3;
 /// The focus ring round the prompt's field, astride its edge.
 const FOCUS: f32 = 2.0;
 const CARET: f32 = 1.0;
+/// The ridges reach further up from their middle than down.
+const MARK_DROP: f32 = 0.15;
 
 pub(crate) fn skia(r: sc_controls_shell::Rect) -> Rect {
     Rect::from_xywh(r.x, r.y, r.w, r.h)
@@ -704,6 +707,9 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
     } else if let Some(code) = &prompt.code {
         draw_code(canvas, code, fonts, theme);
         y = code.y + CODE_LINE;
+    } else if let Some((mark, says)) = &prompt.sensor {
+        sensor(canvas, skia(*mark), says, fonts, theme);
+        y = mark.bottom();
     }
 
     let mut y = y + PROMPT_GAP;
@@ -721,6 +727,41 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
         );
         y += SMALL_LINE;
     }
+    for word in &prompt.words {
+        let rect = skia(word.rect);
+        text(
+            canvas,
+            &fonts.mono,
+            TEXT,
+            &word.label,
+            (rect.left(), rect.center_y() - LINE / 2.0),
+            LINE,
+            rgba(theme.primary, 1.0),
+            Align::Start,
+        );
+    }
+}
+
+/// The finger's mark in `rect`, and what to do beside it.
+pub fn sensor(canvas: &Canvas, rect: Rect, says: &str, fonts: &Fonts, theme: &Theme) {
+    let ink = rgba(theme.primary, 1.0);
+    let mark = Mark {
+        x: rect.center_x(),
+        y: rect.center_y() + MARK_DROP * rect.height(),
+        unit: rect.height() / (2.0 * REACH),
+        ring: None,
+    };
+    mark::draw(canvas, mark, ink, ink, 0.0);
+    text(
+        canvas,
+        &fonts.mono,
+        TEXT,
+        says,
+        (rect.right() + SENSOR_GAP, rect.center_y() - LINE / 2.0),
+        LINE,
+        rgba(theme.fg, 1.0),
+        Align::Start,
+    );
 }
 
 /// The field with the keys, a dot per character typed. Returns its foot.

@@ -368,6 +368,9 @@ pub enum PromptKind {
     Compare,
     /// Only to be read, such as a code to type elsewhere: Escape cancels.
     Show,
+    /// A finger on the sensor, which the tool reads itself: `code` says so,
+    /// and the row's verbs are the other ways to answer. Escape cancels.
+    Finger,
 }
 
 impl PromptKind {

@@ -194,10 +194,12 @@ impl Shell {
             let kind = prompt.kind;
             match key {
                 // A code to type elsewhere has nothing to send from here.
-                Key::Enter if kind != PromptKind::Show => out.messages.push(Message::Answer {
-                    row,
-                    text: self.take_typed(),
-                }),
+                Key::Enter if !matches!(kind, PromptKind::Show | PromptKind::Finger) => {
+                    out.messages.push(Message::Answer {
+                        row,
+                        text: self.take_typed(),
+                    })
+                }
                 Key::Escape => {
                     self.typed.zeroize();
                     out.messages.push(Message::Cancel { row });
@@ -207,6 +209,13 @@ impl Shell {
                 }
                 Key::Char(c) if kind == PromptKind::Number && !c.is_ascii_digit() => {}
                 Key::Char(c) if kind.typed() && !c.is_control() => self.push(c),
+                Key::Char(c) if kind == PromptKind::Finger => {
+                    let verb = other_ways(model, &row).find(|v| is(&v.key, c));
+                    out.messages.extend(verb.map(|v| Message::Act {
+                        row: Some(row.clone()),
+                        verb: v.id.clone(),
+                    }));
+                }
                 _ => {}
             }
             return out;
@@ -370,6 +379,7 @@ impl Shell {
                     verb: v.id.clone(),
                 }));
             }
+            Hit::Key(key) => return self.key(model, *key),
             Hit::Inside => {}
             Hit::Outside => {
                 out.messages = self.close(model);
@@ -616,6 +626,15 @@ fn primary<'a, I>(model: &Model<I>, row: Option<&'a Row>) -> Option<&'a str> {
     row?.verbs.iter().find(enters).map(String::as_str)
 }
 
+/// What answers a prompt for a finger besides the finger.
+fn other_ways<'a, I>(
+    model: &'a Model<I>,
+    row: &str,
+) -> impl Iterator<Item = &'a sc_controls_model::Verb> {
+    let verbs = model.row(row).map_or(&[][..], |row| &row.verbs);
+    verbs.iter().filter_map(|id| model.verb(id))
+}
+
 /// The footer's keys: the drawer's verbs and the selected row's, or the
 /// field's while a prompt is open.
 pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, String)> {
@@ -633,6 +652,13 @@ pub fn footer<I>(model: &Model<I>, selected: Option<&str>) -> Vec<(String, Strin
             PromptKind::Text | PromptKind::Number => pair("send", "cancel"),
             PromptKind::Compare => pair("yes", "no"),
             PromptKind::Show => pair("", "cancel"),
+            PromptKind::Finger => {
+                let mut keys: Vec<_> = other_ways(model, &prompt.row)
+                    .map(|v| (v.key.clone(), v.label.clone()))
+                    .collect();
+                keys.extend(pair("", "cancel"));
+                keys
+            }
         };
     }
     if let Some(confirm) = model.confirm.as_ref().filter(|c| c.seconds.is_some()) {
@@ -1136,6 +1162,35 @@ mod tests {
         // The drawer closing on it cancels it as well.
         let closed = shell.close(&m);
         assert!(matches!(&closed[..], [Message::Cancel { row }] if row == "net-0"));
+    }
+
+    #[test]
+    fn a_prompt_for_a_finger_has_its_rows_other_ways_and_escape() {
+        let mut m = model(1);
+        m.verbs.push(sc_controls_model::Verb::new(
+            "password",
+            "p",
+            "use the password",
+            Scope::Row,
+        ));
+        m.sections[0].rows[0].verbs = vec!["password".into()];
+        let row = m.sections[0].rows[0].id.clone();
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Finger,
+            code: Some("Touch the sensor".into()),
+            ..prompt(&row, None)
+        });
+        let mut shell = Shell::default();
+        for key in [Key::Enter, Key::Char('d'), Key::Char('2')] {
+            assert!(shell.key(&m, key).messages.is_empty());
+        }
+        let picked = [format!("act({row}, password)")];
+        assert_eq!(sent(&shell.key(&m, Key::Char('p'))), picked);
+        let tapped = shell.click(&m, &Hit::Key(Key::Char('p')));
+        assert_eq!(sent(&tapped), picked);
+        assert_eq!(keys_of(&m), ["p use the password", "esc cancel"]);
+        let cancelled = shell.click(&m, &Hit::Key(Key::Escape));
+        assert_eq!(sent(&cancelled), [format!("cancel({row})")]);
     }
 
     #[test]
