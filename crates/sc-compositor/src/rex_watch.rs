@@ -187,8 +187,8 @@ impl Joined {
         let end = loop {
             match self.control.poll() {
                 Ok(Some(Incoming::Event { seq, payload })) => {
-                    let event = &payload;
-                    self.take(Input::Event { seq, event });
+                    let (event, now) = (&payload, Instant::now());
+                    self.take(Input::Event { seq, event, now });
                     self.meet(event);
                 }
                 Ok(Some(_)) => {}
@@ -406,10 +406,12 @@ impl Watcher {
             if closing && self.owed.is_empty() && self.unanswered.is_empty() {
                 break;
             }
-            let socket = self.server.as_ref().map(|joined| &joined.socket);
-            let due = self.owed.sessions.values().min();
-            let due = due.filter(|_| socket.is_some());
-            let until = due.map_or(beat, |due| beat.min(*due));
+            let server = self.server.as_ref();
+            let due = self.owed.sessions.values().min().copied();
+            let settles = server.and_then(|joined| joined.sessions.settles());
+            let sooner = due.filter(|_| server.is_some()).into_iter().chain(settles);
+            let until = sooner.fold(beat, Instant::min);
+            let socket = server.map(|joined| &joined.socket);
             wait(socket, (!closing).then_some(wake), until);
         }
         if let Some(joined) = self.server {
@@ -606,7 +608,10 @@ impl Watcher {
         if let Err(e) = settled {
             return self.lost(&e);
         }
-        joined.tell(&self.told, due);
+        let settles = joined.sessions.settles();
+        if settles.is_none_or(|at| at <= Instant::now()) {
+            joined.tell(&self.told, due);
+        }
         // After the first beat, so that nothing asked at the start waits.
         if self.sweep.take_if(|at| Instant::now() >= *at).is_some() {
             if let Err(e) = self.call(|c| wayland::sweep(c, &DESKTOP)) {
@@ -633,6 +638,7 @@ fn wait(socket: Option<&OwnedFd>, wake: Option<&UnixStream>, until: Instant) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::os::unix::net::UnixListener;
     use std::path::Path;
 
@@ -838,6 +844,52 @@ mod tests {
             .map(|(m, s, b)| (m.as_str(), s.as_str(), b.as_str()));
         let there = ("block.close", "session:b", "block:1");
         assert_eq!(closed, Some(there));
+    }
+
+    #[test]
+    fn a_block_another_client_moves_is_not_told_as_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let event = |id: &str, kind: &str, block: &str| {
+                json!({"type": "session_event", "payload": {
+                    "session_id": id,
+                    "event": {"type": kind, "payload": {"block_id": block}},
+                }})
+            };
+            let (stream, _) = server.accept().unwrap();
+            sc_rex::fake::serve(stream, |msg| {
+                let of = |id: &str| json!({"session_id": id, "label": id, "revision": 1});
+                Some(match msg["method"].as_str().unwrap() {
+                    "session.attach_all" => {
+                        json!({"payload": {"sessions": [of("session:a"), of("session:b")]}})
+                    }
+                    "session.view" if msg["payload"]["session_id"] == "session:b" => {
+                        let then = [
+                            event("session:a", "block_closed", "block:moved"),
+                            event("session:b", "block_created", "block:moved"),
+                            event("session:a", "block_closed", "block:closed"),
+                        ];
+                        json!({"payload": of("session:b"), "then": then})
+                    }
+                    "session.view" => json!({"payload": of("session:a")}),
+                    _ => json!({"payload": {}}),
+                })
+            });
+        });
+        let (news, told) = calloop::channel::channel();
+        let _watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let closed = std::iter::from_fn(|| told.recv().ok()).find_map(|news| match news {
+            RexNews::Watch {
+                told: Told::Seen(seen),
+                ..
+            } => Some(seen).filter(|seen| !seen.closed.is_empty()),
+            _ => None,
+        });
+        let seen = closed.unwrap();
+        assert_eq!(seen.closed, HashSet::from(["block:closed".to_owned()]));
+        assert_eq!(seen.homes["block:moved"], "session:b");
     }
 
     #[test]

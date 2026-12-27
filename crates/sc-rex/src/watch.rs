@@ -6,11 +6,17 @@
 //! listen on are asked for once, and then kept from the terminals' events.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::program::Program;
 use crate::view::{self, Block, Kind};
+
+/// How long a block that no session has may be on its way to one. Rex takes a
+/// block that is moved out of its session, and says that it closed there,
+/// before it makes it in the other: 16 ms before, on a busy core.
+pub const BETWEEN: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub enum Input<'a> {
@@ -60,6 +66,7 @@ pub enum Input<'a> {
     Event {
         seq: u64,
         event: &'a Value,
+        now: Instant,
     },
 }
 
@@ -132,7 +139,8 @@ pub struct Server {
     gone: BTreeSet<String>,
     /// Each block's session, for every session.
     homes: HashMap<String, String>,
-    closed: HashSet<String>,
+    /// When each block closed that was not told yet and is in no session.
+    closed: HashMap<String, Instant>,
     ports: HashMap<String, Vec<u16>>,
     programs: HashMap<String, Program>,
     /// The terminals asked for their ports and their program.
@@ -190,7 +198,7 @@ impl Server {
                 let read = watched.then(|| Effect::View(id.to_owned()));
                 read.into_iter().collect()
             }
-            Input::Event { seq, event } => self.event(seq, event),
+            Input::Event { seq, event, now } => self.event(seq, event, now),
         }
     }
 
@@ -212,7 +220,7 @@ impl Server {
             .map(|(id, s)| (id.clone(), s.label.clone()))
             .collect();
         seen.homes.clone_from(&self.homes);
-        seen.closed.clone_from(&self.closed);
+        seen.closed = self.closed.keys().cloned().collect();
         seen.ports = self.of_blocks_there(&self.ports);
         seen.programs = self.of_blocks_there(&self.programs);
         seen.makers = self.of_blocks_there(&self.makers);
@@ -227,6 +235,12 @@ impl Server {
     /// The session that has the block.
     pub fn home(&self, block: &str) -> Option<String> {
         self.homes.get(block).cloned()
+    }
+
+    /// When no block that closed can still be on its way to a session, if any
+    /// did. [`Self::seen`] is told no sooner.
+    pub fn settles(&self) -> Option<Instant> {
+        self.closed.values().max().map(|at| *at + BETWEEN)
     }
 
     /// What [`Self::seen`] gave was told.
@@ -348,7 +362,7 @@ impl Server {
         }
     }
 
-    fn event(&mut self, seq: u64, event: &Value) -> Vec<Effect> {
+    fn event(&mut self, seq: u64, event: &Value, now: Instant) -> Vec<Effect> {
         let expected = self.seq + 1;
         self.seq = seq;
         if seq != expected {
@@ -385,7 +399,7 @@ impl Server {
                 }
             },
             "session_event" => match fields["session_id"].as_str() {
-                Some(id) => self.session_event(id, seq, &fields["event"]),
+                Some(id) => self.session_event(id, seq, &fields["event"], now),
                 None => Vec::new(),
             },
             "client_left" => {
@@ -397,7 +411,7 @@ impl Server {
         }
     }
 
-    fn session_event(&mut self, id: &str, seq: u64, event: &Value) -> Vec<Effect> {
+    fn session_event(&mut self, id: &str, seq: u64, event: &Value, now: Instant) -> Vec<Effect> {
         let fields = &event["payload"];
         let kind = event["type"].as_str().unwrap_or_default();
         match (kind, fields["block_id"].as_str()) {
@@ -407,7 +421,7 @@ impl Server {
             }
             ("block_closed", Some(block)) if self.homes.get(block).is_none_or(|h| h == id) => {
                 self.homes.remove(block);
-                self.closed.insert(block.to_owned());
+                self.closed.insert(block.to_owned(), now);
                 self.ports.remove(block);
                 self.programs.remove(block);
                 self.makers.remove(block);
@@ -548,8 +562,9 @@ mod tests {
 
         fn event(&mut self, event: Value) -> Vec<Effect> {
             self.seq += 1;
-            let seq = self.seq;
-            self.take(Input::Event { seq, event: &event })
+            let (seq, now) = (self.seq, Instant::now());
+            let event = &event;
+            self.take(Input::Event { seq, event, now })
         }
 
         fn viewed(&mut self, id: &str, revision: u64, blocks: &[&str]) -> Vec<Effect> {
@@ -739,7 +754,12 @@ mod tests {
         let tail = |id: &str| id[id.len() - 6..].to_owned();
         for (seq, line) in (1..).zip(events) {
             let event: Value = serde_json::from_str(line).unwrap();
-            server.transition(Input::Event { seq, event: &event });
+            let now = Instant::now();
+            server.transition(Input::Event {
+                seq,
+                event: &event,
+                now,
+            });
             let now = server.seen().homes;
             let mut gone: Vec<&String> = homes.keys().filter(|b| !now.contains_key(*b)).collect();
             let mut here: Vec<_> = now
@@ -1070,6 +1090,18 @@ mod tests {
         watch.event(in_session(A, "block_closed", block.clone()));
         watch.event(in_session(B, "block_created", block));
         assert!(watch.server.seen().closed.is_empty());
+    }
+
+    #[test]
+    fn a_block_that_closed_is_not_told_while_it_may_be_on_its_way_to_a_session() {
+        let mut watch = watching();
+        assert_eq!(watch.server.settles(), None);
+        let start = Instant::now();
+        let block = json!({"block_id": "block:1"});
+        watch.event(in_session(A, "block_closed", block.clone()));
+        assert!(watch.server.settles().unwrap() >= start + BETWEEN);
+        watch.event(in_session(B, "block_created", block));
+        assert_eq!(watch.server.settles(), None);
     }
 
     #[test]

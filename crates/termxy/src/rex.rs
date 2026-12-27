@@ -3,13 +3,12 @@
 use std::time::{Duration, Instant};
 
 use sc_rex::proto::Incoming;
+use sc_rex::watch::BETWEEN;
 use sc_rex::{Control, Data, Error, Link, verbs};
 use serde_json::{Value, json};
 
 pub const NAME: &str = "termxy";
 pub const HANDSHAKE: Duration = Duration::from_secs(5);
-/// How long a block no session has may still be on its way to one.
-const BETWEEN: Duration = Duration::from_millis(50);
 
 pub fn control(server: &str, token: Option<&str>) -> Result<Control<Link>, Error> {
     let link = sc_rex::connect(server).map_err(Error::Io)?;
@@ -41,8 +40,6 @@ pub fn find(control: &mut Control<Link>, block: &str) -> Result<Option<String>, 
             Err(e) => return Err(e),
         }
     }
-    // Rex takes a block that is moved out of one session, and says that it
-    // closed there, before it is made in the other.
     let wait = |link: &Link, time| link.set_timeout(Some(time)).map_err(Error::Io);
     wait(control.get_ref(), BETWEEN)?;
     let until = Instant::now() + BETWEEN;

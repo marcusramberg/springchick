@@ -1,6 +1,7 @@
 //! A server for tests, on one end of a socket pair.
 
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tungstenite::handshake::server::{Request, Response};
@@ -9,8 +10,12 @@ use tungstenite::Message;
 
 use crate::{proto, Control};
 
+/// Between two events of an answer's `then`.
+const APART: Duration = Duration::from_millis(20);
+
 /// Welcomes, then sends an event and `answer`'s payload or error for every
-/// request. With no answer it hangs up.
+/// request, and after it the events it has under `then`. With no answer it
+/// hangs up.
 pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>) {
     let mut ws = tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
         response.headers_mut().insert(
@@ -24,6 +29,7 @@ pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>
     while let Ok(msg) = ws.read() {
         let Message::Text(text) = msg else { continue };
         let msg: Value = serde_json::from_str(&text).unwrap();
+        let mut then = Value::Null;
         let replies = if msg["type"] == "hello" {
             vec![json!({
                 "type": "welcome",
@@ -35,6 +41,7 @@ pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>
             let Some(mut response) = answer(&msg) else {
                 return;
             };
+            then = response["then"].take();
             response["type"] = "response".into();
             response["id"] = msg["id"].clone();
             response["seq"] = seq.into();
@@ -45,6 +52,12 @@ pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>
         };
         for reply in replies {
             ws.send(Message::text(reply.to_string())).unwrap();
+        }
+        for event in then.as_array().into_iter().flatten() {
+            std::thread::sleep(APART);
+            seq += 1;
+            let event = json!({"type": "event", "seq": seq, "payload": event});
+            ws.send(Message::text(event.to_string())).unwrap();
         }
     }
 }
