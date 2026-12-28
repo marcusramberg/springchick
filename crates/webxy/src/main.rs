@@ -5,14 +5,11 @@
 
 mod block;
 mod chrome;
-mod device;
 mod folder;
 mod host;
 mod kept;
 mod link;
 mod notes;
-mod private;
-mod remote;
 mod vault;
 mod wire;
 
@@ -35,8 +32,8 @@ use gtk::{gio, glib};
 use webkit::prelude::*;
 
 use notes::note;
-use remote::Proxy;
-use webxy_way::{Pin, Relay};
+use webxy_way::remote::{self, Proxy};
+use webxy_way::{device, private, Pin, Relay};
 
 use webxy_state::{HEX64, NO_CERTIFICATE};
 
@@ -1121,8 +1118,8 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
             (token, reach.address.clone(), None)
         }
         block::Route::Forward => {
-            let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-            let token = device::token(&here, &reach, &host, |from, to| rex.copy(from, to))?;
+            let copy = |from: &Path, to: &str| rex.copy(from, to);
+            let token = device::token(&here, &reach.pin, &reach.state, copy)?;
             let (forward, address) = link::Forward::open(rex.like(ids.clone()), reach.port)?;
             (token, address, Some(forward))
         }
@@ -1136,7 +1133,12 @@ fn reached(args: &Args, base: &Path) -> Result<Reached, String> {
     let pem = proxy
         .meet()
         .map_err(|why| match forward {
-            Some(_) if why.contains(remote::REFUSED) => device::shut_out(&here, &reach),
+            Some(_) if why.contains(remote::REFUSED) => {
+                format!(
+                    "{} and open the window again",
+                    device::shut_out(&here, &reach.pin)
+                )
+            }
             _ => why,
         })
         .and_then(|()| certificate(reach.ca_pem, "the block's answer"));

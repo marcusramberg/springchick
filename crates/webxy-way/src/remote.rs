@@ -1,7 +1,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::time::Duration;
 
-use webxy_way::{Pin, Way};
+use crate::{Pin, Way};
 
 pub const PATIENT: Duration = Duration::from_secs(60);
 

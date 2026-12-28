@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod client;
+pub mod device;
 mod greet;
 mod pin;
+pub mod private;
 mod relay;
+pub mod remote;
 #[cfg(any(feature = "server", test))]
 pub mod server;
 mod token;

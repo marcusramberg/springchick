@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use gtk::glib;
 
 use crate::notes::note;
-use crate::private;
 use crate::wire::{self, Reply, Request};
+use webxy_way::private;
 
 pub const HOST: &str = "WEBXY_HOST";
 pub const LAUNCH: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
