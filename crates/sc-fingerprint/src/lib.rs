@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod enrol;
+#[cfg(feature = "mark")]
 pub mod mark;
+pub mod ridges;
 pub mod verify;
 
 use std::time::Duration;

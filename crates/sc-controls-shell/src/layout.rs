@@ -66,12 +66,25 @@ pub mod metrics {
     pub const PROMPT_PAD_TOP: f32 = 6.0;
     pub const PROMPT_PAD_BOTTOM: f32 = 8.0;
     pub const PROMPT_GAP: f32 = 4.0;
+    /// The finger's mark, with what to do beside it.
+    pub const SENSOR: f32 = 44.0;
+    pub const SENSOR_GAP: f32 = 12.0;
     pub const FIELD_H: f32 = 26.25;
     pub const FIELD_PAD_X: f32 = 6.0;
     pub const FIELD_RADIUS: f32 = 3.0;
     /// A code to compare or to type elsewhere, large, in place of a field.
     pub const CODE: f32 = 22.0;
     pub const CODE_LINE: f32 = 30.0;
+
+    /// Digits for a finger to press, three to a line.
+    pub const PAD_TOP: f32 = 10.0;
+    pub const PAD_KEY: f32 = 56.0;
+    pub const PAD_GAP: f32 = 8.0;
+    pub const PAD_RADIUS: f32 = 4.0;
+    pub const PAD_DIGIT: f32 = 20.0;
+    pub const PAD_CANCEL_PAD_X: f32 = 12.0;
+    /// Over the key that cancels, with a line in its middle.
+    pub const PAD_FOOT: f32 = 14.0;
 
     pub const STATUS_TOP: f32 = 6.0;
     pub const STATUS_MIN: f32 = 16.0;
@@ -167,6 +180,8 @@ pub enum Hit {
     /// [`Layout::level_at`] says to what.
     Slider(String),
     Switch,
+    /// One of a pad's, or a word that stands for one.
+    Key(crate::Key),
     /// The drawer, where a click does nothing.
     Inside,
     Outside,
@@ -306,12 +321,27 @@ pub struct PromptBox {
     pub label: Vec<String>,
     /// Where the text goes, for a prompt that is typed into.
     pub field: Option<Rect>,
+    /// The digits to press, under the field.
+    pub pad: Vec<PadKey>,
+    /// How far down the rule goes: not past the key that cancels.
+    pub rule: f32,
     /// Characters typed, each drawn as a dot.
     pub typed: usize,
     /// The code to compare or type elsewhere: its top left, and how many
     /// of its digits have been typed on the other device.
     pub code: Option<CodeLine>,
+    /// The finger's mark, and the words beside it.
+    pub sensor: Option<(Rect, String)>,
     pub error: Vec<String>,
+    /// The keys, as words to tap.
+    pub words: Vec<PadKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PadKey {
+    pub rect: Rect,
+    pub label: String,
+    pub key: crate::Key,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,6 +398,12 @@ impl Layout {
                             false => Hit::Row(meter.id.clone()),
                         };
                     }
+                    Item::Prompt(prompt) => {
+                        let on = |key: &&PadKey| key.rect.contains(x, y);
+                        if let Some(key) = prompt.pad.iter().chain(&prompt.words).find(on) {
+                            return Hit::Key(key.key);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -404,6 +440,8 @@ pub struct Fit {
     pub row: f32,
     /// The keys along the foot, where there are keys to press.
     pub keys: bool,
+    /// Digits are pressed on a pad in the drawer.
+    pub pad: bool,
 }
 
 impl Fit {
@@ -412,6 +450,7 @@ impl Fit {
         width: WIDTH,
         row: ROW_MIN,
         keys: true,
+        pad: false,
     };
 
     /// Across a phone `width` wide, for a finger; `keys` while it has a
@@ -421,6 +460,7 @@ impl Fit {
             width: (width - 2.0 * PHONE_MARGIN).max(WIDTH),
             row: FINGER,
             keys,
+            pad: !keys,
         }
     }
 }
@@ -459,6 +499,7 @@ pub(crate) fn layout<I>(
     measure: &dyn Measure,
     max_height: f32,
 ) -> Layout {
+    let hints = crate::footer(model, view.selected);
     let inner = view.fit.width - 2.0 * PAD;
     let mut y = PAD + TITLE_TOP + TITLE_LINE + TITLE_BOTTOM;
 
@@ -547,7 +588,7 @@ pub(crate) fn layout<I>(
                 quiet_from = content;
             }
             if let Some(prompt) = model.prompt.as_ref().filter(|p| p.row == row.id) {
-                let boxed = prompt_box(prompt, content, view, measure);
+                let boxed = prompt_box(prompt, &hints, content, view, measure);
                 focus = Some((boxed.rect.y, boxed.rect.bottom()));
                 asked = true;
                 content = boxed.rect.bottom() + PROMPT_BOTTOM;
@@ -557,7 +598,7 @@ pub(crate) fn layout<I>(
     }
     // A question about a row that is not listed still has to be seen.
     if let Some(prompt) = model.prompt.as_ref().filter(|_| !asked) {
-        let boxed = prompt_box(prompt, content, view, measure);
+        let boxed = prompt_box(prompt, &hints, content, view, measure);
         focus = Some((boxed.rect.y, boxed.rect.bottom()));
         content = boxed.rect.bottom() + PROMPT_BOTTOM;
         items.push(Item::Prompt(boxed));
@@ -572,7 +613,6 @@ pub(crate) fn layout<I>(
 
     let mut keys = Vec::new();
     let (mut x, mut line) = (0.0, 0);
-    let hints = crate::footer(model, view.selected);
     for (key, label) in hints.into_iter().filter(|_| view.fit.keys) {
         let w = measure.mono(&format!("{key} {label}"), SMALL);
         if x > 0.0 && x + w > inner {
@@ -812,12 +852,14 @@ fn qr_box(code: crate::Qr, y: f32, measure: &dyn Measure) -> QrBox {
 
 fn prompt_box(
     prompt: &sc_controls_model::Prompt,
+    hints: &[(String, String)],
     y: f32,
     view: &View,
     measure: &dyn Measure,
 ) -> PromptBox {
     let typed = view.typed;
-    let x = PAD + PROMPT_LEFT;
+    let padded = view.fit.pad && prompt.kind == PromptKind::Number;
+    let x = PAD + if padded { INSET } else { PROMPT_LEFT };
     let w = view.fit.width - PAD - x;
     let text_w = w - PROMPT_RULE - 2.0 * PROMPT_PAD_X;
     let label = wrap(measure, &prompt.label, SMALL, text_w);
@@ -828,16 +870,26 @@ fn prompt_box(
     let top = y + PROMPT_TOP;
     let below = top + PROMPT_PAD_TOP + label.len() as f32 * SMALL_LINE;
     let left = x + PROMPT_RULE + PROMPT_PAD_X;
-    let (mut bottom, mut field, mut code) = (below, None, None);
+    let (mut bottom, mut field, mut code, mut sensor) = (below, None, None, None);
+    let (mut pad, mut rule) = (Vec::new(), None);
     if prompt.kind.typed() {
         let at = below + PROMPT_GAP;
         field = Some(Rect {
             x: left,
             y: at,
             w: text_w,
-            h: FIELD_H,
+            h: if padded { FINGER } else { FIELD_H },
         });
-        bottom = at + FIELD_H;
+        bottom = at + field.map_or(0.0, |f: Rect| f.h);
+    } else if prompt.kind == PromptKind::Finger {
+        let mark = Rect {
+            x: left,
+            y: below + PROMPT_GAP,
+            w: SENSOR,
+            h: SENSOR,
+        };
+        bottom = mark.bottom();
+        sensor = Some((mark, prompt.code.clone().unwrap_or_default()));
     } else if let Some(text) = &prompt.code {
         let at = below + PROMPT_GAP;
         code = Some(CodeLine {
@@ -854,6 +906,36 @@ fn prompt_box(
     if !error.is_empty() {
         bottom += PROMPT_GAP + error.len() as f32 * SMALL_LINE;
     }
+    let mut words = Vec::new();
+    if prompt.kind == PromptKind::Finger && !view.fit.keys {
+        let mut x = left;
+        for (key, label) in hints {
+            let key = match key.chars().next() {
+                Some(c) if key.chars().count() == 1 => crate::Key::Char(c),
+                _ => crate::Key::Escape,
+            };
+            let rect = Rect {
+                x,
+                y: bottom,
+                w: measure.mono(label, TEXT) + 2.0 * PROMPT_PAD_X,
+                h: view.fit.row,
+            };
+            x += rect.w;
+            words.push(PadKey {
+                rect,
+                label: label.clone(),
+                key,
+            });
+        }
+        bottom += view.fit.row;
+    }
+    if padded {
+        let cancel = prompt.cancel.as_deref().unwrap_or("cancel");
+        pad = pad_keys(left, bottom + PAD_TOP, text_w, cancel, measure);
+        rule = pad.iter().rev().nth(1).map(|key| key.rect.bottom());
+        bottom = pad.last().map_or(bottom, |key| key.rect.bottom());
+    }
+    let rule = rule.unwrap_or(bottom) + PROMPT_PAD_BOTTOM - top;
     PromptBox {
         rect: Rect {
             x,
@@ -863,10 +945,51 @@ fn prompt_box(
         },
         label,
         field,
+        pad,
+        rule,
         typed,
         code,
+        sensor,
         error,
+        words,
     }
+}
+
+fn pad_keys(x: f32, y: f32, width: f32, cancel: &str, measure: &dyn Measure) -> Vec<PadKey> {
+    use crate::Key;
+    let w = (width - 2.0 * PAD_GAP) / 3.0;
+    let digits = "123456789".chars().map(Key::Char);
+    let last = [Key::Backspace, Key::Char('0'), Key::Enter];
+    let mut keys: Vec<PadKey> = digits
+        .chain(last)
+        .enumerate()
+        .map(|(at, key)| PadKey {
+            rect: Rect {
+                x: x + (at % 3) as f32 * (w + PAD_GAP),
+                y: y + (at / 3) as f32 * (PAD_KEY + PAD_GAP),
+                w,
+                h: PAD_KEY,
+            },
+            label: match key {
+                Key::Char(digit) => digit.into(),
+                Key::Backspace => "delete".into(),
+                _ => "OK".into(),
+            },
+            key,
+        })
+        .collect();
+    let w = measure.mono(cancel, TEXT) + 2.0 * PAD_CANCEL_PAD_X;
+    keys.push(PadKey {
+        rect: Rect {
+            x: x + width - w,
+            y: y + 4.0 * PAD_KEY + 3.0 * PAD_GAP + PROMPT_PAD_BOTTOM + PAD_FOOT,
+            w,
+            h: FINGER,
+        },
+        label: cancel.into(),
+        key: Key::Escape,
+    });
+    keys
 }
 
 /// `text` broken at spaces into lines within `width`; a longer word is split.
@@ -922,6 +1045,7 @@ mod tests {
     use crate::fixtures::*;
     use crate::{Key, Shell};
     use sc_controls_model::Status;
+    use sc_controls_model::{ExposeSecret, Message};
 
     /// Plex Mono's advance, near enough.
     struct Mono;
@@ -1037,6 +1161,64 @@ mod tests {
         assert_eq!(rows(&layout)[1].rect.h, 30.0);
     }
 
+    fn asks_digits() -> Model<()> {
+        let mut m = model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Number,
+            cancel: Some("not now".into()),
+            ..prompt("net-0", Some("That PIN is wrong."))
+        });
+        m
+    }
+
+    #[test]
+    fn a_pin_is_pressed_in_a_phone_s_drawer() {
+        let m = asks_digits();
+        let mut shell = Shell::default();
+        shell.fit = Fit::phone(390.0, false);
+        let layout = shell.layout(&m, &Mono, TALL);
+        let pad = layout.items.iter().find_map(|item| match item {
+            Item::Prompt(prompt) => Some(prompt.pad.clone()),
+            _ => None,
+        });
+        let pad = pad.unwrap();
+        let mut press = |label: &str| {
+            let key = pad.iter().find(|key| key.label == label).unwrap();
+            assert!(key.rect.w >= FINGER && key.rect.h >= FINGER, "{label}");
+            let (x, y) = (key.rect.x + 1.0, key.rect.y + 1.0);
+            let hit = layout.hit(x, y - layout.scroll + layout.list.y);
+            assert_eq!(hit, Hit::Key(key.key), "{label}");
+            (shell.click(&m, &hit).messages, shell.typed())
+        };
+        for (typed, label) in ["1", "0", "9", "5"].into_iter().enumerate() {
+            assert_eq!(press(label).1, typed + 1);
+        }
+        assert_eq!(press("delete").1, 3);
+        match &press("OK").0[..] {
+            [Message::Answer { row, text }] => {
+                assert_eq!((row.as_str(), text.expose_secret()), ("net-0", "109"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&press("not now").0[..], [Message::Cancel { .. }]));
+    }
+
+    #[test]
+    fn there_is_no_pad_beside_keys_or_for_a_password() {
+        let pads = |m: &Model<()>, fit| {
+            let mut shell = Shell::default();
+            shell.fit = fit;
+            let layout = shell.layout(m, &Mono, TALL);
+            let padded = |item: &Item| matches!(item, Item::Prompt(p) if !p.pad.is_empty());
+            layout.items.iter().any(padded)
+        };
+        assert!(!pads(&asks_digits(), Fit::RAIL));
+        assert!(!pads(&asks_digits(), Fit::phone(390.0, true)));
+        let mut m = model(1);
+        m.prompt = Some(prompt("net-0", None));
+        assert!(!pads(&m, Fit::phone(390.0, false)));
+    }
+
     #[test]
     fn a_drawer_with_no_rows_keeps_its_switch_status_and_keys() {
         let mut m = model(0);
@@ -1132,6 +1314,32 @@ mod tests {
         assert!(prompt.rect.bottom() <= layout.scroll + layout.list.h);
         let keys: Vec<&str> = layout.keys.iter().map(|k| k.label.as_str()).collect();
         assert_eq!(keys, ["join", "cancel"]);
+    }
+
+    #[test]
+    fn where_there_are_no_keys_a_finger_prompt_has_words_to_tap() {
+        let mut m = model(1);
+        m.prompt = Some(sc_controls_model::Prompt {
+            kind: PromptKind::Finger,
+            ..prompt("net-0", None)
+        });
+        let words = |keys| {
+            let mut shell = Shell::default();
+            shell.fit = Fit::phone(400.0, keys);
+            let layout = shell.layout(&m, &Mono, TALL);
+            let prompt = layout.items.iter().find_map(|item| match item {
+                Item::Prompt(prompt) => Some(prompt.clone()),
+                _ => None,
+            });
+            (layout, prompt.unwrap().words)
+        };
+        assert_eq!(words(true).1, []);
+        let (layout, words) = words(false);
+        let cancel = words.last().unwrap();
+        assert_eq!((cancel.label.as_str(), cancel.rect.h), ("cancel", FINGER));
+        let y = cancel.rect.y + layout.list.y - layout.scroll;
+        let hit = layout.hit(cancel.rect.x + 1.0, y + 1.0);
+        assert_eq!(hit, Hit::Key(Key::Escape));
     }
 
     #[test]

@@ -337,7 +337,7 @@ fn act(
         if let Some(prompt) = prompt.filter(|p| answered.as_ref() != Some(p)) {
             // A code to type on the other device is only to be read: said
             // again only as more of it is typed.
-            if prompt.kind == PromptKind::Show {
+            if matches!(prompt.kind, PromptKind::Show | PromptKind::Finger) {
                 println!("{}", shown(&prompt));
                 answered = Some(prompt);
                 by = Instant::now() + LIMIT;

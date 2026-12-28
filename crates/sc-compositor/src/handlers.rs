@@ -196,8 +196,9 @@ impl XdgShellHandler for State {
         // exclusive zone. The size is the rotated one, but `self.rotation` waits
         // for a landscape buffer; see [`crate::rotation`].
         // A web block's window stays in its column under its band, whatever
-        // its page asks for.
-        if self.is_web_window(surface.wl_surface()) {
+        // its page asks for. And the rest of a password that is being typed
+        // would go to a window that covers the drawer.
+        if self.is_web_window(surface.wl_surface()) || self.drawer.asks_typing(false) {
             self.configure_maximized(&surface);
             return;
         }

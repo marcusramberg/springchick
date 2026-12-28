@@ -10,7 +10,7 @@ use sc_config::style::wash;
 use sc_config::RailIcon;
 use sc_controls_client::{Client, Event, Model};
 use sc_controls_model::{
-    manifest, Manifest, Message, Scope, Session, ShellVerb, Status, Tone, Verb,
+    manifest, Manifest, Message, PromptKind, Scope, Session, ShellVerb, Status, Tone, Verb,
 };
 use sc_controls_shell::{metrics, Fit, Hit, Key, Layout, Outcome, Shell, ShellAction, DESK_DIM};
 use sc_controls_skia::Fonts;
@@ -141,6 +141,9 @@ struct Tool {
     unlisted: bool,
     /// It has just said so: a drawer open on it closes.
     vanished: bool,
+    /// It has a field that nobody has answered or cancelled. Its drawer closes
+    /// by hand alone: the rest of a password would go to the window behind.
+    typed_into: bool,
     /// The Rex sessions it was last told of, on this connection.
     told: Option<Vec<Session>>,
 }
@@ -199,6 +202,7 @@ impl Tool {
             why: None,
             unlisted: false,
             vanished: false,
+            typed_into: false,
             told: None,
         }
     }
@@ -207,7 +211,11 @@ impl Tool {
     fn take(&mut self, model: Option<Model>) {
         let why = model.as_ref().and_then(|model| model.absent.clone());
         self.unlisted = model.as_ref().is_some_and(|model| model.unlisted);
-        self.vanished |= why.is_some() && self.why.is_none();
+        if let Some(model) = model.as_ref().filter(|_| why.is_none()) {
+            let prompt = model.prompt.as_ref();
+            self.typed_into = prompt.is_some_and(|prompt| prompt.kind.typed());
+        }
+        self.vanished = why.is_some() && !self.typed_into && (self.vanished || self.why.is_none());
         self.absent = why.as_ref().map(|why| {
             let title = model.as_ref().map_or(&self.manifest.name, |m| &m.title);
             notice(title, why.clone())
@@ -291,7 +299,9 @@ impl Tool {
         self.model.as_ref().or(self.absent.as_ref())
     }
 
-    fn send(&self, messages: Vec<Message>) {
+    fn send(&mut self, messages: Vec<Message>) {
+        let ends = |m: &Message| matches!(m, Message::Answer { .. } | Message::Cancel { .. });
+        self.typed_into &= !messages.iter().any(ends);
         if let Link::Up { client, .. } = &self.link {
             messages
                 .into_iter()
@@ -518,13 +528,20 @@ impl DrawerState {
         self.open.as_ref().and_then(|(id, _)| rail_icon(id))
     }
 
-    /// Whether the open drawer waits for something typed: a password.
-    pub fn asks_typing(&self) -> bool {
+    /// What the open drawer waits to have typed, such as a password.
+    fn asked_kind(&self) -> Option<PromptKind> {
         let prompt = |(id, _): &(String, Shell)| self.shown(id)?.prompt.as_ref();
         self.open
             .as_ref()
             .and_then(prompt)
-            .is_some_and(|prompt| prompt.kind.typed())
+            .map(|prompt| prompt.kind)
+    }
+
+    /// Whether the open drawer waits for something typed: a password. On a
+    /// phone digits are pressed in the drawer itself.
+    pub fn asks_typing(&self, phone: bool) -> bool {
+        self.asked_kind()
+            .is_some_and(|kind| kind.typed() && !(phone && kind == PromptKind::Number))
     }
 
     /// Opening, or its switch's knob on the way over.
@@ -569,7 +586,9 @@ impl DrawerState {
 
     /// Sends the open drawer's tool what was picked.
     fn send(&mut self, messages: Vec<Message>) {
-        if let Some(tool) = self.open.as_ref().and_then(|(id, _)| self.tool(id)) {
+        let open = self.open.as_ref().map(|(id, _)| id);
+        let tool = |tool: &&mut Tool| Some(&tool.manifest.id) == open;
+        if let Some(tool) = self.tools.iter_mut().find(tool) {
             tool.send(messages);
         }
     }
@@ -1075,8 +1094,12 @@ impl State {
             self.needs_render = true;
             return true;
         }
+        // The pad's keys act on the way down: the next finger comes before
+        // the last one has gone.
+        let pressed = matches!(hit, Hit::Key(_));
         // On a phone a finger on the sheet may be about to drag its list.
-        if let (Some(finger @ DragInput::Touch(_)), true, true) = (grip, phone, hit != Hit::Outside)
+        if let (Some(finger @ DragInput::Touch(_)), true, true) =
+            (grip, phone && !pressed, hit != Hit::Outside)
         {
             self.drawer.resting = Some(Resting {
                 finger,
@@ -1530,6 +1553,12 @@ mod tests {
         drawer.tools[0].take(said(stopped));
         assert!(!drawer.tools[0].vanished);
 
+        // Stopped and started within one frame, the drawer stays.
+        drawer.tools[0].take(said(running));
+        drawer.tools[0].take(said(stopped));
+        drawer.tools[0].take(said(running));
+        assert!(!drawer.tools[0].vanished);
+
         // With no Tailscale on the machine there is nothing to list.
         drawer.tools[0].take(said(none));
         assert!(rows(&drawer).is_empty());
@@ -1537,6 +1566,47 @@ mod tests {
         drawer.tools[0].take(said(running));
         assert_eq!(rows(&drawer), ["tailscale"]);
         assert!(drawer.tools[0].shown().unwrap().status.is_none());
+    }
+
+    #[test]
+    fn a_drawer_stays_under_what_is_typed_into_it_though_its_tool_no_longer_asks() {
+        let asks = |kind: &str| {
+            said(&format!(
+                r#"{{"title":"Vault","sections":[],"prompt":{{"row":"1","kind":"{kind}","label":"it"}}}}"#
+            ))
+        };
+        let gone = || said(r#"{"title":"Vault","absent":"nothing is asking"}"#);
+        for (kind, stays) in [
+            ("text", true),
+            ("number", true),
+            ("finger", false),
+            ("compare", false),
+        ] {
+            let mut vault = tool("org.example.vault", "Vault");
+            vault.take(asks(kind));
+            vault.take(gone());
+            assert_eq!(!vault.vanished, stays, "{kind}");
+            let shown = vault.shown().unwrap();
+            assert_eq!(shown.status.as_ref().unwrap().text, "nothing is asking");
+        }
+
+        for (key, stays) in [
+            (Key::Char('x'), true),
+            (Key::Enter, false),
+            (Key::Escape, false),
+        ] {
+            let mut drawer = DrawerState {
+                tools: vec![tool("org.example.vault", "Vault")],
+                open: Some(("org.example.vault".into(), Shell::default())),
+                ..DrawerState::default()
+            };
+            drawer.tools[0].take(asks("text"));
+            let (shell, model) = drawer.parts().unwrap();
+            let messages = shell.key(model, key).messages;
+            drawer.send(messages);
+            drawer.tools[0].take(gone());
+            assert_eq!(!drawer.tools[0].vanished, stays, "{key:?}");
+        }
     }
 
     #[test]

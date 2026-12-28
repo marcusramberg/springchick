@@ -341,6 +341,12 @@ pub struct Prompt {
     /// The text is drawn as dots: a password.
     #[serde(default)]
     pub secret: bool,
+    /// What Enter does, as the footer names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<String>,
+    /// And what Escape does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<String>,
     /// What to compare, or to type on the other device: `482 913`. A code
     /// is there to be seen; what is typed in answer never comes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +371,9 @@ pub enum PromptKind {
     Compare,
     /// Only to be read, such as a code to type elsewhere: Escape cancels.
     Show,
+    /// A finger on the sensor, which the tool reads itself: `code` says so,
+    /// and the row's verbs are the other ways to answer. Escape cancels.
+    Finger,
 }
 
 impl PromptKind {
