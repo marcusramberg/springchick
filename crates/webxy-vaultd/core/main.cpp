@@ -336,6 +336,20 @@ namespace
             return host.endsWith("." + suffix) && page.host().endsWith("." + host);
         }
 
+        // KeePassXC drops these as it writes (stripInvalidXml10Chars), which can
+        // make a placeholder of what was none.
+        static bool isDropped(const QString& text, int at)
+        {
+            const auto one = text[at];
+            if (one.isSurrogate()) {
+                const bool pair = one.isHighSurrogate() ? at + 1 < text.size() && text[at + 1].isLowSurrogate()
+                                                        : at > 0 && text[at - 1].isHighSurrogate();
+                return !pair;
+            }
+            const bool control = one.category() == QChar::Other_Control;
+            return one.unicode() > 0xFFFD || (control && one != '\t' && one != '\n' && one != '\r');
+        }
+
         // KeePassXC fills in {REF:P@T:Bank} with the password of "Bank", in any
         // braces it is within, and 2.7.12 takes one from a site.
         static bool fillsIn(const QString& text)
@@ -343,6 +357,9 @@ namespace
             using Type = Entry::PlaceholderType;
             QList<int> opened;
             for (int at = 0; at < text.size(); ++at) {
+                if (isDropped(text, at)) {
+                    return true;
+                }
                 if (text[at] == '{') {
                     opened.append(at);
                 } else if (text[at] == '}' && !opened.isEmpty()) {

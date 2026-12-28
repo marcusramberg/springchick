@@ -117,12 +117,13 @@ def passwords(ask, cli, vault, check):
     evil = "https://evil.test"
     for text in ("{REF:P@T:Exact}", "{ref:p@t:Exact}", "a{REF:P@T:{TITLE}}b", "{x{REF:P@T:Exact}}", "{x{y{REF:P@T:Exact}}}", "{x{REF:P@T:Exact}",
                  "{T-REPLACE-RX:/{XEF:P@T:Exact}/X/R/}", "{x{T-REPLACE-RX:/{XEF:P@T:Exact}/X/R/}}", "{t-conv:/{USERNAME}/Upper/}",
-                 "{S:other}", "{x{Password}}", "{DB_DIR}"):
+                 "{S:other}", "{x{Password}}", "{DB_DIR}",
+                 *(f"{{RE{dropped}F:P@T:Exact}}" for dropped in ("\x01", "\x00", "\x7f", "\x9f", "\uffff", "\ud800", "\udc00"))):
         for name, password in (("a", text), (text, "b")):
             asked = {"origin": evil, "name": name, "password": password}
             got = [ask("compare", **asked), ask("save", **asked)]
-            check(f"a site's {'password' if password == text else 'name'} {text} is not saved", all("error" in g for g in got) and names(evil) == [], got)
-    for password in ("a{b}c", "{", "}{", "{REF", "{}", "{{x}}", "\\{x"):
+            check(f"a site's {'password' if password == text else 'name'} {text!a} is not saved", all("error" in g for g in got) and names(evil) == [], got)
+    for password in ("a{b}c", "{", "}{", "{REF", "{}", "{{x}}", "\\{x", "ø🦊{"):
         ask("save", origin=evil, name=password, password=password)
         made = next(a for a in ask("logins", origin=evil)["accounts"] if a["name"] == password)
         got = ask("login", origin=evil, id=made["id"])
@@ -223,8 +224,9 @@ def entries(ask, cli, vault, check):
     check("a login is added", ask("add", fields=add) == {"done": True})
     check("stock KeePassXC reads it", shown("Havn Forge", "UserName", "Password", "URL") == ["ada", "één-pw", add["site"]])
     for field in ("title", "name", "site", "password"):
-        sly = {**add, "title": "Sly", field: "a{x{REF:P@T:Exact}}"}
-        got = [ask("add", fields=sly), ask("change", id=listed()["Havn Forge"]["id"], fields={field: sly[field]})]
+        id = listed()["Havn Forge"]["id"]
+        got = [answer for text in ("a{x{REF:P@T:Exact}}", "{RE\x01F:P@T:Exact}")
+               for answer in (ask("add", fields={**add, "title": "Sly", field: text}), ask("change", id=id, fields={field: text}))]
         check(f"no {field} of an own login fills in another's password", all("placeholders" in g.get("error", "") for g in got) and "Sly" not in listed(), got)
     check("a login with no name is not added", "error" in ask("add", fields={"password": "x"}))
     check("a login's password can be made up", ask("add", fields={"title": "Made", "generate": True}) == {"done": True})
@@ -417,6 +419,8 @@ def trial(alg):
         check("stock KeePassXC reads the passkey back", shown.stdout.split() == [RP, made["id"]], shown.stderr)
         got = find("create", {**creation, "user": {**creation["user"], "name": "{REF:P@T:Exact}"}})
         check("a passkey's name is no placeholder either", "error" in got, got)
+        got = find("create", {**creation, "user": {**creation["user"], "name": "{RE\x01F:P@T:Exact}"}})
+        check("nor one that is a placeholder once it is written", "error" in got, got)
         got = find("create", {**creation, "excludeCredentials": [{"type": "public-key", "id": made["id"]}]})
         check("a site that excludes the passkey makes no second one", "refused" in got, got)
         got = find("create", creation)
