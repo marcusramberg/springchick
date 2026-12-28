@@ -1,0 +1,207 @@
+# Who opens a window decides where it goes: the person's comes forward, right
+# of the window they are in; an agent's opens beside the agent and leaves the
+# person where they are. By every way there is to open one.
+#
+# Run:  nix build .#checks.x86_64-linux.vm-agents -L
+{
+  self,
+  pkgs,
+  rex,
+}:
+
+let
+  inherit (import ./sessions-support.nix { inherit self pkgs rex; }) mkSessionsTest;
+
+  # A terminal's program that says its name.
+  named = pkgs.writeShellScriptBin "named" ''
+    printf '\033]2;%s\007' "$1"
+    exec sleep 6000
+  '';
+
+  starts =
+    name: script:
+    pkgs.makeDesktopItem {
+      inherit name;
+      desktopName = name;
+      exec = "${pkgs.writeShellScript name script}";
+    };
+  shows = title: "${pkgs.foot}/bin/foot --app-id=${title} --title=${title} -e sleep";
+in
+mkSessionsTest {
+  name = "springchick-agents";
+
+  # Who comes this way is nobody the desktop knows, as from another machine.
+  serverFlags = "--extra-listen http://127.0.0.1:7301 --allow-anonymous";
+
+  extraMachineConfig = {
+    environment.systemPackages = [
+      pkgs.xdg-utils
+      named
+      (starts "slow" "sleep 12; exec ${shows "slow"} 6000")
+      (starts "splashed" "${shows "splash"} 1; sleep 1; exec ${shows "splashed"} 6000")
+    ];
+    xdg.mime.defaultApplications."x-scheme-handler/http" = "webxy.desktop";
+  };
+
+  testScript = ''
+    WAYS = {
+        "webxy": "webxy {url}",
+        "springchick": "springchick page {url}",
+        "xdg-open": "xdg-open {url}",
+        "rex": "rex open {url}",
+        "browser": "$BROWSER {url}",
+        "green": "springchick open green",
+        "program": "foot --title=program sleep 6000",
+        "astray": "env -u REX_BLOCK foot --title=astray sleep 6000",
+        "run": "rex run -- named run",
+        "split": "rex split -- named split",
+    }
+
+    def by(who, way):
+        """That one opens the window of that name, in that way. One with an
+        address is a page of the session."""
+        opened(way, lambda: type_in(who, WAYS[way].format(url=f"{SITE}/{way}.html")))
+        assert is_page(way) == ("{url}" in WAYS[way]), sessions()
+
+    def another(name):
+        """A window of the one process that has all of these."""
+        opened(name, lambda: background(f"footclient --title={name} sleep 6000"))
+
+    def comes(name, where, before):
+        """It is right of `where`, and the person still in `before`."""
+        window(name)
+        row = next(row for row in workspaces() if name in row)
+        assert row[row.index(name) - 1] == where, row
+        assert front() == before, front()
+
+    with subtest("what the person opens is right of the window they are in, and in front"):
+        terminal("shell")
+        terminal("last")
+        focus("shell")
+        app("red")
+        assert (workspaces(), front()) == ([["shell", "red", "last"]], "red"), workspaces()
+        focus("shell")
+        page("one")
+        stays(["shell", "one", "red", "last"])
+        assert front() == "one"
+        close("last")
+
+    for way in WAYS:
+        with subtest(f"what they open from a shell with {way} too"):
+            focus("shell")
+            by("shell", way)
+            stays(["shell", way, "one", "red"], seconds=1)
+            assert front() == way, front()
+            close(way)
+
+    focus("one")
+    agent("bot")
+
+    for way in WAYS:
+        for there in ["one", "bot"]:
+            with subtest(f"what an agent opens with {way} is beside it, behind {there}"):
+                focus(there)
+                by("bot", way)
+                stays(["shell", "one", "bot", way, "red"], seconds=1)
+                assert front() == there, front()
+                close(way)
+
+    with subtest("a link it has to ask you for opens beside it, and in front if you stay"):
+        for goes_on, before in [([], "two"), (["red"], "red")]:
+            focus("one")
+            type_in("bot", f"REX_SERVER=http://127.0.0.1:7301 rex open {SITE}/two.html")
+            desktop("omnibar notices")
+            wait("the question", lambda: "wants to open a link" in desktop("sheet"))
+            assert workspaces() == [["shell", "one", "bot", "red"]], workspaces()
+            opened("two", lambda: (chord("Shift_L", "Return"), *map(focus, goes_on)))
+            stays(["shell", "one", "bot", "two", "red"], seconds=1)
+            assert front() == before, front()
+            assert is_page("two")
+            close("two")
+            desktop("omnibar notices")
+            chord("Control_L", "d")
+            wait("no question", lambda: "wants to open a link" not in desktop("sheet"))
+            desktop("omnibar close")
+
+    with subtest("an agent's app is the agent's though another window comes first"):
+        focus("one")
+        type_in("bot", "springchick open splashed")
+        window("splash")
+        comes("splashed", "bot", "one")
+        close("splashed")
+
+    with subtest("what a program in the background opens is beside its last window, behind"):
+        background("foot --server")
+        another("first")
+        focus("one")
+        time.sleep(6)
+        another("second")
+        comes("second", "first", "one")
+
+    with subtest("also while something an agent started has yet to show a window"):
+        type_in("bot", "springchick open slow")
+        machine.wait_until_succeeds("pgrep -u tester -f 'sleep 12'", timeout=20)
+        another("third")
+        machine.succeed("pgrep -u tester -f 'sleep 12'")
+        assert front() == "one", front()
+        comes("slow", "bot", "one")
+        close("slow")
+
+    with subtest("what the person asked for comes behind once they have gone on"):
+        focus("shell")
+        desktop("open slow")
+        focus("one")
+        comes("slow", "shell", "one")
+        close("slow")
+
+    with subtest("what a terminal opens as it closes comes forward"):
+        focus("shell")
+        terminal("brief")
+        type_in("brief", f"rex open {SITE}/three.html; exit")
+        window("three")
+        wait("the terminal is gone", lambda: not has("brief"))
+        time.sleep(1)
+        assert front() == "three", front()
+        close("three")
+
+    with subtest("what an agent opens after its terminal has closed leaves the omnibar alone"):
+        focus("bot")
+        type_in("bot", "setsid sh -c 'sleep 5; exec foot --title=late sleep 6000'")
+        close("bot")
+        desktop(f"go {len(workspaces()) + 1}")
+        wait("the omnibar of an empty workspace", lambda: "closed" not in desktop("sheet"))
+        window("late")
+        time.sleep(1)
+        assert (front(), "closed" in desktop("sheet")) == ("", False), front()
+
+    with subtest("the browser opens on a page, and comes forward with the one that is open"):
+        for name in ["one", "three"]:
+            if has(name):
+                close(name)
+                wait(f"{name} is gone", lambda: not has(name))
+        focus("shell")
+        opened("Web", lambda: desktop("open webxy"))
+        assert is_page("Web") and front() == "Web", front()
+        focus("shell")
+        held = ids()
+        desktop("open webxy")
+        wait("it is in front", lambda: front() == "Web")
+        assert ids() == held, sessions()
+
+    with subtest("a window that is told to be one is no page"):
+        focus("shell")
+        type_in("shell", f"webxy --window {SITE}/one.html")
+        window("one")
+        assert front() == "one", front()
+        wait("its block is an app's", lambda: any("one" in names for names in sessions()))
+        close("one")
+
+    with subtest("a page asked for while the screen is locked is there when it is not"):
+        desktop("run lock")
+        machine.wait_until_succeeds("journalctl -b | grep -q 'session locked$'", timeout=60)
+        opened("two", lambda: type_in("shell", f"webxy {SITE}/two.html"))
+        assert is_page("two")
+
+    nothing_crashed()
+  '';
+}

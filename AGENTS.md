@@ -28,6 +28,8 @@ VM checks exercise the real DRM path headless. They are listed in `flake.nix`:
 nix build .#checks.aarch64-linux.vm-boot -L
 ```
 
+`vm-sessions`, `vm-closing`, `vm-locks`, `vm-agents`, `vm-slow-server`, `vm-far-pages` and `vm-two-machines` run the desktop beside a real Rex server (`nix/sessions-support.nix`). No CI runs a VM check: run these seven after a change to windows, sessions, `termxy` or `webxy`.
+
 Build the check matching `builtins.currentSystem`: cross-building runs rustc under qemu-user, which SIGSEGVs. `nix/package.nix` filters `src`, so edits under `nix/`, `tests/`, `docs/` don't rebuild the compositor.
 
 ## Running / driving it

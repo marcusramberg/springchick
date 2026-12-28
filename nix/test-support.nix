@@ -26,6 +26,8 @@ let
       cores ? 2,
       # Merged over the base machine config.
       extraMachineConfig ? { },
+      # NixOS configs by name, beside `machine`.
+      otherNodes ? { },
       # Home pages as lists of .desktop ids. A fresh install's home is empty, so any
       # test that presses a grid icon must seed it.
       homePages ? [ ],
@@ -64,6 +66,7 @@ let
       '';
     in
     pkgs.testers.runNixOSTest {
+      imports = [ { nodes = otherNodes; } ];
       inherit
         name
         enableOCR
