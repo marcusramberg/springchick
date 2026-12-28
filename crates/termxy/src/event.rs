@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use libghostty_vt::mouse::Shape;
+use sc_rex::transfer::{Item, Takes};
 use serde_json::Value;
 
 use crate::frame::{Frame, Pixels};
@@ -67,6 +68,20 @@ pub enum Event {
     Pasted {
         block: String,
         text: String,
+    },
+    Takes {
+        block: String,
+        takes: Takes,
+    },
+    /// What the press with this serial would drag. An error is for the person.
+    Lifted {
+        serial: u32,
+        items: Result<Vec<Item>, String>,
+    },
+    /// Why a drag or a drop came to nothing, for the person.
+    Undropped {
+        block: String,
+        why: String,
     },
     /// Someone pressed a notification, which `token` lets the compositor know.
     Pressed {

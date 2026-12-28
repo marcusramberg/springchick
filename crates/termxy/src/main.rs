@@ -2,6 +2,7 @@ mod app;
 mod capture;
 mod clipboard;
 mod config;
+mod drag;
 mod draw;
 mod dump;
 mod event;
@@ -25,6 +26,8 @@ use std::error::Error;
 use std::process::ExitCode;
 
 use libghostty_vt::sys;
+use sc_rex::view::Kind;
+use serde_json::json;
 
 const USAGE: &str = "usage: termxy
        termxy show [--server ENDPOINT] BLOCK...
@@ -74,12 +77,16 @@ fn find(server: &str, blocks: &[&str]) -> Result<Vec<shell::Wanted>, Box<dyn Err
         .iter()
         .map(|block| {
             let session = rex::find(&mut control, block)?;
+            let session = session.ok_or_else(|| format!("no session holds {block}"))?;
+            let asked = json!({"session_id": session, "block_id": block});
+            let (about, _) = control.call("session.describe_block", asked)?;
+            let kind = Kind::of(&about["block"]).unwrap_or_default();
             Ok(shell::Wanted {
                 block: (*block).to_owned(),
-                session: session.ok_or_else(|| format!("no session holds {block}"))?,
+                session,
                 route: server::Route {
                     endpoint: server.to_owned(),
-                    creator: sc_rex::proto::terminal::CREATOR.to_owned(),
+                    creator: kind.creator().to_owned(),
                 },
                 visible: true,
             })

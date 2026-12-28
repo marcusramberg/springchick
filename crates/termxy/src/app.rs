@@ -41,6 +41,7 @@ use wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v
 
 use crate::clipboard::Clips;
 use crate::config::{self, Config};
+use crate::drag::Drags;
 use crate::draw::{self, Look, Placing, Screen};
 use crate::event::{Clipboard, Event, Why};
 use crate::fonts::Fonts;
@@ -54,6 +55,7 @@ use crate::shell::{self, Shell, Wanted};
 use crate::term::{self, Command, Options, View};
 use sc_rex::open::{self, Verdict};
 use sc_rex::term_sock::{self, REOPEN};
+use sc_rex::transfer::{Place, Takes};
 
 const APP_ID: &str = "rex";
 const DEFAULT_SIZE: (u32, u32) = (800, 600);
@@ -92,9 +94,24 @@ pub struct Win {
     pub hints: Option<Shown>,
     pub shape: libghostty_vt::mouse::Shape,
     scrolled: Option<Instant>,
+    pub takes: Takes,
 }
 
 impl Win {
+    pub fn place(&self) -> Place {
+        Place {
+            endpoint: self.route.endpoint.clone(),
+            session: self.session.clone(),
+            block: self.block.clone(),
+            creator: self.route.creator.clone(),
+        }
+    }
+
+    /// Its paths are paths of this desktop.
+    pub fn is_here(&self) -> bool {
+        self.takes.at_server && is_local(&self.route.endpoint)
+    }
+
     pub fn tell(&self, command: Command) {
         if let Some(term) = &self.term {
             let _ = term.commands.send(command);
@@ -109,6 +126,10 @@ impl Win {
         let of = |v: u32| (f64::from(v) * self.scale).round().max(1.0) as i32;
         (of(self.size.0), of(self.size.1))
     }
+}
+
+fn is_local(endpoint: &str) -> bool {
+    sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
 }
 
 /// What to run, and the `rex open` request to answer once it has started.
@@ -153,6 +174,7 @@ pub struct App {
     pub notices: Option<Notices>,
     pub seat: Option<Seat>,
     pub clips: Clips,
+    pub drags: Drags,
     /// The block that has the keyboard.
     pub focus: Option<String>,
     pub blink_off: bool,
@@ -253,6 +275,7 @@ pub fn run(blocks: Vec<Wanted>) -> Result<(), Box<dyn Error>> {
         events,
         seat: None,
         clips: Clips::default(),
+        drags: Drags::default(),
         focus: None,
         blink_off: false,
         blinking: None,
@@ -382,6 +405,7 @@ impl App {
             hints: None,
             shape: libghostty_vt::mouse::Shape::Text,
             scrolled: None,
+            takes: Takes::default(),
         });
     }
 
@@ -545,6 +569,22 @@ impl App {
                         link: None,
                     };
                     notices.show(&title, &body, about);
+                }
+            }
+            Event::Takes { block, takes } => {
+                if let Some(win) = self.windows.iter_mut().find(|w| w.block == block) {
+                    win.takes = takes;
+                }
+            }
+            Event::Lifted { serial, items } => self.lifted(serial, items),
+            Event::Undropped { block, why } => {
+                eprintln!("termxy: {block}: drop: {why}");
+                if let Some(notices) = &mut self.notices {
+                    let about = About {
+                        block: Some(block),
+                        link: None,
+                    };
+                    notices.show("The drop failed", &why, about);
                 }
             }
             Event::Pressed { about, token } => self.on_pressed(about, token),
@@ -713,7 +753,7 @@ impl App {
 
     fn on_asked(&mut self, route: &Route, request: &Value) {
         let endpoint = route.endpoint.as_str();
-        let local = is_local(endpoint);
+        let local = is_local(endpoint) || endpoint.starts_with('/');
         let name = endpoint.split("://").last().unwrap_or(endpoint);
         let uid = rustix::process::getuid().as_raw();
         let done = match open::judge(request, (!local).then_some(name), uid) {
@@ -788,6 +828,20 @@ impl App {
             top,
         };
         (size, placing)
+    }
+
+    /// The cell at a place in a window, or the nearest.
+    pub fn cell(&mut self, at: usize, (x, y): (f64, f64)) -> (u16, u16) {
+        let (size, placing) = self.layout(at);
+        let scale = self.windows[at].scale;
+        let of = |v: f64, start: u32, cell: u32, count: u16| {
+            let cells = (v * scale - f64::from(start)) / f64::from(cell);
+            cells.clamp(0.0, f64::from(count - 1)) as u16
+        };
+        (
+            of(x, placing.left, size.cell_width, size.cols),
+            of(y, placing.top, size.cell_height, size.rows),
+        )
     }
 
     /// Tells the block and its server of the window's size, once it is settled.
@@ -1139,9 +1193,3 @@ silent!(
 
 delegate_registry!(App);
 delegate_dispatch2!(App);
-
-/// Whether the server at `endpoint` is this machine's.
-fn is_local(endpoint: &str) -> bool {
-    sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
-        || endpoint.starts_with('/')
-}

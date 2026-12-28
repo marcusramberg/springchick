@@ -202,6 +202,21 @@ What `rex open` sends is not in the API document. Found by watching it (Rex 1.0.
   `rex.data.bytes.v1` stream per connection.
 - A file from another machine is fetched with `com.superlogical.terminal.download_begin`.
 
+## Dragging files
+
+A press drags only on a block whose `drag` is true, and only once the pointer has moved; the
+program still gets the press. `sc_rex::transfer` has the rules for what a target is told and
+when a drop has worked.
+
+| From | To | How |
+|---|---|---|
+| A block | A block of any server | Copied from one to the other through termxy, or by path on one machine |
+| An app here | A block | As `text/uri-list`: local files only |
+| A block of this machine | An app here | As `text/uri-list` |
+| A block of another machine | An app here | Not offered: the app would need a copy of the file here |
+
+A finger drags nothing yet.
+
 ## Looks and settings
 
 termxy reads the user's ghostty config, following `config-file` and `theme`, so

@@ -11,6 +11,7 @@ use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken};
 use sc_rex::proto::{self, Incoming};
+use sc_rex::transfer::Takes;
 use sc_rex::{Control, Data, Error, Hangup, Link};
 use serde_json::{Value, json};
 
@@ -777,6 +778,13 @@ impl State {
         let (data, hangup) = match resumed {
             Some(resumed) => resumed,
             None => {
+                let asked = json!({"session_id": b.session, "block_id": block});
+                if let Ok((about, _)) = control.call("session.describe_block", asked) {
+                    let _ = self.events.send(Event::Takes {
+                        block: block.to_owned(),
+                        takes: Takes::of(&about["block"]),
+                    });
+                }
                 let (link, hangup, wait) = data_link(&self.route.endpoint)?;
                 let data = control.terminal(link, &b.session, block)?;
                 wait.set_read_timeout(None)?;
@@ -982,6 +990,7 @@ mod tests {
         }
 
         fn streams(&self, peer: &mut Peer, session: &str, block: &str) -> Socket {
+            peer.take("session.describe_block");
             let (id, asked) = peer.expect("data.connect");
             assert_eq!(
                 asked,
@@ -1183,6 +1192,7 @@ mod tests {
                     }
                     Ok(Event::Closed { block, why }) => return format!("{block} closed {why:?}"),
                     Ok(Event::Asked { request, .. }) => return format!("asked {request}"),
+                    Ok(Event::Takes { .. }) => {}
                     Ok(_) => return "something else".to_owned(),
                     Err(_) if started.elapsed() < WAIT => {
                         std::thread::sleep(Duration::from_millis(2))
@@ -1255,6 +1265,7 @@ mod tests {
         peer.take("session.own_block");
         assert_eq!(peer.take("org.example.resize")["args"]["columns"], 80);
         peer.take("org.example.set_theme");
+        peer.take("session.describe_block");
         let (id, _) = peer.expect("data.connect");
         peer.answer(&id, json!({"ticket": TICKET}));
         rex.data()
@@ -1798,6 +1809,7 @@ mod tests {
         let (resume, mut data) = rex.data();
         assert_eq!(resume[0], 0x02);
         data.send(Message::binary(vec![0x82, 0x01])).unwrap();
+        peer.take("session.describe_block");
         let (id, _) = peer.expect("data.connect");
         peer.answer(&id, json!({"ticket": TICKET}));
         let (hello, mut data) = rex.data();

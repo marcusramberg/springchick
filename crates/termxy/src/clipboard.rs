@@ -5,8 +5,6 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
-use smithay_client_toolkit::data_device_manager::data_device::DataDeviceHandler;
-use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::data_device_manager::data_source::{
     CopyPasteSource, DataSourceHandler,
 };
@@ -15,10 +13,8 @@ use smithay_client_toolkit::primary_selection::device::PrimarySelectionDeviceHan
 use smithay_client_toolkit::primary_selection::selection::{
     PrimarySelectionSource, PrimarySelectionSourceHandler,
 };
-use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_source::WlDataSource;
-use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
@@ -118,24 +114,29 @@ impl DataSourceHandler for App {
         _: &Connection,
         _: &QueueHandle<App>,
         source: &WlDataSource,
-        _: String,
+        kind: String,
         pipe: WritePipe,
     ) {
         if let Some((own, text)) = &self.clips.standard
             && own.inner() == source
         {
             give(text.clone(), pipe);
+        } else if let Some(uris) = self.drags.uris(source, &kind) {
+            give(uris, pipe);
         }
     }
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<App>, source: &WlDataSource) {
+        self.drags.over(source);
         self.clips
             .standard
             .take_if(|(own, _)| own.inner() == source);
     }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataSource) {}
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataSource) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<App>, source: &WlDataSource) {
+        self.drags.over(source);
+    }
     fn action(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataSource, _: DndAction) {}
 }
 
@@ -162,42 +163,6 @@ impl PrimarySelectionSourceHandler for App {
         source: &ZwpPrimarySelectionSourceV1,
     ) {
         self.clips.primary.take_if(|(own, _)| own.inner() == source);
-    }
-}
-
-impl DataDeviceHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<App>,
-        _: &WlDataDevice,
-        _: f64,
-        _: f64,
-        _: &WlSurface,
-    ) {
-    }
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataDevice) {}
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataDevice, _: f64, _: f64) {}
-    fn selection(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataDevice) {}
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<App>, _: &WlDataDevice) {}
-}
-
-impl DataOfferHandler for App {
-    fn source_actions(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<App>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<App>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
     }
 }
 

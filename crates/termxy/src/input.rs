@@ -231,7 +231,7 @@ impl App {
         let _ = pointer.set_cursor(&self.conn, icon);
     }
 
-    fn pointer(&self, block: &str, at: (f64, f64)) -> Pointer {
+    pub fn pointer(&self, block: &str, at: (f64, f64)) -> Pointer {
         let win = self.windows.iter().find(|w| w.block == block);
         let scale = win.map_or(1.0, |w| w.scale);
         Pointer {
@@ -242,7 +242,7 @@ impl App {
         }
     }
 
-    fn tell(&self, block: &str, command: Command) {
+    pub fn tell(&self, block: &str, command: Command) {
         if let Some(win) = self.windows.iter().find(|w| w.block == block) {
             win.tell(command);
         }
@@ -284,6 +284,9 @@ impl App {
         };
         if pressed {
             self.leave_hints(&block);
+        }
+        if button == mouse::Button::Left {
+            self.grip(pressed.then_some(serial), &block, at);
         }
         let at = self.pointer(&block, at);
         self.tell(
@@ -682,6 +685,7 @@ impl PointerHandler for App {
                     seat.over = Some((block.clone(), event.position));
                     let at = self.pointer(&block, event.position);
                     self.tell(&block, Command::Motion(at));
+                    self.drag_to(event.position);
                 }
                 PointerEventKind::Press { button, serial, .. } => {
                     self.on_button(*button, true, *serial);
