@@ -8,4 +8,5 @@ license.workspace = true
 webxy-vault = { path = "../webxy-vault" }
 rustix = { version = "1", features = ["event"] }
 wayland-client = "0.31"
+zeroize = "1"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

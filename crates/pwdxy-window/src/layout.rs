@@ -1,15 +1,15 @@
 //! Where everything is, in logical px.
 
 use chrono::{Local, TimeZone};
-use pwdxy::form::{Form, NAMES, PASSWORD};
+use pwdxy::form::{Form, Text, NAMES, PASSWORD};
 use sc_controls_shell::metrics::*;
 use sc_controls_shell::{elide, wrap, Measure, Rect, RowBox};
-use sc_controls_skia::parts::Align;
+use sc_controls_skia::parts::{field_start, Align};
 use webxy_vault::names::{site_host, visible};
 use webxy_vault::pwdxy::{Entry, Field};
 use webxy_vault::wire::Finger;
 
-use crate::app::{choice, line, Act, App, Locked, Now, Target, View, CHOICES};
+use crate::app::{choice, line, Act, App, Locked, Now, On, Target, View, CHOICES};
 
 /// From here on the login is beside the list.
 const WIDE: f32 = 700.0;
@@ -41,6 +41,8 @@ pub enum Ink {
     Hairline,
     /// Beside the facts of the selected login.
     Off,
+    /// Behind what is selected of a text.
+    Picked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,6 +80,8 @@ pub enum Piece {
         says: String,
         /// What is left of the caret, where the keys go.
         before: Option<String>,
+        /// What is left of the selection, and what is left of its end.
+        picked: Option<[String; 2]>,
         /// What its right end keeps for something else.
         kept: f32,
     },
@@ -93,10 +97,45 @@ pub struct Scroll {
     pub follow: bool,
 }
 
+/// Where a text is that can be selected.
+pub struct Words {
+    pub on: On,
+    rect: Rect,
+    /// Of its first line.
+    at: (f32, f32),
+    lines: Vec<String>,
+    /// How many characters it has, with those that its line has no room for.
+    whole: usize,
+}
+
+impl Words {
+    /// After which of its characters is nearest.
+    pub fn nearest(&self, measure: &dyn Measure, x: f32, y: f32) -> usize {
+        let last = self.lines.len().saturating_sub(1);
+        let line = (((y - self.at.1) / LINE).max(0.0) as usize).min(last);
+        let before: usize = self.lines[..line].iter().map(|l| l.chars().count()).sum();
+        let chars: Vec<char> = self.lines[line].chars().collect();
+        let wide = |n: usize| measure.mono(&chars[..n].iter().collect::<String>(), TEXT);
+        let (mut low, mut high) = (0, chars.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            match self.at.0 + (wide(middle) + wide(middle + 1)) / 2.0 < x {
+                true => low = middle + 1,
+                false => high = middle,
+            }
+        }
+        match (line, low) == (last, chars.len()) {
+            true => self.whole,
+            false => before + low,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Picture {
     pub pieces: Vec<Piece>,
     hits: Vec<(Rect, Target)>,
+    words: Vec<Words>,
     pub phone: bool,
 }
 
@@ -105,6 +144,17 @@ impl Picture {
     pub fn hit(&self, x: f32, y: f32) -> Option<&Target> {
         let mut hits = self.hits.iter().rev();
         hits.find(|(rect, _)| rect.contains(x, y)).map(|(_, t)| t)
+    }
+
+    /// The text that is there to be selected, with no button over it.
+    pub fn words(&self, x: f32, y: f32) -> Option<&Words> {
+        let act = matches!(self.hit(x, y), Some(Target::Act(_)));
+        let mut words = self.words.iter().filter(|_| !act);
+        words.find(|words| words.rect.contains(x, y))
+    }
+
+    pub fn words_on(&self, on: On) -> Option<&Words> {
+        self.words.iter().find(|words| words.on == on)
     }
 
     fn text(&mut self, face: Face, says: impl Into<String>, at: (f32, f32), ink: Ink) {
@@ -194,7 +244,7 @@ pub fn layout(app: &App, sheet: &Sheet, scroll: &mut Scroll) -> Picture {
         h: (top_of_foot - start).max(0.0),
     };
     body.out.pieces.push(Piece::Clip(Some(view)));
-    let before = body.out.hits.len();
+    let before = (body.out.hits.len(), body.out.words.len());
     match &app.view {
         View::Settings(at) => body.settings(app, *at),
         View::Form(form) if !logins => {
@@ -246,11 +296,12 @@ impl Picture {
     fn absorb(&mut self, other: Picture) {
         self.pieces.extend(other.pieces);
         self.hits.extend(other.hits);
+        self.words.extend(other.words);
     }
 
     /// Moves what was laid out in `view` up by `by`: its pieces are those
-    /// after the clip, its hits those from `hits` on.
-    fn shift(&mut self, hits: usize, by: f32, view: Rect) {
+    /// after the clip, its hits and its words those from these on.
+    fn shift(&mut self, (hits, words): (usize, usize), by: f32, view: Rect) {
         let clip = Piece::Clip(Some(view));
         let after = self.pieces.iter().rposition(|p| *p == clip);
         for piece in &mut self.pieces[after.map_or(0, |i| i + 1)..] {
@@ -262,7 +313,12 @@ impl Picture {
                 Piece::Clip(_) => {}
             }
         }
-        for (rect, _) in &mut self.hits[hits..] {
+        let words = self.words[words..].iter_mut().map(|words| {
+            words.at.1 -= by;
+            &mut words.rect
+        });
+        let hits = self.hits[hits..].iter_mut().map(|(rect, _)| rect);
+        for rect in hits.chain(words) {
             let bottom = (rect.bottom() - by).min(view.bottom());
             rect.y = (rect.y - by).max(view.y);
             rect.h = (bottom - rect.y).max(0.0);
@@ -276,7 +332,7 @@ pub fn date(unix: i64) -> String {
 }
 
 /// `105 746`, as such codes are read out.
-fn in_halves(code: &str) -> String {
+pub fn in_halves(code: &str) -> String {
     match code.len() {
         6 | 8 if code.is_ascii() => {
             let (a, b) = code.split_at(code.len() / 2);
@@ -292,6 +348,8 @@ struct Fact {
     /// Broken into as many lines as it takes, and not cut.
     whole: bool,
     says: String,
+    /// To select it by, and what is selected.
+    on: Option<(On, Option<(usize, usize)>)>,
     left: Option<String>,
     acts: Vec<(&'static str, &'static str, Act)>,
 }
@@ -301,6 +359,7 @@ fn fact(label: &'static str, says: String) -> Fact {
         label,
         whole: false,
         says,
+        on: None,
         left: None,
         acts: Vec::new(),
     }
@@ -389,18 +448,37 @@ impl<'a> Column<'a> {
     }
 
     fn search_in(&mut self, app: &App, rect: Rect) {
-        let says = app.list.search();
-        self.out.pieces.push(Piece::Field {
-            rect,
-            says: says.into(),
-            before: app.list.is_searching().then(|| says.into()),
-            kept: 0.0,
-        });
-        if says.is_empty() {
+        let search = app.list.search();
+        self.typed(On::Search, rect, search, app.list.is_searching(), 0.0);
+        if search.text().is_empty() {
             let at = (rect.x + 1.0 + FIELD_PAD_X, rect.y + (rect.h - LINE) / 2.0);
             self.out.text(Face::Text, "search", at, Ink::Muted);
         }
         self.out.hits.push((rect, Target::Search));
+    }
+
+    /// `on`: the keys go there.
+    fn typed(&mut self, which: On, rect: Rect, text: &Text, on: bool, kept: f32) {
+        let says = visible(text.text());
+        let before = on.then(|| visible(text.before()));
+        let run = before
+            .as_ref()
+            .map_or(0.0, |before| self.wide(before, TEXT));
+        self.out.words.push(Words {
+            on: which,
+            rect,
+            at: (field_start(rect, run, kept), rect.y + (rect.h - LINE) / 2.0),
+            whole: says.chars().count(),
+            lines: vec![says.clone()],
+        });
+        let picked = text.picked().filter(|_| on);
+        self.out.pieces.push(Piece::Field {
+            rect,
+            says,
+            before,
+            picked: picked.map(|ends| ends.map(visible)),
+            kept,
+        });
     }
 
     fn section(&mut self, says: &str, count: Option<String>) {
@@ -545,6 +623,7 @@ impl<'a> Column<'a> {
     }
 
     fn facts(&mut self, app: &App, entry: &Entry) {
+        let on = |on: On| Some((on, app.picked(on)));
         let (show, says) = match app.password() {
             Some(password) => ("hide", visible(password)),
             None if self.out.phone => ("show", PHONE_HIDDEN.into()),
@@ -554,6 +633,7 @@ impl<'a> Column<'a> {
             true => fact("password", "none".into()),
             false => Fact {
                 whole: app.password().is_some(),
+                on: app.password().and_then(|_| on(On::Password)),
                 acts: vec![
                     (show, "s", Act::Show),
                     ("copy", "↵", Act::Copy(Field::Password)),
@@ -563,6 +643,7 @@ impl<'a> Column<'a> {
         });
         self.fact(Fact {
             acts: vec![("copy", "u", Act::Copy(Field::Username))],
+            on: on(On::Username),
             ..fact("username", entry.name.clone())
         });
         if entry.code.is_some() {
@@ -571,6 +652,7 @@ impl<'a> Column<'a> {
                 .filter(|(text, _)| !text.is_empty());
             let says = code.map_or_else(|| "••• •••".into(), |(text, _)| in_halves(text));
             self.fact(Fact {
+                on: code.and_then(|_| on(On::Code)),
                 left: code.map(|(_, left)| format!("{left} s")),
                 acts: vec![("copy", "c", Act::Copy(Field::Code))],
                 ..fact(self.code_label(), says)
@@ -579,6 +661,7 @@ impl<'a> Column<'a> {
         if !entry.site.is_empty() {
             self.fact(Fact {
                 acts: vec![("open", "o", Act::Site)],
+                on: on(On::Site),
                 ..fact(
                     "site",
                     site_host(&entry.site).unwrap_or(&entry.site).to_owned(),
@@ -620,11 +703,51 @@ impl<'a> Column<'a> {
         self.out
             .text(Face::Text, fact.label, (x, first), Ink::Muted);
         let more = (lines.len().max(1) - 1) as f32 * LINE;
+        if let Some((on, picked)) = fact.on.filter(|_| !fact.says.is_empty()) {
+            self.picked(&lines, picked, (from, first));
+            self.out.words.push(Words {
+                on,
+                // A drag from its first letter often begins a little before it.
+                rect: Rect {
+                    x: from - ROW_GAP,
+                    y: top,
+                    w: room.max(0.0) + ROW_GAP,
+                    h: self.row_min() + more,
+                },
+                at: (from, first),
+                lines: lines.clone(),
+                whole: visible(&fact.says).chars().count(),
+            });
+        }
         for (n, line) in lines.into_iter().enumerate() {
             let at = (from, first + n as f32 * LINE);
             self.out.text(Face::Text, line, at, Ink::Fg);
         }
         self.y += self.row_min() + more;
+    }
+
+    /// Behind what is selected of these lines.
+    fn picked(&mut self, lines: &[String], picked: Option<(usize, usize)>, (x, y): (f32, f32)) {
+        let Some((from, to)) = picked else {
+            return;
+        };
+        let mut before = 0;
+        for (n, line) in lines.iter().enumerate() {
+            let chars: Vec<char> = line.chars().collect();
+            let within = |at: usize| at.clamp(before, before + chars.len()) - before;
+            let wide = |at: usize| self.wide(&chars[..at].iter().collect::<String>(), TEXT);
+            let (left, right) = (wide(within(from)), wide(within(to)));
+            before += chars.len();
+            if left < right {
+                let rect = Rect {
+                    x: x + left,
+                    y: y + n as f32 * LINE,
+                    w: right - left,
+                    h: LINE,
+                };
+                self.out.pieces.push(Piece::Fill(rect, Ink::Picked));
+            }
+        }
     }
 
     /// `copy ↵`, ending at `right`. Says where it starts.
@@ -703,13 +826,7 @@ impl<'a> Column<'a> {
             over = self.out.pieces.split_off(from);
             kept = right - left;
         }
-        let text = &form.texts[at];
-        self.out.pieces.push(Piece::Field {
-            rect,
-            says: visible(text.text()),
-            before: on.then(|| visible(text.before())),
-            kept,
-        });
+        self.typed(On::Field(at), rect, &form.texts[at], on, kept);
         self.out.pieces.extend(over);
         self.y += rect.h + FIELD_GAP;
         if on {
@@ -977,7 +1094,7 @@ fn broken(measure: &dyn Measure, text: &str, w: f32) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::app::tests::{given, opened};
-    use crate::app::Event;
+    use crate::app::{Event, Point};
     use pwdxy::form::Key;
     use webxy_vault::pwdxy::Told;
 
@@ -1024,6 +1141,66 @@ mod tests {
     const COLUMN: (f32, f32) = (480.0, 640.0);
     const PANES: (f32, f32) = (1200.0, 800.0);
     const HAND: (f32, f32) = (390.0, 844.0);
+    const CHAR: f32 = TEXT * 0.6;
+
+    #[test]
+    fn a_text_is_pressed_between_its_nearest_characters_and_dragged_past_its_ends() {
+        let app = at_the_forge();
+        let picture = picture(&app, PANES, false);
+        let words = picture.words_on(On::Username).unwrap();
+        let (x, y) = (words.at.0, words.at.1 + 1.0);
+        for x in [x - 4.0, x + 1.0] {
+            assert_eq!(picture.words(x, y).unwrap().on, On::Username);
+        }
+        for (dx, at) in [
+            (-50.0, 0),
+            (0.4, 0),
+            (0.6, 1),
+            (1.4, 1),
+            (1.6, 2),
+            (90.0, 3),
+        ] {
+            assert_eq!(words.nearest(&Mono, x + dx * CHAR, y), at, "{dx}");
+        }
+        let copy = act(&picture, Act::Copy(Field::Username));
+        assert!(picture.words(copy.x + 1.0, copy.y + 1.0).is_none());
+    }
+
+    #[test]
+    fn what_is_selected_of_a_text_is_marked_on_each_of_its_lines() {
+        let mut app = at_the_forge();
+        app.on(Event::Key(Key::Char('s')), 100);
+        app.on(Event::Told(given(&"x".repeat(200), None)), 100);
+        let before = picture(&app, COLUMN, false);
+        let words = before.words_on(On::Password).unwrap();
+        let line = words.lines[0].chars().count();
+        assert!(words.lines.len() > 2 && words.whole == 200);
+        let below = words.at.1 + 1.5 * LINE;
+        let there = words.nearest(&Mono, words.at.0 + 2.0 * CHAR, below);
+        assert_eq!(there, line + 2);
+
+        app.on(Event::Point(On::Password, line - 1, Point::Press), 100);
+        app.on(Event::Point(On::Password, there, Point::Extend), 100);
+        let after = picture(&app, COLUMN, false);
+        let marked = after.pieces.iter().filter_map(|piece| match piece {
+            Piece::Fill(rect, Ink::Picked) => Some((rect.w / CHAR).round()),
+            _ => None,
+        });
+        assert_eq!(marked.collect::<Vec<_>>(), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_text_that_is_cut_short_is_selected_whole() {
+        let mut app = opened();
+        let mut long = crate::app::tests::entries().remove(0);
+        long.name = "ada".repeat(60);
+        app.on(Event::Told(Told::Changed), 100);
+        app.on(Event::Told(Told::Entries(vec![long])), 100);
+        let picture = picture(&app, COLUMN, false);
+        let words = picture.words_on(On::Username).unwrap();
+        assert!(words.lines[0].ends_with('…'));
+        assert_eq!(words.nearest(&Mono, 9999.0, words.at.1), 180);
+    }
 
     fn at_the_forge() -> App {
         let mut app = opened();

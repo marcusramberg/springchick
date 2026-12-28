@@ -453,8 +453,8 @@ devices that share a vault. Run the checks `vm-vault` and `vm-vault-sync` too.
 Not there yet: packages for other systems than NixOS, passkeys offered in a
 form's fields (conditional mediation, which pages are told is missing), passkeys
 in frames, logins in frames or in a page's shadow trees, a list of sites never
-to offer for, and making up a password in a page. The window does not paste into
-a field, and no interface changes or removes the PIN.
+to offer for, and making up a password in a page. No interface changes or
+removes the PIN.
 
 ### Video
 

@@ -13,7 +13,7 @@ mod theme;
 
 /// See [`drawer`].
 pub mod parts {
-    pub use crate::drawer::{field, key_box, row, sensor};
+    pub use crate::drawer::{field, field_start, key_box, row, sensor};
     pub use crate::text::{draw as text, Align};
     pub use crate::theme::wash;
 }

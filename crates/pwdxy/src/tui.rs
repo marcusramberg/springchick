@@ -409,7 +409,7 @@ impl App {
             cursor = Some((lines.len() + line, column));
             lines.extend(fields);
         } else {
-            let search = match (self.list.is_searching(), self.list.search()) {
+            let search = match (self.list.is_searching(), self.list.search().text()) {
                 (false, "") => vec![span("/ search", Style::Dim)],
                 (_, text) => {
                     let room = inner.saturating_sub(5);

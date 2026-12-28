@@ -3514,6 +3514,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "webxy-vault",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 //! A login being changed or added.
 
 use sc_controls_shell as shell;
+use webxy_vault::names::hides;
 use webxy_vault::pwdxy::{Deed, Entry, Fields, Want};
 use webxy_vault::secret::Secret;
 use zeroize::Zeroizing;
@@ -24,6 +25,8 @@ pub enum Key {
     End,
     Backspace,
     Delete,
+    /// With Shift held: what is passed is selected.
+    Select(Edit),
 }
 
 impl Key {
@@ -45,6 +48,14 @@ pub struct Text {
     text: Zeroizing<String>,
     /// In bytes.
     caret: usize,
+    /// Where the selection began, which goes on to the caret.
+    anchor: usize,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self::new("")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +74,11 @@ impl Text {
         let mut text = Zeroizing::new(String::with_capacity(ROOM.max(from.len())));
         text.push_str(from);
         let caret = text.len();
-        Self { text, caret }
+        Self {
+            text,
+            caret,
+            anchor: caret,
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -74,12 +89,75 @@ impl Text {
         &self.text[..self.caret]
     }
 
+    /// What is left of the selection, and what is left of its end.
+    pub fn picked(&self) -> Option<[&str; 2]> {
+        let (from, to) = (self.caret.min(self.anchor), self.caret.max(self.anchor));
+        (from < to).then(|| [&self.text[..from], &self.text[..to]])
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        let [before, whole] = self.picked()?;
+        Some(&whole[before.len()..])
+    }
+
+    pub fn select_all(&mut self) {
+        (self.anchor, self.caret) = (0, self.text.len());
+    }
+
+    /// The caret goes after so many of the characters that are shown.
+    pub fn place(&mut self, shown: usize, selects: bool) {
+        let mut ends = self.text.char_indices().filter(|(_, c)| !hides(*c));
+        let start = ends.nth(shown).map(|(at, _)| at);
+        self.caret = start.unwrap_or(self.text.len());
+        if !selects {
+            self.anchor = self.caret;
+        }
+    }
+
+    /// As one line.
+    pub fn paste(&mut self, text: &str) {
+        self.take_out();
+        for c in text.chars() {
+            self.edit(Edit::Insert(c));
+        }
+    }
+
+    /// False if nothing was selected.
+    pub fn take_out(&mut self) -> bool {
+        let (from, to) = (self.caret.min(self.anchor), self.caret.max(self.anchor));
+        self.text.replace_range(from..to, "");
+        (self.caret, self.anchor) = (from, from);
+        from < to
+    }
+
     pub fn edit(&mut self, edit: Edit) {
+        let (from, to) = (self.caret.min(self.anchor), self.caret.max(self.anchor));
+        match edit {
+            Edit::Insert(c) if c.is_control() => return,
+            Edit::Insert(_) => _ = self.take_out(),
+            Edit::Backspace | Edit::Delete if self.take_out() => return,
+            Edit::Left if from < to => self.caret = from,
+            Edit::Right if from < to => self.caret = to,
+            _ => self.step(edit),
+        }
+        if let Edit::Insert(_) = edit {
+            self.step(edit);
+        }
+        self.anchor = self.caret;
+    }
+
+    /// What is passed is selected.
+    pub fn select(&mut self, edit: Edit) {
+        if let Edit::Left | Edit::Right | Edit::Home | Edit::End = edit {
+            self.step(edit);
+        }
+    }
+
+    fn step(&mut self, edit: Edit) {
         let left = self.before().chars().next_back().map_or(0, char::len_utf8);
         let right = self.text[self.caret..].chars().next();
         let right = right.map_or(0, char::len_utf8);
         match edit {
-            Edit::Insert(c) if c.is_control() => {}
             Edit::Insert(c) => {
                 self.text.insert(self.caret, c);
                 self.caret += c.len_utf8();
@@ -185,6 +263,10 @@ impl Form {
             Key::Right => Edit::Right,
             Key::Home => Edit::Home,
             Key::End => Edit::End,
+            Key::Select(edit) => {
+                self.texts[self.at].select(edit);
+                return Pressed::Typed;
+            }
             Key::Ctrl(_) => return Pressed::Typed,
         };
         if !self.saving {
@@ -192,6 +274,18 @@ impl Form {
             self.texts[self.at].edit(edit);
         }
         Pressed::Typed
+    }
+
+    /// Where the keys go, unless it is being saved.
+    pub fn text(&mut self) -> Option<&mut Text> {
+        (!self.saving).then(|| &mut self.texts[self.at])
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if !self.saving {
+            self.made_up &= self.at != PASSWORD;
+            self.texts[self.at].paste(text);
+        }
     }
 
     pub fn is_unnamed(&self) -> bool {
@@ -238,6 +332,57 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_selected_goes_with_the_next_thing_typed() {
+        let selected = |keys: &[Edit]| {
+            let mut text = Text::new("sjøen");
+            keys.iter().for_each(|key| text.select(*key));
+            text
+        };
+        let last_two = [Edit::Left, Edit::Left];
+        assert_eq!(selected(&last_two).selected(), Some("en"));
+        assert_eq!(selected(&[Edit::Home]).selected(), Some("sjøen"));
+        assert_eq!(selected(&[Edit::Left, Edit::Right]).selected(), None);
+        for (edit, text, before) in [
+            (Edit::Insert('å'), "sjøå", "sjøå"),
+            (Edit::Backspace, "sjø", "sjø"),
+            (Edit::Delete, "sjø", "sjø"),
+            (Edit::Left, "sjøen", "sjø"),
+            (Edit::Right, "sjøen", "sjøen"),
+            (Edit::Home, "sjøen", ""),
+            (Edit::Insert('\n'), "sjøen", "sjø"),
+        ] {
+            let mut now = selected(&last_two);
+            now.edit(edit);
+            assert_eq!((now.text(), now.before()), (text, before), "{edit:?}");
+            let kept = edit == Edit::Insert('\n');
+            assert_eq!(now.selected().is_some(), kept, "{edit:?}");
+        }
+        let mut now = selected(&last_two);
+        now.paste("\tby\r\n");
+        assert_eq!((now.text(), now.before()), ("sjøby", "sjøby"));
+    }
+
+    #[test]
+    fn the_caret_goes_where_the_text_is_pressed_as_it_is_shown() {
+        let mut text = Text::new("a\u{202e}bø");
+        for (shown, before) in [
+            (0, ""),
+            (1, "a\u{202e}"),
+            (2, "a\u{202e}b"),
+            (3, "a\u{202e}bø"),
+            (9, "a\u{202e}bø"),
+        ] {
+            text.place(shown, false);
+            assert_eq!((text.before(), text.selected()), (before, None), "{shown}");
+        }
+        text.place(2, false);
+        text.place(3, true);
+        assert_eq!(text.selected(), Some("ø"));
+        text.place(0, true);
+        assert_eq!(text.selected(), Some("a\u{202e}b"));
+    }
 
     #[test]
     fn a_text_is_edited_where_the_caret_is_by_whole_characters() {
