@@ -307,6 +307,17 @@ The same vault on several devices (`webxy-vaultd --server HOST`):
 - KeePassXC's merge takes two versions of an entry saved within one second for
   the same one, and merges no history at all when a vault's history is without a
   limit. `core/merge.cpp` says what else it corrects.
+- KeePassXC checks that the file is the one it read, works on the key for a second,
+  and then writes over whatever is there. So the core swaps the new file with the
+  old one (`RENAME_EXCHANGE`), and swaps back when the old one is not what it read.
+- KeePassXC goes by the clock of the device. A version that was changed from the
+  other's counts as newer whatever the clock said, but a deletion or a move made by
+  a wrong clock can still win or lose wrongly.
+- The header of a vault says how long to work on the password, before anything
+  vouches for it. The agent refuses a copy that would keep the core busy for ever.
+- The proxy gives the vault only to what greets it as `vault`. A page's engine that
+  was taken over speaks by way of webxy, which greets as its window, and does not
+  get it. `webxy` itself has the device's token, so this is no wall against it.
 - A vault whose password was changed leaves up to three older copies on the
   server, and `<name>.old.kdbx` on each device, that the old password opens.
 - `HOST` is reached with `rex forward`, which needs a session there. One that the

@@ -13,6 +13,9 @@ pub const DEVICES: &str = "devices";
 /// How a proxy and the vault's agent speak of the shared vault.
 pub mod vault {
     pub const PATH: &str = "/vault";
+    /// What greets the proxy as this may ask for it. A page's engine speaks by
+    /// way of `webxy`, which greets as a window.
+    pub const WINDOW: &str = "vault";
     /// Which copy an answer holds.
     pub const MARK: &str = "x-vault-copy";
     /// In place of a mark, where there is no copy.

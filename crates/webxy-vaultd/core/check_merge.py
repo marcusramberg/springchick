@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """check_merge.py WEBXY_VAULT_CORE KEEPASSXC_CLI [SEED]: one vault on several devices, by way of a server."""
-import base64, hashlib, json, os, random, shutil, subprocess, sys, tempfile, time
+import base64, hashlib, json, os, random, shutil, subprocess, sys, tempfile, threading, time, uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -42,7 +42,11 @@ class Device:
     def ask(self, op, **more):
         self.core.stdin.write(json.dumps({"op": op, **more}) + "\n")
         self.core.stdin.flush()
-        return json.loads(self.core.stdout.readline())
+        ends = threading.Timer(float(os.environ.get("PATIENCE", 60)), self.core.kill)
+        ends.start()
+        line = self.core.stdout.readline()
+        ends.cancel()
+        return json.loads(line or '{"hung": true}')
 
     def cli(self, *args, more="", ok=True):
         did = run(*args[:1], "-q", *args[1:], said=f"{self.password}\n{more}", env=self.env)
@@ -140,6 +144,115 @@ class Read:
     def history(self, title):
         of = [history for _, (_, strings), history in self.entries.values() if ("Title", title) in strings]
         return [dict(strings)["Password"] for _, strings in of[0]]
+
+
+def times(changed, moved):
+    at = lambda minute: f"2026-06-01T12:{minute:02}:00Z"
+    return (f"<Times><LastModificationTime>{at(changed)}</LastModificationTime><CreationTime>{at(0)}</CreationTime>"
+            f"<LastAccessTime>{at(0)}</LastAccessTime><ExpiryTime>{at(0)}</ExpiryTime><Expires>False</Expires>"
+            f"<UsageCount>0</UsageCount><LocationChanged>{at(moved)}</LocationChanged></Times>")
+
+
+def ident(number):
+    return base64.b64encode(uuid.UUID(int=number).bytes).decode()
+
+
+def entry(number, password, changed, history=""):
+    fields = {"Title": f"E{number}", "UserName": "fox", "Password": password, "URL": ORIGIN, "Notes": ""}
+    strings = "".join(f"<String><Key>{k}</Key><Value>{v}</Value></String>" for k, v in fields.items())
+    return (f"<Entry><UUID>{ident(number)}</UUID><IconID>0</IconID>{times(changed, 0)}{strings}"
+            + (f"<History>{history}</History>" if history else "") + "</Entry>")
+
+
+def group(number, inner="", moved=0):
+    return (f"<Group><UUID>{ident(number)}</UUID><Name>G{number}</Name><Notes/><IconID>48</IconID>{times(0, moved)}"
+            f"<IsExpanded>True</IsExpanded>{inner}</Group>")
+
+
+def written(folder, name, inner, bin_=None, items=10, slow="100"):
+    """A vault with these times in it, which no program would be made to write."""
+    os.makedirs(folder, exist_ok=True)
+    text, vault = (os.path.join(folder, f"{name}.{kind}") for kind in ("xml", "kdbx"))
+    with open(text, "w") as file:
+        file.write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><KeePassFile><Meta><Generator>KeePassXC</Generator>'
+                   f"<RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>{ident(bin_ or 0)}</RecycleBinUUID>"
+                   f"<HistoryMaxItems>{items}</HistoryMaxItems><HistoryMaxSize>6291456</HistoryMaxSize></Meta>"
+                   f"<Root>{group(1, inner)}<DeletedObjects/></Root></KeePassFile>")
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env.update(HOME=folder, XDG_CONFIG_HOME=folder, XDG_CACHE_HOME=folder, XDG_RUNTIME_DIR=folder)
+    made = run("import", "-t", slow, "-p", text, vault, said=f"{PASSWORD}\n" * 2, env=env)
+    assert made.returncode == 0, made.stderr
+    return vault
+
+
+def met(folder, ours, theirs, **more):
+    """A device with the one, and what it and the server have after they met."""
+    one = Device(folder, "one", written(folder, "ours", ours[0], ours[1] if ours[1:] else None, **more))
+    shared = written(folder, "theirs", theirs[0], theirs[1] if theirs[1:] else None, **more)
+    got = one.merge(shared)
+    if got.get("more"):
+        one.send(shared)
+    two = Device(folder, "two", written(folder, "third", theirs[0], theirs[1] if theirs[1:] else None, **more))
+    also = two.merge(shared)
+    return one, two, got, also
+
+
+def behind(folder):
+    before = "".join(entry(9, f"p{n}", n) for n in range(1, 10)) + entry(9, "theirs", 30)
+    one, two, got, _ = met(folder, [entry(9, "newer", 20, before)], [entry(9, "theirs", 30, before)])
+    check("what was changed on a device whose clock is behind is not undone by what it was changed from",
+          got.get("more") and one.passwords() == two.passwords() == {"E9": "newer"}, (got, one.passwords(), two.passwords()))
+
+
+def circles(folder):
+    one, two, got, also = met(folder, [group(2, entry(20, "a", 0) + group(3, entry(30, "b", 0), moved=9))],
+                              [group(3, entry(30, "b", 0) + group(2, entry(20, "a", 0), moved=5))])
+    check("groups that two devices moved into each other are merged", "merged" in got and "merged" in also, (got, also))
+    if "merged" in got:
+        check("with all that is in them, the same on both", len(one.read().entries) == 2 and not one.read().but(two.read()), one.read().groups)
+
+
+def nested_bins(folder):
+    one, two, got, also = met(folder, [group(5, group(2, entry(20, "a", 0))), 2], [group(5) + entry(30, "b", 0), 5])
+    check("a recycle bin inside another is joined with it", "merged" in got and "merged" in also, (got, also))
+    if "merged" in got:
+        check("and nothing in it is lost", len(one.read().entries) == 2 and not one.read().but(two.read()), one.read().groups)
+
+
+def short_history(folder):
+    one, two, got, _ = met(folder, [entry(9, "earlier", 4, entry(9, "first", 1))], [entry(9, "later", 7, entry(9, "first", 1))], items=1)
+    check("a vault that keeps one old version keeps the one that lost",
+          got.get("more") is not None and one.passwords() == {"E9": "later"} and one.read().history("E9") == ["earlier"], one.read().entries)
+
+
+def saved_meanwhile(folder):
+    """KeePassXC saves at every moment of a merge that takes seconds."""
+    ours = written(folder, "ours", entry(9, "p", 0), slow="600")
+    theirs = written(folder, "theirs", entry(9, "p", 0) + entry(10, "from another", 0))
+    late = os.path.join(folder, "late.kdbx")
+    shutil.copy(ours, late)
+    more = Device(folder, "more", late)
+    more.vault = late
+    more.add("Late", "l")
+
+    def merge(at):
+        one = Device(folder, f"at{at}", ours)
+        new, got = one.vault + ".tmp", {}
+        shutil.copy(late, new)
+        merging = threading.Thread(target=lambda: got.update(one.merge(theirs)))
+        began = time.monotonic()
+        merging.start()
+        merging.join(at * 0.1)
+        os.rename(new, one.vault)
+        merging.join()
+        there = "Late" in one.cli("ls", one.vault)
+        return there, got, round(at * 0.1, 2), round(time.monotonic() - began, 2), sorted(os.listdir(one.home))
+
+    with ThreadPoolExecutor(4) as pool:
+        did = list(pool.map(merge, range(16)))
+    check("what KeePassXC saves during a merge is never written over", all(d[0] for d in did), did)
+    check("and the core says when it read a file that is there no more", any(d[1].get("again") for d in did), did)
+    check("with nothing left beside the vault", not any("saving" in name for d in did for name in d[4]), did)
 
 
 def pair(folder):
@@ -423,7 +536,7 @@ def strolls(folder):
     check(f"and have nothing more to send ({folder[-1]})", not any(r["more"] for r in rounds), rounds)
 
 
-CASES = [added, changed, deleted, deleted_twice, bins, same_second, unlimited, pins, others, rekeyed] + [strolls] * 6
+CASES = [saved_meanwhile, behind, circles, nested_bins, short_history, added, changed, deleted, deleted_twice, bins, same_second, unlimited, pins, others, rekeyed] + [strolls] * 6
 if os.environ.get("ONLY"):
     CASES = [case for case in CASES if case.__name__ in os.environ["ONLY"].split()]
 with tempfile.TemporaryDirectory(prefix="vault-merge-") as root, ThreadPoolExecutor(8) as pool:

@@ -459,7 +459,7 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                 Err(err) => failed(err),
             }
         }
-        ("GET" | "PUT", shared_vault::PATH) => {
+        ("GET" | "PUT", shared_vault::PATH) if holder == shared_vault::WINDOW => {
             let mark = ask("copy");
             vault_page(req, mark, shared)
                 .await

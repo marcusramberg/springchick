@@ -14,8 +14,6 @@ use crate::core::Op;
 use crate::drawer::Shown;
 use crate::server::{Files, Job};
 
-/// What every KeePass file begins with.
-const KDBX: [u8; 8] = [0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5];
 /// The vault's print is of this much, as in `core/merge.cpp`.
 const START: u64 = 1024;
 
@@ -64,9 +62,6 @@ fn beside(vault: &Path, word: &str, server: &str) -> PathBuf {
 fn landed(files: &Files, vault: &Path) -> Result<PathBuf, String> {
     let from = files.incoming();
     let bytes = fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if !bytes.starts_with(&KDBX) {
-        return Err("What the server has is not a vault.".into());
-    }
     let to = vault.with_extension("kdbx.new");
     let write = || {
         let mut file = private::create(&to)?;
@@ -138,8 +133,8 @@ impl Shared {
 
     /// True when the vault is to be shut.
     pub fn on(&mut self, event: Option<Event>, sees: Sees, now: Now, core: &Sender<Op>) -> bool {
-        let mut events: Vec<Event> = event.into_iter().collect();
-        events.extend(self.looked());
+        // What the core answers is about the file as it was before that.
+        let mut events: Vec<Event> = self.looked().into_iter().chain(event).collect();
         let mut shuts = false;
         loop {
             let mut todo = Vec::new();
@@ -202,8 +197,8 @@ mod tests {
         files: Files,
     }
 
-    fn kdbx(of: &str) -> Vec<u8> {
-        [&KDBX[..], of.as_bytes()].concat()
+    fn file(of: &str) -> Vec<u8> {
+        of.as_bytes().to_vec()
     }
 
     impl Trial {
@@ -212,7 +207,7 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir(&dir).unwrap();
             let files = Files::at(&dir.join("state")).unwrap();
-            fs::write(files.incoming(), kdbx("theirs")).unwrap();
+            fs::write(files.incoming(), file("theirs")).unwrap();
             let vault = dir.join("passwords.kdbx");
             Self { dir, vault, files }
         }
@@ -245,11 +240,11 @@ mod tests {
     fn a_first_vault_is_for_this_user_alone_and_never_put_over_another() {
         let trial = Trial::new("first");
         trial.place(None).unwrap();
-        assert_eq!(trial.has(), [("passwords.kdbx".into(), kdbx("theirs"))]);
+        assert_eq!(trial.has(), [("passwords.kdbx".into(), file("theirs"))]);
         assert_eq!(fs::metadata(&trial.vault).unwrap().mode() & 0o777, 0o600);
-        fs::write(&trial.vault, kdbx("ours")).unwrap();
+        fs::write(&trial.vault, file("ours")).unwrap();
         assert!(trial.place(None).is_err());
-        assert_eq!(trial.has(), [("passwords.kdbx".into(), kdbx("ours"))]);
+        assert_eq!(trial.has(), [("passwords.kdbx".into(), file("ours"))]);
     }
 
     #[test]
@@ -260,26 +255,16 @@ mod tests {
         ] {
             let trial = Trial::new(name);
             for _ in 0..2 {
-                fs::write(&trial.vault, kdbx("ours")).unwrap();
+                fs::write(&trial.vault, file("ours")).unwrap();
                 trial.place(Some(side)).unwrap();
-                fs::write(trial.files.incoming(), kdbx("theirs")).unwrap();
+                fs::write(trial.files.incoming(), file("theirs")).unwrap();
             }
             let expected = [
-                (format!("passwords.{name}-fox-2.kdbx"), kdbx(other)),
-                (format!("passwords.{name}-fox.kdbx"), kdbx(other)),
-                ("passwords.kdbx".into(), kdbx(vault)),
+                (format!("passwords.{name}-fox-2.kdbx"), file(other)),
+                (format!("passwords.{name}-fox.kdbx"), file(other)),
+                ("passwords.kdbx".into(), file(vault)),
             ];
             assert_eq!(trial.has(), expected);
         }
-    }
-
-    #[test]
-    fn what_is_no_vault_takes_no_vaults_place() {
-        let trial = Trial::new("odd");
-        fs::write(trial.files.incoming(), "<html>").unwrap();
-        for kept in [None, Some(Side::Here), Some(Side::There)] {
-            assert!(trial.place(kept).is_err());
-        }
-        assert_eq!(trial.has(), []);
     }
 }

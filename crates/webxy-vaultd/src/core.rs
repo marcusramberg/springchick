@@ -90,6 +90,7 @@ fn read_sync(line: &str) -> Event {
     for (name, event) in [
         ("other_key", Event::OtherKey),
         ("unrelated", Event::Unrelated),
+        ("again", Event::Again),
         ("shut", Event::Shut),
     ] {
         if said[name] == true {
@@ -233,6 +234,7 @@ mod tests {
                     more: true,
                 },
             ),
+            (r#"{"again":true}"#, Event::Again),
             (r#"{"other_key":true}"#, Event::OtherKey),
             (r#"{"unrelated":true}"#, Event::Unrelated),
             (r#"{"shut":true}"#, Event::Shut),

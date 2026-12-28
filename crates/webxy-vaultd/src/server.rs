@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{kill_process, Pid, Signal};
 use serde_json::{json, Value};
 use webxy_state::vault::{MARK, NONE, PATH};
-use webxy_vault::sync::Event;
+use webxy_vault::{kdbx, sync::Event};
 use webxy_way::remote::{self, Answer, Proxy};
 use webxy_way::{device, private, Pin};
 
@@ -227,7 +227,7 @@ impl Server {
         let proxy = |address: String, pin, token| Proxy {
             address,
             pin,
-            window: "vault".to_owned(),
+            window: webxy_state::vault::WINDOW.to_owned(),
             token,
         };
         let pin_in = |path: &Path| {
@@ -326,6 +326,12 @@ impl Server {
             (200, Some(mark)) => {
                 if webxy_way::hash(&answer.body) != mark {
                     return Err("its copy did not arrive whole".to_owned());
+                }
+                if !kdbx::is_sane(&answer.body) {
+                    return Ok(Event::Refused(format!(
+                        "What {} has is not a vault.",
+                        self.rex.server
+                    )));
                 }
                 let to = self.files.incoming();
                 private::write(&to, &answer.body).map_err(|e| format!("{}: {e}", to.display()))?;

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod flow;
+pub mod kdbx;
 pub mod names;
 pub mod refusal;
 pub mod secret;

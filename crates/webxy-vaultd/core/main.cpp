@@ -29,6 +29,8 @@
 #include <iostream>
 #include <string>
 
+#include <sys/stat.h>
+
 // The one call KeePassXC's core makes into QtGui.
 bool QDesktopServices::openUrl(const QUrl&)
 {
@@ -566,6 +568,7 @@ int main(int argc, char** argv)
         std::cerr << "webxy-vault-core is started by webxy-vaultd: webxy-vault-core VAULT\n";
         return 2;
     }
+    umask(0077);
     if (!Crypto::init()) {
         std::cerr << "webxy-vault-core: " << Crypto::errorString().toStdString() << "\n";
         return 1;

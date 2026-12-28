@@ -630,6 +630,10 @@ async fn the_shared_vault_is_fetched_put_and_refused_over_the_wire() {
     assert_eq!(status(&answer), "403");
     let (answer, _) = run.ask("w1", &format!("{GET}none"), "", "").await;
     assert_eq!(status(&answer), "403");
+    for line in [format!("{GET}none"), format!("{PUT}{first}")] {
+        let (answer, _) = run.own("fox-7", &line, "two").await;
+        assert_eq!(status(&answer), "404", "a window of webxy: {line}");
+    }
     tidy(&run.stop().await);
 }
 

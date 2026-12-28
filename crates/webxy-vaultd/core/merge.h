@@ -23,6 +23,9 @@ namespace Shared
                       const QString& from,
                       const QSharedPointer<CompositeKey>& other);
 
-    // Empty when it is saved. The vault as it was stays beside it.
-    QString write(Database& db, const QString& vault);
+    // Empty when it is saved, and `print` is the file's. The vault as it was
+    // stays beside it. What another program saved since `db` was read stays the
+    // vault, and `REPLACED` says so.
+    extern const QString REPLACED;
+    QString write(Database& db, const QString& vault, QString* print = nullptr);
 } // namespace Shared

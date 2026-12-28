@@ -20,6 +20,10 @@
 
 #include <algorithm>
 
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+
 namespace
 {
     // What KeePassXC reads of a file to tell that another program saved it. A
@@ -37,13 +41,18 @@ namespace
         return start.isEmpty() ? QString() : QCryptographicHash::hash(start, QCryptographicHash::Sha256).toHex();
     }
 
-    // Of the file `db` was read from or saved to, even if it was replaced since.
-    QString printOf(const Database& db, const QString& vault)
+    // Empty when it is not the file that `db` was read from or saved to.
+    QString printOf(const Database& db, const QString& path)
     {
-        const auto now = start(vault);
+        const auto now = start(path);
         const auto& known = db.fileBlockHash();
         const bool same = known.isEmpty() || known == QCryptographicHash::hash(now, QCryptographicHash::Md5);
-        return same ? printed(now) : "replaced";
+        return same ? printed(now) : QString();
+    }
+
+    int move(const QString& from, const QString& to, unsigned how)
+    {
+        return renameat2(AT_FDCWD, QFile::encodeName(from), AT_FDCWD, QFile::encodeName(to), how);
     }
 
     enum class Opened
@@ -160,6 +169,24 @@ namespace
         return changed(one->timeInfo()) == changed(other->timeInfo()) && written(one) != written(other);
     }
 
+    bool strays(const Entry* one, const Entry* other)
+    {
+        return one->group()->uuid() != other->group()->uuid();
+    }
+
+    bool strays(const Group* one, const Group* other)
+    {
+        const auto *here = one->parentGroup(), *there = other->parentGroup();
+        return here && there && here->uuid() != there->uuid();
+    }
+
+    template <typename Thing> void moveBack(Thing* thing, const QDateTime& when)
+    {
+        auto times = thing->timeInfo();
+        times.setLocationChanged(when);
+        thing->setTimeInfo(times);
+    }
+
     // Whether `one` would get something from `other`.
     bool lacks(Database& one, Database& other)
     {
@@ -175,7 +202,7 @@ namespace
             }
             const auto here = moved(mine->timeInfo()), there = moved(entry->timeInfo());
             if (changed(mine->timeInfo()) < changed(entry->timeInfo()) || tied(mine, entry) || here < there
-                || (here == there && mine->group()->uuid() != entry->group()->uuid())
+                || (here == there && strays(mine, entry))
                 || lacksHistory(mine, entry, limit)) {
                 return true;
             }
@@ -187,7 +214,8 @@ namespace
                     return true;
                 }
             } else if (changed(mine->timeInfo()) < changed(group->timeInfo())
-                       || moved(mine->timeInfo()) < moved(group->timeInfo())) {
+                       || moved(mine->timeInfo()) < moved(group->timeInfo())
+                       || (moved(mine->timeInfo()) == moved(group->timeInfo()) && strays(mine, group))) {
                 return true;
             }
         }
@@ -214,6 +242,32 @@ namespace
         });
     }
 
+    // What was changed from the other's version is newer than that, whatever the
+    // clock of the device said.
+    void settleClocks(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        const auto settle = [](Entry* entry, const Entry* from) {
+            const auto when = changed(from->timeInfo());
+            const auto history = entry->historyItems();
+            const bool built = std::any_of(history.begin(), history.end(), [&](const Entry* old) {
+                return changed(old->timeInfo()) == when && written(old) == written(from);
+            });
+            if (!built || when <= changed(entry->timeInfo())) {
+                return;
+            }
+            auto times = entry->timeInfo();
+            times.setLastModificationTime(when.addSecs(1));
+            entry->setTimeInfo(times);
+        };
+        for (auto* entry : theirs.entries) {
+            if (auto* mine = ours.entries.value(entry->uuid())) {
+                settle(mine, entry);
+                settle(entry, mine);
+            }
+        }
+    }
+
     // KeePassXC keeps the copy at hand when two are of the same second, so two
     // devices would each keep their own for good. The one that loses becomes a
     // second older, and with that a version in the history, on both.
@@ -238,11 +292,45 @@ namespace
                 times.setLastModificationTime(when);
                 loses->setTimeInfo(times);
             }
-            if (moved(mine->timeInfo()) == moved(entry->timeInfo()) && mine->group()->uuid() != entry->group()->uuid()) {
+            if (moved(mine->timeInfo()) == moved(entry->timeInfo()) && strays(mine, entry)) {
                 auto* loses = mine->group()->uuid() < entry->group()->uuid() ? entry : mine;
-                auto times = loses->timeInfo();
-                times.setLocationChanged(earlier(moved(times)));
-                loses->setTimeInfo(times);
+                moveBack(loses, earlier(moved(loses->timeInfo())));
+            }
+        }
+        for (auto* group : theirs.groups) {
+            auto* mine = ours.groups.value(group->uuid());
+            if (mine && moved(mine->timeInfo()) == moved(group->timeInfo()) && strays(mine, group)) {
+                auto* loses = mine->parentGroup()->uuid() < group->parentGroup()->uuid() ? group : mine;
+                moveBack(loses, earlier(moved(loses->timeInfo())));
+            }
+        }
+    }
+
+    // KeePassXC's merge would hang two groups that were moved into each other
+    // on one another, and never end. The move that is not shared yet is undone.
+    void settleCircles(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        const auto above = [&](const QUuid& id) {
+            const auto *mine = ours.groups.value(id), *their = theirs.groups.value(id);
+            const auto* group = !mine || (their && moved(mine->timeInfo()) < moved(their->timeInfo())) ? their : mine;
+            return group && group->parentGroup() ? group->parentGroup()->uuid() : QUuid();
+        };
+        const auto circles = [&](const QUuid& id) {
+            QSet<QUuid> met;
+            for (auto at = above(id); !at.isNull() && !met.contains(at); at = above(at)) {
+                if (at == id) {
+                    return true;
+                }
+                met.insert(at);
+            }
+            return false;
+        };
+        for (auto* mine : ours.groups) {
+            const auto* their = theirs.groups.value(mine->uuid());
+            if (their && strays(mine, their) && moved(their->timeInfo()) < moved(mine->timeInfo()) && circles(mine->uuid())) {
+                mine->setParent(one.rootGroup(), -1, false);
+                moveBack(mine, moved(their->timeInfo()).addSecs(-1));
             }
         }
     }
@@ -279,6 +367,12 @@ namespace
             meta->setRecycleBin(second);
             std::swap(bin, second);
         }
+        for (const auto* up = bin->parentGroup(); up; up = up->parentGroup()) {
+            if (up == second) {
+                bin->setParent(second->parentGroup(), -1, false);
+                break;
+            }
+        }
         const auto entries = second->entries();
         for (auto* entry : entries) {
             entry->setGroup(bin, false);
@@ -292,22 +386,23 @@ namespace
 
     void takeIn(Database& db, Database& other)
     {
+        settleClocks(db, other);
         settleTies(db, other);
+        settleCircles(db, other);
         settleDeletions(db, other);
         const auto theirBin = other.metadata()->recycleBin() ? other.metadata()->recycleBin()->uuid() : QUuid();
 
-        // With no limit, KeePassXC's merge leaves the histories as they are.
+        // With no limit, or a limit of one, KeePassXC's merge leaves the
+        // histories as they are.
         auto* meta = db.metadata();
         const int limit = meta->historyMaxItems();
-        if (limit < 0) {
-            int longest = 0;
-            for (auto* in : {&db, &other}) {
-                for (const auto* entry : in->rootGroup()->entriesRecursive()) {
-                    longest = std::max(longest, entry->historyItems().size());
-                }
+        int longest = 0;
+        for (auto* in : {&db, &other}) {
+            for (const auto* entry : in->rootGroup()->entriesRecursive()) {
+                longest = std::max(longest, entry->historyItems().size());
             }
-            meta->setHistoryMaxItems(2 * longest + 2);
         }
+        meta->setHistoryMaxItems(2 * longest + 2);
         Merger merger(&other, &db);
         merger.setForcedMergeMode(Group::Synchronize);
         merger.setSkipDatabaseCustomData(true);
@@ -346,13 +441,58 @@ namespace
 } // namespace
 
 const QString Shared::PIN = "webxy-vault pin ";
+const QString Shared::REPLACED = "another program saved the vault at the same time. Try again.";
 
-QString Shared::write(Database& db, const QString& vault)
+// KeePassXC looks whether the file is still the one it read, then takes a second
+// to derive the key, and then writes over whatever is there. So the new file is
+// made beside the vault, and the two change places: what comes out must be what
+// was read.
+QString Shared::write(Database& db, const QString& vault, QString* print)
 {
+    if (printOf(db, vault).isEmpty()) {
+        return REPLACED;
+    }
+    const auto read = start(vault);
+    const QFileInfo named(vault), file(named.canonicalFilePath());
+    const auto place = file.filePath(), next = file.path() + "/." + file.fileName() + ".saving";
+    const auto before = named.path() + "/" + named.completeBaseName() + ".old.kdbx";
     QString why;
-    const QFileInfo file(vault);
-    const bool saved = db.save(Database::Atomic, file.path() + "/" + file.completeBaseName() + ".old.kdbx", &why);
-    return saved ? QString() : "the vault was not saved: " + why;
+    const bool saved = db.saveAs(next, Database::Atomic, QString(), &why);
+    db.setFilePath(vault);
+    const auto ours = start(next);
+    const auto fail = [&](const QString& what) {
+        QFile::remove(next);
+        return what;
+    };
+    if (!saved || ours.isEmpty()) {
+        return fail("the vault was not saved: " + why);
+    }
+    if (move(next, place, RENAME_EXCHANGE) != 0) {
+        if (errno == ENOENT) {
+            return fail(REPLACED);
+        }
+        // Not every file system can.
+        if (start(place) != read) {
+            return fail(REPLACED);
+        }
+        QFile::remove(before);
+        if (!QFile::copy(place, before) || move(next, place, 0) != 0) {
+            return fail("the vault was not saved: it could not be put in its place");
+        }
+    } else if (start(next) != read) {
+        // Whoever saved in this moment too has its file kept beside the vault.
+        move(next, place, RENAME_EXCHANGE);
+        if (start(next) != ours) {
+            move(next, before, 0);
+        }
+        return fail(REPLACED);
+    } else if (move(next, before, 0) != 0) {
+        QFile::remove(next);
+    }
+    if (print) {
+        *print = printed(ours);
+    }
+    return QString();
 }
 
 QJsonObject Shared::copy(const QString& vault, const QSharedPointer<CompositeKey>& key, const QString& to)
@@ -368,6 +508,9 @@ QJsonObject Shared::copy(const QString& vault, const QSharedPointer<CompositeKey
         break;
     }
     const auto from = printOf(db, vault);
+    if (from.isEmpty()) {
+        return {{"again", true}};
+    }
     auto* data = db.metadata()->customData();
     for (const auto& name : data->keys()) {
         if (name.startsWith(PIN)) {
@@ -394,6 +537,10 @@ QJsonObject Shared::merge(const QString& vault,
         return failed(why);
     case Opened::Yes:
         break;
+    }
+    auto print = printOf(db, vault);
+    if (print.isEmpty()) {
+        return {{"again", true}};
     }
     switch (open(shared, from, other ? other : key, &why)) {
     case Opened::WrongKey:
@@ -422,7 +569,10 @@ QJsonObject Shared::merge(const QString& vault,
         db.metadata()->setDatabaseKeyChanged(theirKey);
     }
     if (takes || rekey) {
-        const auto wrong = write(db, vault);
+        const auto wrong = write(db, vault, &print);
+        if (wrong == REPLACED) {
+            return {{"again", true}};
+        }
         if (!wrong.isEmpty()) {
             return failed(wrong);
         }
@@ -430,5 +580,5 @@ QJsonObject Shared::merge(const QString& vault,
     if (rekey) {
         key = other;
     }
-    return {{"merged", printOf(db, vault)}, {"more", (other && !rekey) || lacks(shared, db)}};
+    return {{"merged", print}, {"more", (other && !rekey) || lacks(shared, db)}};
 }

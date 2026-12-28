@@ -357,6 +357,18 @@ def password():
 
 def another():
     server, one, two = pair(("bank", "first-one"))
+    newest = max(server.copies(), key=lambda copy: int(copy.stem))
+    raw, rounds = bytearray(newest.read_bytes()), b"\x06\x08\0"
+    at = raw.index(rounds) + len(rounds)
+    raw[at:at + 8] = (1 << 62).to_bytes(8, "little")
+    bomb = newest.with_stem(str(int(newest.stem) + 1))
+    bomb.write_bytes(raw)
+    one.look_away_and_back()
+    one.says("What far has is not a vault")
+    check("a copy that would keep the core busy for ever is not opened", "login" in one.fill())
+    bomb.unlink()
+    one.look_away_and_back()
+    one.says("up to date")
     three = Device("three", server)
     three.create()
     three.add("other", "o")

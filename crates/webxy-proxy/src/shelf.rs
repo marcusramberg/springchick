@@ -68,7 +68,7 @@ impl Shelf {
     }
 
     pub fn version(&self) -> u64 {
-        self.copies.newest()
+        self.copies.newest().unwrap_or(0)
     }
 
     fn engine_path(&self, version: u64) -> PathBuf {
@@ -86,7 +86,7 @@ impl Shelf {
                 return Ok(Err(Refused::Held(other.to_owned())));
             }
         }
-        let version = self.version();
+        let version = self.copies.newest()?;
         let bytes = self.copies.read()?;
         self.grant(holder, now);
         let engine = fs::read_to_string(self.engine_path(version)).ok();
@@ -119,7 +119,7 @@ impl Shelf {
         if let Some(other) = self.other(holder, now) {
             return Ok(Err(Refused::Held(other.to_owned())));
         }
-        let current = self.version();
+        let current = self.copies.newest()?;
         if base != current {
             return Ok(Err(Refused::Stale));
         }

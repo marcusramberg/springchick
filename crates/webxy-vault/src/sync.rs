@@ -94,6 +94,8 @@ pub enum Event {
     },
     OtherKey,
     Unrelated,
+    /// Another program saved the vault while the core worked on it.
+    Again,
     /// The key does not open this device's own vault any more.
     Shut,
     /// The core or the disk did not do it.
@@ -241,9 +243,10 @@ impl Sync {
     }
 
     fn knows(&mut self, mark: String, print: String, sent: bool) -> Vec<Do> {
+        let saved_since = u32::from(self.print.as_ref() != Some(&print));
         let waiting = match sent {
-            true => u32::from(self.print.as_ref() != Some(&print)),
-            false => self.memory.waiting,
+            true => saved_since,
+            false => self.memory.waiting + saved_since,
         };
         self.remember(Memory {
             mark,
@@ -323,7 +326,6 @@ impl Sync {
             (Step::Merging { .. }, Event::Merged { print, more }) => {
                 self.stuck = None;
                 self.trouble = None;
-                self.print = Some(print.clone());
                 let mark = std::mem::take(&mut self.fetched);
                 self.knows(mark, print, !more)
             }
@@ -354,6 +356,7 @@ impl Sync {
                 }
                 out
             }
+            (_, Event::Again) => Vec::new(),
             (_, Event::Shut) => vec![Do::Shut],
             (_, Event::Away(why)) => {
                 let since = self.away.take().map_or(now, |(since, _)| since);
@@ -389,6 +392,10 @@ impl Sync {
         self.print = Some(print);
         if !self.has_vault() {
             self.fetch_at = now;
+            return Vec::new();
+        }
+        // Either the merge saved it, or its answer counts it.
+        if matches!(self.step, Some(Step::Merging { .. })) {
             return Vec::new();
         }
         // It is worth a try, whatever went wrong before.
@@ -591,6 +598,14 @@ mod tests {
 
         /// What it does but remember.
         fn on(&mut self, event: Event) -> Vec<Do> {
+            // The file is looked at before the core's answer is.
+            if let Event::Merged { print, .. } = &event {
+                self.sync.on(Event::Print(print.clone()), self.now);
+            }
+            self.answer(event)
+        }
+
+        fn answer(&mut self, event: Event) -> Vec<Do> {
             let mut out = self.sync.on(event, self.now);
             out.extend(self.sync.next(self.sees, self.now));
             self.did.extend(out.clone());
@@ -648,6 +663,30 @@ mod tests {
         one.saves("c", "m1");
         one.on(print("old"));
         assert_eq!(one.on(copied("old")), [fetch(NONE)]);
+    }
+
+    #[test]
+    fn what_is_saved_during_a_merge_is_sent_too() {
+        for more in [true, false] {
+            let mut one = Device::level();
+            assert_eq!(one.on(print("b")), [fetch(NONE)]);
+            assert_eq!(one.on(got("m1")), [Do::Merge(None)]);
+            assert_eq!(one.on(print("c")), []);
+            assert_eq!(one.answer(merged("b", more)), [fetch(NONE)]);
+            assert_eq!(one.sync.waiting(), if more { 2 } else { 1 });
+            assert_eq!(one.on(got("m1")), [Do::Merge(None)]);
+            assert_eq!(one.on(merged("c", true)), [Do::Copy]);
+        }
+    }
+
+    #[test]
+    fn a_merge_that_met_another_save_is_done_again() {
+        let mut one = Device::level();
+        assert_eq!(one.on(print("b")), [fetch(NONE)]);
+        assert_eq!(one.on(got("m1")), [Do::Merge(None)]);
+        assert_eq!(one.on(print("c")), []);
+        assert_eq!(one.on(Event::Again), [fetch(NONE)]);
+        assert_eq!(one.view(), View::Fine);
     }
 
     #[test]
