@@ -108,6 +108,9 @@ contents:
     dst: /usr/share/wayland-sessions/springchick.desktop
   - src: config.example.toml
     dst: /usr/share/springchick/config.example.toml
+  # For the init.lua of the user's Rex server: see docs/window-blocks.md.
+  - src: crates/sc-rex/share/wayland.lua
+    dst: /usr/share/springchick/rex/wayland.lua
   - src: completions/springchick.fish
     dst: /usr/share/fish/vendor_completions.d/springchick.fish
   - src: completions/springchick.bash

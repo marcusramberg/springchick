@@ -141,7 +141,9 @@ in
       ];
 
       pathsToLink =
-        lib.optionals cfg.whitesur.enable [
+        # Where a Rex server's init.lua finds the block of a window.
+        [ "/share/springchick/rex" ]
+        ++ lib.optionals cfg.whitesur.enable [
           "/share/themes"
           "/share/Kvantum"
         ]

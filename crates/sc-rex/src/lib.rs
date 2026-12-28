@@ -27,6 +27,7 @@ mod transport;
 pub mod verbs;
 pub mod view;
 pub mod watch;
+pub mod wayland;
 
 pub use io::{Control, Data, Error};
 pub use transport::{connect, https, remote, Hangup, Link, Transport};
