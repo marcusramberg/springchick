@@ -291,6 +291,7 @@ impl SessionLockHandler for State {
         }
         info!("session lock requested");
         self.session_lock.engage(confirmation, exe);
+        crate::sleep::hint_locked(true);
         self.close_omnibar();
         // A half-finished gesture must not resume after unlock.
         self.cancel_gestures();
@@ -300,6 +301,7 @@ impl SessionLockHandler for State {
     fn unlock(&mut self) {
         info!("session unlocked");
         self.session_lock.release();
+        crate::sleep::hint_locked(false);
         // The lock never touched the app's commit cursor; force a full repaint or
         // the lock's pixels stay on scanout.
         self.last_present = None;
