@@ -80,9 +80,9 @@ mkSessionsTest {
         stays(["other"], ["three"])
         restart()
 
-    with subtest("also after a run that was killed, with an app open"):
-        was = sorted(workspaces())
+    with subtest("also after a run that was killed, and the place of an app"):
         app("green")
+        was = sorted(workspaces())
         signal("springchick", "KILL")
         desktop_is_up()
         settle(f"back are {was}", lambda rows: sorted(rows) == was, 4)

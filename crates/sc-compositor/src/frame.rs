@@ -560,9 +560,10 @@ impl State {
         self.pull_switcher_view();
         let effect = transition(&mut self.ui, UiEvent::Tick { dt });
         match effect {
-            ui_state::Effect::CloseToplevel { toplevel } => {
-                self.close_toplevel(toplevel);
-            }
+            ui_state::Effect::CloseToplevel { toplevel } => match self.may_close(toplevel) {
+                true => self.close_toplevel(toplevel),
+                false => self.sync_switcher(),
+            },
             ui_state::Effect::EnterSwitcher => {
                 self.search_for_recents();
                 let (decks, row) = self.workspaces.decks();

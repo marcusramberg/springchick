@@ -6,6 +6,7 @@ use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
 use libghostty_vt::key::Mods as PointerMods;
 use libghostty_vt::mouse;
+use sc_rex::proto::terminal::CREATOR;
 use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::primary_selection::device::PrimarySelectionDevice;
@@ -318,8 +319,15 @@ impl App {
         }
     }
 
-    /// Asks for an input method, and on a phone for its keyboard.
+    /// Asks for an input method, and on a phone for its keyboard. Nothing is
+    /// typed in a block that is no terminal.
     fn want_text(&mut self) {
+        if self
+            .focused()
+            .is_some_and(|win| win.route.creator != CREATOR)
+        {
+            return;
+        }
         if let Some(seat) = &mut self.seat
             && let Some(input) = &seat.text_input
         {

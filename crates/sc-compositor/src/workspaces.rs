@@ -773,6 +773,28 @@ impl Workspaces {
         }
     }
 
+    /// Window `id`, which may be on some workspace, is where `old` is from
+    /// now on, and `old` nowhere.
+    pub fn take_over(&mut self, id: ToplevelId, old: ToplevelId) {
+        self.remove(id);
+        let Some((r, i)) = self.find(old) else {
+            return;
+        };
+        self.rows[r].windows[i] = id;
+        for widths in [&mut self.widths, &mut self.unmaximized] {
+            if let Some(width) = widths.remove(&old) {
+                widths.insert(id, width);
+            }
+        }
+        for stacked in [&mut self.under, &mut self.kept] {
+            if stacked.remove(&old) {
+                stacked.insert(id);
+            }
+        }
+        self.recent.retain(|&w| w != old);
+        self.left.insert(old, (self.rows[r].id, i));
+    }
+
     /// `None` on the empty workspace.
     pub fn focused(&self) -> Option<ToplevelId> {
         self.row().windows.get(self.row().focus).copied()
@@ -2812,6 +2834,30 @@ mod tests {
         assert!(!w.stack_under(2, 9));
         w.move_focused(1, open);
         assert!(!w.stack_under(4, 3), "not across workspaces");
+    }
+
+    #[test]
+    fn a_window_that_takes_another_s_place_has_its_stack_its_width_and_its_focus() {
+        let mut w = stacked();
+        w.cycle_width(1);
+        w.take_over(9, 1);
+        assert_eq!(stacks(&w), "[9]/2/3 4");
+        assert_eq!(w.width(9), 2.0 / 3.0);
+        w.take_over(8, 3);
+        assert_eq!(stacks(&w), "[9]/2/8 4", "under the others");
+        assert!(!w.is_there(Place::Window(3)));
+        assert!(!w.recent().contains(&1));
+    }
+
+    #[test]
+    fn a_window_that_takes_a_place_leaves_the_one_it_had() {
+        let mut w = and_seven_below(&[1, 2, 3]);
+        w.take_over(1, 7);
+        assert_eq!(layout(&w), [vec![2, 3], vec![1], vec![]]);
+        w.take_over(3, 2);
+        assert_eq!(layout(&w), [vec![3], vec![1], vec![]]);
+        w.take_over(1, 3);
+        assert_eq!(layout(&w), [vec![1], vec![]]);
     }
 
     #[test]

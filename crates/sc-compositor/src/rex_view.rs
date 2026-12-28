@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use sc_layout::Rect;
 use sc_rex::link;
 use sc_rex::sessions::{Attached, HERE};
+use smithay::input::keyboard::keysyms as ks;
 
 use crate::columns::Mark;
 use crate::state::State;
@@ -143,13 +144,21 @@ impl State {
 
     /// True for a key the focused block must not get: its machine is not
     /// answering, and a key sent late lands on a screen nobody saw. The
-    /// block shakes instead.
-    pub(crate) fn rex_refuses_key(&mut self) -> bool {
+    /// block shakes instead. A placeholder gets none, and Enter opens the app
+    /// again that was there.
+    pub(crate) fn rex_refuses_key(&mut self, keysym: u32) -> bool {
         let elsewhere = self.session_lock.is_locked() || self.layers.keyboard_focus().is_some();
         let front = ui_state::keyboard_focus(&self.ui).filter(|_| !elsewhere);
         let Some(id) = front else {
             return false;
         };
+        if self.is_placeholder(id) {
+            let enter = matches!(keysym, ks::KEY_Return | ks::KEY_KP_Enter);
+            if !enter || !self.reopen_app(id) {
+                self.shake(id);
+            }
+            return true;
+        }
         let now = Instant::now();
         let cut = self
             .rex_behind(id)

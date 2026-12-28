@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use sc_rex::place::Shown;
 use sc_rex::term_sock::{Block, Call, Event};
+use sc_rex::view::Kind;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::with_states;
@@ -45,15 +46,17 @@ const LATE: Duration = Duration::from_secs(10);
 pub(crate) struct Coming {
     /// Session and block.
     pub block: (String, String),
+    pub kind: Kind,
     pub opening: Opening,
     /// When it was asked for, or termxy last connected to.
     since: Instant,
 }
 
 impl Coming {
-    pub(crate) fn new(block: (String, String), opening: Opening) -> Coming {
+    pub(crate) fn new(block: (String, String), kind: Kind, opening: Opening) -> Coming {
         Coming {
             block,
+            kind,
             opening,
             since: Instant::now(),
         }
@@ -70,6 +73,8 @@ pub(crate) struct TermLink {
     windows: HashSet<ToplevelId>,
     /// Blocks it said it closed, whose windows are still here.
     closed: HashSet<String>,
+    /// Placeholders in which the person pressed to have the app open again.
+    reopen: Vec<String>,
     /// Whether a window has come since it was connected to.
     shown: bool,
     /// When it last wasn't there, and how long it is left alone: nothing
@@ -197,6 +202,7 @@ impl TermLink {
     fn on_said(&mut self, said: Event) {
         match said {
             Event::Hello { pid } => self.pid = pid.try_into().ok(),
+            Event::Reopen { block } => self.reopen.push(block),
             Event::Closed { block, .. } => {
                 self.coming.retain(|c| c.block.1 != block);
                 self.closed.insert(block);
@@ -238,7 +244,12 @@ impl TermLink {
         if !self.windows.remove(&id) {
             return;
         }
-        let Some(Shown { session, block, .. }) = block else {
+        let Some(Shown {
+            session,
+            block,
+            kind,
+        }) = block
+        else {
             return;
         };
         self.read();
@@ -251,7 +262,7 @@ impl TermLink {
             there: front,
             ..Asked::default()
         };
-        let coming = Coming::new((session, block), Opening::Asked(again));
+        let coming = Coming::new((session, block), kind, Opening::Asked(again));
         self.coming.push(coming);
     }
 
@@ -266,14 +277,16 @@ impl TermLink {
         windows.sort();
         let open = windows.into_iter().filter_map(|w| shown.get(w));
         let open = open.filter(|s| !self.closed.contains(&s.block));
-        let open = open.map(|s| (&s.session, &s.block));
-        let coming = self.coming.iter().map(|c| (&c.block.0, &c.block.1));
+        let open = open.map(|s| (&s.session, &s.block, s.kind));
+        let coming = self.coming.iter();
+        let coming = coming.map(|c| (&c.block.0, &c.block.1, c.kind));
         open.chain(coming)
-            .filter_map(|(session, block)| {
+            .filter_map(|(session, block, kind)| {
                 Some(Block {
                     id: block.clone(),
                     session: session.clone(),
                     server: endpoint(session)?.to_owned(),
+                    creator: kind.creator().to_owned(),
                     visible: true,
                 })
             })
@@ -343,17 +356,23 @@ impl State {
     pub(crate) fn poll_term(&mut self, now: Instant) {
         let mut term = std::mem::take(&mut self.rex.term);
         let news = term.poll(now, &self.rex_windows, |s| self.rex_endpoint(s));
+        let reopen = std::mem::take(&mut term.reopen);
         self.rex.term = term;
         for text in news {
             self.say("rex", Said::News(text));
+        }
+        for block in reopen {
+            let mut shown = self.rex_windows.iter();
+            let id = shown.find(|(_, s)| s.block == block).map(|(id, _)| *id);
+            if let Some(id) = id.filter(|id| !self.reopen_app(*id)) {
+                self.shake(id);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sc_rex::view::Kind;
-
     use super::*;
 
     fn link() -> (TermLink, UnixStream) {
@@ -381,7 +400,7 @@ mod tests {
 
     fn coming(id: &str) -> Coming {
         let block = ("session:1".to_owned(), id.to_owned());
-        Coming::new(block, Opening::WithSession)
+        Coming::new(block, Kind::Terminal, Opening::WithSession)
     }
 
     /// The blocks on their way, and how each is to open.
@@ -403,6 +422,7 @@ mod tests {
             id: id.to_owned(),
             session: "session:1".to_owned(),
             server: "/s".to_owned(),
+            creator: "com.superlogical.terminal".to_owned(),
             visible: true,
         }
     }
@@ -440,7 +460,7 @@ mod tests {
             all,
             concat!(
                 "{\"call\":\"blocks\",\"blocks\":[]}\n",
-                "{\"call\":\"blocks\",\"blocks\":[{\"id\":\"block:1\",\"session\":\"session:1\",\"server\":\"/s\",\"visible\":true}]}\n"
+                "{\"call\":\"blocks\",\"blocks\":[{\"id\":\"block:1\",\"session\":\"session:1\",\"server\":\"/s\",\"creator\":\"com.superlogical.terminal\",\"visible\":true}]}\n"
             )
         );
     }
@@ -457,6 +477,37 @@ mod tests {
         let shown = HashMap::new();
         assert_eq!(term.list(&shown, |_| Some("/s")), [listed("block:2")]);
         assert_eq!(term.news.len(), 1);
+    }
+
+    #[test]
+    fn a_placeholder_is_a_block_of_the_plugin_s_and_comes_back_as_one() {
+        let (mut term, _theirs) = link();
+        term.windows.insert(3);
+        let place = Shown {
+            kind: Kind::Placeholder,
+            ..shows("block:1")
+        };
+        let creators = |term: &TermLink, shown: &HashMap<_, _>| -> Vec<String> {
+            let list = term.list(shown, |_| Some("/s"));
+            list.into_iter().map(|b| b.creator).collect()
+        };
+        let shown = HashMap::from([(3, place.clone())]);
+        assert_eq!(creators(&term, &shown), ["org.fjordxy.wayland"]);
+        term.went(3, Some(place), true);
+        assert_eq!(term.coming[0].kind, Kind::Placeholder);
+        assert_eq!(creators(&term, &HashMap::new()), ["org.fjordxy.wayland"]);
+    }
+
+    #[test]
+    fn it_says_in_which_placeholder_the_person_pressed() {
+        let (mut term, mut theirs) = link();
+        let pressed = Event::Reopen {
+            block: "block:1".to_owned(),
+        };
+        let line = format!("{}\n", pressed.line());
+        theirs.write_all(line.as_bytes()).unwrap();
+        term.read();
+        assert_eq!(term.reopen, ["block:1"]);
     }
 
     #[test]

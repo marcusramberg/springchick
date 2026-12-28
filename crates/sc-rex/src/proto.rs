@@ -60,6 +60,7 @@ pub mod wayland {
     pub const CREATOR: &str = "org.fjordxy.wayland";
     pub const WINDOW: &str = "org.fjordxy.wayland.window";
     pub const ABOUT: &str = "org.fjordxy.wayland.about";
+    pub const SHOW: &str = "org.fjordxy.wayland.show";
 }
 
 /// A failed call. Branch on `code`; `message` is for people and its wording

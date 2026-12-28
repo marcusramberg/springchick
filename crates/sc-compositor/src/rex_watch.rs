@@ -2,10 +2,11 @@
 //! server's sessions once, takes its events from there, and asks of it what
 //! the desktop does, all on one connection.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, SendError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -13,22 +14,22 @@ use sc_rex::proto::Incoming;
 use sc_rex::sessions::{self, Arrange};
 use sc_rex::verbs;
 use sc_rex::watch::{self, Effect as Call, Input, Seen};
-use sc_rex::wayland;
 use sc_rex::{link, Control, Error};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
 use crate::provenance;
 use crate::rex::RexNews;
-use crate::rex_blocks::DESKTOP;
 
 /// For each call.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum Ask {
     Session(sessions::Ask),
+    /// The windows here that are blocks: by session and block.
+    Show(BTreeSet<(String, String)>),
     /// Always answered, with [`RexNews::Made`].
-    Make(Make),
+    Make(Box<Make>),
 }
 
 /// A block to make in a session.
@@ -37,6 +38,8 @@ pub(crate) struct Make {
     pub ask: Option<u64>,
     pub key: String,
     pub session: String,
+    /// Of the Rex window it gets.
+    pub label: Option<String>,
     pub block: Value,
     /// When whoever asked does without it, unless the answer is lost before.
     /// With none they wait until the server says.
@@ -86,6 +89,8 @@ pub(crate) struct Watch {
     wake: UnixStream,
     /// What it tells is marked with; a watch before it may still be telling.
     pub id: u64,
+    /// The windows here that it was told of last.
+    pub shows: BTreeSet<(String, String)>,
 }
 
 impl Watch {
@@ -111,13 +116,17 @@ impl Watch {
                 server: None,
                 token: None,
                 owed: Owed::default(),
-                sweep: (!here).then(|| Instant::now() + link::BEAT),
                 unanswered: Vec::new(),
             };
             std::thread::Builder::new()
                 .name("rex-watch".into())
                 .spawn(move || watcher.run(&asked, &woken))?;
-            Ok(Watch { asks, wake, id })
+            Ok(Watch {
+                asks,
+                wake,
+                id,
+                shows: BTreeSet::new(),
+            })
         };
         started()
             .map_err(|e: std::io::Error| warn!(%e, endpoint, "cannot start the Rex watch"))
@@ -171,6 +180,8 @@ struct Joined {
     /// The calls the sessions asked for, not yet made.
     calls: VecDeque<Call>,
     told: Option<Seen>,
+    /// The windows here that this connection told the server of.
+    shown: BTreeSet<(String, String)>,
 }
 
 impl Joined {
@@ -187,7 +198,9 @@ impl Joined {
         let start = Instant::now();
         self.me = verbs::whoami(&mut self.control)?;
         self.told = None;
-        Ok(start.elapsed())
+        let rtt = start.elapsed();
+        self.take(Input::Beat);
+        Ok(rtt)
     }
 
     /// Takes the events that have come, without waiting for more.
@@ -281,6 +294,17 @@ impl Joined {
                     program,
                 });
             }
+            Call::Place { session, block } => {
+                let (place, in_time) = match verbs::place(&mut self.control, &session, &block) {
+                    Ok(place) => (Some(place), true),
+                    Err(e) if refused(&e) => (None, true),
+                    Err(e) if e.is_late() => (None, false),
+                    Err(e) => return Err(e),
+                };
+                let block = block.as_str();
+                self.take(Input::Place { block, place });
+                return Ok(in_time);
+            }
         }
         Ok(true)
     }
@@ -297,6 +321,10 @@ impl Joined {
             self.pay(owed, &block)?;
         } else if let Some(call) = Call::next(&mut self.calls) {
             return self.make(call);
+        } else if let Some((session, block)) = self.untold(owed) {
+            told(verbs::show(&mut self.control, &session, &block), &block)?;
+            self.take(Input::Shown(&block));
+            self.shown.insert((session, block));
         } else if let Some(block) = owed.block(&self.sessions) {
             self.pay(owed, &block)?;
         } else if let Some(session) = owed.due(Instant::now()) {
@@ -306,6 +334,14 @@ impl Joined {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// A window here that the server was not told of on this connection, or
+    /// says that no desktop has.
+    fn untold(&self, owed: &Owed) -> Option<(String, String)> {
+        let known =
+            |at: &(String, String)| self.shown.contains(at) && self.sessions.is_shown(&at.1);
+        owed.windows.iter().find(|at| !known(at)).cloned()
     }
 
     fn arrange(&mut self, session: &str, how: &Arrange) -> Result<(), Error> {
@@ -369,6 +405,8 @@ struct Owed {
     blocks: BTreeMap<String, Option<String>>,
     /// The sessions let go of, and when each is to end if it has no block.
     sessions: BTreeMap<String, Instant>,
+    /// The windows here that are blocks, for as long as they are.
+    windows: BTreeSet<(String, String)>,
 }
 
 impl Owed {
@@ -405,9 +443,6 @@ struct Watcher {
     /// Continues the client of a connection that dropped.
     token: Option<String>,
     owed: Owed,
-    /// When to close what an earlier desktop left on another machine's
-    /// server, once.
-    sweep: Option<Instant>,
     /// The blocks a server that was lost since may have made.
     unanswered: Vec<Make>,
 }
@@ -466,7 +501,7 @@ impl Watcher {
         let joined = || -> Result<(Joined, Value, u64), Error> {
             let link = sc_rex::connect(endpoint).map_err(Error::Io)?;
             link.set_timeout(Some(TIMEOUT)).map_err(Error::Io)?;
-            let mut control = Control::open(link, "springchick", self.token.as_deref())?;
+            let mut control = Control::open(link, link::WATCH, self.token.as_deref())?;
             let (list, seq) = verbs::watch_all(&mut control)?;
             let joined = Joined {
                 socket: control.get_ref().fd().map_err(Error::Io)?,
@@ -476,6 +511,7 @@ impl Watcher {
                 sessions: Default::default(),
                 calls: VecDeque::new(),
                 told: None,
+                shown: BTreeSet::new(),
             };
             Ok((joined, list, seq))
         };
@@ -536,11 +572,12 @@ impl Watcher {
                     self.told.tell(told);
                 }
             }
+            Ask::Show(windows) => self.owed.windows = windows,
             Ask::Make(make) => {
                 let late = make.until.is_some_and(|until| until <= Instant::now());
                 match late || self.server.is_none() {
                     true => self.told.made(make.ask, Err(away())),
-                    false => self.make(make),
+                    false => self.make(*make),
                 }
             }
         }
@@ -549,7 +586,8 @@ impl Watcher {
     /// Has the server make the block, or say that it did when it was asked
     /// before. One that nobody waits for any more is closed.
     fn make(&mut self, mut make: Make) {
-        let made = self.call(|c| verbs::make_block(c, &make.key, &make.session, &make.block));
+        let (key, session, label) = (&make.key, &make.session, make.label.as_deref());
+        let made = self.call(|c| verbs::make_block(c, key, session, label, &make.block));
         let Some(joined) = &mut self.server else {
             let waits = make.until.is_none();
             if !waits {
@@ -611,6 +649,12 @@ impl Watcher {
                 self.owed.blocks.insert(block, None);
                 None
             }
+            Ask::Went(block) => {
+                if !stopping() {
+                    self.owed.blocks.insert(block, None);
+                }
+                None
+            }
             Ask::Title { block, label } => {
                 self.owed.blocks.insert(block, Some(label));
                 None
@@ -647,15 +691,16 @@ impl Watcher {
         if settles.is_none_or(|at| at <= Instant::now()) {
             joined.tell(&self.told);
         }
-        // After the first beat, so that nothing asked at the start waits.
-        if self.sweep.take_if(|at| Instant::now() >= *at).is_some() {
-            if let Err(e) = self.call(|c| wayland::sweep(c, &DESKTOP)) {
-                debug!(%e, "the blocks of an earlier desktop's windows were not all closed");
-                self.sweep = Some(Instant::now() + link::BEAT);
-            }
-        }
         false
     }
+}
+
+/// Whether the machine, or what runs on it for this user, is being stopped.
+fn stopping() -> bool {
+    let mut asked = Command::new("systemctl");
+    asked.args(["--user", "is-system-running"]);
+    let said = asked.stderr(Stdio::null()).output();
+    said.is_ok_and(|said| said.stdout.starts_with(b"stopping"))
 }
 
 /// Sleeps until `until`, or until the server or the compositor says something.
@@ -680,6 +725,7 @@ mod tests {
     use std::sync::mpsc::sync_channel;
 
     use sc_rex::proto::terminal::CREATOR;
+    use sc_rex::proto::wayland::ABOUT;
     use serde_json::json;
 
     use super::*;
@@ -744,10 +790,11 @@ mod tests {
             ask: Some(7),
             key: "key".into(),
             session: "session:a".into(),
+            label: None,
             block: json!({"label": "Oslo"}),
             until,
         };
-        watch.ask(Ask::Make(make)).unwrap();
+        watch.ask(Ask::Make(Box::new(make))).unwrap();
         (watch, told, asked)
     }
 
@@ -755,6 +802,20 @@ mod tests {
     fn made(told: &calloop::channel::Channel<RexNews>) -> Option<(u64, Option<String>)> {
         std::iter::from_fn(|| told.recv().ok()).find_map(|news| match news {
             RexNews::Made { ask, made } => Some((ask, made.ok())),
+            _ => None,
+        })
+    }
+
+    /// The sessions as they are first told so that it `holds`.
+    fn seen(
+        told: &calloop::channel::Channel<RexNews>,
+        holds: impl Fn(&Seen) -> bool,
+    ) -> Option<Seen> {
+        std::iter::from_fn(|| told.recv().ok()).find_map(|news| match news {
+            RexNews::Watch {
+                told: Told::Seen(seen),
+                ..
+            } => Some(*seen).filter(&holds),
             _ => None,
         })
     }
@@ -1019,16 +1080,46 @@ mod tests {
         });
         let (news, told) = calloop::channel::channel();
         let _watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
-        let closed = std::iter::from_fn(|| told.recv().ok()).find_map(|news| match news {
-            RexNews::Watch {
-                told: Told::Seen(seen),
-                ..
-            } => Some(seen).filter(|seen| !seen.closed.is_empty()),
-            _ => None,
-        });
-        let seen = closed.unwrap();
+        let seen = seen(&told, |seen| !seen.closed.is_empty()).unwrap();
         assert_eq!(seen.closed, HashSet::from(["block:closed".to_owned()]));
         assert_eq!(seen.homes["block:moved"], "session:b");
+    }
+
+    #[test]
+    fn what_an_app_s_block_is_is_known_in_the_end_though_its_plugin_was_gone_and_slow_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let block = json!({"block_id": "block:w", "creator_name": "org.fjordxy.wayland"});
+            let windows = json!([{"window_id": "window:1", "layers": [{"blocks": [block]}]}]);
+            let a =
+                json!({"session_id": "session:a", "label": "a", "revision": 1, "windows": windows});
+            let mut asked = 0;
+            let (stream, _) = server.accept().unwrap();
+            sc_rex::fake::serve(stream, |msg| {
+                let method = msg["method"].as_str().unwrap();
+                asked += u32::from(method == ABOUT);
+                Some(match (method, asked) {
+                    ("session.attach_all", _) => json!({"payload": {"sessions": [a]}}),
+                    ("session.view", _) => json!({"payload": a}),
+                    (ABOUT, 1) => json!({"error": {"code": "block_unavailable", "message": "no"}}),
+                    (ABOUT, _) => {
+                        let late = TIMEOUT + Duration::from_millis(100);
+                        std::thread::sleep(late * u32::from(asked == 2));
+                        json!({"payload": {"app": "maps"}})
+                    }
+                    _ => json!({"payload": {}}),
+                })
+            });
+        });
+        let (news, told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let follow = sessions::Ask::Follow(vec!["session:a".into()]);
+        watch.ask(Ask::Session(follow)).unwrap();
+        let told = std::iter::from_fn(|| seen(&told, |_| true)).take(5);
+        let mut places = told.filter_map(|mut seen| seen.places.remove("block:w"));
+        assert_eq!(places.next().unwrap().app, "maps");
     }
 
     #[test]

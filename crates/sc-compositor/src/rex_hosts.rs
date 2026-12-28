@@ -14,7 +14,6 @@ use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
 use sc_rex::sessions::HERE;
 use sc_rex::view::Block;
-use sc_rex::wayland::{self, Desktop};
 use sc_rex::{verbs, Control};
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -159,11 +158,6 @@ pub(crate) fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), s
     Ok((control, all))
 }
 
-/// How many of the blocks open a window wherever their session is attached.
-fn opening(blocks: &[Block]) -> usize {
-    blocks.iter().filter(|b| b.kind.portable()).count()
-}
-
 /// Session `id` as its `view` shows it.
 pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found {
     let blocks = sc_rex::view::blocks(view);
@@ -172,7 +166,7 @@ pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found
             id: id.to_owned(),
             name: view["label"].as_str().unwrap_or_default().to_owned(),
             host: host.to_owned(),
-            blocks: opening(&blocks),
+            blocks: blocks.len(),
             attached: false,
             workspace: None,
         },
@@ -436,14 +430,6 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn Fn(Answers))
     send(&answers, &asked);
 }
 
-/// Closes the blocks of windows that went with an earlier desktop here.
-fn sweep(endpoint: &str) -> Result<(), sc_rex::Error> {
-    let (mut control, _) = reader(endpoint)?;
-    let swept = wayland::sweep(&mut control, &Desktop::here());
-    control.close();
-    swept
-}
-
 /// Tells the sessions of this machine's server at `endpoint`, however slow it
 /// is, unless they were `told`, then its host list, and that again each time
 /// the server says it changed, until the connection fails.
@@ -454,9 +440,6 @@ fn follow_hosts(
 ) -> Result<(), sc_rex::Error> {
     let mut control = dial(endpoint)?;
     if !*told {
-        if let Err(e) = sweep(endpoint) {
-            debug!(%e, "the blocks of an earlier desktop's windows were not all closed");
-        }
         let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint, None)?));
         *told = true;
     }
@@ -618,13 +601,13 @@ impl State {
     pub(crate) fn rex_sessions(&self) -> Vec<Session> {
         let found = &self.rex.servers.found;
         let unfound = self.rex.attached.iter().filter_map(|(id, about)| {
-            let opens = opening(&about.blocks);
+            let blocks = about.blocks.len();
             let known = found.iter().any(|f| f.session.id == *id);
-            (opens > 0 && !known).then(|| Session {
+            (blocks > 0 && !known).then(|| Session {
                 id: id.clone(),
                 name: about.name.clone(),
                 host: about.host.clone(),
-                blocks: opens,
+                blocks,
                 attached: true,
                 workspace: None,
             })
@@ -723,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_finds_only_sessions_with_a_block_that_opens_anywhere() {
+    fn a_search_finds_the_sessions_that_have_something_to_open_a_placeholder_too() {
         let of = |id: &str, blocks: Value| {
             let layer = json!({"blocks": blocks});
             let view = json!({"label": "work", "windows": [{"layers": [layer]}]});
@@ -737,9 +720,11 @@ mod tests {
             of("session:both", json!([window, shell])),
         ];
         let found = merge(&[(0, answered)]);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].session.id, "session:both");
-        assert_eq!((found[0].session.blocks, found[0].blocks.len()), (1, 2));
+        let found = found
+            .iter()
+            .map(|f| (f.session.id.as_str(), f.session.blocks));
+        let found: Vec<_> = found.collect();
+        assert_eq!(found, [("session:app", 1), ("session:both", 2)]);
     }
 
     #[test]

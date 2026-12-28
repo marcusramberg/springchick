@@ -3,7 +3,7 @@
 //! for something new to show, is asked of that session's server, and a block
 //! follows its window when it goes to another workspace ([`place::wants`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
@@ -15,17 +15,18 @@ use sc_rex::proto::{wayland::WINDOW, web::PAGE};
 use sc_rex::sessions::{Event, HERE};
 use sc_rex::verbs::{self, Unmade};
 use sc_rex::view::{Block, Kind};
-use sc_rex::wayland::{self, Desktop};
+use sc_rex::wayland::{self, Desktop, Place};
 use serde_json::{json, Value};
 use tracing::{debug, warn};
 
 use crate::layer_shell;
 use crate::notices::Said;
 use crate::opening::Opening;
+use crate::provenance::Origin;
 use crate::rex::RexNews;
 use crate::rex_hosts::{self, reader, Found};
 use crate::rex_watch::{Ask, Make};
-use crate::state::State;
+use crate::state::{AppToplevel, State};
 use crate::ui_state::ToplevelId;
 use crate::workspaces::RowId;
 
@@ -434,6 +435,7 @@ impl State {
             ask: Some(ask),
             key: DESKTOP.key(ask),
             session: session.clone(),
+            label: None,
             block: making.what.block(&endpoint),
             until: Some(Instant::now() + ANSWER),
         };
@@ -446,7 +448,7 @@ impl State {
     /// False with no watch on the server to ask.
     fn ask_for(&self, endpoint: &str, make: Make) -> bool {
         let watch = self.rex.watches.get(endpoint);
-        watch.is_some_and(|watch| watch.ask(Ask::Make(make)).is_ok())
+        watch.is_some_and(|watch| watch.ask(Ask::Make(Box::new(make))).is_ok())
     }
 
     /// Has the session of workspace `row` looked for, or one made for it, on
@@ -647,7 +649,7 @@ impl State {
     }
 
     /// Window `id` is the block made for it, if its workspace is that session
-    /// still.
+    /// still and it took no block that was there.
     fn window_made(&mut self, id: ToplevelId, session: String, made: Result<String, Unmade>) {
         let block = match made {
             Ok(block) => block,
@@ -660,7 +662,7 @@ impl State {
         };
         let on = self.workspaces.row_of_any(&[id]);
         let on = on.and_then(|row| self.workspaces.session_at(row));
-        if on != Some(session.as_str()) {
+        if on != Some(session.as_str()) || self.rex_windows.contains_key(&id) {
             return;
         }
         let kind = Kind::Wayland;
@@ -674,8 +676,59 @@ impl State {
         self.rex_reordered(id);
     }
 
+    /// The place of the window that `id` stands for ([`Sessions::empty`]).
+    ///
+    /// [`Sessions::empty`]: sc_rex::sessions::Sessions::empty
+    pub(crate) fn empty_place(&self, id: ToplevelId) -> Option<&Place> {
+        let shown = self.rex_windows.get(&id);
+        let shown = shown.filter(|_| self.is_placeholder(id))?;
+        self.rex.attached.empty(&shown.session, &shown.block)
+    }
+
+    /// Opens the app again whose window was where placeholder `id` is. False
+    /// if there is none to open from here.
+    pub(crate) fn reopen_app(&mut self, id: ToplevelId) -> bool {
+        let Some(Place { app, name, .. }) = self.empty_place(id).cloned() else {
+            return false;
+        };
+        if self.launching.iter().any(|launch| launch.app_id == app) {
+            return true;
+        }
+        if !self.app_catalog.contains_key(&app) {
+            let text = format!("{} is no longer installed", name.unwrap_or(app));
+            self.say("rex", Said::News(text));
+            return true;
+        }
+        let opening = self.opening_by(Origin::Window(id), true);
+        self.spawn_instance(&app, self.last_origin, opening);
+        true
+    }
+
+    /// Window `id` is the block from now on that placeholder `of` showed.
+    pub(crate) fn take_block(&mut self, id: ToplevelId, of: ToplevelId) {
+        let Some(shown) = self.rex_windows.remove(&of) else {
+            return;
+        };
+        let (label, kind) = (self.window_label(id), Kind::Wayland);
+        self.know_block(&shown.session, &shown.block, label, kind);
+        self.rex_windows.insert(id, Shown { kind, ..shown });
+    }
+
+    /// Tells this machine's server which of its blocks are windows here.
+    fn rex_show(&mut self) {
+        let ours = self.rex_windows.values();
+        let ours = ours.filter(|s| s.kind == Kind::Wayland);
+        let ours: BTreeSet<_> = ours.map(|s| (s.session.clone(), s.block.clone())).collect();
+        let mut watches = self.rex.watches.iter_mut();
+        let here = watches.find(|(endpoint, _)| sc_rex::remote(endpoint).is_none());
+        if let Some((_, watch)) = here.filter(|(_, watch)| watch.shows != ours) {
+            let _ = watch.ask(Ask::Show(ours.clone()));
+            watch.shows = ours;
+        }
+    }
+
     /// The window's app, as its server is told it.
-    fn window_app(&self, id: ToplevelId) -> &str {
+    pub(crate) fn window_app(&self, id: ToplevelId) -> &str {
         let Some(Some(tl)) = self.toplevels.get(id) else {
             return "";
         };
@@ -710,6 +763,7 @@ impl State {
     pub(crate) fn rex_settle(&mut self, now: Instant) {
         let closing = |at: &mut Instant| now.saturating_duration_since(*at) < CLOSES;
         self.rex.blocks.shut.retain(|_, at| closing(at));
+        self.fill_places();
         for want in self.rex_wants() {
             match want {
                 (row, Want::Session { with, .. }) => self.session_for_windows(row, with, now),
@@ -723,19 +777,24 @@ impl State {
         for ask in waiting.map(|(ask, _)| *ask).collect::<Vec<_>>() {
             self.send_making(ask);
         }
+        self.rex_show();
     }
 
     /// What each workspace wants, by its id. A window counts once it has
-    /// drawn, and no more once it was asked to close or its workspace's
-    /// session is ending. A dialog is part of the window it belongs to, and
-    /// another machine's session holds none of this one's.
+    /// drawn or taken a place, and no more once it was asked to close or its
+    /// workspace's session is ending. A dialog is part of the window it belongs
+    /// to, and another machine's session holds none of this one's.
     fn rex_wants(&self) -> Vec<(RowId, Want)> {
         if self.rex.attached.is_empty() && !self.rex.restored {
             return Vec::new();
         }
         let counts = |row: usize, id: ToplevelId| {
             let tl = self.toplevels.get(id).and_then(Option::as_ref);
-            tl.is_some_and(|tl| !tl.dialog && layer_shell::is_mapped(tl.surface.wl_surface()))
+            let there = |tl: &AppToplevel| {
+                layer_shell::is_mapped(tl.surface.wl_surface())
+                    || self.rex_windows.contains_key(&id)
+            };
+            tl.is_some_and(|tl| !tl.dialog && there(tl))
                 && !self.rex.blocks.shut.contains_key(&id)
                 && self.may_move_to(id, row)
         };
@@ -793,11 +852,14 @@ impl State {
             return;
         };
         let ask = self.rex.number();
+        let app = self.window_app(id);
+        let name = self.app_catalog.get(app).map(|entry| entry.name.as_str());
         let make = Make {
             ask: Some(ask),
             key: DESKTOP.key(ask),
             session: session.clone(),
-            block: DESKTOP.block(self.window_app(id), &self.toplevel_title(id)),
+            label: Some(name.unwrap_or(app).to_owned()),
+            block: DESKTOP.block(app, name, &self.toplevel_title(id)),
             until: None,
         };
         if self.ask_for(&endpoint, make) {

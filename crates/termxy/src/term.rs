@@ -24,6 +24,7 @@ use libghostty_vt::selection::gesture::{
 use libghostty_vt::terminal::{CompressionMode, CompressionResult, ScrollViewport};
 use libghostty_vt::{Error, Terminal};
 use sc_rex::term::{Item, Splitter};
+use sc_rex::term_sock::REOPEN;
 use serde_json::Value;
 
 use crate::capture::Capture;
@@ -999,7 +1000,7 @@ impl Block {
                     .filter(|_| cell.is_some_and(|c| c.has_hyperlink().unwrap_or(false)))
                     .and_then(|h| h.hyperlink_uri(&mut uri).ok())
                     .and_then(|n| std::str::from_utf8(&uri[..n]).ok())
-                    .filter(|uri| links::allowed(uri))
+                    .filter(|uri| links::allowed(uri) || *uri == REOPEN)
                     .map(str::to_owned);
                 let Some(paragraph) = out.last_mut() else {
                     continue;

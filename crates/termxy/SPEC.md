@@ -50,7 +50,7 @@ removes the extra processes, the extra pty and the lossy restore.
 
 | Part | Does |
 |---|---|
-| Rex client | One control connection per server and one data connection per block. Built on springchick's `sc-rex` crate. |
+| Rex client | One control connection per server and creator of blocks there, and one data connection per block. Built on springchick's `sc-rex` crate. |
 | Terminal | One libghostty-vt terminal per block: loads the snapshot, then parses output. |
 | Window | One Wayland toplevel per block, with `smithay-client-toolkit`. |
 | Drawing | Skia on one shared GL context, with the versions `sc-bar` uses. |

@@ -407,7 +407,7 @@ impl State {
         });
         let id = self.toplevels.len();
         let kept = match (&coming, &claimed) {
-            (Some(coming), _) => Some((coming.block.clone(), Kind::Terminal)),
+            (Some(coming), _) => Some((coming.block.clone(), coming.kind)),
             (_, Some(launch)) => launch.block.clone().map(|block| (block, Kind::Web)),
             _ => None,
         };
@@ -592,6 +592,9 @@ impl State {
         let Some(id) = ui_state::desired_focus(&self.ui) else {
             return;
         };
+        if !self.may_close(id) {
+            return;
+        }
         // Columns hand the focus to the neighbour, as a client's own close does.
         if self.columns_mode() {
             self.close_toplevel(id);
