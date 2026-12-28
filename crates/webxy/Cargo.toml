@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 webxy-state = { path = "../webxy-state" }
+webxy-vault = { path = "../webxy-vault" }
+sc-fingerprint = { path = "../sc-fingerprint", default-features = false }
 sc-config = { path = "../sc-config" }
 sc-env = { path = "../sc-env" }
 sc-ipc = { path = "../sc-ipc" }

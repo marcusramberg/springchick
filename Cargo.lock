@@ -5369,6 +5369,7 @@ dependencies = [
  "gtk4",
  "sc-config",
  "sc-env",
+ "sc-fingerprint",
  "sc-ipc",
  "sc-omnibar",
  "sc-rex",
@@ -5377,6 +5378,7 @@ dependencies = [
  "tar",
  "webkit6",
  "webxy-state",
+ "webxy-vault",
  "webxy-way",
 ]
 

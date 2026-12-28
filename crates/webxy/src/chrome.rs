@@ -5,14 +5,17 @@ use gtk::{cairo, gdk};
 use sc_config::style::radius;
 use sc_config::Theme;
 
-const BAR: i32 = 40;
-const CONTROL: i32 = 28;
+pub const BAR: i32 = 40;
+pub const CONTROL: i32 = 28;
 pub const GAP: i32 = 4;
-const END: i32 = 8;
+pub const END: i32 = 8;
 const ICON: i32 = 16;
 const STROKE: f64 = 2.0;
 const HOVER: f32 = 0.027;
 const BORDER: f32 = 0.08;
+const HAIRLINE: f32 = 0.16;
+const SOFT: f32 = 0.1;
+const CHOSEN: f32 = 0.18;
 const SELECTION: f32 = 0.35;
 const PAPER: u32 = 0xff_ffff;
 
@@ -65,6 +68,12 @@ pub fn css(theme: &Theme) -> String {
     let accent = hex(theme.accent);
     let hover = hex(mix(theme.surface, theme.foreground, HOVER));
     let border = hex(mix(theme.surface, theme.foreground, BORDER));
+    let line = washed(theme.foreground, HAIRLINE);
+    let soft = washed(theme.foreground, SOFT);
+    let chosen = washed(theme.foreground, CHOSEN);
+    let lit = hex(mix(theme.muted, theme.foreground, 0.3));
+    let waits = hex(theme.charging);
+    let wrong = hex(mix(theme.danger, theme.foreground, 0.3));
     let selection = washed(theme.accent, SELECTION);
     let corner = radius::WINDOW;
     // GTK's `min-height` leaves out the border.
@@ -152,6 +161,125 @@ label.webxy-notice {{
   font-family: \"IBM Plex Mono\", monospace;
   font-size: 12px;
 }}
+.webxy-scrim {{
+  background: rgba(0,0,0,0.4);
+}}
+.webxy-drawer {{
+  padding: 10px;
+  background: {surface};
+  border-radius: {corner}px;
+  box-shadow: 0 0 0 1px {line}, 0 18px 40px rgba(0,0,0,0.3);
+  outline: none;
+  color: {foreground};
+  font-family: \"IBM Plex Mono\", monospace;
+  font-size: 12.5px;
+}}
+button.webxy-button.open {{
+  background: {surface};
+  border-radius: {corner}px {corner}px 0 0;
+  box-shadow: 0 0 0 1px {line};
+}}
+.webxy-joint {{
+  background: {surface};
+}}
+.webxy-title {{
+  margin: 2px 4px 10px;
+  font-family: \"IBM Plex Sans\", sans-serif;
+  font-size: 15px;
+  font-weight: 600;
+}}
+.webxy-section {{
+  margin: 0 4px 4px;
+  color: {muted};
+  font-family: \"IBM Plex Sans\", sans-serif;
+  font-size: 12px;
+}}
+.webxy-line {{
+  min-height: 20px;
+  padding: 5px 6px 5px 28px;
+}}
+.webxy-name {{
+  color: {muted};
+}}
+.webxy-small,
+.webxy-note,
+.webxy-key,
+.webxy-wrong {{
+  font-size: 11px;
+}}
+.webxy-small,
+.webxy-note {{
+  color: {muted};
+}}
+.webxy-note {{
+  padding: 4px 6px 0 28px;
+}}
+.webxy-wrong {{
+  margin-top: 4px;
+  color: {wrong};
+}}
+.webxy-mark {{
+  color: {accent};
+}}
+.webxy-prompt {{
+  margin: 2px 4px 6px 28px;
+  padding: 6px 8px 8px;
+  border-left: 2px solid {waits};
+}}
+.webxy-foot {{
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 1px solid {line};
+}}
+.webxy-foot > .webxy-small {{
+  margin-left: 4px;
+}}
+.webxy-drawer button {{
+  min-width: 0;
+  min-height: 20px;
+  margin: 0;
+  padding: 5px 6px;
+  background: none;
+  border: none;
+  border-radius: {corner}px;
+  box-shadow: none;
+  outline: 0 solid transparent;
+  color: {foreground};
+  font-weight: normal;
+  transition: none;
+}}
+.webxy-drawer button.webxy-row {{
+  padding-left: 28px;
+}}
+.webxy-drawer button.webxy-word {{
+  padding: 5px 12px;
+}}
+.webxy-drawer button.webxy-hint {{
+  padding: 3px 4px;
+  margin-right: 4px;
+}}
+.webxy-drawer button.finger {{
+  min-height: 34px;
+}}
+.webxy-drawer button:hover {{
+  background: {hover};
+}}
+.webxy-drawer button.webxy-row.soft {{
+  background: {soft};
+}}
+.webxy-drawer button.webxy-row.chosen {{
+  background: {chosen};
+}}
+.webxy-row .webxy-small {{
+  color: {lit};
+}}
+.webxy-drawer button.yes {{
+  color: {accent};
+}}
+.webxy-drawer button:focus-visible {{
+  outline: 2px solid {accent};
+  outline-offset: -2px;
+}}
 .webxy-page {{
   background: {surface};
   border-radius: {corner}px {corner}px 0 0;
@@ -181,6 +309,7 @@ pub enum Icon {
     Back,
     Forward,
     Reload,
+    Key,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +326,11 @@ impl Icon {
             Icon::Reload => &[
                 Stroke::Arc((8.0, 8.0), 5.5, 45.0, 300.0),
                 Stroke::Line(&[(13.5, 2.0), (13.5, 6.0), (9.5, 6.0)]),
+            ],
+            Icon::Key => &[
+                Stroke::Arc((10.3, 5.7), 3.6, 0.0, 360.0),
+                Stroke::Line(&[(7.7, 8.3), (2.0, 14.0)]),
+                Stroke::Line(&[(4.0, 12.0), (6.0, 14.0)]),
             ],
         }
     }
@@ -314,7 +448,7 @@ mod tests {
     #[test]
     fn every_icon_stays_inside_its_box() {
         let inside = |v: f64| (STROKE / 2.0..=f64::from(ICON) - STROKE / 2.0).contains(&v);
-        for icon in [Icon::Back, Icon::Forward, Icon::Reload] {
+        for icon in [Icon::Back, Icon::Forward, Icon::Reload, Icon::Key] {
             for stroke in icon.strokes() {
                 match *stroke {
                     Stroke::Line(points) => {
