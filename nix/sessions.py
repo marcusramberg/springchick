@@ -35,6 +35,10 @@ def rex(cmd: str) -> str:
     return tester(f"rex -S {SERVER} --autostart=false {cmd}")
 
 
+# How to ask each machine's server.
+servers: list[Callable[[str], str]] = [rex]
+
+
 def on_desktop() -> list[Window]:
     """By workspace, each from left to right."""
     lines = re.findall(r"^\s*(\*?)(\d+) (\d+) \S+ ?(.*)$", desktop("windows"), re.M)
@@ -43,6 +47,10 @@ def on_desktop() -> list[Window]:
 
 def on_server() -> list[list[dict[str, str]]]:
     """Each session's blocks, in the order it has them."""
+    return [blocks for rex in servers for blocks in held_by(rex)]
+
+
+def held_by(rex: Callable[[str], str]) -> list[list[dict[str, str]]]:
     held = []
     for session in json.loads(rex("ls --json"))["sessions"]:
         ask = shlex.quote(json.dumps({"session_id": session["session_id"]}))
@@ -96,8 +104,10 @@ def wait(what: str, holds: Callable[[], bool], seconds: float = 20) -> None:
     while not holds():
         if time.monotonic() > end:
             said = [f"never: {what}", f"workspaces {workspaces()}", f"sessions {sessions()}"]
-            for id in [b["block_id"] for held in on_server() for b in held if b["flavor"] == SHELL]:
-                said += [f"-- {blocks.get(id, '?')}", rex(f"capture -b {id}")]
+            for rex in servers:
+                shells = [b for held in held_by(rex) for b in held if b["flavor"] == SHELL]
+                for id in [b["block_id"] for b in shells]:
+                    said += [f"-- {blocks.get(id, '?')}", rex(f"capture -b {id}")]
             raise AssertionError("\n".join([*said, desktop("windows")]))
         time.sleep(0.2)
 
@@ -148,20 +158,29 @@ def chord(*keys: str) -> None:
         desktop(f"keyup {key}")
 
 
-def type_in(name: str, line: str) -> None:
+def type_in(name: str, line: str, rex: Callable[[str], str] = rex) -> None:
     rex(f"send --submit -b {block(name)} {shlex.quote(line)}")
+
+
+def say_name(name: str, rex: Callable[[str], str] = rex) -> None:
+    type_in(name, f"PROMPT_COMMAND=; PS1='$ '; printf '\\033]2;{name}\\007'", rex)
+    wait(f"{name} says its name", lambda: has(name))
 
 
 def terminal(name: str, act: Callable[[], object] = lambda: chord("Super_L", "Return")) -> None:
     opened(name, act, titled=False)
-    type_in(name, f"PROMPT_COMMAND=; PS1='$ '; printf '\\033]2;{name}\\007'")
-    wait(f"{name} says its name", lambda: has(name))
+    say_name(name)
 
 
 def agent(name: str) -> None:
     """A terminal an agent works in: each line typed in it is a command it runs."""
     terminal(name)
-    type_in(name, "stand-in-agent")
+    works(name)
+
+
+def works(name: str, rex: Callable[[str], str] = rex) -> None:
+    """An agent, from now on."""
+    type_in(name, "stand-in-agent", rex)
     status = f"block call -b {block(name)} program_status '{{}}'"
     wait(f"{name} is an agent", lambda: "claude-code" in rex(status))
 

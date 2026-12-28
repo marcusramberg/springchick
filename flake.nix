@@ -103,6 +103,7 @@
           vm-agents = import ./nix/vm-agents-test.nix { inherit self pkgs rex; };
           vm-slow-server = import ./nix/vm-slow-server-test.nix { inherit self pkgs rex; };
           vm-far-pages = import ./nix/vm-far-pages-test.nix { inherit self pkgs rex; };
+          vm-two-machines = import ./nix/vm-two-machines-test.nix { inherit self pkgs rex; };
         };
 
         devShells.default = pkgs.mkShell {

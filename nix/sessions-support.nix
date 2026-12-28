@@ -8,7 +8,8 @@
 
 let
   inherit (import ./test-support.nix { inherit self pkgs; }) mkTest;
-  rexBin = "${rex.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/rex";
+  rexPackage = rex.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  rexBin = "${rexPackage}/bin/rex";
 
   site = pkgs.runCommand "site" { } ''
     mkdir $out
@@ -56,9 +57,32 @@ let
       '';
     in
     "${rexBin} server run --log-level warn --config ${init} ${flags}";
+
+  # A machine with sessions, and the site its pages are read from.
+  server = flags: {
+    environment.systemPackages = [
+      rexPackage
+      agent
+    ];
+    systemd.services.site = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.ExecStart = "${pkgs.darkhttpd}/bin/darkhttpd ${site} --port 8000 --addr 127.0.0.1";
+    };
+    systemd.user.services.rex = {
+      # A terminal's commands need the login PATH.
+      enableDefaultPath = false;
+      serviceConfig = {
+        ExecStart = serve {
+          listen = "127.0.0.1:7298";
+          inherit flags;
+        };
+        ExecStartPost = "${pkgs.runtimeShell} -c 'until [ -S %t/rex/server.sock ]; do sleep 0.1; done'";
+      };
+    };
+  };
 in
 {
-  inherit serve;
+  inherit serve server;
 
   mkSessionsTest =
     {
@@ -66,9 +90,10 @@ in
       testScript,
       serverFlags ? "",
       extraMachineConfig ? { },
+      otherNodes ? { },
     }:
     mkTest {
-      inherit name;
+      inherit name otherNodes;
       # 16:10, so `layout = "auto"` tiles columns.
       resolution = {
         width = 1280;
@@ -78,8 +103,6 @@ in
       memorySize = 4096;
       cores = 4;
       packages = [
-        rex.packages.${pkgs.stdenv.hostPlatform.system}.default
-        agent
         pkgs.foot
       ]
       ++ map app [
@@ -88,7 +111,10 @@ in
         "blue"
       ];
       extraMachineConfig = {
-        imports = [ extraMachineConfig ];
+        imports = [
+          extraMachineConfig
+          (server serverFlags)
+        ];
         programs.springchick.settings = {
           keybinds.binding = [
             {
@@ -98,26 +124,9 @@ in
             }
           ];
         };
-        systemd.services.site = {
-          wantedBy = [ "multi-user.target" ];
-          serviceConfig.ExecStart = "${pkgs.darkhttpd}/bin/darkhttpd ${site} --port 8000 --addr 127.0.0.1";
-        };
-        systemd.user.services = {
-          rex = {
-            # A terminal's commands need the login PATH.
-            enableDefaultPath = false;
-            serviceConfig = {
-              ExecStart = serve {
-                listen = "127.0.0.1:7298";
-                flags = serverFlags;
-              };
-              ExecStartPost = "${pkgs.runtimeShell} -c 'until [ -S %t/rex/server.sock ]; do sleep 0.1; done'";
-            };
-          };
-          springchick = {
-            wants = [ "rex.service" ];
-            after = [ "rex.service" ];
-          };
+        systemd.user.services.springchick = {
+          wants = [ "rex.service" ];
+          after = [ "rex.service" ];
         };
       };
       testScript = builtins.readFile ./sessions.py + testScript;
