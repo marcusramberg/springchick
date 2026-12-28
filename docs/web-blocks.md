@@ -268,7 +268,8 @@ build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
 - A page can draw a copy of webxy's drawer but nothing above itself, so the
   drawer starts inside the address bar, joined to its key button. In a window
   too narrow for that it is a sheet at the foot, over a shade that covers the
-  address bar too. A page that has the whole screen loses it as the drawer opens.
+  address bar too. A page that has the whole screen loses it as the drawer opens,
+  and gets none while it is open.
 - A page decides when a passkey is asked for. So neither a key nor a finger does
   anything in the half second after the question or what can be chosen changes,
   and an offer to save leaves the keyboard with the page until `Ctrl+Shift+L`.

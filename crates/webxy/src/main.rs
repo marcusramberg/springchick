@@ -2061,7 +2061,11 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         page,
         #[upgrade_or]
         false,
-        move |_| {
+        move |view| {
+            if vault::is_asking(id) {
+                vault::keep_small(view);
+                return true;
+            }
             head.set_visible(false);
             page.add_css_class("fullscreen");
             false

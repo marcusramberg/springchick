@@ -131,6 +131,22 @@ fn close(window: Window, said: &str) {
     }
 }
 
+/// A page that is refused the whole screen goes on as if it had it.
+pub fn keep_small(view: &webkit::WebView) {
+    let leave = "document.exitFullscreen()";
+    view.evaluate_javascript(
+        leave,
+        Some(WORLD),
+        None,
+        gtk::gio::Cancellable::NONE,
+        |_| {},
+    );
+}
+
+pub fn is_asking(window: Window) -> bool {
+    ALL.with_borrow(|all| all.open.contains_key(&window))
+}
+
 fn cancel(window: Window) {
     close(window, &refused(NOT_ALLOWED));
 }

@@ -22,6 +22,7 @@ let
         s: () => video.play(),
         v: () => setTimeout(() => (video.volume /= 2), 2500),
         f: () => video.parentElement.requestFullscreen(),
+        w: () => setTimeout(key.f, 2000),
         g: () => document.exitFullscreen(),
         p: () => video.requestPictureInPicture(),
       };
@@ -158,6 +159,18 @@ mkSessionsTest {
         is_now(inside)
         desktop("key Escape")
         tap(400, 700)
+
+    with subtest("a page gets no whole screen while it asks, and gets it after"):
+        desktop("key w")
+        chord("Control_L", "Shift_L", "l")
+        time.sleep(4)
+        assert title().split()[1] == inside, title()
+        desktop("key Escape")
+        tap(400, 700)
+        desktop("key f")
+        is_now("1280x800")
+        desktop("key g")
+        is_now(inside)
 
     with subtest("Alt+P floats the video over the desktop, and it is no window of a workspace"):
         chord("Alt_L", "p")
