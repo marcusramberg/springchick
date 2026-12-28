@@ -788,6 +788,7 @@ impl Desk {
                 }
             }
             Msg::Said(wire::Said::New { id, url }) => self.another(id, url),
+            Msg::Said(wire::Said::Popup { id, from }) => self.popped_up(id, from),
             Msg::Said(wire::Said::End { id }) => self.ended(id),
             Msg::News(server, news) => self.news(&server, news),
             Msg::Missed(id, url) => self.go(id, url),
@@ -930,6 +931,18 @@ impl Desk {
             let made = rex.add(url.as_deref(), opener);
             let _ = hears.send(Msg::Added(from, opener, made));
         });
+    }
+
+    fn popped_up(&mut self, id: wire::Window, from: wire::Window) {
+        if self.closing {
+            return self.tell(&wire::Told::Close { id });
+        }
+        let shown = Shown {
+            asker: Asker::Window(from),
+            block: None,
+            open: true,
+        };
+        self.windows.entry(id).or_insert(shown);
     }
 
     fn added(
@@ -1659,6 +1672,7 @@ struct Drawn {
 struct Stage {
     set: Option<Set>,
     storage: String,
+    popups: wire::Window,
     windows: HashMap<wire::Window, Drawn>,
 }
 
@@ -1945,6 +1959,82 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         .vexpand(true)
         .hexpand(true)
         .build();
+    let (window, field) = frame(id, &app, near, &view, block);
+    let to = if block {
+        block::page_url(url)
+    } else {
+        destination(url)
+    };
+    let kept = block && !session.is_empty() && restore(&view, session);
+    let current = kept
+        .then(|| view.back_forward_list()?.current_item())
+        .flatten();
+    match (current, to) {
+        (Some(item), Some(to)) if item.uri().as_deref() == Some(to.as_str()) => {
+            view.go_to_back_forward_list_item(&item);
+        }
+        (_, Some(to)) if to != HOME => view.load_uri(&to),
+        _ => {
+            view.load_uri(HOME);
+            field.grab_focus();
+        }
+    }
+    if !token.is_empty() {
+        window.set_startup_id(token);
+    }
+    window.present();
+}
+
+/// The view a script's `window.open` gets. Only a related view has the page
+/// that opened it as its `window.opener`, which a login's popup answers to.
+fn open_popup(from: wire::Window, opener: &webkit::WebView) -> Option<webkit::WebView> {
+    let (id, app, near) = STAGE.with_borrow_mut(|stage| {
+        let set = stage.set.as_ref()?;
+        let (app, near) = (set.app.clone(), set.near.clone());
+        stage.popups += 1;
+        Some((wire::POPUPS + stage.popups, app, near))
+    })?;
+    let view = webkit::WebView::builder()
+        .related_view(opener)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let (window, _) = frame(id, &app, near, &view, false);
+    view.connect_ready_to_show(glib::clone!(
+        #[weak]
+        window,
+        move |view| {
+            // The engine says a popup has a toolbar whatever the script asked.
+            let size = view.window_properties().map(|asked| asked.geometry());
+            if let Some(size) = size.filter(|size| size.width() > 0 && size.height() > 0) {
+                window.set_default_size(size.width(), size.height());
+                let parent =
+                    STAGE.with_borrow(|stage| stage.windows.get(&from).map(|w| w.window.clone()));
+                window.set_transient_for(parent.as_ref());
+            }
+            say(&wire::Said::Popup { id, from });
+            window.present();
+        }
+    ));
+    view.connect_close(glib::clone!(
+        #[weak]
+        window,
+        move |_| {
+            // GTK's `close` does nothing to a window that was never shown.
+            farewell(id);
+            window.destroy();
+        }
+    ));
+    Some(view)
+}
+
+fn frame(
+    id: wire::Window,
+    app: &gtk::Application,
+    near: Near,
+    view: &webkit::WebView,
+    block: bool,
+) -> (gtk::ApplicationWindow, gtk::Entry) {
     view.connect_web_process_terminated(|view, why| {
         let over = why == webkit::WebProcessTerminationReason::ExceededMemoryLimit;
         let at = view.uri().unwrap_or_default();
@@ -1999,11 +2089,11 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     page.add_css_class("webxy-page");
     page.set_overflow(gtk::Overflow::Hidden);
-    page.append(&view);
+    page.append(view);
     column.append(&page);
 
     let window = gtk::ApplicationWindow::builder()
-        .application(&app)
+        .application(app)
         .title("Web")
         .decorated(false)
         .css_classes(["webxy"])
@@ -2048,7 +2138,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             forward.set_sensitive(view.can_go_forward());
         }
     );
-    steps(&view);
+    steps(view);
     view.connect_uri_notify(glib::clone!(
         #[weak]
         field,
@@ -2084,10 +2174,13 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     ));
     // The binding's `connect_create` cannot answer with no view.
     view.connect_local("create", false, move |values| {
-        let asked = values
-            .get(1)
-            .and_then(|action| action.get::<webkit::NavigationAction>().ok())
-            .and_then(|mut action| action.request()?.uri());
+        let view = values.first()?.get::<webkit::WebView>().ok()?;
+        let mut action = values.get(1)?.get::<webkit::NavigationAction>().ok()?;
+        if action.navigation_type() != webkit::NavigationType::LinkClicked {
+            let popup = open_popup(id, &view).map(|view| view.upcast::<gtk::Widget>());
+            return Some(popup.to_value());
+        }
+        let asked = action.request().and_then(|request| request.uri());
         if let Some(url) = asked.and_then(|url| block::page_url(&url)) {
             say(&wire::Said::New { id, url: Some(url) });
         }
@@ -2196,29 +2289,10 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         glib::Propagation::Proceed
     });
 
-    let to = if block {
-        block::page_url(url)
-    } else {
-        destination(url)
-    };
-    let kept = block && !session.is_empty() && restore(&view, session);
-    let current = kept
-        .then(|| view.back_forward_list()?.current_item())
-        .flatten();
-    match (current, to) {
-        (Some(item), Some(to)) if item.uri().as_deref() == Some(to.as_str()) => {
-            view.go_to_back_forward_list_item(&item);
-        }
-        (_, Some(to)) if to != HOME => view.load_uri(&to),
-        _ => {
-            view.load_uri(HOME);
-            field.grab_focus();
-        }
-    }
     STAGE.with_borrow_mut(|stage| {
         let drawn = Drawn {
             window: window.clone(),
-            view,
+            view: view.clone(),
             label,
             server: String::new(),
             asked: String::new(),
@@ -2226,10 +2300,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         };
         stage.windows.insert(id, drawn);
     });
-    if !token.is_empty() {
-        window.set_startup_id(token);
-    }
-    window.present();
+    (window, field)
 }
 
 #[cfg(test)]
@@ -2722,6 +2793,29 @@ mod tests {
         desk.take(new(3));
         assert_eq!(desk.windows.len(), 0);
         assert_eq!(next_line(&mut told), "");
+        assert!(desk.child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_popup_keeps_the_host_after_the_window_that_opened_it_and_until_it_closes() {
+        let (mut desk, mut told) = desk();
+        desk.served = true;
+        desk.plain(1, Asker::Window(0), String::new(), None);
+        next_line(&mut told);
+        let id = wire::POPUPS + 1;
+        desk.take(Msg::Said(wire::Said::Popup { id, from: 1 }));
+        desk.take(Msg::Said(wire::Said::End { id: 1 }));
+        assert!(!desk.finished(HOST_IDLE));
+        desk.take(Msg::Said(wire::Said::End { id }));
+        assert!(desk.finished(HOST_IDLE));
+
+        desk.closing = true;
+        desk.take(Msg::Said(wire::Said::Popup { id, from: 1 }));
+        assert_eq!(
+            wire::told(&next_line(&mut told)),
+            Some(wire::Told::Close { id })
+        );
+        desk.close();
         assert!(desk.child.wait().unwrap().success());
     }
 

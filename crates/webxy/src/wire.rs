@@ -22,6 +22,9 @@ pub enum Reply {
 
 pub type Window = u64;
 
+/// The host numbers its windows from 1, the drawing process its popups from here.
+pub const POPUPS: Window = 1 << 32;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Told {
@@ -65,6 +68,10 @@ pub enum Said {
         id: Window,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+    },
+    Popup {
+        id: Window,
+        from: Window,
     },
     End {
         id: Window,

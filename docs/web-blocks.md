@@ -470,6 +470,11 @@ ever given to it.
   springchick answers on its socket (`$SPRINGCHICK_IPC_SOCK`, else
   `$XDG_RUNTIME_DIR/springchick-ipc.sock`). If Rex refuses, the window says so
   under its address field and nothing opens.
+- A window a script opens (`window.open`, a form with a target) is no block:
+  the page that opened it holds on to it, and a login's popup answers its
+  opener and closes itself, which only a view of the same engine process can.
+  It is not kept with the session. One asked for with a size is a dialog of
+  the window it came from.
 - The host presents a new window with the token the `webxy` that was run
   sends along: `XDG_ACTIVATION_TOKEN`, else under springchick the answer to
   `springchick token`. That is how a compositor knows whose window it is
