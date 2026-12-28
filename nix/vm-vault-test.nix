@@ -72,5 +72,15 @@ mkTest {
     # It ends with its core, and comes back.
     machine.succeed("pkill -KILL -f '[/]webxy-vault-core'")
     machine.wait_until_succeeds("pgrep -f '[/]webxy-vault-core'", timeout=30)
+
+    # A login with the vault there: the agent comes up knowing the display.
+    machine.shutdown()
+    machine.start()
+    machine.wait_until_succeeds(f"{CTL} is-active springchick.service", timeout=90)
+    machine.wait_until_succeeds(f"test -S {RUN}/webxy/vault.sock", timeout=30)
+    machine.succeed(f"{IPC} open pwdxy-window")
+    machine.wait_until_succeeds(f"{IPC} windows | grep -q Passwords", timeout=30)
+    pid = machine.succeed(WINDOW).strip()
+    machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -q '^PATH=.*/run/current-system/sw/bin'")
   '';
 }

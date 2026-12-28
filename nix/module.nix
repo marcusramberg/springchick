@@ -294,6 +294,9 @@ in
     systemd.user.services.webxy-vaultd = lib.mkIf cfg.vault.enable {
       description = "the vault for webxy's passwords and passkeys";
       wantedBy = [ "springchick.service" ];
+      # The Passwords window has the agent's environment: its display and PATH.
+      after = [ "springchick.service" ];
+      enableDefaultPath = false;
       unitConfig.ConditionPathExists = cfg.vault.file;
       serviceConfig = {
         ExecStart = ''${cfg.package}/bin/webxy-vaultd --vault "${cfg.vault.file}"'';
