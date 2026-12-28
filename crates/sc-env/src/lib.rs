@@ -61,6 +61,24 @@ pub fn runtime_dir_or_tmp<S: Into<OsString>>(env: impl Fn(&'static str) -> Optio
 /// How long an activation token is good, and a launch waits for its window.
 pub const TOKEN_LIFE: Duration = Duration::from_secs(120);
 
+/// What carries a launch's activation token, the one to go by first.
+pub const LAUNCH: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+
+/// What a process was started with as `key`, by its `/proc/<pid>/environ`.
+/// An empty value is none.
+pub fn started_with<'a>(environ: &'a [u8], key: &str) -> Option<&'a str> {
+    environ
+        .split(|byte| *byte == 0)
+        .filter_map(|var| std::str::from_utf8(var).ok())
+        .find_map(|var| var.strip_prefix(key)?.strip_prefix('='))
+        .filter(|value| !value.is_empty())
+}
+
+/// The activation token a process was started with, by its `environ`.
+pub fn launch_token(environ: &[u8]) -> Option<&str> {
+    LAUNCH.iter().find_map(|key| started_with(environ, key))
+}
+
 /// Seconds since 1970.
 pub fn unix_secs() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -129,6 +147,32 @@ mod tests {
             dirs,
             ["/data", "/usr/local/share", "/usr/share"].map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn what_a_process_was_started_with_is_read_by_its_whole_name() {
+        let environ = b"HOME=/home/me\0REX_BLOCK=block:01a2\0PATH=/bin\0";
+        assert_eq!(started_with(environ, "REX_BLOCK"), Some("block:01a2"));
+        assert_eq!(started_with(environ, "REX"), None);
+        assert_eq!(
+            started_with(b"REX_BLOCKS=x\0REX_BLOCK=\0", "REX_BLOCK"),
+            None
+        );
+        assert_eq!(started_with(b"", "REX_BLOCK"), None);
+    }
+
+    #[test]
+    fn a_launch_s_token_is_the_activation_token_else_the_startup_id() {
+        let both = b"DESKTOP_STARTUP_ID=old\0XDG_ACTIVATION_TOKEN=tok =\"odd\"\0";
+        assert_eq!(launch_token(both), Some("tok =\"odd\""));
+        assert_eq!(
+            launch_token(b"DESKTOP_STARTUP_ID=sn-7\0A=b\0"),
+            Some("sn-7")
+        );
+        let empty = b"XDG_ACTIVATION_TOKEN=\0DESKTOP_STARTUP_ID=sn-7\0";
+        assert_eq!(launch_token(empty), Some("sn-7"));
+        let others = b"MY_XDG_ACTIVATION_TOKEN=x\0XDG_ACTIVATION_TOKENS=y\0";
+        assert_eq!(launch_token(others), None);
     }
 
     #[test]

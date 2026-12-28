@@ -97,13 +97,13 @@ pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<String>) ->
     }
 }
 
-/// The Rex block a process's environment (`/proc/<pid>/environ`) names.
-fn rex_block(environ: &[u8]) -> Option<&str> {
-    environ
-        .split(|&b| b == 0)
-        .find_map(|var| var.strip_prefix(b"REX_BLOCK="))
-        .and_then(|v| std::str::from_utf8(v).ok())
-        .filter(|v| !v.is_empty())
+fn environ(pid: u32) -> Option<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/environ")).ok()
+}
+
+/// The activation token process `pid` was started with.
+pub fn token_of(pid: u32) -> Option<String> {
+    sc_env::launch_token(&environ(pid)?).map(str::to_owned)
 }
 
 /// Whether two processes run one program, by its name.
@@ -119,9 +119,10 @@ pub fn is_running(pid: u32) -> bool {
 /// The Rex block process `pid` runs in. The desktop's own, when it was
 /// started in one, is every launched app's too and says nothing.
 pub fn block_of(pid: u32) -> Option<String> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let environ = environ(pid)?;
     let ours = std::env::var("REX_BLOCK").ok();
-    let block = rex_block(&environ).filter(|block| Some(*block) != ours.as_deref())?;
+    let block = sc_env::started_with(&environ, "REX_BLOCK");
+    let block = block.filter(|block| Some(*block) != ours.as_deref())?;
     Some(block.to_owned())
 }
 
@@ -269,32 +270,36 @@ mod tests {
         assert_eq!(inside, [600, 500, 400]);
     }
 
+    /// A child has its program's name and environment a moment after `spawn`
+    /// returns, and surely once it has answered.
+    fn cat(token: Option<&str>) -> std::process::Child {
+        use std::io::{Read, Write};
+        use std::process::{Command, Stdio};
+        let mut cat = Command::new("cat");
+        for key in sc_env::LAUNCH {
+            cat.env_remove(key);
+        }
+        cat.envs(token.map(|token| (sc_env::LAUNCH[0], token)));
+        let pipe = Stdio::piped;
+        let mut child = cat.stdin(pipe()).stdout(pipe()).spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"?").unwrap();
+        child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+        child
+    }
+
     #[test]
-    fn the_rex_block_is_read_from_the_environment() {
-        let env = b"HOME=/home/me\0REX_BLOCK=block:01a2\0PATH=/bin\0";
-        assert_eq!(rex_block(env), Some("block:01a2"));
-        assert_eq!(rex_block(b"REX_BLOCKS=x\0REX_BLOCK=\0"), None);
-        assert_eq!(rex_block(b""), None);
+    fn a_process_s_token_is_the_one_it_was_started_with() {
+        let (mut launched, mut other) = (cat(Some("tok")), cat(None));
+        assert_eq!(token_of(launched.id()).as_deref(), Some("tok"));
+        assert_eq!(token_of(other.id()), None);
+        launched.wait().unwrap();
+        other.wait().unwrap();
+        assert_eq!(token_of(launched.id()), None, "it is not there any more");
     }
 
     #[test]
     fn a_program_is_the_same_in_every_process_that_runs_it() {
-        use std::io::{Read, Write};
-        use std::process::{Command, Stdio};
-        // A child has its program's name a moment after `spawn` returns, and
-        // surely once it has answered.
-        let cat = || {
-            let pipe = Stdio::piped;
-            let mut child = Command::new("cat")
-                .stdin(pipe())
-                .stdout(pipe())
-                .spawn()
-                .unwrap();
-            child.stdin.as_mut().unwrap().write_all(b"?").unwrap();
-            child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
-            child
-        };
-        let (mut a, mut b) = (cat(), cat());
+        let (mut a, mut b) = (cat(None), cat(None));
         let (one, other) = (a.id(), b.id());
         assert!(same_program(one, other));
         assert!(!same_program(one, std::process::id()));

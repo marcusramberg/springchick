@@ -19,7 +19,6 @@ use crate::private;
 use crate::wire::{self, Reply, Request};
 
 pub const HOST: &str = "WEBXY_HOST";
-pub const LAUNCH: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
 pub const WAITS: Duration = Duration::from_secs(sc_env::TOKEN_LIFE.as_secs() - 20);
 const HOST_ENDS: Duration = Duration::from_secs(45);
 const ASKS: Duration = Duration::from_secs(5);
@@ -186,7 +185,7 @@ fn start(sock: &Path, log: &Path, asked: &Asked) -> Result<(Child, u64), String>
         .stdout(to.try_clone().map_err(fail)?)
         .stderr(to)
         .process_group(0);
-    for name in LAUNCH {
+    for name in sc_env::LAUNCH {
         command.env_remove(name);
     }
     for (name, value) in &asked.environment {

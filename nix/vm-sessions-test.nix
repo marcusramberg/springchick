@@ -83,10 +83,11 @@ mkSessionsTest {
     with subtest("terminals and pages are back after a restart, each on its own workspace"):
         close("red")
         carry("one", "down")
-        page("two")
+        opened("two", lambda: type_in("right", f"webxy {SITE}/two.html"))
         agree(2)
         restart()
-        follows_its_block("one")
+        for name in ["one", "two"]:
+            follows_its_block(name)
 
     with subtest("a session the person starts has a terminal, with local_terminals = false too"):
         ours = "~/.config/springchick"

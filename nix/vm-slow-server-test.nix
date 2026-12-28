@@ -113,6 +113,16 @@ mkSessionsTest {
         signal("pipe", "USR2")
         stays(["shell"], seconds=8)
 
+    with subtest("a link opens all the same, in a window that is no page, and only once"):
+        signal("pipe", "USR1")
+        background(f"webxy {SITE}/one.html")
+        wait("its window", lambda: workspaces() == [["shell", "one"]])
+        signal("pipe", "USR2")
+        # An app's block has its title, and a page nothing here opened a `?`.
+        stays(["shell", "one"], seconds=8)
+        close("one")
+        stays(["shell"])
+
     with subtest("a title that changes while the block is being made is the block's too"):
         signal("rex", "STOP")
         background("foot --title=early sh -c 'sleep 0.5; printf \"\\033]2;late\\007\"; sleep 6000'")

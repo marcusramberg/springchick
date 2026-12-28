@@ -597,15 +597,16 @@ impl State {
         };
         let (kind, mut label) = (what.kind(), String::new());
         match what {
-            What::Shell { .. } | What::Page { reply: None, .. } => {}
+            What::Shell { .. } => {}
             What::App(app) => {
                 self.record_launch(&app.id);
                 label = app.id;
             }
-            What::Page {
-                reply: Some(reply), ..
-            } => {
-                let _ = reply.send(format!("ok {block}\n"));
+            What::Page { reply, .. } => {
+                self.record_launch(sc_rex::page::PROGRAM);
+                if let Some(reply) = reply {
+                    let _ = reply.send(format!("ok {block}\n"));
+                }
             }
         }
         self.know_block(&session, &block, label, kind);

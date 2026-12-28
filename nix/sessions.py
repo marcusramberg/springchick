@@ -8,6 +8,7 @@ SITE = "http://127.0.0.1:8000"
 SERVER = "unix:///run/user/1000/rex/server.sock"
 APP = "com.fjordxy.wayland.window"
 SHELL = "com.superlogical.terminal.shell"
+PAGE = "com.fjordxy.web.page"
 
 # A window is known by its title, and the block of a terminal or a page by what
 # it was opened as here. One that nothing here opened is a `?`.
@@ -83,6 +84,11 @@ def has(name: str) -> bool:
 
 def block(name: str) -> str:
     return next(id for id, called in blocks.items() if called == name)
+
+
+def is_page(name: str) -> bool:
+    held = [block for session in on_server() for block in session]
+    return [b["flavor"] for b in held if blocks.get(b["block_id"]) == name] == [PAGE]
 
 
 def wait(what: str, holds: Callable[[], bool], seconds: float = 20) -> None:

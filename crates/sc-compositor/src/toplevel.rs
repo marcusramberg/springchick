@@ -13,6 +13,7 @@ use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgTople
 
 use sc_shell_model::persist;
 
+use sc_rex::page;
 use sc_rex::place::Shown;
 use sc_rex::view::Kind;
 use tracing::{info, warn};
@@ -188,7 +189,7 @@ impl State {
     /// The browser opens it after all when no page comes of it.
     pub(crate) fn open_url(&mut self, url: &str, opening: Opening) {
         let browser = self.browser_for(url);
-        let page = browser.is_some_and(|entry| sc_rex::page::is_browser(&entry.id));
+        let page = browser.is_some_and(|entry| page::is_browser(&entry.id));
         if !page || self.rex_page(url, None, opening.clone()).is_err() {
             self.browse(url, opening);
         }
@@ -212,7 +213,10 @@ impl State {
             return;
         };
         self.thaw_instances(&entry.id);
-        let command = sc_catalog::open_url_command(&entry, url);
+        let mut command = sc_catalog::open_url_command(&entry, url);
+        if let Some(webxy) = command.as_mut().filter(|_| page::is_browser(&entry.id)) {
+            webxy.argv.push(page::WINDOW.to_owned());
+        }
         self.launch_with(&entry, command, &entry.id, opening);
     }
 
@@ -325,7 +329,8 @@ impl State {
         for i in (0..self.launching.len()).rev() {
             let l = &mut self.launching[i];
             let child = provenance::Child::of(&mut l.child);
-            if provenance::over(l.started.elapsed(), child, l.block.is_some()) {
+            let page = l.block.is_some() || page::is_browser(&l.app_id);
+            if provenance::over(l.started.elapsed(), child, page) {
                 self.end_launch(i);
             }
         }
@@ -416,6 +421,7 @@ impl State {
             l.app_id
         });
         let claimed_app_id = match kept {
+            Some((_, Kind::Web)) => Some(page::PROGRAM.to_owned()),
             Some(_) => Some(crate::rex::REX_APP_ID.to_owned()),
             None => claimed_app_id,
         };

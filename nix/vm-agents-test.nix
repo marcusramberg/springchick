@@ -58,8 +58,10 @@ mkSessionsTest {
     }
 
     def by(who, way):
-        """That one opens the window of that name, in that way."""
+        """That one opens the window of that name, in that way. One with an
+        address is a page of the session."""
         opened(way, lambda: type_in(who, WAYS[way].format(url=f"{SITE}/{way}.html")))
+        assert is_page(way) == ("{url}" in WAYS[way]), sessions()
 
     def another(name):
         """A window of the one process that has all of these."""
@@ -114,6 +116,7 @@ mkSessionsTest {
             opened("two", lambda: (chord("Shift_L", "Return"), *map(focus, goes_on)))
             stays(["shell", "one", "bot", "two", "red"], seconds=1)
             assert front() == before, front()
+            assert is_page("two")
             close("two")
             desktop("omnibar notices")
             chord("Control_L", "d")
@@ -170,6 +173,34 @@ mkSessionsTest {
         window("late")
         time.sleep(1)
         assert (front(), "closed" in desktop("sheet")) == ("", False), front()
+
+    with subtest("the browser opens on a page, and comes forward with the one that is open"):
+        for name in ["one", "three"]:
+            if has(name):
+                close(name)
+                wait(f"{name} is gone", lambda: not has(name))
+        focus("shell")
+        opened("Web", lambda: desktop("open webxy"))
+        assert is_page("Web") and front() == "Web", front()
+        focus("shell")
+        held = ids()
+        desktop("open webxy")
+        wait("it is in front", lambda: front() == "Web")
+        assert ids() == held, sessions()
+
+    with subtest("a window that is told to be one is no page"):
+        focus("shell")
+        type_in("shell", f"webxy --window {SITE}/one.html")
+        window("one")
+        assert front() == "one", front()
+        wait("its block is an app's", lambda: any("one" in names for names in sessions()))
+        close("one")
+
+    with subtest("a page asked for while the screen is locked is there when it is not"):
+        desktop("run lock")
+        machine.wait_until_succeeds("journalctl -b | grep -q 'session locked$'", timeout=60)
+        opened("two", lambda: type_in("shell", f"webxy {SITE}/two.html"))
+        assert is_page("two")
 
     nothing_crashed()
   '';

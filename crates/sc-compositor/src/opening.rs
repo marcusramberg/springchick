@@ -150,6 +150,14 @@ impl State {
         self.opening_by(self.origin_of_pid(pid), false)
     }
 
+    /// For the page process `pid` asks for: as the token it was started with
+    /// has a window open, if that says.
+    pub(crate) fn opening_of_page(&self, pid: Option<u32>) -> Opening {
+        let token = pid.and_then(provenance::token_of);
+        let said = token.and_then(|token| self.opening_by_token(&token.into()));
+        said.unwrap_or_else(|| self.opening_for(pid))
+    }
+
     /// For what `by` asks for now, or the person by a `press` in it. What
     /// nobody known asks for is the person's.
     pub(crate) fn opening_by(&self, by: Origin, press: bool) -> Opening {
@@ -277,11 +285,15 @@ impl State {
         last.map(|(id, _)| id)
     }
 
+    fn opening_by_token(&self, token: &XdgActivationToken) -> Option<Opening> {
+        let data = self.xdg_activation_state.data_for_token(token)?;
+        data.user_data.get::<Opening>().cloned()
+    }
+
     /// How the one window a token is for is to open, when the token says.
     pub(crate) fn spend(&mut self, token: &str) -> Option<Opening> {
         let token = XdgActivationToken::from(token.to_owned());
-        let data = self.xdg_activation_state.data_for_token(&token)?;
-        let opening = data.user_data.get::<Opening>().cloned();
+        let opening = self.opening_by_token(&token);
         self.xdg_activation_state.remove_token(&token);
         opening
     }

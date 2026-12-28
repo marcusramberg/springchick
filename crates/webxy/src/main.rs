@@ -39,12 +39,17 @@ use webxy_way::{Pin, Relay};
 use webxy_state::{HEX64, NO_CERTIFICATE};
 
 const USAGE: &str = "\
-usage: webxy [--proxy HOST:PORT] [--token TOKEN] [--pin PIN] [--take] [ADDRESS]
+usage: webxy [--window] [--proxy HOST:PORT] [--token TOKEN] [--pin PIN]
+             [--take] [ADDRESS]
        webxy --block block:ID [--server ENDPOINT]
 
 A browser window whose cookies and site storage are kept by a webxy-proxy.
-One machine at a time has what sites store.
+One machine at a time has what sites store. On springchick it is a page of
+the workspace's Rex session, which is back after a restart.
 
+  --window   open a window that no session keeps. --proxy, --token, --pin,
+             --take and $WEBXY_PROXY do so too, as does webxy where no page
+             can be made.
   --proxy    the profile's webxy-proxy (default: $WEBXY_PROXY, or
              127.0.0.1:7298). With neither given, a proxy is started on this
              machine if none runs here, and left running.
@@ -57,8 +62,9 @@ One machine at a time has what sites store.
              you give the token.
   --take     take the site storage from a window that has it on another
              machine. What that window stored since it opened is lost.
-  --block    be the window of this web block of a Rex server. --proxy,
-             --token, --pin, --take and an address do not go with it.
+  --block    be the window of this web block of a Rex server. --window,
+             --proxy, --token, --pin, --take and an address do not go
+             with it.
   --server   the block's Rex server (default: $REX_SERVER, or rex's own).
              The rex that is run is $WEBXY_REX, or the one on PATH.
 ";
@@ -105,6 +111,7 @@ struct Args {
     pin: Option<String>,
     address: Option<String>,
     block: Option<block::Ids>,
+    page: bool,
 }
 
 fn proxy_address(given: &str) -> Result<String, String> {
@@ -142,10 +149,14 @@ fn parse(
         pin: None,
         address: None,
         block: None,
+        page: false,
     };
     let (mut block, mut on, mut plain) = (None, None, None);
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--window" => {
+                plain.get_or_insert("--window");
+            }
             "--proxy" => {
                 out.proxy = it.next().ok_or("--proxy needs a value")?;
                 out.local = false;
@@ -167,20 +178,18 @@ fn parse(
             "--server" => on = Some(it.next().ok_or("--server needs a value")?),
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("unknown argument {other}")),
-            other => {
-                out.address = Some(other.to_owned());
-                plain.get_or_insert("an address");
-            }
+            other => out.address = Some(other.to_owned()),
         }
     }
     let Some(block) = block else {
         if on.is_some() {
             return Err("--server goes with --block".to_owned());
         }
+        out.page = out.local && plain.is_none();
         out.proxy = proxy_address(&out.proxy)?;
         return Ok(out);
     };
-    if let Some(plain) = plain {
+    if let Some(plain) = plain.or(out.address.is_some().then_some("an address")) {
         return Err(format!("{plain} does not go with --block"));
     }
     let ids = block::Ids {
@@ -1186,7 +1195,7 @@ fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
 fn kept_from_engine(name: &str) -> bool {
     name.starts_with("REX_")
         || [block::REX_ENV, host::HOST, "WEBXY_PROXY", PIN].contains(&name)
-        || host::LAUNCH.contains(&name)
+        || sc_env::LAUNCH.contains(&name)
 }
 
 fn serve(
@@ -1418,36 +1427,45 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, held: Option<u64>) 
     main_loop.run();
 }
 
-/// GDK takes a launch's variables out of the environment as its library is
-/// loaded, so `environ` is `/proc/self/environ`.
-fn started_with<'a>(environ: &'a [u8], name: &str) -> Option<&'a str> {
-    environ
-        .split(|byte| *byte == 0)
-        .filter_map(|var| std::str::from_utf8(var).ok())
-        .find_map(|var| var.strip_prefix(name)?.strip_prefix('='))
-        .filter(|value| !value.is_empty())
+fn on_springchick(environ: &[u8]) -> bool {
+    let display = sc_env::started_with(environ, "WAYLAND_DISPLAY");
+    display.is_none_or(|display| display.contains("springchick-"))
 }
 
 fn token(environ: &[u8], springchick: impl FnOnce() -> Option<String>) -> String {
-    let mut launch = host::LAUNCH.iter();
-    let given = launch.find_map(|name| started_with(environ, name));
+    let given = sc_env::launch_token(environ).map(str::to_owned);
     // A token is good only with the compositor that made it.
-    let on_springchick = started_with(environ, "WAYLAND_DISPLAY")
-        .is_none_or(|display| display.contains("springchick-"));
     given
-        .map(str::to_owned)
-        .or_else(|| on_springchick.then(springchick)?)
+        .or_else(|| on_springchick(environ).then(springchick)?)
         .unwrap_or_default()
+}
+
+/// Whether springchick opens `typed` as a page of a Rex session.
+fn is_page(typed: Option<&str>, ask: impl FnOnce(&str) -> Result<String, String>) -> bool {
+    let url = destination(typed.unwrap_or_default());
+    let asked = format!("page {}", url.as_deref().unwrap_or(HOME));
+    let Ok(answer) = ask(&asked) else {
+        return false;
+    };
+    let made = block::opened(&answer).is_ok();
+    if !made {
+        note!("{}", no_page(&answer));
+    }
+    made
+}
+
+fn no_page(answer: &str) -> String {
+    let why = answer.strip_prefix("err ").unwrap_or(answer).trim();
+    format!("webxy: springchick made no page, so a restart loses this window: {why}")
 }
 
 fn springchick_answers() -> bool {
     UnixStream::connect(sc_ipc::socket_path()).is_ok()
 }
 
-fn asked(args: &Args) -> Result<host::Asked, String> {
-    let environ = std::fs::read("/proc/self/environ").unwrap_or_default();
+fn asked(args: &Args, environ: &[u8]) -> Result<host::Asked, String> {
     let request = wire::Request {
-        token: token(&environ, || sc_ipc::query("token")),
+        token: token(environ, || sc_ipc::query("token")),
         address: args.address.clone(),
         block: args.block.clone(),
         springchick: args.block.is_some() && springchick_answers(),
@@ -1484,11 +1502,18 @@ fn asked(args: &Args) -> Result<host::Asked, String> {
 }
 
 fn run(args: &Args) -> ExitCode {
+    // GDK takes a launch's variables out of the environment as its library
+    // is loaded.
+    let environ = std::fs::read("/proc/self/environ").unwrap_or_default();
+    let page = args.page && on_springchick(&environ);
+    if page && is_page(args.address.as_deref(), sc_ipc::send) {
+        return ExitCode::SUCCESS;
+    }
     let until = Instant::now() + host::WAITS;
     let window = private::runtime_dir()
         .and_then(|base| {
             let display = host::display(std::env::var_os);
-            let asked = asked(args)?;
+            let asked = asked(args, &environ)?;
             let stream = host::window(&base, &asked, &display, until)?;
             Ok((stream, host::log_path(&base, &asked.key)))
         })
@@ -2321,10 +2346,11 @@ mod tests {
     }
 
     #[test]
-    fn a_blocks_window_takes_no_address_proxy_token_pin_or_take() {
+    fn a_blocks_window_takes_no_address_and_nothing_of_another_window() {
         let line = format!("--block {BLOCK}");
         let alone = [
             "example.com",
+            "--window",
             "--proxy box:7298",
             "--token abc",
             "--pin abc",
@@ -2368,23 +2394,6 @@ mod tests {
     }
 
     #[test]
-    fn the_launchs_token_is_read_from_what_the_process_was_started_with() {
-        let launch = |environ: &[u8]| token(environ, || None);
-        let both = b"HOME=/home/fox\0DESKTOP_STARTUP_ID=old\0XDG_ACTIVATION_TOKEN=tok =\"odd\"\0";
-        assert_eq!(launch(both), "tok =\"odd\"");
-        assert_eq!(launch(b"DESKTOP_STARTUP_ID=sn-7\0A=b\0"), "sn-7");
-        assert_eq!(
-            launch(b"XDG_ACTIVATION_TOKEN=\0DESKTOP_STARTUP_ID=sn-7\0"),
-            "sn-7"
-        );
-        assert_eq!(
-            launch(b"MY_XDG_ACTIVATION_TOKEN=x\0XDG_ACTIVATION_TOKENS=y\0"),
-            ""
-        );
-        assert_eq!(launch(b""), "");
-    }
-
-    #[test]
     fn a_webxy_that_was_given_no_token_has_springchick_say_where_it_was_run() {
         let asked = || Some("theirs".to_owned());
         let shell = b"WAYLAND_DISPLAY=springchick-1\0REX_BLOCK=block:7\0";
@@ -2399,7 +2408,67 @@ mod tests {
             let environ = format!("WAYLAND_DISPLAY={display}\0");
             let asked = || panic!("asked on {display}");
             assert_eq!(token(environ.as_bytes(), asked), "");
+            assert!(!on_springchick(environ.as_bytes()));
         }
+        assert!(on_springchick(b"WAYLAND_DISPLAY=springchick-0\0"));
+        assert!(on_springchick(b"HOME=/home/fox\0"), "as from a service");
+    }
+
+    #[test]
+    fn a_webxy_is_a_page_unless_it_is_told_of_a_profile_or_to_be_a_window() {
+        let page = |line: &str, named: Option<&str>| parsed(line, named).unwrap().page;
+        assert!(page("", None));
+        assert!(page("example.com", None));
+        assert!(
+            page("example.com", Some("")),
+            "a name that is empty is none"
+        );
+        assert!(!page("example.com", Some("box:7298")));
+        for own in [
+            "--window",
+            "--proxy box:7298",
+            "--token t",
+            "--pin p",
+            "--take",
+        ] {
+            assert!(!page(own, None), "{own}");
+            assert!(!page(&format!("{own} example.com"), None), "{own}");
+            assert!(!page(&format!("example.com {own}"), None), "{own}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_asked_for_at_the_address_a_window_would_go_to() {
+        let asked = |typed: Option<&str>| {
+            let mut line = String::new();
+            let made = is_page(typed, |asks| {
+                asks.clone_into(&mut line);
+                Ok(format!("ok {BLOCK}"))
+            });
+            (made, line)
+        };
+        let page = |url: &str| (true, format!("page {url}"));
+        assert_eq!(asked(None), page("about:blank"));
+        assert_eq!(asked(Some("example.com")), page("https://example.com"));
+        assert_eq!(
+            asked(Some("two words")),
+            page("https://duckduckgo.com/?q=two%20words")
+        );
+        let nowhere = asked(Some("file:///etc/hostname"));
+        assert_eq!(nowhere, page("about:blank"));
+    }
+
+    #[test]
+    fn without_a_page_there_is_a_window() {
+        for answer in ["err no Rex session on this workspace", "ok locked", ""] {
+            assert!(!is_page(None, |_| Ok(answer.to_owned())), "{answer}");
+        }
+        assert!(!is_page(None, |_| Err("cannot connect".to_owned())));
+        assert_eq!(
+            no_page("err no Rex session on this workspace\n"),
+            "webxy: springchick made no page, so a restart loses this window: \
+             no Rex session on this workspace"
+        );
     }
 
     #[test]
@@ -3543,7 +3612,7 @@ mod tests {
     fn the_usage_names_every_argument_webxy_takes_and_no_other() {
         assert_eq!(
             flags(USAGE),
-            ["--block", "--pin", "--proxy", "--server", "--take", "--token"]
+            ["--block", "--pin", "--proxy", "--server", "--take", "--token", "--window"]
         );
         for flag in flags(USAGE) {
             let alone = parsed(flag, None);

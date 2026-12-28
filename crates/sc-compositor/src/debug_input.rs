@@ -579,6 +579,7 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
             | DebugCmd::Layout(_)
             | DebugCmd::Keyboard(_)
             | DebugCmd::Launch { .. }
+            | DebugCmd::Page(_)
             | DebugCmd::Token
     )
 }
@@ -664,7 +665,6 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
                 | DebugCmd::HostAdd(_)
                 | DebugCmd::HostForget(_)
                 | DebugCmd::Web(Some(_))
-                | DebugCmd::Page(_)
                 | DebugCmd::Omnibar(_)
         )
     {
@@ -999,7 +999,7 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             };
         }
         DebugCmd::Page(url) => {
-            let opening = state.opening_for(from);
+            let opening = state.opening_of_page(from);
             if let Err(why) = state.rex_page(&url, Some(reply.clone()), opening) {
                 let _ = reply.send(format!("err {why}\n"));
             }

@@ -28,7 +28,7 @@ use crate::state::State;
 use crate::ui_state::ToplevelId;
 use crate::workspaces::RowId;
 
-/// What every Rex block's window is a window of.
+/// What a terminal's window is a window of.
 pub(crate) const REX_APP_ID: &str = "rex";
 
 /// Everything a Rex thread tells the compositor.

@@ -4,6 +4,9 @@ use crate::proto::web::PAGE;
 
 pub const PROGRAM: &str = "webxy";
 
+/// Has it open a window that is no page of a session.
+pub const WINDOW: &str = "--window";
+
 pub fn is_browser(app: &str) -> bool {
     app == PROGRAM
 }

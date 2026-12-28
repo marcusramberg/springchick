@@ -61,7 +61,8 @@ if nothing answers there, starts the `webxy-proxy` beside it (else the one
 on `PATH`) and leaves it running (its messages go to
 `$XDG_RUNTIME_DIR/webxy/proxy.log`). So on one machine it is a browser like
 any other, and the same profile is there for another machine that forwards
-the port.
+the port. On springchick, `webxy` with no proxy named is a page of the
+workspace's session ("In springchick", below).
 
 Log in on one machine, open the site on the other, and it is logged in.
 
@@ -405,8 +406,8 @@ webxy --block block:UUID [--server ENDPOINT]
 `--server` is the block's Rex server as `rex -S` takes it; left out, it
 is `$REX_SERVER`, or rex's own. `webxy` is told no session: Rex takes a
 block's ID for the session that has the block now, so a page moved to
-another session is the same window. An address, `--proxy`, `--token`,
-`--pin` and `--take` do not go with `--block`: the block says them. `webxy`
+another session is the same window. An address, `--window`, `--proxy`,
+`--token`, `--pin` and `--take` do not go with `--block`. `webxy`
 speaks to Rex by running `rex` (`$WEBXY_REX` if set, else the one on
 `PATH`), never starting a server that is not there, and nothing secret is
 ever given to it.
@@ -497,9 +498,14 @@ browser is webxy (`webxy.desktop`, which the package installs for `http`
 and `https` links and nothing else), the address opens as a page of the
 workspace's session, on the side asked for. When the server makes no page
 (it has no `com.fjordxy.web` creator, or does not answer in five seconds),
-that is said and the address opens in a plain window of webxy. So does a link
-another program opens. `webxy` itself goes nowhere with a path or an address
-of another scheme (`file:`, `mailto:`): it is not searched for.
+that is said and the address opens in a plain window of webxy.
+
+What another program opens is a page too: `webxy [ADDRESS]`, which links go
+to and the browser's icon runs, asks springchick for one as `page` does and
+ends. It opens a plain window when there can be no page, and with `--window`,
+`--proxy`, `--token`, `--pin`, `--take` or `$WEBXY_PROXY`. `webxy` itself goes
+nowhere with a path or an address of another scheme (`file:`, `mailto:`): it
+is not searched for.
 
 - The window of a block that is closed on its server (`rex block close`) is
   `webxy`'s to close, as a terminal's is `termxy`'s. springchick doesn't: a

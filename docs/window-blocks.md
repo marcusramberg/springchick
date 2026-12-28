@@ -9,7 +9,8 @@ workspace is that session. There are three kinds:
 | A web page | `com.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
 | Any other | `com.fjordxy.wayland.window` | the app itself | only where the app runs |
 
-A terminal or a page is the server's, and its window only shows it. The block
+A terminal or a page is the server's, and its window only shows it. An address
+opens as a page whoever opens it: you, a link in an app, an agent. The block
 of any other window is a note about it: the server is told the app, the title
 and the machine, and never what the window shows. A picture-in-picture panel
 is on no workspace and is no block.
@@ -62,7 +63,8 @@ alone.
 - A window is from the one its activation token names, else one of its
   process's own or its nearest parent's, else the terminal or page whose
   `REX_BLOCK` its process has, or its nearest parent with one. A token is for
-  one window, within two minutes. One that comes after its window still moves
+  one window, or the pages the program that has it asks for, within two
+  minutes. One that comes after its window still moves
   it, for five seconds, but never takes away a window already seen in front.
 - What you launch opens one window: within two minutes the one with its token
   or from its process, or within ten seconds the first of that app, as an app
@@ -103,7 +105,9 @@ alone.
   is closed. One on another machine opens when it comes: somebody there may be
   using it.
 - Windows go in the same order on the server as on the workspace, and windows
-  stacked in a column are a split in the vertical direction.
+  stacked in a column are a split in the vertical direction. A side-by-side
+  `rex split` stays whole there: what opens in the middle of it is after it on
+  the server, and here too after a restart.
 - On a workspace that is another machine's session, the titles of the windows
   you open there are on that machine's server.
 
