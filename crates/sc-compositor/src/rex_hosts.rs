@@ -729,7 +729,7 @@ mod tests {
             let view = json!({"label": "work", "windows": [{"layers": [layer]}]});
             found(HERE, "/run/rex.sock", id, &view)
         };
-        let window = json!({"block_id": "block:w", "creator_name": "com.fjordxy.wayland"});
+        let window = json!({"block_id": "block:w", "creator_name": "org.fjordxy.wayland"});
         let shell = json!({"block_id": "block:t", "creator_name": "com.superlogical.terminal"});
         let answered = vec![
             of("session:empty", json!([])),
@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn a_session_of_one_page_is_found() {
         let page = json!({"block_id": "block:p", "label": "page",
-            "creator_name": "com.fjordxy.web", "flavor": "com.fjordxy.web.page"});
+            "creator_name": "org.fjordxy.web", "flavor": "org.fjordxy.web.page"});
         let files = json!({"block_id": "block:f", "creator_name": "com.superlogical.fs"});
         let layer = json!({"layout": {"block_id": "block:p"}, "blocks": [page, files]});
         let view = json!({"label": "read", "windows": [{"layers": [layer]}]});

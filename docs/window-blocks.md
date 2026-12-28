@@ -6,8 +6,8 @@ workspace is that session. There are three kinds:
 | window | block | drawn by | opens |
 |---|---|---|---|
 | A terminal | `com.superlogical.terminal.shell` | `termxy` | on any client |
-| A web page | `com.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
-| Any other | `com.fjordxy.wayland.window` | the app itself | only where the app runs |
+| A web page | `org.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
+| Any other | `org.fjordxy.wayland.window` | the app itself | only where the app runs |
 
 A terminal or a page is the server's, and its window only shows it. An address
 opens as a page whoever opens it: you, a link in an app, an agent. The block
@@ -27,7 +27,7 @@ rex.plugin { name = "wayland", module = "wayland" }
 
 ```bash
 rex config reload
-rex block types            # com.fjordxy.wayland.window, available
+rex block types            # org.fjordxy.wayland.window, available
 ```
 
 A running springchick makes blocks for the windows already open within a

@@ -42,15 +42,15 @@ pub mod terminal {
 }
 
 pub mod web {
-    pub const CREATOR: &str = "com.fjordxy.web";
-    pub const PAGE: &str = "com.fjordxy.web.page";
+    pub const CREATOR: &str = "org.fjordxy.web";
+    pub const PAGE: &str = "org.fjordxy.web.page";
 }
 
 /// Declared by `share/wayland.lua`.
 pub mod wayland {
-    pub const CREATOR: &str = "com.fjordxy.wayland";
-    pub const WINDOW: &str = "com.fjordxy.wayland.window";
-    pub const ABOUT: &str = "com.fjordxy.wayland.about";
+    pub const CREATOR: &str = "org.fjordxy.wayland";
+    pub const WINDOW: &str = "org.fjordxy.wayland.window";
+    pub const ABOUT: &str = "org.fjordxy.wayland.about";
 }
 
 /// A failed call. Branch on `code`; `message` is for people and its wording

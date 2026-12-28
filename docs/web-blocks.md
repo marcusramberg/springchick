@@ -325,7 +325,7 @@ a session it has attached and puts it in a column.
 ### The plugin
 
 `webxy-block` is a Rex block plugin (`crates/webxy-block`), creator
-`com.fjordxy.web`, flavor `com.fjordxy.web.page`. It runs on the Rex
+`org.fjordxy.web`, flavor `org.fjordxy.web.page`. It runs on the Rex
 server's machine. It draws nothing: it keeps each block's page (address,
 title, the window's back/forward list and a revision that counts its
 changes) and tells a window how to reach the proxy that holds the profile.
@@ -348,9 +348,9 @@ name it does not know) makes it refuse to start, and `rex server status`
 shows its words.
 
 ```bash
-rex block types                                   # com.fjordxy.web.page, available
-rex block new -s SESSION --json com.fjordxy.web.page '{"url":"https://example.org/"}'
-rex block new -s SESSION com.fjordxy.web.page     # about:blank
+rex block types                                   # org.fjordxy.web.page, available
+rex block new -s SESSION --json org.fjordxy.web.page '{"url":"https://example.org/"}'
+rex block new -s SESSION org.fjordxy.web.page     # about:blank
 rex block call -s SESSION -b BLOCK state
 rex block call -s SESSION -b BLOCK navigate '{"url":"https://example.org/a"}'
 rex block call -s SESSION -b BLOCK report '{"url":"https://example.org/a","title":"A","session":"…"}'
@@ -449,7 +449,7 @@ ever given to it.
   `REX_BLOCK`, and springchick opens the window beside that page's
   ([window-blocks.md](window-blocks.md)). Elsewhere, and when that command
   fails, the host asks Rex: `rex api call -s BLOCK session.new_window` with a
-  `com.fjordxy.web.page` block; where there is no springchick it opens the new
+  `org.fjordxy.web.page` block; where there is no springchick it opens the new
   block's window itself. The `webxy` that was run tells the host whether a
   springchick answers on its socket (`$SPRINGCHICK_IPC_SOCK`, else
   `$XDG_RUNTIME_DIR/springchick-ipc.sock`). If Rex refuses, the window says so
@@ -466,7 +466,7 @@ springchick shows a page block of an attached session as a column of the
 session's workspace, as it shows a terminal block: in the session's reading
 order, stacked under the block a vertical split puts it under, and a session
 that holds only pages is listed and attached like any other. A block is a
-page by its `creator_name`, `com.fjordxy.web`. What a page has in common with
+page by its `creator_name`, `org.fjordxy.web`. What a page has in common with
 every other window is in [window-blocks.md](window-blocks.md).
 
 Its window is `webxy --block BLOCK [--server ENDPOINT]`, started once for
@@ -490,14 +490,14 @@ holding one page block (`session.new_window`, where a new shell goes too).
 It opens beside the window it is asked from, else beside the focused one. It
 answers `err` with the reason when the address is none, there is no Rex
 server to make a session on, the session's machine is not answering, or the
-server has no `com.fjordxy.web` creator.
+server has no `org.fjordxy.web` creator.
 
 The omnibar has one row for a typed address, which opens it in the browser
 that opens links (`x-scheme-handler/https` in `mimeapps.list`). When that
 browser is webxy (`webxy.desktop`, which the package installs for `http`
 and `https` links and nothing else), the address opens as a page of the
 workspace's session, on the side asked for. When the server makes no page
-(it has no `com.fjordxy.web` creator, or does not answer in five seconds),
+(it has no `org.fjordxy.web` creator, or does not answer in five seconds),
 that is said and the address opens in a plain window of webxy.
 
 What another program opens is a page too: `webxy [ADDRESS]`, which links go
@@ -621,7 +621,7 @@ Limits, plainly:
 - `WEBXY_BLOCK_LOG=FILE` in the plugin's `env` logs every line read and
   sent, cut at 2000 bytes, without the answers that hold the token.
 - Run against rex 1.0.2 (API revision 47) and 1.1.0-preview.1. 1.0.2 drops
-  the flavor's `ui` (`["com.fjordxy.web"]`); 1.1.0 passes it to clients.
+  the flavor's `ui` (`["org.fjordxy.web"]`); 1.1.0 passes it to clients.
   That a block's ID stands for the session that has it was seen in two
   snapshots of 1.0.2 (3275, 3291) and in 1.1.0-preview.1 to preview.4.
 - The plugin protocol has no public description; this follows what the two

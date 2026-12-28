@@ -9,8 +9,8 @@ pub const REX_ENV: &str = "WEBXY_REX";
 pub const REX: &str = "rex";
 pub const SERVER_ENV: &str = "REX_SERVER";
 
-pub const CREATOR: &str = "com.fjordxy.web";
-pub const FLAVOR: &str = "com.fjordxy.web.page";
+pub const CREATOR: &str = "org.fjordxy.web";
+pub const FLAVOR: &str = "org.fjordxy.web.page";
 const ASKED: &str = "navigate_asked";
 pub const BLANK: &str = "about:blank";
 pub const SESSION_MOST: usize = 1024 * 1024;
@@ -548,7 +548,7 @@ mod tests {
                 "-s",
                 BLOCK,
                 "session.new_window",
-                r#"{"layout":{"block":{"flavor":"com.fjordxy.web.page","label":"web","options":{}}}}"#
+                r#"{"layout":{"block":{"flavor":"org.fjordxy.web.page","label":"web","options":{}}}}"#
             ]
         );
         let local = adds("/opt/rex", &ids(None), None);

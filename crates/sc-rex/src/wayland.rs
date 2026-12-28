@@ -161,7 +161,7 @@ mod tests {
         let block = desktop(1, "boot", 42, 7).block("org.gnome.Maps", "Oslo");
         assert_eq!(
             block,
-            json!({"flavor": "com.fjordxy.wayland.window", "label": "Oslo", "options": {
+            json!({"flavor": "org.fjordxy.wayland.window", "label": "Oslo", "options": {
                 "app": "org.gnome.Maps", "host": "fox", "desktop": "0000000000000001/boot/42/7"}})
         );
     }

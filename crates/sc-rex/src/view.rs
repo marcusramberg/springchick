@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn a_page_is_known_by_its_creator_with_or_without_a_ui() {
         let mut view = beside();
-        view["windows"][0]["layers"][0]["blocks"][1]["ui"] = json!(["com.fjordxy.web"]);
+        view["windows"][0]["layers"][0]["blocks"][1]["ui"] = json!(["org.fjordxy.web"]);
         assert_eq!(seen(&view)[1].1, Kind::Web);
         let other = &mut view["windows"][0]["layers"][0]["blocks"][1];
         other["creator_name"] = "com.example.web".into();
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn a_window_of_a_desktop_is_the_one_kind_other_clients_cannot_open() {
         let mut view = beside();
-        view["windows"][0]["layers"][0]["blocks"][1]["creator_name"] = "com.fjordxy.wayland".into();
+        view["windows"][0]["layers"][0]["blocks"][1]["creator_name"] = "org.fjordxy.wayland".into();
         assert_eq!(seen(&view)[1], (PAGE.to_owned(), Kind::Wayland, None));
         assert!(!Kind::Wayland.portable());
         assert!(Kind::Terminal.portable() && Kind::Web.portable());

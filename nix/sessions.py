@@ -6,9 +6,9 @@ from typing import Callable, NamedTuple
 
 SITE = "http://127.0.0.1:8000"
 SERVER = "unix:///run/user/1000/rex/server.sock"
-APP = "com.fjordxy.wayland.window"
+APP = "org.fjordxy.wayland.window"
 SHELL = "com.superlogical.terminal.shell"
-PAGE = "com.fjordxy.web.page"
+PAGE = "org.fjordxy.web.page"
 
 # A window is known by its title, and the block of a terminal or a page by what
 # it was opened as here. One that nothing here opened is a `?`.

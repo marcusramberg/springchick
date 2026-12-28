@@ -1,5 +1,5 @@
 rex.block_type {
-  name = "com.fjordxy.wayland.window",
+  name = "org.fjordxy.wayland.window",
   title = "Wayland window",
   description = "A window of an app on a springchick desktop. Closing the block closes the window.",
   -- Nothing here is `required`, and no other name is refused: the server

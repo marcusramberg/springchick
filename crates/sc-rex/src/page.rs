@@ -91,7 +91,7 @@ mod tests {
     fn a_new_page_is_a_block_of_the_page_flavor_on_its_address() {
         assert_eq!(
             block("https://example.org/"),
-            json!({"flavor": "com.fjordxy.web.page", "label": "web",
+            json!({"flavor": "org.fjordxy.web.page", "label": "web",
                 "options": {"url": "https://example.org/"}})
         );
     }

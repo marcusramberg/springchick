@@ -34,7 +34,7 @@ mkSessionsTest {
         """Of a session of its own there."""
         far(f"new {name}")
         options = shlex.quote(json.dumps({"url": f"{SITE}/{name}.html"}))
-        made = far(f"block new -s {name} --json com.fjordxy.web.page {options}")
+        made = far(f"block new -s {name} --json org.fjordxy.web.page {options}")
         blocks[json.loads(made)["block_ids"][0]] = name
         background(f"webxy --block {block(name)} --server {FAR}")
         wait(f"{name} is shown", lambda: name in [w.title for w in on_desktop()], 40)
