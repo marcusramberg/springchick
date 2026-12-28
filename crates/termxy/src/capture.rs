@@ -160,6 +160,9 @@ pub fn merge(older: Frame, mut newer: Frame) -> Frame {
     newer
 }
 
+/// Kitty's Unicode placeholder: the cell shows a part of an image.
+const IMAGE: char = '\u{10EEEE}';
+
 fn read(cell: &CellIteration) -> Result<Cell, Error> {
     let raw = cell.raw_cell()?;
     let width = match raw.wide()? {
@@ -169,6 +172,7 @@ fn read(cell: &CellIteration) -> Result<Cell, Error> {
     };
     let text = match cell.graphemes_len()? {
         0 => Text::None,
+        _ if raw.codepoint()? == IMAGE => Text::None,
         1 => match raw.codepoint()? {
             ' ' | '\0' => Text::None,
             c => Text::Char(c),
@@ -264,6 +268,16 @@ mod tests {
         assert_eq!(line(&frame, 2), "three");
         assert!(frame.changed.len() < 5);
         assert!(capture.take().is_none());
+    }
+
+    #[test]
+    fn a_cell_that_holds_a_place_for_an_image_has_no_text() {
+        let mut terminal = Terminal::new(20, 5).unwrap();
+        let mut capture = Capture::new().unwrap();
+        terminal.vt_write("a\u{10EEEE}\u{305}\u{305}\u{10EEEE}b".as_bytes());
+        capture.update(&terminal).unwrap();
+        let (frame, _) = capture.take().unwrap();
+        assert_eq!(line(&frame, 0), "a  b");
     }
 
     #[test]
