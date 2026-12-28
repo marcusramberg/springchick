@@ -56,6 +56,8 @@ pub enum Said {
     /// drawer.
     UsePassword,
     Approve,
+    /// As an entry of its own, and not into the one that was named.
+    Apart,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

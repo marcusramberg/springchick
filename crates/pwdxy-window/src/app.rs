@@ -238,6 +238,7 @@ impl App {
             View::Logins => format!("open · locks {}", choice(self.lock).0),
             View::Form(form) => match &form.of {
                 None => "a new login".into(),
+                Some(entry) if entry.bare => format!("editing {}", entry.title),
                 Some(entry) => format!(
                     "editing {} · the old password is kept in its history",
                     entry.title
@@ -595,6 +596,11 @@ impl App {
             }
             (Act::Edit, View::Logins) => {
                 self.status = None;
+                if let Some(entry) = selected.filter(|entry| entry.bare).cloned() {
+                    self.moved();
+                    self.view = View::Form(Box::new(Form::of(entry, None)));
+                    return Vec::new();
+                }
                 return id.map_or_else(Vec::new, |id| self.ask(Ask::Edit(id)));
             }
             (Act::New, View::Logins) => {
@@ -644,6 +650,7 @@ impl App {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use webxy_vault::pwdxy::Fields;
 
     const LOCKED: Told = Told::Locked {
         shut: false,
@@ -752,6 +759,32 @@ pub mod tests {
         let mut app = opened();
         assert_eq!(press(&mut app, "l"), [Do::Say(Said::Lock)]);
         assert!(is_locked(&app) && app.list.is_empty());
+    }
+
+    #[test]
+    fn a_login_with_only_a_passkey_is_edited_with_no_password_to_ask_for() {
+        let mut app = App::new("~/ada.kdbx".into(), VaultLock::Day);
+        app.on(Event::Focus(true), 0);
+        app.on(Event::Told(Told::Opened), 0);
+        let only = Entry {
+            bare: true,
+            passkey: Some(1_794_657_600),
+            ..entries().remove(0)
+        };
+        app.on(Event::Told(Told::Entries(vec![only])), 0);
+        assert_eq!(press(&mut app, "e"), []);
+        assert_eq!(app.status(), "editing Fjellbanken");
+        app.on(Event::Key(Key::Tab), 0);
+        app.on(Event::Key(Key::Tab), 0);
+        press(&mut app, "s");
+        let named = Deed::Change(Fields {
+            title: Some("Fjellbankens".into()),
+            ..Fields::default()
+        });
+        assert_eq!(
+            app.on(Event::Key(Key::Ctrl('s')), 0),
+            [want("fjellbanken", named)]
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ let made = null;
 let pressed = "";
 window.onkeydown = (e) => { if (e.key.length === 1) pressed += e.key; };
 go.onclick = async () => {
-  const challenge = random(32), step = await (await fetch("/step")).text(), kind = ["create", "again"].includes(step) ? "create" : "get";
+  const challenge = random(32), step = await (await fetch("/step")).text(), kind = ["create", "again", "number"].includes(step) ? "create" : "get";
   if (step.startsWith("/")) return void (location.href = step);
   pressed = "";
   const signal = step === "abort" ? AbortSignal.timeout(3000) : undefined;
@@ -17,7 +17,7 @@ go.onclick = async () => {
   if (step === "fullscreen") setTimeout(() => document.documentElement.requestFullscreen().catch((e) => post({kind: "small", said: String(e)})), 1700);
   try {
     if (kind === "create") {
-      const c = await navigator.credentials.create({publicKey: {challenge, rp: {name: "Trial"}, user: {id: random(16), name: made ? "second" : "tester", displayName: "Tester"},
+      const c = await navigator.credentials.create({publicKey: {challenge, rp: {name: "Trial"}, user: {id: random(16), name: step === "number" ? "8f3a0c51d2e94b7783fd1c5ab0e6d924" : made ? "second" : "tester", displayName: "Tester"},
         excludeCredentials: step === "again" ? [{type: "public-key", id: made}] : [],
         pubKeyCredParams: [{type: "public-key", alg: -7}], extensions: {credProps: true}}});
       made ??= c.rawId;

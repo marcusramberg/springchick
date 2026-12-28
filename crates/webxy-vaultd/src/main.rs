@@ -413,7 +413,7 @@ fn serve(
                 Do::CheckPin(pin) => core::Op::CheckPin(pin),
                 Do::SetPin(pin) => core::Op::SetPin(pin),
                 Do::Find(ask) => core::Op::Find(ask),
-                Do::Finish(credential) => core::Op::Finish(credential),
+                Do::Finish(credential, joins) => core::Op::Finish(credential, joins),
                 Do::Logins(origin) => core::Op::Logins(origin),
                 Do::Login { origin, id } => core::Op::Login { origin, id },
                 Do::Compare(login) => core::Op::Compare(login),

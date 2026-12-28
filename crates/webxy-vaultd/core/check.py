@@ -194,7 +194,7 @@ def joining(ask, cli, vault, check):
 
     def make(name, rp, origin):
         into = find(name, rp, origin).get("joins", {})
-        return into.get("title"), into.get("host"), "response" in ask("finish", credential="")
+        return into.get("title"), into.get("host"), "response" in ask("finish", credential="", joins=into.get("id", ""))
 
     add("Mine", "Ada@Join.test", "https://accounts.join.test/signin")
     got = make("ada@join.test", "join.test", "https://my.join.test")
@@ -222,14 +222,43 @@ def joining(ask, cli, vault, check):
     add("Other", "ada", "https://eviljoin.test")
     for why, name, rp in (("of two that fit", "ada", "twice.test"), ("of another user", "eve", "twice.test"), ("with no password", "ada", "bare-login.test"),
                           ("of a page without https", "ada", "scheme.test"), ("of a whole public suffix", "ada", "fox.github.io"),
-                          ("of a site whose name only ends the same", "ada", "join.test"), ("with no user named", "", "eviljoin.test")):
+                          ("of a site whose name only ends the same", "ada", "join.test")):
         got = find(name, rp, f"https://{rp}")
         check(f"a passkey goes into no login {why}", "joins" not in got and got.get("site") == rp, got)
     ask("drop")
+
+    id = "8f3a0c51d2e94b7783fd1c5ab0e6d924"
+    add("Cloud", "ada@cloud.test", "https://dash.cloud.test")
+    into = find(id, "cloud.test", "https://dash.cloud.test").get("joins", {})
+    check("a passkey that a site gives a number for a name goes into the only login there, which is named", (into.get("title"), into.get("name")) == ("Cloud", "ada@cloud.test"), into)
+    apart = "response" in ask("finish", credential="", joins=None)
+    check("and not into it when the person says so", apart and "passkey" not in titled("Cloud")[0] and len(titled("cloud.test (Passkey)")) == 1)
+    own = titled("cloud.test (Passkey)")[0]
+    check("an entry with only a passkey is known to have no password", own.get("bare") and "bare" not in titled("Cloud")[0], own)
+    check("it can be renamed", ask("change", id=own["id"], fields={"title": "Renamed", "name": "me"}) and [e["name"] for e in titled("Renamed")] == ["me"], titled("Renamed"))
+    got = ask("find", kind="get", **site("https://dash.cloud.test"), publicKey={"challenge": b64(b"x" * 32), "rpId": "cloud.test"})
+    check("and signs in under its new name", [a["name"] for a in got["accounts"]] == ["me"] and "response" in ask("finish", credential=got["accounts"][0]["id"]), got)
+    got = find(id, "cloud.test", "https://dash.cloud.test")
+    check("with two entries for a site a number says nothing of which", "joins" not in got, got)
+    ask("remove", id=own["id"])
+    got = make(id, "cloud.test", "https://dash.cloud.test")
+    one = titled("Cloud")[0]
+    check("once it is alone the login has the passkey, and its own user", got == ("Cloud", "", True) and "passkey" in one and one["name"] == "ada@cloud.test", (got, one))
+    got = ask("find", kind="get", **site("https://dash.cloud.test"), publicKey={"challenge": b64(b"x" * 32), "rpId": "cloud.test"})
+    check("whom the passkey is shown for", [a["name"] for a in got["accounts"]] == ["ada@cloud.test"], got)
+
+    make(id, "number.test", "https://my.number.test")
+    login = {**site("https://my.number.test"), "name": "ada@number.test", "password": "new-pw"}
+    into = ask("compare", **login).get("entry", {})
+    check("a password goes into the only passkey there too", into.get("title") == "number.test (Passkey)", into)
+    ask("save", **login, id=into["id"])
+    got = titled("my.number.test")
+    check("and gives it the user that was typed", len(got) == 1 and "passkey" in got[0] and got[0]["name"] == "ada@number.test", got)
+
     add("Late", "ada", "https://late.test")
     named = find("ada", "late.test", "https://late.test")["joins"]
     cli("edit", "-q", "-u", "eve", vault, "Late")
-    made = "response" in ask("finish", credential="")
+    made = "response" in ask("finish", credential="", joins=named["id"])
     check("one that was changed meanwhile is left alone", (named["title"], named["host"]) == ("Late", "") and made and "passkey" not in titled("Late")[0]
           and "passkey" in titled("late.test (Passkey)")[0], named)
 

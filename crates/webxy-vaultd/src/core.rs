@@ -23,7 +23,7 @@ pub enum Op {
     CheckPin(Secret),
     SetPin(Secret),
     Find(Ask),
-    Finish(String),
+    Finish(String, Option<String>),
     Logins(String),
     Login {
         origin: String,
@@ -71,7 +71,9 @@ impl Op {
                 "op": "find", "kind": ask.kind, "origin": ask.origin, "suffix": suffix(&ask.origin),
                 "publicKey": ask.public_key,
             }),
-            Op::Finish(credential) => json!({"op": "finish", "credential": credential}),
+            Op::Finish(credential, joins) => {
+                json!({"op": "finish", "credential": credential, "joins": joins})
+            }
             Op::Logins(origin) => {
                 json!({"op": "logins", "origin": origin, "suffix": suffix(origin)})
             }

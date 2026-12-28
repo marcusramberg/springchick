@@ -550,13 +550,16 @@ impl<'a> Column<'a> {
             None if self.out.phone => ("show", PHONE_HIDDEN.into()),
             None => ("show", HIDDEN.into()),
         };
-        self.fact(Fact {
-            whole: app.password().is_some(),
-            acts: vec![
-                (show, "s", Act::Show),
-                ("copy", "↵", Act::Copy(Field::Password)),
-            ],
-            ..fact("password", says)
+        self.fact(match entry.bare {
+            true => fact("password", "none".into()),
+            false => Fact {
+                whole: app.password().is_some(),
+                acts: vec![
+                    (show, "s", Act::Show),
+                    ("copy", "↵", Act::Copy(Field::Password)),
+                ],
+                ..fact("password", says)
+            },
         });
         self.fact(Fact {
             acts: vec![("copy", "u", Act::Copy(Field::Username))],

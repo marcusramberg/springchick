@@ -150,7 +150,7 @@ pub enum Do {
     CheckPin(Secret),
     SetPin(Secret),
     Find(Ask),
-    Finish(String),
+    Finish(String, Option<String>),
     Logins(String),
     Login {
         origin: String,
@@ -187,7 +187,7 @@ impl Do {
             | Do::CheckPin(_)
             | Do::SetPin(_)
             | Do::Find(_)
-            | Do::Finish(_)
+            | Do::Finish(..)
             | Do::Logins(_)
             | Do::Login { .. }
             | Do::Compare(_)
@@ -610,7 +610,7 @@ impl Flow {
 
     fn take(&mut self, event: Event, now: Now) -> Vec<Do> {
         let mut out = self.react(event, now);
-        let used = |one: &Do| matches!(one, Do::Finish(_) | Do::Login { .. } | Do::Save(..));
+        let used = |one: &Do| matches!(one, Do::Finish(..) | Do::Login { .. } | Do::Save(..));
         if out.iter().any(used) {
             self.unlocked(now);
         }
@@ -686,6 +686,7 @@ impl Flow {
                     Said::Choose { credential } => self.chose(credential, now),
                     Said::UsePassword => self.use_password(),
                     Said::Approve => self.approved(now),
+                    Said::Apart => self.keep_apart(),
                     Said::Ask(_) | Said::Fill { .. } | Said::Save(_) => Vec::new(),
                 }
             }
@@ -1059,6 +1060,16 @@ impl Flow {
         }
     }
 
+    fn keep_apart(&mut self) -> Vec<Do> {
+        match &mut self.request {
+            Some(request) if matches!(request.stage, Stage::Approving) => {
+                request.joins = None;
+                vec![request.show()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// A yes that is not used yet goes with the lock.
     fn take_back(&mut self, now: Now) -> Vec<Do> {
         let Some(request) = self.request.as_mut().filter(|r| r.verified) else {
@@ -1089,7 +1100,7 @@ impl Flow {
         let into = request.joins.as_ref().map(|entry| entry.id.clone());
         let id = request.chosen.clone();
         let finish = match &request.want {
-            Want::Passkey(_) => Do::Finish(id),
+            Want::Passkey(_) => Do::Finish(id, into),
             Want::Fill { origin } => Do::Login {
                 origin: origin.clone(),
                 id,
@@ -1474,7 +1485,7 @@ mod tests {
 
     fn finishes(out: &[Do]) -> Option<&str> {
         out.iter().find_map(|d| match d {
-            Do::Finish(id) => Some(id.as_str()),
+            Do::Finish(id, _) => Some(id.as_str()),
             _ => None,
         })
     }
@@ -1727,6 +1738,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_one_is_an_entry_of_its_own_when_the_person_says_so() {
+        let into = |out: &[Do]| {
+            out.iter().find_map(|d| match d {
+                Do::Finish(_, into) => Some(into.clone()),
+                _ => None,
+            })
+        };
+        for apart in [false, true] {
+            let mut trial = Trial::unlocked();
+            trial.ask(Kind::Create);
+            let out = trial.on(Event::Core(Answer::Found {
+                site: "a.test".into(),
+                name: "8f3a".into(),
+                accounts: Vec::new(),
+                joins: Some(fox("login")),
+            }));
+            let read = reads(&out).expect("the sensor is read");
+            if apart {
+                let out = trial.on(Event::Said(ME, Said::Apart));
+                assert!(matches!(
+                    &out[..],
+                    [Do::Tell(ME, Told::Approve { joins: None, .. })]
+                ));
+            }
+            let out = trial.on(Event::Finger(read, Sensor::Matched));
+            assert_eq!(into(&out), Some((!apart).then(|| "login".to_owned())));
+        }
+
+        let mut trial = Trial::unlocked();
+        trial.on(Event::Said(ME, Said::Save(login())));
+        trial.on(joins());
+        let out = trial.on(Event::Said(ME, Said::Apart));
+        assert!(matches!(
+            &out[..],
+            [Do::Tell(ME, Told::Offer { joins: None, .. })]
+        ));
+        assert_eq!(saves(&trial.on(Event::Said(ME, Said::Approve))), Some(None));
+    }
+
+    #[test]
     fn with_the_vault_shut_save_asks_once_more_when_it_goes_into_an_entry_that_is_there() {
         for (answer, into) in [
             (Event::Core(NEW), None),
@@ -1946,7 +1997,7 @@ mod tests {
     fn a_lock_takes_back_a_yes_that_is_not_used_yet() {
         const LIMIT: Duration = Duration::from_secs(600);
         let gives = |out: &[Do]| {
-            let uses = |d: &Do| matches!(d, Do::Finish(_) | Do::Login { .. } | Do::Save(..));
+            let uses = |d: &Do| matches!(d, Do::Finish(..) | Do::Login { .. } | Do::Save(..));
             out.iter().any(uses)
         };
         let locks: [fn(&mut Trial) -> Vec<Do>; 2] = [

@@ -327,7 +327,10 @@ impl App {
                     lines.push(line(label, plain(&piece), Vec::new()));
                 }
             }
-            (None, None) => lines.push(line("password", plain(HIDDEN), Vec::new())),
+            (None, None) => {
+                let says = if entry.bare { "none" } else { HIDDEN };
+                lines.push(line("password", plain(says), Vec::new()));
+            }
         }
         if !entry.name.is_empty() {
             let name = visible(&entry.name);

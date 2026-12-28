@@ -260,6 +260,13 @@ button.webxy-button.open {{
   padding: 3px 4px;
   margin-right: 4px;
 }}
+.webxy-drawer button.webxy-other {{
+  margin: 0 0 4px 24px;
+}}
+.webxy-drawer button.webxy-other.webxy-word {{
+  margin-left: 22px;
+  padding-left: 6px;
+}}
 .webxy-drawer button.finger {{
   min-height: 34px;
 }}

@@ -62,6 +62,9 @@ pub struct Entry {
     pub passkey: Option<i64>,
     /// Since when it has its password.
     pub changed: i64,
+    /// It has none, as one with only a passkey.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bare: bool,
 }
 
 impl Entry {

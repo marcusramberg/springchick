@@ -25,6 +25,7 @@ const UPDATE: &str = "Update the password?";
 pub enum Key {
     Enter,
     P,
+    N,
     Escape,
     Move,
 }
@@ -34,6 +35,7 @@ impl Key {
         match self {
             Key::Enter => "↵",
             Key::P => "p",
+            Key::N => "n",
             Key::Escape => "esc",
             Key::Move => "j/k",
         }
@@ -86,6 +88,8 @@ pub struct Drawer {
     fields: Vec<(&'static str, String)>,
     rows: Vec<Row>,
     note: Option<String>,
+    /// What else can be done with it, under the note.
+    other: Option<Act>,
     prompt: Option<Prompt>,
     acts: Vec<Act>,
     /// Nobody asked for it: it leaves the keyboard where it is.
@@ -95,7 +99,11 @@ pub struct Drawer {
 
 impl Drawer {
     fn does(&self, key: Key) -> Option<&Does> {
-        let act = self.acts.iter().find(|act| act.key == key);
+        let act = self
+            .acts
+            .iter()
+            .chain(&self.other)
+            .find(|act| act.key == key);
         act.map(|act| &act.does)
     }
 }
@@ -161,6 +169,16 @@ fn joining(what: &str, account: &Account, site: &str) -> String {
         (None, None) => "here".into(),
     };
     format!("It is kept with your {what} {place}.")
+}
+
+/// Whether the vault has it under another user than the site says. It is then
+/// the only one there, and may be another account's.
+fn is_guess(account: &Account, name: &str) -> bool {
+    account.name.to_lowercase() != name.to_lowercase()
+}
+
+fn apart() -> Act {
+    act(Key::N, "make a new entry instead", Does::Say(Said::Apart))
 }
 
 /// The login whose password changes: where it is for, whatever page it is
@@ -247,7 +265,8 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 ..Account::default()
             };
             let here = row(account.unwrap_or(&new), Some(short.clone()));
-            let joins = |what| joins.as_ref().map(|entry| joining(what, entry, site));
+            let guess = joins.as_ref().filter(|entry| is_guess(entry, name));
+            let into = |what| joins.as_ref().map(|entry| joining(what, entry, site));
             let (title, section, row, note, asks, yes) = match (what, account) {
                 (Purpose::Passkey(Kind::Get), _) => (
                     format!("Sign in to {short}?"),
@@ -260,8 +279,15 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 (Purpose::Passkey(Kind::Create), None) => (
                     "Make a passkey?".into(),
                     None,
-                    here,
-                    joins("login").or_else(|| Some("It is kept in your vault.".into())),
+                    guess.map_or(here, |login| changes(login, site)),
+                    match guess {
+                        Some(_) if name.is_empty() => Some("It is kept with this login.".into()),
+                        Some(_) => Some(format!(
+                            "It is kept with this login. The site calls you “{}”.",
+                            plain(name)
+                        )),
+                        None => into("login").or(Some("It is kept in your vault.".into())),
+                    },
                     "webxy asks to make this passkey".into(),
                     "make it",
                 ),
@@ -288,7 +314,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                     SAVE.into(),
                     None,
                     here,
-                    joins("passkey"),
+                    into("passkey"),
                     "locked, and needed to save it".into(),
                     "save",
                 ),
@@ -331,6 +357,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 section,
                 rows: vec![row],
                 note,
+                other: guess.map(|_| apart()),
                 prompt,
                 acts: vec![first, cancel("cancel")],
                 ..Drawer::default()
@@ -372,9 +399,9 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 });
             }
             let mut fields = vec![("site", site.clone())];
-            let name = plain(name);
-            if !name.is_empty() {
-                fields.push(("username", name));
+            let typed = plain(name);
+            if !typed.is_empty() {
+                fields.push(("username", typed));
             }
             // As many dots whatever its length.
             fields.push(("password", "•".repeat(12)));
@@ -386,6 +413,10 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                     (true, false) => Some("It needs the vault password.".into()),
                     _ => joins.as_ref().map(|entry| joining("passkey", entry, site)),
                 },
+                other: joins
+                    .as_ref()
+                    .filter(|entry| is_guess(entry, name))
+                    .map(|_| apart()),
                 acts: yes("save"),
                 offer: true,
                 ..Drawer::default()
@@ -619,6 +650,7 @@ impl Panel {
                 gdk::Key::Escape => (Key::Escape, 0),
                 gdk::Key::Return | gdk::Key::KP_Enter => (Key::Enter, 0),
                 gdk::Key::p | gdk::Key::P => (Key::P, 0),
+                gdk::Key::n | gdk::Key::N => (Key::N, 0),
                 gdk::Key::j | gdk::Key::Down => (Key::Move, 1),
                 gdk::Key::k | gdk::Key::Up => (Key::Move, -1),
                 _ => return glib::Propagation::Proceed,
@@ -679,10 +711,12 @@ impl Panel {
                 now = Drawer {
                     busy: true,
                     acts: now.acts,
+                    other: None,
                     ..before.clone()
                 };
             }
-            let same = |b: &Drawer| (b.offer, &b.acts) == (now.offer, &now.acts);
+            let same =
+                |b: &Drawer| (b.offer, &b.acts, &b.other) == (now.offer, &now.acts, &now.other);
             if !before.as_ref().is_some_and(same) {
                 state.since = Instant::now();
             }
@@ -789,6 +823,12 @@ impl Panel {
         if let Some(note) = &now.note {
             body.append(&label(note, "webxy-note"));
         }
+        if let Some(act) = &now.other {
+            let button = self.button(act, sheet, !keyed || sheet);
+            button.add_css_class("webxy-other");
+            button.set_halign(gtk::Align::Start);
+            body.append(&button);
+        }
         if let Some(prompt) = &now.prompt {
             let ask = gtk::Box::new(gtk::Orientation::Vertical, 0);
             ask.add_css_class("webxy-prompt");
@@ -830,7 +870,6 @@ impl Panel {
     fn foot(&self, now: &Drawer, sheet: bool, keyed: bool) -> gtk::Box {
         let foot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         foot.add_css_class("webxy-foot");
-        let window = self.window;
         let words = sheet || !keyed;
         let left = match (now.busy, now.offer, sheet) {
             (true, ..) => "asking the vault…",
@@ -848,35 +887,40 @@ impl Panel {
             acts.sort_by_key(|act| act.key == Key::Enter);
         }
         for act in acts {
-            let button = if words {
-                let mut classes = vec!["webxy-word"];
-                if sheet {
-                    classes.push("finger");
-                }
-                if act.key == Key::Enter {
-                    classes.push("yes");
-                }
-                let word = gtk::Label::builder()
-                    .label(act.label)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .build();
-                flat(&word, &classes)
-            } else {
-                let both = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                both.append(&label(act.key.name(), "webxy-key"));
-                both.append(&label(act.label, "webxy-small"));
-                flat(&both, &["webxy-hint"])
-            };
-            button.set_can_target(act.does != Does::Move);
-            button.set_focusable(act.does != Does::Move);
-            let (all, does) = (self.state.clone(), act.does.clone());
-            button.connect_clicked(move |_| {
-                let row = all.borrow().row;
-                perform(&all, window, &does, row);
-            });
-            foot.append(&button);
+            foot.append(&self.button(act, sheet, words));
         }
         foot
+    }
+
+    /// Its word, or with the keyboard here its key.
+    fn button(&self, act: &Act, sheet: bool, words: bool) -> gtk::Button {
+        let button = if words {
+            let mut classes = vec!["webxy-word"];
+            if sheet {
+                classes.push("finger");
+            }
+            if act.key == Key::Enter {
+                classes.push("yes");
+            }
+            let word = gtk::Label::builder()
+                .label(act.label)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build();
+            flat(&word, &classes)
+        } else {
+            let both = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            both.append(&label(act.key.name(), "webxy-key"));
+            both.append(&label(act.label, "webxy-small"));
+            flat(&both, &["webxy-hint"])
+        };
+        button.set_can_target(act.does != Does::Move);
+        button.set_focusable(act.does != Does::Move);
+        let (all, window, does) = (self.state.clone(), self.window, act.does.clone());
+        button.connect_clicked(move |_| {
+            let row = all.borrow().row;
+            perform(&all, window, &does, row);
+        });
+        button
     }
 }
 
@@ -1248,6 +1292,57 @@ mod tests {
             drawer(&told).unwrap().note.unwrap(),
             "It is kept with your passkey here."
         );
+    }
+
+    #[test]
+    fn a_login_of_another_user_is_shown_and_the_passkey_can_be_kept_apart() {
+        let login = Account {
+            title: "Fox Forge".into(),
+            ..account("fox@a.test")
+        };
+        let create = |name: &str, joins| {
+            drawer(&Told::Approve {
+                what: Purpose::Passkey(Kind::Create),
+                site: "a.test".into(),
+                accounts: Vec::new(),
+                chosen: String::new(),
+                name: name.into(),
+                joins,
+                verified: false,
+                finger: Finger::Reading,
+                misses: 0,
+                pin: false,
+                typing: false,
+            })
+            .unwrap()
+        };
+        let apart = Some(&Does::Say(Said::Apart));
+        let shown = create("8f3a0c", Some(login.clone()));
+        assert_eq!(shown.rows[0].name, "fox@a.test");
+        assert_eq!(shown.rows[0].sub.as_deref(), Some("Fox Forge · a.test"));
+        assert_eq!(
+            shown.note.as_deref(),
+            Some("It is kept with this login. The site calls you “8f3a0c”.")
+        );
+        assert_eq!(shown.does(Key::N), apart);
+        let unnamed = create("", Some(login.clone()));
+        assert_eq!(unnamed.note.unwrap(), "It is kept with this login.");
+        assert_eq!(create("FOX@a.test", Some(login.clone())).does(Key::N), None);
+        assert_eq!(create("8f3a0c", None).does(Key::N), None);
+
+        let offer = |name: &str| {
+            drawer(&Told::Offer {
+                site: "a.test".into(),
+                name: name.into(),
+                known: None,
+                joins: Some(account("8f3a0c")),
+                locked: false,
+                typing: false,
+            })
+            .unwrap()
+        };
+        assert_eq!(offer("fox@a.test").does(Key::N), apart);
+        assert_eq!(offer("8f3a0c").does(Key::N), None);
     }
 
     #[test]

@@ -527,6 +527,33 @@ def passkeys(path, agent, site):
             answer = b""
     check("and one that is not springchick hears nothing of the drawer", answer == b"", answer)
 
+    step = "none"
+    keys("Return")
+    time.sleep(0.6)
+    keys("Return")
+    password(PASSWORD)
+    time.sleep(1)
+    keys("Escape")
+    said("get")
+    step = "number"
+    for title in keepassxc("ls", path).splitlines():
+        keepassxc("rm", path, title)
+    keepassxc("add", "-u", "ada@localhost", "--url", f"http://localhost:{site.server_port}", "-p", path, "Cloud", more="redden\n")
+    for keep, title in (("n", "localhost (Passkey)"), (None, "Cloud")):
+        keys("Return")
+        until("a finger is read", lambda: hand("Touch", "string:verify-retry-scan"))
+        picture("11-only-login")
+        if keep:
+            keys(keep)
+            time.sleep(0.5)
+            picture("11b-kept-apart")
+        touch("verify-match")
+        got = said("create")
+        shown = keepassxc("show", "-s", "-a", "UserName", "-a", "KPEX_PASSKEY_CREDENTIAL_ID", path, title).split()
+        name = "8f3a0c51d2e94b7783fd1c5ab0e6d924" if keep else "ada@localhost"
+        check(f"a passkey that the site gave a number goes into {title}", got.get("id") and shown == [name, got["id"]], (got, shown))
+        keepassxc("rm", path, "localhost (Passkey)")
+
 
 def logins(path, _agent, _site):
     global step
@@ -544,8 +571,7 @@ def logins(path, _agent, _site):
 
     step = "/login?own"
     keys("Return")
-    said("login")
-    got = said("in")
+    got = {one["kind"]: one for one in (heard.get(timeout=15), heard.get(timeout=15))}["in"]
     again()
     time.sleep(1.8)
     check("a password that the page itself put there is not offered", got["password"] == "planted" and green() is None, got)
@@ -1138,13 +1164,17 @@ def window_locks(path):
     time.sleep(1)
     picture("65-open-again")
 
-    keepassxc("add", "-u", "fox", "-p", path, "Zebra", more="striped\n")
+    keepassxc("add", "-u", "fox", path, "Zebra")
     time.sleep(3)
     keys("slash")
     typed("zebra")
     picture("65-saved-elsewhere")
     keys("Escape", "u")
     until("a login that another program saved is in the open window", lambda: paste() == "fox", 5)
+    keys("e", "Tab", "Tab", "s")
+    picture("65-no-password")
+    ctrl("s")
+    until("and one with no password can be renamed", lambda: "Zebras" in keepassxc("ls", path).splitlines(), 5)
 
     stranger = home / "elsewhere"
     stranger.mkdir()

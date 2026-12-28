@@ -93,7 +93,7 @@ namespace
                 return find(asked);
             }
             if (op == "finish") {
-                const auto done = finish(asked["credential"].toString());
+                const auto done = finish(asked["credential"].toString(), asked["joins"].toString());
                 m_pending = {};
                 return done;
             }
@@ -177,7 +177,7 @@ namespace
             Site site;
             QJsonObject options;
             QUuid looked;
-            QUuid joins;
+            QString user;
         };
 
         QSharedPointer<Database> open(const QSharedPointer<CompositeKey>& key, QString* why) const
@@ -317,6 +317,13 @@ namespace
                    && entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY) == rpId;
         }
 
+        // A site's own name for the user can be a number that says nothing.
+        static QString called(const Entry* entry)
+        {
+            const auto name = filled(entry, entry->username());
+            return name.isEmpty() ? passkeyUtils()->getUsernameFromEntry(entry) : name;
+        }
+
         static bool names(const QJsonArray& list, const QString& id)
         {
             for (const auto& one : list) {
@@ -375,7 +382,7 @@ namespace
                                         ? entry->attributes()->value(Attr::KPEX_PASSKEY_USER_HANDLE) == user["id"].toString()
                                         : allowed.isEmpty() || names(allowed, id);
                 if (wanted) {
-                    accounts.append(QJsonObject{{"id", id}, {"name", passkeyUtils()->getUsernameFromEntry(entry)}, {"title", entry->title()}});
+                    accounts.append(QJsonObject{{"id", id}, {"name", called(entry)}, {"title", entry->title()}});
                 }
             }
             m_pending = next;
@@ -384,7 +391,7 @@ namespace
                 found["name"] = user["name"].toString();
                 const auto* login = accounts.isEmpty() ? loginToJoin(next, rpId, user["name"].toString()) : nullptr;
                 if (login) {
-                    m_pending.joins = login->uuid();
+                    m_pending.user = filled(login, login->username());
                     found["joins"] = named(login, next.site, rpId);
                 }
             }
@@ -524,39 +531,55 @@ namespace
             return host == rpId || host.endsWith("." + rpId);
         }
 
-        // The one entry of that user that fits, and none where several do.
-        template <typename Fits> static Entry* only(const Database& db, const QString& name, Fits fits)
+        // The one entry of that user that a new one may go into. Some sites
+        // name a passkey by a number of their own, so with none of that user it
+        // is the only entry that the vault has for the site.
+        template <typename Takes, typename Here>
+        static Entry* only(const Database& db, const QString& name, Takes takes, Here here)
         {
-            Entry* found = nullptr;
+            QList<Entry*> theirs, all;
+            bool named = false;
             for (auto* entry : kept(db)) {
-                const bool theirs = filled(entry, entry->username()).compare(name, Qt::CaseInsensitive) == 0;
-                if (name.isEmpty() || !theirs || hidden(entry) || !fits(entry)) {
+                if (hidden(entry) || !(here(entry) || takes(entry))) {
                     continue;
                 }
-                if (found) {
-                    return nullptr;
+                all.append(entry);
+                if (!name.isEmpty() && filled(entry, entry->username()).compare(name, Qt::CaseInsensitive) == 0) {
+                    named = true;
+                    if (takes(entry)) {
+                        theirs.append(entry);
+                    }
                 }
-                found = entry;
             }
-            return found;
+            const auto& from = named ? theirs : all;
+            return from.size() == 1 && takes(from.first()) ? from.first() : nullptr;
+        }
+
+        static bool isFor(const Entry* entry, const Site& page, const QString& rpId)
+        {
+            const auto urls = addresses(entry);
+            return (entry->hasPasskey() || !entry->password().isEmpty())
+                   && std::any_of(urls.begin(), urls.end(), [&](const QString& one) { return fits(one, page, rpId); });
+        }
+
+        static bool hasPasskeyFor(const Entry* entry, const Site& page)
+        {
+            return entry->hasPasskey() && addressed(entry->url()).scheme() == page.url.scheme()
+                   && within(page.url.host(), entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY));
         }
 
         static Entry* loginToJoin(const Pending& asked, const QString& rpId, const QString& name)
         {
-            return only(*asked.db, name, [&](const Entry* entry) {
-                const auto urls = addresses(entry);
-                return !entry->hasPasskey() && !entry->password().isEmpty()
-                       && std::any_of(urls.begin(), urls.end(), [&](const QString& one) { return fits(one, asked.site, rpId); });
-            });
+            const auto here = [&](const Entry* entry) { return isFor(entry, asked.site, rpId) || hasPasskeyFor(entry, asked.site); };
+            const auto takes = [&](const Entry* entry) { return !entry->hasPasskey() && isFor(entry, asked.site, rpId); };
+            return only(*asked.db, name, takes, here);
         }
 
         static Entry* passkeyToJoin(const Database& db, const Site& page, const QString& name)
         {
-            return only(db, name, [&](const Entry* entry) {
-                return entry->hasPasskey() && entry->password().isEmpty()
-                       && addressed(entry->url()).scheme() == page.url.scheme()
-                       && within(page.url.host(), entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY));
-            });
+            const auto here = [&](const Entry* entry) { return isFor(entry, page, {}) || hasPasskeyFor(entry, page); };
+            const auto takes = [&](const Entry* entry) { return entry->password().isEmpty() && hasPasskeyFor(entry, page); };
+            return only(db, name, takes, here);
         }
 
         // Those for the very host first.
@@ -707,6 +730,9 @@ namespace
                 if (entry->title() == entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY) + " (Passkey)") {
                     entry->setTitle(page.url.host());
                 }
+                if (!asked["name"].toString().isEmpty()) {
+                    entry->setUsername(asked["name"].toString());
+                }
                 // The passkey may be of a host above, where the password is not.
                 const auto urls = addresses(entry);
                 if (std::none_of(urls.begin(), urls.end(), [&](const QString& one) {
@@ -747,6 +773,9 @@ namespace
                               {"name", entry->username()},
                               {"site", entry->url()},
                               {"changed", since(entry, [](const Entry* one) { return one->password(); })}};
+            if (entry->password().isEmpty()) {
+                about["bare"] = true;
+            }
             if (entry->hasValidTotp()) {
                 about["code"] = qint64(entry->totpSettings()->step);
             }
@@ -957,13 +986,13 @@ namespace
             return nullptr;
         }
 
-        QJsonObject finish(const QString& credential)
+        QJsonObject finish(const QString& credential, const QString& joins)
         {
             if (!m_pending.db) {
                 return error("nothing was asked");
             }
             if (m_pending.create) {
-                return make(credential);
+                return make(credential, joins);
             }
             const auto* entry = pick(credential);
             if (!entry || !usable(entry, m_pending.options["rpId"].toString())) {
@@ -993,7 +1022,7 @@ namespace
                    && (ends[0] == '\0' || ends[32] == '\0');
         }
 
-        QJsonObject make(const QString& replaced)
+        QJsonObject make(const QString& replaced, const QString& joins)
         {
             auto made = BrowserPasskeys::instance()->buildRegisterPublicKeyCredential(m_pending.options);
             while (cutShort(made)) {
@@ -1012,7 +1041,7 @@ namespace
             const auto rpId = m_pending.options["rp"].toObject()["id"].toString();
             auto* entry = replaced.isEmpty() ? loginToJoin(m_pending, rpId, user["name"].toString()) : pick(replaced);
             // Only into the login that was named to whoever approved it.
-            if (entry && replaced.isEmpty() && entry->uuid() != m_pending.joins) {
+            if (entry && replaced.isEmpty() && (entry->uuidToHex() != joins || filled(entry, entry->username()) != m_pending.user)) {
                 entry = nullptr;
             }
             if (!entry) {
