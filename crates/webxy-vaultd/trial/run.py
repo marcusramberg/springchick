@@ -13,6 +13,8 @@ BIN, CORE, CLI, TOOLS = (Path(p).resolve() for p in sys.argv[1:5])
 HERE, OUT = Path(__file__).resolve().parent, Path(os.environ["TRIAL_OUT"])
 PASSWORD = "throwaway"
 PIN = "246810" if sys.argv[5] == "pin" else None
+# It never answers, as `rex` is a stub: the drawer has it to say after each question.
+SERVER = "far" if sys.argv[5] in ("window", "logins") else None
 PAD_AT = 1596
 home = Path(tempfile.mkdtemp(prefix="webxy-"))
 run_dir = home / "run"
@@ -267,7 +269,7 @@ def desk():
 def vault():
     path = home / "test.kdbx"
     subprocess.run([CLI, "db-create", "-p", path], input=f"{PASSWORD}\n{PASSWORD}\n", text=True, env=env, check=True, capture_output=True)
-    agent = start("vaultd", BIN / "webxy-vaultd", "--vault", path, "--core", CORE, *(["--pin"] if PIN else []))
+    agent = start("vaultd", BIN / "webxy-vaultd", "--vault", path, "--core", CORE, *(["--pin"] if PIN else []), *(["--server", SERVER] if SERVER else []))
     until("the agent", (run_dir / "webxy/vault.sock").exists)
     return path, agent
 
@@ -1161,6 +1163,18 @@ def window_locks(path):
     touch("verify-match")
     time.sleep(1)
     picture("65-open-again")
+
+    keepassxc("add", "-u", "fox", path, "Zebra")
+    time.sleep(3)
+    keys("slash")
+    typed("zebra")
+    picture("65-saved-elsewhere")
+    keys("Escape", "u")
+    until("a login that another program saved is in the open window", lambda: paste() == "fox", 5)
+    keys("e", "Tab", "Tab", "s")
+    picture("65-no-password")
+    ctrl("s")
+    until("and one with no password can be renamed", lambda: "Zebras" in keepassxc("ls", path).splitlines(), 5)
 
     stranger = home / "elsewhere"
     stranger.mkdir()

@@ -345,6 +345,7 @@ impl App {
                 self.asks.truncate(1);
                 return self.mind_the_sensor();
             }
+            Told::Changed => return self.ask(Ask::List),
             _ => {}
         }
         let Some(ask) = self.asks.pop_front() else {
@@ -371,8 +372,14 @@ impl App {
                 }
             }
             (Ask::List, Told::Entries(entries)) => {
+                let selected = |list: &List| list.selected().map(|e| (e.id.clone(), e.changed));
+                let before = selected(&self.list);
                 self.list.set(entries);
-                if !is_open {
+                let same = selected(&self.list) == before;
+                if !same {
+                    (self.shown, self.code) = (None, None);
+                }
+                if !is_open || (!same && matches!(self.view, View::Delete)) {
                     self.view = View::Logins;
                 }
             }
@@ -793,6 +800,34 @@ pub mod tests {
         for typed in ["/q", "nq", "dq"] {
             assert!(!press(&mut opened(), typed).contains(&Do::Close), "{typed}");
         }
+    }
+
+    #[test]
+    fn a_change_from_another_device_shows_and_hides_what_it_made_old() {
+        let list = Do::Say(Said::Want(Want::List));
+        let show = |app: &mut App| {
+            press(app, "s");
+            told(app, given("redden", None));
+            assert_eq!(told(app, Told::Changed), std::slice::from_ref(&list));
+        };
+        let mut app = opened();
+        show(&mut app);
+        told(&mut app, Told::Entries(entries()));
+        assert_eq!(app.password(), Some("redden"), "it is as it was");
+
+        show(&mut app);
+        let mut newer = entries();
+        newer[0].changed += 1;
+        told(&mut app, Told::Entries(newer));
+        assert_eq!(app.password(), None);
+
+        press(&mut app, "s");
+        told(&mut app, given("redden", None));
+        press(&mut app, "d");
+        told(&mut app, Told::Changed);
+        told(&mut app, Told::Entries(entries()[1..].to_vec()));
+        assert_eq!(app.password(), None);
+        assert!(matches!(app.view, View::Logins), "nor is another deleted");
     }
 
     #[test]

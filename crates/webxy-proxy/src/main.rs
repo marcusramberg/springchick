@@ -9,9 +9,11 @@ mod jar;
 mod secret;
 mod shelf;
 mod store;
+mod vault;
 mod wire;
 
 use std::future::Future;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -35,6 +37,8 @@ use gate::{Gate, Tunnel};
 use jar::{Carry, Fetch, Jar};
 use shelf::{Engine, Refused, Shelf};
 use store::Store;
+use vault::{Stale, Vault};
+use webxy_state::vault as shared_vault;
 
 const LARGEST: u64 = 1 << 30;
 
@@ -44,6 +48,7 @@ struct Shared {
     jar: Mutex<Jar>,
     store: Mutex<Store>,
     shelf: Mutex<Shelf>,
+    vault: Mutex<Vault>,
     cert_pem: String,
     met: door::Met,
     listen: SocketAddr,
@@ -315,6 +320,65 @@ async fn on_shelf<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&mut lock(&shared.shelf))).await
 }
 
+/// What went wrong, for [`plain`].
+type Wrong = (StatusCode, String);
+
+fn broke(err: impl std::fmt::Display) -> Wrong {
+    (StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n"))
+}
+
+async fn on_vault<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    work: impl FnOnce(&Vault) -> io::Result<T> + Send + 'static,
+) -> Result<T, Wrong> {
+    let shared = Arc::clone(shared);
+    match tokio::task::spawn_blocking(move || work(&lock(&shared.vault))).await {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(err)) => Err(broke(format!("the shared vault: {err}"))),
+        Err(err) => Err(broke(err)),
+    }
+}
+
+/// The body, or the answer to one that is larger than `most`.
+async fn body_of(req: Request<Body>, most: u64) -> Result<Bytes, Wrong> {
+    let too_large = || (StatusCode::PAYLOAD_TOO_LARGE, "too large\n".to_owned());
+    let said = req.headers().get(CONTENT_LENGTH);
+    let said = said.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if said.is_some_and(|n| n > most) {
+        return Err(too_large());
+    }
+    match Limited::new(req.into_body(), most as usize).collect().await {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => Err(too_large()),
+        Err(err) => Err((StatusCode::BAD_REQUEST, format!("{err}\n"))),
+    }
+}
+
+async fn vault_page(
+    req: Request<Body>,
+    mark: Option<String>,
+    shared: &Arc<Shared>,
+) -> Result<Response<Body>, Wrong> {
+    let mark = mark.ok_or((StatusCode::BAD_REQUEST, "which copy?\n".to_owned()))?;
+    if req.method() == Method::GET {
+        let Some((mark, bytes)) = on_vault(shared, move |vault| vault.get(&mark)).await? else {
+            return Ok(answer(StatusCode::NO_CONTENT, "text/plain", ""));
+        };
+        let mut res = answer(StatusCode::OK, "application/x-keepass2", bytes);
+        let mark = HeaderValue::from_str(&mark).map_err(broke)?;
+        res.headers_mut().insert(shared_vault::MARK, mark);
+        return Ok(res);
+    }
+    let bytes = body_of(req, shared_vault::LARGEST).await?;
+    if bytes.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "no vault\n".to_owned()));
+    }
+    match on_vault(shared, move |vault| vault.put(&mark, &bytes)).await? {
+        Ok(mark) => Ok(plain(StatusCode::OK, format!("{mark}\n"))),
+        Err(Stale) => Err((StatusCode::CONFLICT, "stale\n".to_owned())),
+    }
+}
+
 async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Response<Body> {
     let query = req.uri().query().unwrap_or_default().to_owned();
     let ask = |name: &str| {
@@ -382,19 +446,9 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                     return plain(StatusCode::BAD_REQUEST, "engine is not a plain name\n")
                 }
             };
-            let too_large = || plain(StatusCode::PAYLOAD_TOO_LARGE, "too large\n");
-            let said = req.headers().get(CONTENT_LENGTH);
-            let said = said.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-            if said.is_some_and(|n| n > LARGEST) {
-                return too_large();
-            }
-            let bytes = match Limited::new(req.into_body(), LARGEST as usize)
-                .collect()
-                .await
-            {
-                Ok(body) => body.to_bytes(),
-                Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => return too_large(),
-                Err(err) => return plain(StatusCode::BAD_REQUEST, format!("{err}\n")),
+            let bytes = match body_of(req, LARGEST).await {
+                Ok(bytes) => bytes,
+                Err((status, why)) => return plain(status, why),
             };
             let put =
                 move |shelf: &mut Shelf| shelf.put(&holder, base, &bytes, engine.as_ref(), now);
@@ -404,6 +458,12 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
                 Ok(Err(err)) => failed(err),
                 Err(err) => failed(err),
             }
+        }
+        ("GET" | "PUT", shared_vault::PATH) if holder == shared_vault::WINDOW => {
+            let mark = ask("copy");
+            vault_page(req, mark, shared)
+                .await
+                .unwrap_or_else(|(status, why)| plain(status, why))
         }
         _ => plain(StatusCode::NOT_FOUND, "not found\n"),
     }
@@ -419,7 +479,8 @@ const USAGE: &str = "\
 usage: webxy-proxy [--listen ADDRESS:PORT] [--profile NAME] [--state DIR]
        webxy-proxy device ls|add NAME|remove NAME [--state DIR]
 
-Keeps a browser profile's cookies and site storage for webxy windows.
+Keeps a browser profile's cookies and site storage for webxy windows, and the
+shared copy of a password vault, which it cannot open.
 
   --listen   where to listen (default 127.0.0.1:7298). Whoever reaches it
              and has the token is logged in as you on every site.
@@ -533,6 +594,7 @@ struct Opened {
     jar: Jar,
     store: Store,
     shelf: Shelf,
+    vault: Vault,
 }
 
 fn open(state: &Path, profile: &str) -> Result<Opened, String> {
@@ -567,6 +629,7 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
     };
     let jar = store.jar()?;
     let shelf = Shelf::open(state, profile).map_err(|e| format!("the storage: {e}"))?;
+    let vault = Vault::open(state, profile).map_err(|e| format!("the shared vault: {e}"))?;
     Ok(Opened {
         _claim: claim,
         authority,
@@ -576,6 +639,7 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
         jar,
         store,
         shelf,
+        vault,
     })
 }
 
@@ -632,12 +696,14 @@ async fn serve(
         jar,
         store,
         shelf,
+        vault,
     } = opened;
     let (changed, changes) = mpsc::channel();
     let shared = Arc::new(Shared {
         jar: Mutex::new(jar),
         store: Mutex::new(store),
         shelf: Mutex::new(shelf),
+        vault: Mutex::new(vault),
         cert_pem: authority.cert_pem,
         met: door::Met::default(),
         listen: listener

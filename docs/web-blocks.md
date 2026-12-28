@@ -359,6 +359,63 @@ What this does not stop, from a program that runs as the user:
   is shown by every program that takes a picture of the screen.
 - A program can ask again and again, and so keep the drawer busy.
 
+The same vault on several devices (`webxy-vaultd --server HOST`):
+
+- The proxy on `HOST` keeps a copy it cannot open, the three newest under
+  `vault/PROFILE` in its state folder, and knows each by its SHA-256. A copy is
+  taken only from a device that names the newest one, or two devices would write
+  over each other. The rules are the tests of `webxy-vault`'s `sync.rs`.
+- The agent asks nothing of the server after a restart until the vault's
+  password is typed, but on a device with no vault yet, which gets the copy
+  first.
+- A file the agent has not seen is merged with the server's copy before it is
+  sent: it may be an old one that was put back, which lacks what was added
+  since.
+- KeePassXC's merge takes the later version of a login whole, so a new title
+  from one device would undo a new password from another. Here each part of a
+  login, its passkey being one, is as it was set last since the last version
+  that both devices had, and a login is in the group it was moved to last. The
+  rules are the checks of `check_merge.py`, and `core/merge.cpp` says what else
+  it corrects.
+- Where two devices' passwords differ, the later one brings the name and the
+  addresses that it was set with. Put together otherwise, a site would be
+  offered a password that was set for another.
+- That last version is found in the login's history, and so is a password that
+  lost. So a vault whose settings keep no history is not shared, and where they
+  keep very little an old password can come back.
+- Which of two devices' changes came last is told by their clocks. With a wrong
+  clock the older one can win.
+- The header of a vault says how long to work on the password and in how much
+  memory, before anything vouches for it. The agent refuses a copy that would
+  keep the core busy for ever or take a phone's memory, and one with anything in
+  that header that KeePassXC does not write.
+- The proxy gives the vault only to what greets it as `vault`. A page's engine
+  that was taken over speaks by way of webxy, which greets as its window, and
+  does not get it. `webxy` itself has the device's token, so this is no wall
+  against it.
+- A vault whose password was changed leaves up to three older copies on the
+  server, and `<name>.old.kdbx` on each device, that the old password opens. The
+  other devices ask for the new one in the drawer.
+- `HOST` is reached with `rex forward`, which needs a session there. One that
+  the agent made for it is labelled `webxy-vaultd` and ends when it is empty.
+- `rex cp` writes nothing where less than 2 GiB would stay free, so a new device
+  cannot add itself to a server that is that full.
+
+What a merge does not do:
+
+- A group has no history, so of two changes to one the later is used whole.
+- A new address or name that one device gave a login gives way to a new password
+  from another, even an older one. It is in the login's history.
+- A one-time code is merged by itself, as a new one would else be lost to a new
+  password from another device. So is a field that the password only names
+  (`{S:Field}`). Either can end up beside the other device's address.
+- Of two passkeys made in one login on two devices that had not met since, the
+  later is used. The other is in the login's history, where no site finds it.
+- A login deleted for good is gone with all its versions, unless it was changed
+  after that. A history that was emptied comes back from another device.
+- The vault's settings, how its password is worked on among them, are each
+  device's own. The server's copy has those of whoever sent it last.
+
 Tried and left: the password in webxy's own drawer, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a KeePassXC window; and a
 vault of our own in Rust, as its format and its cryptography would be ours to
@@ -369,10 +426,12 @@ and `programs.springchick.vault.file` says where the vault is,
 `~/Passwords.kdbx` unless set. Make that first, in KeePassXC or with
 `keepassxc-cli db-create -t 1000 -p ~/Passwords.kdbx`, where `-t` is how many
 milliseconds a password takes to try, then run
-`systemctl --user start webxy-vaultd`; later logins start it.
-`nix/vault-core.nix` is KeePassXC as nixpkgs has it, with nixpkgs' security
-patches, and runs `check.py` as it builds. The agent is not restarted by a
-rebuild, as it would forget the key.
+`systemctl --user start webxy-vaultd`; later logins start it. With
+`programs.springchick.vault.server` a device shares the vault, and gets it from
+there if it has none; the server has `programs.springchick.webxy-proxy.enable`
+and `users.users.NAME.linger`. `nix/vault-core.nix` is KeePassXC as nixpkgs has
+it, with nixpkgs' security patches, and runs the two checks in `core` as it
+builds. The agent is not restarted by a rebuild, as it would forget the key.
 
 To try it from a checkout, with a vault made for it:
 
@@ -383,11 +442,12 @@ make -C build webxy-vault-core
 webxy-vaultd --vault test.kdbx --core <the built webxy-vault-core>
 ```
 
-`crates/webxy-vaultd/core/check.py` tries the core alone, and
-`crates/webxy-vaultd/trial/run.py` the whole of it, springchick, `sc-lock` and
-`pwdxy` too, in a hidden sway with a sensor and a logind that are made up.
-springchick finds the drawer by `crates/webxy-vaultd/share/vault.toml`, in
-`springchick/controls` of a data directory. Run the check `vm-vault` too.
+`check.py` and `check_merge.py` in `crates/webxy-vaultd/core` try the core
+alone, and `crates/webxy-vaultd/trial/run.py` the whole of it, springchick,
+`sc-lock` and `pwdxy` too, in a hidden sway with a sensor and a logind that are
+made up. springchick finds the drawer by `crates/webxy-vaultd/share/vault.toml`,
+in `springchick/controls` of a data directory. `trial/sync.py` is a server and
+devices that share a vault. Run the checks `vm-vault` and `vm-vault-sync` too.
 
 Not there yet: packages for other systems than NixOS, passkeys offered in a
 form's fields (conditional mediation, which pages are told is missing), passkeys

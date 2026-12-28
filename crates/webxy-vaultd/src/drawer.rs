@@ -12,6 +12,7 @@ use webxy_vault::flow::{About, Asks, Event, Purpose, Question, Trouble, Who, PIN
 use webxy_vault::names::{plain, short_host, site_host};
 use webxy_vault::pwdxy::{Deed, Fields, Want};
 use webxy_vault::secret::Secret;
+use webxy_vault::sync::{self, Side, View};
 use webxy_vault::wire::{Finger, Kind};
 
 use crate::{door, Input};
@@ -154,6 +155,118 @@ fn words(who: &Who) -> Words {
     }
 }
 
+const SERVER: &str = "server";
+const MINE: &str = "keep-mine";
+const THEIRS: &str = "keep-theirs";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub server: String,
+    pub view: View,
+    pub waiting: u32,
+}
+
+fn waits(waiting: u32) -> Option<String> {
+    match waiting {
+        0 => None,
+        1 => Some("1 change waits".into()),
+        many => Some(format!("{many} changes wait")),
+    }
+}
+
+fn lasting(minutes: u64) -> String {
+    match minutes {
+        0..2 => String::new(),
+        2..120 => format!(" for {minutes} minutes"),
+        120..2880 => format!(" for {} hours", minutes / 60),
+        _ => format!(" for {} days", minutes / 1440),
+    }
+}
+
+/// The vault and the server's copy of it.
+pub fn server(shown: &Shown) -> Model<()> {
+    let Shown {
+        server,
+        view,
+        waiting,
+    } = shown;
+    let (says, tone) = match view {
+        View::Fine => ("up to date".into(), None),
+        View::Locked => ("not asked until the vault is open".into(), None),
+        View::NoVault => ("no vault here or there yet".into(), Some(Tone::Attention)),
+        View::Sending => ("sending…".into(), Some(Tone::Progress)),
+        View::Merging => ("merging…".into(), Some(Tone::Progress)),
+        View::Away { minutes, why } => (
+            format!("no answer{}: {}", lasting(*minutes), plain(why)),
+            Some(Tone::Attention),
+        ),
+        View::Trouble(why) => (why.clone(), Some(Tone::Failed)),
+        View::OtherKey { .. } => (
+            "The vault there has another password.".into(),
+            Some(Tone::Attention),
+        ),
+        View::Unrelated => (
+            "The vault there is not this one.".into(),
+            Some(Tone::Attention),
+        ),
+    };
+    let says = match waits(*waiting) {
+        Some(changes) if *view == View::Fine => changes,
+        Some(changes) => format!("{changes}: {says}"),
+        None => says,
+    };
+    let prompt = match view {
+        View::OtherKey {
+            checking: false,
+            wrongs,
+            barred,
+        } => Some(Prompt {
+            row: SERVER.into(),
+            label: format!("Vault password on {server}"),
+            secret: true,
+            enter: Some("merge".into()),
+            error: match (barred, wrongs) {
+                (true, _) => Some("Five wrong passwords. Wait a minute.".into()),
+                (false, 0) => None,
+                (false, _) => Some("That password is wrong.".into()),
+            },
+            ..Prompt::default()
+        }),
+        _ => None,
+    };
+    let verbs = match view {
+        View::Unrelated => vec![
+            Verb::new(MINE, "m", "keep this one", Scope::Row),
+            Verb::new(THEIRS, "t", &format!("keep {server}'s"), Scope::Row),
+        ],
+        _ => Vec::new(),
+    };
+    let status = match view {
+        View::Unrelated => Some("The one you do not keep stays as a file."),
+        View::OtherKey { .. } => Some("Both then have the password that was set last."),
+        _ => None,
+    };
+    let status = status.map(|text| Status::new(text, None));
+    Model {
+        title: TITLE.into(),
+        status,
+        sections: vec![Section {
+            rows: vec![Row {
+                id: SERVER.into(),
+                name: server.clone(),
+                sub: Some(says),
+                tone,
+                verbs: verbs.iter().map(|verb| verb.id.clone()).collect(),
+                ..Row::default()
+            }],
+            ..Section::default()
+        }],
+        verbs,
+        prompt,
+        ..Model::default()
+    }
+}
+
 /// springchick closes a drawer whose tool has nothing to show.
 pub fn model(question: Option<&Question>) -> Model<()> {
     let Some(asked) = question else {
@@ -255,6 +368,55 @@ pub fn model(question: Option<&Question>) -> Model<()> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Showing {
+    Question(Option<Question>),
+    Server(Shown),
+}
+
+/// What the drawer shows: a question, or else the server.
+pub struct Front {
+    showing: Showing,
+    /// springchick closes a drawer that has nothing to show, and until it
+    /// has, the server's row would keep it open.
+    closing: bool,
+}
+
+impl Default for Front {
+    fn default() -> Self {
+        Self {
+            showing: Showing::Question(None),
+            closing: false,
+        }
+    }
+}
+
+impl Front {
+    /// The model, where it is another than before.
+    pub fn next(
+        &mut self,
+        question: Option<Question>,
+        server: Option<Shown>,
+        is_up: bool,
+    ) -> Option<Model<()>> {
+        let ended = question.is_none() && matches!(self.showing, Showing::Question(Some(_)));
+        self.closing = is_up && (self.closing || ended);
+        let showing = match (question, server) {
+            (None, Some(shown)) if !self.closing => Showing::Server(shown),
+            (question, _) => Showing::Question(question),
+        };
+        if self.showing == showing {
+            return None;
+        }
+        let model = match &showing {
+            Showing::Question(question) => model(question.as_ref()),
+            Showing::Server(shown) => self::server(shown),
+        };
+        self.showing = showing;
+        Some(model)
+    }
+}
+
 #[derive(Default)]
 struct Seen {
     now: AtomicBool,
@@ -276,9 +438,13 @@ impl Drawer {
 
 impl Tool for Drawer {
     fn act(&self, row: Option<&str>, verb: &str) {
-        if let (Some(row), PASSWORD) = (row, verb) {
-            self.send(row, Event::PickedPassword);
-        }
+        let side = match (row, verb) {
+            (Some(row), PASSWORD) => return self.send(row, Event::PickedPassword),
+            (_, MINE) => Side::Here,
+            (_, THEIRS) => Side::There,
+            _ => return,
+        };
+        let _ = self.back.send(Input::Sync(sync::Event::Keep(side)));
     }
 
     fn visible(&self, open: bool) {
@@ -288,6 +454,11 @@ impl Tool for Drawer {
     }
 
     fn answer(&self, row: &str, text: SecretString) {
+        if row == SERVER {
+            let password = Secret::new(text.expose_secret());
+            let _ = self.back.send(Input::Sync(sync::Event::Typed(password)));
+            return;
+        }
         self.send(row, |id| {
             Event::Typed(id, Secret::new(text.expose_secret()))
         });
@@ -517,6 +688,110 @@ mod tests {
             let prompt = shown.prompt.unwrap();
             assert_eq!((prompt.kind, prompt.label.as_str()), (kind, label));
             assert!(prompt.secret && prompt.row == "7" && prompt.error.is_none());
+        }
+    }
+
+    fn shown(view: View, waiting: u32) -> Model<()> {
+        server(&Shown {
+            server: "fox".into(),
+            view,
+            waiting,
+        })
+    }
+
+    #[test]
+    fn a_drawer_closes_on_its_answer_before_it_shows_the_server_again() {
+        let server = || {
+            Some(Shown {
+                server: "fox".into(),
+                view: View::Fine,
+                waiting: 0,
+            })
+        };
+        let mut front = Front::default();
+        let is_server =
+            |model: Option<Model<()>>| model.unwrap().rows().next().unwrap().id == SERVER;
+        assert!(is_server(front.next(None, server(), false)));
+        assert!(front.next(None, server(), true).is_none(), "opened by hand");
+        assert!(!is_server(front.next(Some(asked()), server(), true)));
+        let answered = front.next(None, server(), true).unwrap();
+        assert!(answered.absent.is_some(), "springchick closes it on this");
+        assert!(front.next(None, server(), true).is_none(), "not closed yet");
+        assert!(is_server(front.next(None, server(), false)));
+
+        front.next(Some(asked()), server(), false);
+        assert!(is_server(front.next(None, server(), false)), "never opened");
+    }
+
+    #[test]
+    fn the_drawer_says_how_many_changes_wait_and_since_when_the_server_is_away() {
+        let away = || View::Away {
+            minutes: 25,
+            why: "no route".into(),
+        };
+        for (view, waiting, says) in [
+            (View::Fine, 0, "up to date"),
+            (View::Fine, 1, "1 change waits"),
+            (away(), 0, "no answer for 25 minutes: no route"),
+            (
+                away(),
+                3,
+                "3 changes wait: no answer for 25 minutes: no route",
+            ),
+            (View::Locked, 0, "not asked until the vault is open"),
+        ] {
+            let model = shown(view, waiting);
+            let row = model.rows().next().unwrap();
+            assert_eq!((row.name.as_str(), row.sub.as_deref()), ("fox", Some(says)));
+            assert!(model.prompt.is_none() && model.verbs.is_empty() && model.absent.is_none());
+        }
+    }
+
+    #[test]
+    fn the_servers_password_is_asked_for_in_dots_and_never_while_one_is_tried() {
+        let asks = |checking, wrongs, barred| {
+            let view = View::OtherKey {
+                checking,
+                wrongs,
+                barred,
+            };
+            let model = shown(view, 0);
+            let status = model.status.unwrap().text;
+            assert_eq!(status, "Both then have the password that was set last.");
+            model.prompt
+        };
+        let first = asks(false, 0, false).unwrap();
+        assert!(first.secret && first.error.is_none() && first.label.contains("fox"));
+        assert!(asks(true, 0, false).is_none());
+        assert_eq!(
+            asks(false, 1, false).unwrap().error.as_deref(),
+            Some("That password is wrong.")
+        );
+        assert_eq!(
+            asks(false, 5, true).unwrap().error.as_deref(),
+            Some("Five wrong passwords. Wait a minute.")
+        );
+    }
+
+    #[test]
+    fn of_two_vaults_the_drawer_says_which_is_kept_by_what_is_pressed() {
+        let model = shown(View::Unrelated, 0);
+        let verbs: Vec<_> = model.verbs.iter().map(|v| (&*v.id, &*v.label)).collect();
+        assert_eq!(verbs, [(MINE, "keep this one"), (THEIRS, "keep fox's")]);
+        assert_eq!(model.rows().next().unwrap().verbs, [MINE, THEIRS]);
+        let status = model.status.unwrap().text;
+        assert_eq!(status, "The one you do not keep stays as a file.");
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (verb, side) in [(MINE, Side::Here), (THEIRS, Side::There)] {
+            let drawer = Drawer {
+                back: tx.clone(),
+                seen: Arc::default(),
+            };
+            drawer.act(Some(SERVER), verb);
+            let Ok(Input::Sync(sync::Event::Keep(kept))) = rx.try_recv() else {
+                panic!("{verb} did nothing");
+            };
+            assert_eq!(kept, side);
         }
     }
 

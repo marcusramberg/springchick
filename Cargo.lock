@@ -5504,7 +5504,9 @@ dependencies = [
  "sc-status",
  "serde",
  "serde_json",
+ "webxy-state",
  "webxy-vault",
+ "webxy-way",
 ]
 
 [[package]]
