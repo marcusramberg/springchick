@@ -107,6 +107,7 @@
           vm-two-machines = import ./nix/vm-two-machines-test.nix { inherit self pkgs rex; };
           vm-two-desktops = import ./nix/vm-two-desktops-test.nix { inherit self pkgs rex; };
           vm-places = import ./nix/vm-places-test.nix { inherit self pkgs rex; };
+          vm-video = import ./nix/vm-video-test.nix { inherit self pkgs rex; };
         };
 
         devShells.default = pkgs.mkShell {

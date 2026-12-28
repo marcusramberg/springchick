@@ -14,6 +14,7 @@ const STROKE: f64 = 2.0;
 const HOVER: f32 = 0.027;
 const BORDER: f32 = 0.08;
 const SELECTION: f32 = 0.35;
+const OVER_VIDEO: f32 = 0.75;
 const PAPER: u32 = 0xff_ffff;
 
 fn channels(colour: u32) -> [u8; 3] {
@@ -66,6 +67,7 @@ pub fn css(theme: &Theme) -> String {
     let hover = hex(mix(theme.surface, theme.foreground, HOVER));
     let border = hex(mix(theme.surface, theme.foreground, BORDER));
     let selection = washed(theme.accent, SELECTION);
+    let over = washed(theme.background, OVER_VIDEO);
     let corner = radius::WINDOW;
     // GTK's `min-height` leaves out the border.
     let field = CONTROL - 2;
@@ -160,6 +162,13 @@ label.webxy-notice {{
   background: #000000;
   border-radius: 0;
 }}
+window.webxy-pip {{
+  background: #000000;
+}}
+.webxy-pip button.webxy-button {{
+  margin: {GAP}px;
+  background: {over};
+}}
 "
     )
 }
@@ -185,6 +194,10 @@ pub enum Icon {
     Back,
     Forward,
     Reload,
+    Float,
+    Play,
+    Pause,
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -201,6 +214,36 @@ impl Icon {
             Icon::Reload => &[
                 Stroke::Arc((8.0, 8.0), 5.5, 45.0, 300.0),
                 Stroke::Line(&[(13.5, 2.0), (13.5, 6.0), (9.5, 6.0)]),
+            ],
+            Icon::Float => &[
+                Stroke::Line(&[
+                    (7.0, 13.0),
+                    (2.0, 13.0),
+                    (2.0, 3.0),
+                    (14.0, 3.0),
+                    (14.0, 6.0),
+                ]),
+                Stroke::Line(&[
+                    (10.0, 9.0),
+                    (14.0, 9.0),
+                    (14.0, 13.0),
+                    (10.0, 13.0),
+                    (10.0, 9.0),
+                ]),
+            ],
+            Icon::Play => &[Stroke::Line(&[
+                (5.0, 3.0),
+                (13.0, 8.0),
+                (5.0, 13.0),
+                (5.0, 3.0),
+            ])],
+            Icon::Pause => &[
+                Stroke::Line(&[(5.0, 3.0), (5.0, 13.0)]),
+                Stroke::Line(&[(11.0, 3.0), (11.0, 13.0)]),
+            ],
+            Icon::Close => &[
+                Stroke::Line(&[(4.0, 4.0), (12.0, 12.0)]),
+                Stroke::Line(&[(12.0, 4.0), (4.0, 12.0)]),
             ],
         }
     }
@@ -237,7 +280,7 @@ fn draw(icon: Icon, cr: &cairo::Context, width: i32, height: i32, colour: &gdk::
     let _ = cr.stroke();
 }
 
-pub fn button(icon: Icon, tip: &str) -> gtk::Button {
+fn picture(icon: Icon) -> gtk::DrawingArea {
     let picture = gtk::DrawingArea::builder()
         .content_width(ICON)
         .content_height(ICON)
@@ -247,8 +290,16 @@ pub fn button(icon: Icon, tip: &str) -> gtk::Button {
     picture.set_draw_func(move |area, cr, width, height| {
         draw(icon, cr, width, height, &area.color());
     });
+    picture
+}
+
+pub fn set_icon(button: &gtk::Button, icon: Icon) {
+    button.set_child(Some(&picture(icon)));
+}
+
+pub fn button(icon: Icon, tip: &str) -> gtk::Button {
     let button = gtk::Button::builder()
-        .child(&picture)
+        .child(&picture(icon))
         .tooltip_text(tip)
         .has_frame(false)
         .valign(gtk::Align::Center)
@@ -318,7 +369,15 @@ mod tests {
     #[test]
     fn every_icon_stays_inside_its_box() {
         let inside = |v: f64| (STROKE / 2.0..=f64::from(ICON) - STROKE / 2.0).contains(&v);
-        for icon in [Icon::Back, Icon::Forward, Icon::Reload] {
+        for icon in [
+            Icon::Back,
+            Icon::Forward,
+            Icon::Reload,
+            Icon::Float,
+            Icon::Play,
+            Icon::Pause,
+            Icon::Close,
+        ] {
             for stroke in icon.strokes() {
                 match *stroke {
                     Stroke::Line(points) => {
