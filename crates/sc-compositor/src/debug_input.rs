@@ -115,6 +115,8 @@ pub enum DebugCmd {
     HostForget(String),
     Web(Option<(String, Option<u16>)>),
     Page(String),
+    /// Opens a file or directory of this machine as a block.
+    File(String),
     /// A phone's foot as drawn ([`State::foot_dump`]).
     Foot,
     /// The next frame as a PNG at this path. Answers `ok WxH PATH` once it
@@ -395,6 +397,10 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             done(tok)?;
             DebugCmd::Page(url)
         }
+        "file" => match line.trim_start().strip_prefix(verb).map(str::trim) {
+            Some(path) if path.starts_with(['/', '~']) => DebugCmd::File(path.to_string()),
+            _ => return Err("parse: not an absolute path".to_string()),
+        },
         "omnibar" => {
             use sc_omnibar::Mode;
             let mode = match tok.next() {
@@ -580,6 +586,7 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
             | DebugCmd::Keyboard(_)
             | DebugCmd::Launch { .. }
             | DebugCmd::Page(_)
+            | DebugCmd::File(_)
             | DebugCmd::Token
     )
 }
@@ -640,6 +647,7 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             | DebugCmd::HostForget(_)
             | DebugCmd::Web(_)
             | DebugCmd::Page(_)
+            | DebugCmd::File(_)
             | DebugCmd::Screenshot(_)
             | DebugCmd::Rotation(_)
             | DebugCmd::Quit
@@ -1006,6 +1014,12 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
         DebugCmd::Page(url) => {
             let opening = state.opening_of_page(from);
             if let Err(why) = state.rex_page(&url, Some(reply.clone()), opening) {
+                let _ = reply.send(format!("err {why}\n"));
+            }
+        }
+        DebugCmd::File(path) => {
+            let opening = state.opening_for(from);
+            if let Err(why) = state.rex_file(&path, None, Some(reply.clone()), opening) {
                 let _ = reply.send(format!("err {why}\n"));
             }
         }
@@ -1633,6 +1647,8 @@ mod tests {
         );
         assert!(p("page").is_err());
         assert!(p("page example.com again").is_err());
+        assert_eq!(p("file /a  b"), Ok(DebugCmd::File("/a  b".into())));
+        assert!(p("file a").is_err());
         assert_eq!(p("web"), Ok(DebugCmd::Web(None)));
         assert_eq!(
             p("web block:01a2"),

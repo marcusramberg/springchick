@@ -52,6 +52,12 @@ pub mod terminal {
     pub const WRITE: &str = "com.superlogical.terminal.write";
 }
 
+/// The block that copies files, which has no window.
+pub mod files {
+    pub const FLAVOR: &str = "com.superlogical.fs.fs";
+    pub const UPLOAD: &str = "com.superlogical.fs.upload_begin";
+}
+
 pub mod web {
     pub const CREATOR: &str = "org.fjordxy.web";
     pub const PAGE: &str = "org.fjordxy.web.page";

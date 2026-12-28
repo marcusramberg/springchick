@@ -23,6 +23,7 @@ mkSessionsTest {
 
   extraMachineConfig = {
     imports = [ fox.here ];
+    systemd.tmpfiles.rules = [ "f /srv/here" ];
     environment.systemPackages = [
       asks
       (pkgs.makeDesktopItem {
@@ -47,6 +48,7 @@ mkSessionsTest {
       isNormalUser = true;
       linger = true;
     };
+    systemd.tmpfiles.rules = [ "f /home/tester/there 0644 tester" ];
     systemd.user.services.rex.wantedBy = [ "default.target" ];
   };
 
@@ -106,6 +108,23 @@ mkSessionsTest {
         stays(["near"], ["away"], ["red", "blue", "green"])
         no_app_there()
 
+    with subtest("a path typed or linked there is a file of that machine"):
+        focus("away")
+        in_omnibar("~/there")
+        press = lambda: (links("away", "~/there", far), desktop("key s"))
+        for act in [lambda: desktop("key Return"), press]:
+            opened("there", act)
+            stays(["near"], ["away", "there"], ["red", "blue", "green"], seconds=1)
+            assert front() == "there", front()
+            close("there")
+            stays(["near"], ["away"], ["red", "blue", "green"], seconds=1)
+
+    with subtest("and springchick's own are this machine's, which open with its apps"):
+        focus("away")
+        opened("here", lambda: desktop("file /srv/here"))
+        stays(["near"], ["away"], ["red", "blue", "green", "here"], seconds=1)
+        close("here")
+
     with subtest("a dialog opens where it is asked for, and is no block"):
         focus("away")
         background("asks")
@@ -138,9 +157,7 @@ mkSessionsTest {
         assert front() == "away", front()
 
     with subtest("let go of, it keeps what it has, and the apps stay"):
-        desktop("omnibar")
-        for letter in "detach":
-            desktop(f"key {letter}")
+        in_omnibar("detach")
         wait("that is offered", lambda: "action detach session" in desktop("sheet"))
         desktop("key Return")
         wait("its windows close", lambda: workspaces() == [["near"], ["red", "blue", "green"]])

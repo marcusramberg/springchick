@@ -54,6 +54,11 @@ pub(crate) enum RexNews {
         ask: u64,
         made: Result<String, sc_rex::Error>,
     },
+    /// The block that shows the file asked for as `ask`, and how.
+    Opened {
+        ask: u64,
+        opened: Result<(String, Kind), Unmade>,
+    },
     /// What the server's watch `watch` tells, in the order it came about.
     Watch {
         endpoint: String,
@@ -169,6 +174,7 @@ impl State {
             RexNews::Restored(found) => self.rex_restored(found),
             RexNews::Founded { row, founded } => self.rex_founded(row, founded),
             RexNews::Made { ask, made } => self.rex_made(ask, made),
+            RexNews::Opened { ask, opened } => self.rex_opened(ask, opened),
             RexNews::Watch {
                 endpoint,
                 watch,
@@ -266,7 +272,10 @@ impl State {
                     let opening = match why {
                         Why::Attached => Opening::WithSession,
                         Why::Elsewhere => Opening::Asked(Asked::default()),
-                        Why::Made { by } => self.opening_of_made(&session, by),
+                        Why::Made { by } => match self.rex.blocks.opening_of(by.as_deref()) {
+                            Some(opening) => opening,
+                            None => self.opening_of_made(&session, by),
+                        },
                     };
                     self.rex_open_block(&session, &block, opening);
                 }

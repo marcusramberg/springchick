@@ -89,7 +89,7 @@ fn tokens(arg: &'static Arg) -> Tokens {
         Kind::Hint(list) | Kind::OneOf(list) => word.complete(move |t| plain(list, t)).boxed(),
         Kind::Action => word.complete(|t| actions(t)).boxed(),
         Kind::Layout => word.complete(|t| layouts(t)).boxed(),
-        Kind::Path => word.complete_shell(ShellComp::File { mask: None }).boxed(),
+        Kind::Path | Kind::File => word.complete_shell(ShellComp::File { mask: None }).boxed(),
         _ => word.boxed(),
     };
     let word = word.parse(move |value| token(arg, &value));

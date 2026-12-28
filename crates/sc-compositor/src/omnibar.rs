@@ -591,6 +591,11 @@ impl State {
                 }
             }
             Target::Url(url) => self.open_url(&url, self.opening_on(side)),
+            Target::File(path) => {
+                let opening = self.opening_on(side);
+                let row = Some(self.row_for(&opening));
+                self.rex_file_or_say(&path, row, opening);
+            }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),

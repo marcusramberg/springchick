@@ -23,6 +23,8 @@ pub enum Kind {
     OneOf(&'static [&'static str]),
     /// `--name` on the command line, the bare word on the wire.
     Flag,
+    /// A path as [`Kind::Path`], the rest of the line. Last.
+    File,
     /// The rest of the line, spaces and all. Last.
     Text,
 }
@@ -267,6 +269,13 @@ pub const COMMANDS: &[Command] = &[
         )],
         help: "Open a web page as a new block, right of the window it is asked from or else of the focused one, and answer the block's id. From an agent's terminal the focus stays",
         examples: &["page example.com", "page https://docs.rs/smithay"],
+    },
+    Command {
+        name: "file",
+        group: Group::Shell,
+        args: &[req("PATH", Kind::File, "A file or directory on this machine")],
+        help: "Open a file or directory in Rex's viewer as a new block, where `page` opens one, and answer the block's id",
+        examples: &["file /etc/hosts", "file ~/my notes.md"],
     },
     Command {
         name: "workspaces",
@@ -533,17 +542,17 @@ pub fn token(arg: &Arg, value: &str) -> Result<String, String> {
     }
     // The line is split on spaces, so a path under a directory with one in
     // its name can't go either.
+    let spaces = matches!(arg.kind, Kind::Text | Kind::File);
+    let home = arg.kind == Kind::File && value.starts_with('~');
     let absolute = match arg.kind {
-        Kind::Path => match std::path::absolute(value) {
+        Kind::Path | Kind::File if !home => match std::path::absolute(value) {
             Ok(path) => Some(path.to_string_lossy().into_owned()),
             Err(e) => return Err(format!("{}: {e}", arg.name)),
         },
         _ => None,
     };
     let value = absolute.as_deref().unwrap_or(value);
-    if value.contains(['\n', '\r'])
-        || (arg.kind != Kind::Text && value.contains(char::is_whitespace))
-    {
+    if value.contains(['\n', '\r']) || (!spaces && value.contains(char::is_whitespace)) {
         return Err(format!("{}: {value:?} can't hold whitespace", arg.name));
     }
     match arg.kind {
@@ -567,7 +576,8 @@ mod tests {
             assert!(COMMANDS[..i].iter().all(|o| o.name != c.name), "{}", c.name);
             assert!(!c.examples.is_empty(), "{}", c.name);
             for (j, a) in c.args.iter().enumerate() {
-                assert!(a.kind != Kind::Text || j + 1 == c.args.len(), "{}", c.name);
+                let last = matches!(a.kind, Kind::Text | Kind::File);
+                assert!(!last || j + 1 == c.args.len(), "{}", c.name);
                 // Positionals are sent in order: none may follow a gap.
                 let gap = c.args[..j]
                     .iter()
@@ -596,5 +606,9 @@ mod tests {
         assert_eq!(token(&path, "/tmp/a.png"), Ok("/tmp/a.png".into()));
         assert!(token(&path, "a.png").unwrap().starts_with('/'));
         assert!(token(&path, "/tmp/my shots/a.png").is_err());
+        let file = req("PATH", Kind::File, "");
+        assert_eq!(token(&file, "/tmp/a  b"), Ok("/tmp/a  b".into()));
+        assert!(token(&file, "a b").unwrap().starts_with('/'));
+        assert_eq!(token(&file, "~/a b"), Ok("~/a b".into()));
     }
 }

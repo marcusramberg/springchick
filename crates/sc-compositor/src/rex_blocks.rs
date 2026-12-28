@@ -15,7 +15,9 @@ use sc_rex::proto::{wayland::WINDOW, web::PAGE};
 use sc_rex::sessions::{Event, HERE};
 use sc_rex::verbs::{self, Unmade};
 use sc_rex::view::{Block, Kind};
+use sc_rex::watch::ASKED;
 use sc_rex::wayland::{self, Desktop, Place};
+use sc_rex::{link, Control};
 use serde_json::{json, Value};
 use tracing::{debug, warn};
 
@@ -35,6 +37,9 @@ const SHELL: &str = "com.superlogical.terminal.shell";
 
 /// None is made later: whoever asked was told then that there is none.
 const ANSWER: Duration = Duration::from_secs(5);
+
+/// How long a server may take to open a file, which may be on a slow disk.
+const OPENS: Duration = Duration::from_secs(30);
 
 /// How long a server that made no block for a window is let be: one that
 /// refused, and one that was away.
@@ -74,27 +79,24 @@ pub(crate) enum What {
         url: String,
         reply: Option<SyncSender<String>>,
     },
+    /// A file or a directory, in the block the server chooses for it. `ours`,
+    /// it is on this machine.
+    File {
+        path: String,
+        ours: bool,
+        reply: Option<SyncSender<String>>,
+    },
 }
 
 impl What {
-    fn kind(&self) -> Kind {
-        match self {
-            What::Shell { .. } | What::App(_) => Kind::Terminal,
-            What::Page { .. } => Kind::Web,
-        }
-    }
-
     /// The flavor a server may not have.
     fn needs(&self) -> Option<&'static str> {
-        (self.kind() == Kind::Web).then_some(PAGE)
+        matches!(self, What::Page { .. }).then_some(PAGE)
     }
 
-    fn block(&self, endpoint: &str) -> Value {
-        match self {
-            What::Shell { .. } => shell_block(endpoint, None),
-            What::App(app) => shell_block(endpoint, Some(app)),
-            What::Page { url, .. } => sc_rex::page::block(url),
-        }
+    /// Whether it opens on none but a workspace of this machine.
+    fn is_ours(&self) -> bool {
+        matches!(self, What::App(_) | What::File { ours: true, .. })
     }
 }
 
@@ -146,6 +148,14 @@ impl Blocks {
         self.makings.values().any(|m| m.row == row)
     }
 
+    /// How the block is to open that a client labelled `by` made, if that was
+    /// for a file asked for here.
+    pub(crate) fn opening_of(&self, by: Option<&str>) -> Option<Opening> {
+        let mut makings = self.makings.iter();
+        let making = makings.find(|(ask, _)| by == Some(&asked_as(**ask)));
+        making.map(|(_, making)| making.opening.clone())
+    }
+
     fn lets_be(&self, now: Instant) -> bool {
         self.refused.is_some_and(|until| now < until)
     }
@@ -191,6 +201,27 @@ fn desktop_env(display: Option<&str>) -> Value {
         env["WAYLAND_DISPLAY"] = json!(display);
     }
     env
+}
+
+/// The label of the client that has a file opened for `ask`.
+fn asked_as(ask: u64) -> String {
+    format!("{ASKED}{}", DESKTOP.key(ask))
+}
+
+/// Has the server open what is at `path`, on a connection of its own: nothing
+/// else waits for its disk.
+fn open_file(
+    endpoint: &str,
+    ask: u64,
+    session: &str,
+    path: &str,
+) -> Result<(String, Kind), sc_rex::Error> {
+    let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
+    link.set_timeout(Some(OPENS)).map_err(sc_rex::Error::Io)?;
+    let mut control = Control::open_from(link, link::WATCH, &asked_as(ask))?;
+    let opened = verbs::open_item(&mut control, session, path);
+    control.close();
+    opened
 }
 
 /// The session `known`, or when its server has none such a new one with no
@@ -350,15 +381,50 @@ impl State {
     ) -> Result<(), String> {
         let url = page_address(url).ok_or(format!("{url} is not a web address"))?;
         let row = self.row_for(&opening);
+        self.row_makes(row)?;
+        self.rex_make(row, What::Page { url, reply }, opening);
+        Ok(())
+    }
+
+    /// Opens the file or directory at `path` as a block of the session of
+    /// workspace `row`, on whose machine it is, or says why it can't be; with
+    /// no `row`, one of this machine's, on a workspace that is too.
+    pub(crate) fn rex_file(
+        &mut self,
+        path: &str,
+        row: Option<usize>,
+        reply: Option<SyncSender<String>>,
+        opening: Opening,
+    ) -> Result<(), String> {
+        let own = || self.own_row(self.row_for(&opening));
+        let on = row.or_else(own).ok_or("no workspace of this machine")?;
+        self.row_makes(on)?;
+        let what = What::File {
+            path: path.to_owned(),
+            ours: row.is_none(),
+            reply,
+        };
+        self.rex_make(on, what, opening);
+        Ok(())
+    }
+
+    /// [`Self::rex_file`], for the person.
+    pub(crate) fn rex_file_or_say(&mut self, path: &str, row: Option<usize>, opening: Opening) {
+        if let Err(why) = self.rex_file(path, row, None, opening) {
+            self.say("rex", Said::News(why));
+        }
+    }
+
+    /// Whether a block can be asked for on workspace `row`, or why not.
+    fn row_makes(&self, row: usize) -> Result<(), String> {
         let here = || self.rex_here().filter(|here| Path::new(here).exists());
         if self.row_server(row).is_none() && here().is_none() {
             return Err("no Rex session on this workspace".into());
         }
-        if let Some(machine) = self.row_cut(row) {
-            return Err(format!("{machine} is not answering"));
+        match self.row_cut(row) {
+            Some(machine) => Err(format!("{machine} is not answering")),
+            None => Ok(()),
         }
-        self.rex_make(row, What::Page { url, reply }, opening);
-        Ok(())
     }
 
     /// A new session on the server the omnibar knows as `key`
@@ -403,10 +469,10 @@ impl State {
         let Some(making) = self.rex.blocks.makings.get(&ask) else {
             return;
         };
-        let app = matches!(making.what, What::App(_));
+        let ours = making.what.is_ours();
         let row = self.workspaces.index_of(making.row);
         let row = row.unwrap_or(self.workspaces.layout().1);
-        let Some(row) = (if app { self.own_row(row) } else { Some(row) }) else {
+        let Some(row) = (if ours { self.own_row(row) } else { Some(row) }) else {
             return;
         };
         let id = self.workspaces.ids()[row];
@@ -431,17 +497,43 @@ impl State {
             return;
         }
         let (endpoint, host) = (about.endpoint.clone(), about.host.clone());
+        making.session = Some(session.clone());
+        let block = match &making.what {
+            What::Shell { .. } => shell_block(&endpoint, None),
+            What::App(app) => shell_block(&endpoint, Some(app)),
+            What::Page { url, .. } => sc_rex::page::block(url),
+            What::File { path, .. } => {
+                let path = path.clone();
+                return self.ask_to_open(endpoint, ask, session, path);
+            }
+        };
         let make = Make {
             ask: Some(ask),
             key: DESKTOP.key(ask),
-            session: session.clone(),
+            session,
             label: None,
-            block: making.what.block(&endpoint),
+            block,
             until: Some(Instant::now() + ANSWER),
         };
-        making.session = Some(session);
         if !self.ask_for(&endpoint, make) {
             self.unmade(ask, &host, Unmade::Away);
+        }
+    }
+
+    fn ask_to_open(&mut self, endpoint: String, ask: u64, session: String, path: String) {
+        let news = self.rex.teller();
+        let open = move || {
+            let opened = catch_unwind(|| open_file(&endpoint, ask, &session, &path));
+            let opened = opened.map(|opened| opened.map_err(Unmade::unopened));
+            let wrong = |_| Err(Unmade::Refused("opening it went wrong".into()));
+            let opened = opened.unwrap_or_else(wrong);
+            let _ = news.send(RexNews::Opened { ask, opened });
+        };
+        let spawned = std::thread::Builder::new()
+            .name("rex-open".into())
+            .spawn(open);
+        if let Err(e) = spawned {
+            self.rex_opened(ask, Err(Unmade::Refused(e.to_string())));
         }
     }
 
@@ -578,9 +670,13 @@ impl State {
             What::App(app) => self.launch_outside_rex(&app.id, opening),
             What::Page {
                 reply: Some(reply), ..
+            }
+            | What::File {
+                reply: Some(reply), ..
             } => {
                 let _ = reply.send(format!("err {why}\n"));
             }
+            What::File { reply: None, .. } => self.say("rex", Said::News(why.to_string())),
             What::Page { url, reply: None } => {
                 let text = format!("no page · {why}");
                 match why {
@@ -603,11 +699,23 @@ impl State {
             return self.window_made(id, session, made);
         }
         let making = self.rex.blocks.makings.get(&ask);
+        let kind = match making.map(|m| &m.what) {
+            Some(What::Page { .. }) => Kind::Web,
+            _ => Kind::Terminal,
+        };
+        self.rex_opened(ask, made.map(|block| (block, kind)));
+    }
+
+    /// The server's answer to something new that was asked for as `ask`: the
+    /// block that shows it, and how.
+    pub(crate) fn rex_opened(&mut self, ask: u64, opened: Result<(String, Kind), Unmade>) {
+        self.needs_render = true;
+        let making = self.rex.blocks.makings.get(&ask);
         let Some(session) = making.and_then(|m| m.session.clone()) else {
             return;
         };
-        let block = match made {
-            Ok(block) => block,
+        let (block, kind) = match opened {
+            Ok(opened) => opened,
             Err(why) => {
                 let about = self.rex.attached.get(&session);
                 let host = about.map_or(HERE, |about| &about.host).to_owned();
@@ -617,19 +725,21 @@ impl State {
         let Some(Making { what, opening, .. }) = self.rex.blocks.makings.remove(&ask) else {
             return;
         };
-        let (kind, mut label) = (what.kind(), String::new());
+        let (mut label, mut reply) = (String::new(), None);
         match what {
             What::Shell { .. } => {}
             What::App(app) => {
                 self.record_launch(&app.id);
                 label = app.id;
             }
-            What::Page { reply, .. } => {
+            What::Page { reply: asker, .. } => {
                 self.record_launch(sc_rex::page::PROGRAM);
-                if let Some(reply) = reply {
-                    let _ = reply.send(format!("ok {block}\n"));
-                }
+                reply = asker;
             }
+            What::File { reply: asker, .. } => reply = asker,
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send(format!("ok {block}\n"));
         }
         self.know_block(&session, &block, label, kind);
         self.rex_open_block(&session, &block, opening);
@@ -908,6 +1018,7 @@ mod tests {
     use sc_rex::proto::terminal::CREATOR;
 
     use super::*;
+    use crate::opening::Asked;
 
     /// What comes of `session:mail` on a server that has the sessions `has`
     /// and hangs up when it is asked `hangs_up`, and what it was asked.
@@ -1049,8 +1160,35 @@ mod tests {
             url: "https://example.org/".into(),
             reply: None,
         };
-        assert_eq!((page.kind(), page.needs()), (Kind::Web, Some(PAGE)));
-        let shell = What::Shell { cmd: None };
-        assert_eq!((shell.kind(), shell.needs()), (Kind::Terminal, None));
+        assert_eq!(page.needs(), Some(PAGE));
+        assert_eq!(What::Shell { cmd: None }.needs(), None);
+    }
+
+    #[test]
+    fn the_block_of_a_file_opens_as_the_file_was_asked_for_whoever_tells_of_it() {
+        let asked = Asked {
+            there: true,
+            ..Asked::default()
+        };
+        let making = Making {
+            what: What::File {
+                path: "/a".into(),
+                ours: true,
+                reply: None,
+            },
+            opening: Opening::Asked(asked),
+            row: RowId(1),
+            session: None,
+        };
+        let blocks = Blocks {
+            makings: BTreeMap::from([(7, making)]),
+            ..Blocks::default()
+        };
+        let there = |by: &str| match blocks.opening_of(Some(by)) {
+            Some(Opening::Asked(asked)) => asked.there,
+            _ => false,
+        };
+        assert!(there(&asked_as(7)));
+        assert!(!there(&asked_as(8)) && !there("block:7"));
     }
 }

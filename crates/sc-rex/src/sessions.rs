@@ -302,6 +302,16 @@ impl<'a> IntoIterator for &'a Sessions {
     }
 }
 
+/// The block that `new` was opened from by the person in it, as a file from
+/// Rex's file browser: the server says that only by where it puts it.
+fn opened_from(order: &[String], blocks: &[Block], new: &Block) -> Option<String> {
+    let at = order.iter().position(|id| *id == new.id)?;
+    let before = order.get(at.checked_sub(1)?)?;
+    let before = blocks.iter().find(|b| b.id == *before)?;
+    let opens = matches!(before.kind, Kind::Screen(_)) && !before.alone && !new.alone;
+    opens.then(|| before.id.clone())
+}
+
 /// Whether a watch's `label` renames the session: none of ours is on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
     session.endpoint == endpoint
@@ -596,6 +606,7 @@ impl Sessions {
             let mut restacked = Vec::new();
             for known in &mut session.blocks {
                 let now = blocks.iter().find(|b| b.id == known.id);
+                known.alone = now.map_or(known.alone, |now| now.alone);
                 if let Some(now) = now.filter(|now| now.over != known.over) {
                     known.over.clone_from(&now.over);
                     restacked.push(known.id.clone());
@@ -624,15 +635,15 @@ impl Sessions {
                 .blocks
                 .sort_by_key(|known| place(known).unwrap_or(order.len()));
             for block in new {
+                let opener = || opened_from(&order, &session.blocks, &block);
+                let maker = seen.makers.get(&block.id).cloned().or_else(opener);
                 let key = (endpoint.to_owned(), block.id);
                 if open_in.contains_key(&key) {
                     continue;
                 }
                 let why = match seen.places.get(&key.1) {
                     // Made elsewhere (`rex run`).
-                    None => Why::Made {
-                        by: seen.makers.get(&key.1).cloned(),
-                    },
+                    None => Why::Made { by: maker },
                     // Left here by an app that nothing can open again.
                     Some(Place {
                         name: None,
@@ -2101,6 +2112,35 @@ mod tests {
             desk.blocks(A),
             ["block:2", "block:split", "block:1", "block:app"]
         );
+    }
+
+    #[test]
+    fn a_block_opened_from_a_file_browser_says_so_by_being_split_from_it() {
+        for (kind, alone, by) in [
+            (Kind::Screen("files".into()), false, Some("block:2")),
+            (Kind::Screen("files".into()), true, None),
+            (Kind::Terminal, false, None),
+        ] {
+            let mut desk = desk();
+            let beside = |id: &str, kind| Block {
+                kind,
+                alone,
+                ..block(id)
+            };
+            let file = beside("block:file", Kind::Screen("viewer".into()));
+            let blocks = vec![block("block:1"), beside("block:2", kind.clone()), file];
+            let mut seen = Box::<Seen>::default();
+            seen.homes = blocks.iter().map(|b| (b.id.clone(), A.into())).collect();
+            seen.blocks.insert(A.to_owned(), blocks);
+            let known = &mut desk.sessions.attached.get_mut(A).unwrap().blocks;
+            known.iter_mut().for_each(|b| b.kind = kind.clone());
+            let endpoint = FOX.to_owned();
+            let by = by.map(str::to_owned);
+            assert_eq!(
+                desk.take(Event::Seen { endpoint, seen }),
+                [opens(A, "block:file", Why::Made { by })]
+            );
+        }
     }
 
     #[test]

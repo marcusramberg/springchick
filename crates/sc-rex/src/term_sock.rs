@@ -63,6 +63,11 @@ pub enum Event {
     Reopen {
         block: String,
     },
+    /// The person pressed a path in the block, on the block's machine.
+    Open {
+        block: String,
+        path: String,
+    },
     /// It can't show a block.
     Failed {
         #[serde(default)]

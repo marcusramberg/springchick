@@ -47,8 +47,8 @@ pub enum Look {
     New,
 }
 
-/// `side` is where a new window opens; only [`Target::App`] and
-/// [`Target::Url`] open one.
+/// `side` is where a new window opens; only [`Target::App`], [`Target::Url`]
+/// and [`Target::File`] open one.
 pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
     match target {
         Target::App(id) => {
@@ -56,6 +56,10 @@ pub fn diagram(f: &Facts, target: &Target, side: Side) -> Diagram {
             new_column(f, app.map_or(id.as_str(), |a| a.name.as_str()), side)
         }
         Target::Url(url) => new_column(f, url_host(url), side),
+        Target::File(path) => {
+            let name = path.trim_end_matches('/').rsplit('/').next();
+            new_column(f, name.filter(|n| !n.is_empty()).unwrap_or(path), side)
+        }
         Target::Window(id) => {
             let ws = f.windows.iter().find(|w| w.id == *id).map(|w| w.workspace);
             stack(f, Some(*id), ws)

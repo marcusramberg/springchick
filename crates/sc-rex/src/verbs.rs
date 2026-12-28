@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::program::Program;
 use crate::transport::Transport;
+use crate::view::Kind;
 use crate::wayland::Place;
 use crate::{proto, view, Control, Error};
 
@@ -50,6 +51,19 @@ impl From<Error> for Unmade {
             Error::Rpc(e) => Unmade::Refused(e.message),
             Error::Protocol(why) | Error::Refused(why) => Unmade::Refused(why),
             Error::Io(_) | Error::Rejected(_) | Error::Closed(..) => Unmade::Away,
+        }
+    }
+}
+
+impl Unmade {
+    /// For [`open_item`], whose server says of the path what is wrong with it.
+    pub fn unopened(e: Error) -> Unmade {
+        match e {
+            Error::Rpc(e) if e.code == "method_not_found" => {
+                Unmade::Refused("the Rex server is too old to open files · Rex 1.1 can".into())
+            }
+            Error::Rpc(e) if e.code != "session_not_found" => Unmade::Refused(e.message),
+            e => e.into(),
         }
     }
 }
@@ -293,7 +307,7 @@ pub fn end_empty<S: Transport>(control: &mut Control<S>, id: &str) -> Result<boo
 
 /// What holds a window open while a block is moved into it: a block that
 /// is no terminal, so nothing opens a window for it.
-const PLACEHOLDER: &str = "com.superlogical.fs.fs";
+const PLACEHOLDER: &str = proto::files::FLAVOR;
 
 /// Stacks `block` directly under `above`: the lower part of a new split
 /// in the vertical direction, in `above`'s place.
@@ -356,18 +370,87 @@ fn new_window_for<S: Transport>(
     session: &str,
     block: &str,
 ) -> Result<String, Error> {
+    let made = in_new_window(control, session, |control, window, holder| {
+        let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": holder});
+        control.call("session.move_block", ask)?;
+        Ok(window.map(str::to_owned))
+    })?;
+    made.ok_or(protocol("no id for the new window"))
+}
+
+/// Has `put` put a block beside the one that holds a new window open, last in
+/// the session's order: the window's id and that block's are given to it.
+fn in_new_window<S: Transport, T>(
+    control: &mut Control<S>,
+    session: &str,
+    put: impl FnOnce(&mut Control<S>, Option<&str>, &str) -> Result<T, Error>,
+) -> Result<T, Error> {
     let layout = json!({"block": {"flavor": PLACEHOLDER}});
     let ask = json!({"session_id": session, "focus": false, "layout": layout});
     let (made, _) = control.call("session.new_window", ask)?;
     let holder = block_ids(&made).into_iter().next();
     let holder = holder.ok_or(protocol("no block in the new window"))?;
-    let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": holder});
-    let moved = control.call("session.move_block", ask);
+    let put = put(control, made["window_id"].as_str(), &holder);
     let closed = close_block(control, session, &holder);
-    moved?;
+    let put = put?;
     closed?;
-    let made = made["window_id"].as_str().map(str::to_owned);
-    made.ok_or(protocol("no id for the new window"))
+    Ok(put)
+}
+
+/// Has the server open the file or directory at `path` on its machine, with
+/// the block it chooses for it, in a window of its own: the new block, and how
+/// it is shown. A `path` may start with `~`.
+pub fn open_item<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    path: &str,
+) -> Result<(String, Kind), Error> {
+    control.call("session.attach", at(session))?;
+    let opened = in_new_window(control, session, |control, _, holder| {
+        let path = at_home(control, session, holder, path)?;
+        let mut open = |kind: &str| {
+            let ask = json!({"session_id": session, "opener": holder, "direction": "horizontal",
+                "items": [{"kind": kind, "path": path}]});
+            control.call("session.open_items", ask)
+        };
+        match open("file") {
+            // Also what it says of one that is a directory.
+            Err(Error::Rpc(e)) if e.code == "bad_request" => {
+                open("directory").map_err(|_| Error::Rpc(e))
+            }
+            opened => opened,
+        }
+    })?;
+    let (opened, _) = opened;
+    let block = opened["block_id"].as_str().ok_or(protocol("no block id"))?;
+    let ask = json!({"session_id": session, "block_id": block});
+    let (about, _) = control.call("session.describe_block", ask)?;
+    let Some(kind) = Kind::of(&about["block"]) else {
+        close_block(control, session, block)?;
+        let flavor = opened["flavor"].as_str().unwrap_or_default();
+        return Err(protocol(&format!("springchick can't show a {flavor}")));
+    };
+    Ok((block.to_owned(), kind))
+}
+
+/// `path` with the server's home directory for its `~`, which only a block
+/// that copies files, `files`, tells.
+fn at_home<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    files: &str,
+    path: &str,
+) -> Result<String, Error> {
+    let in_home = path.strip_prefix('~');
+    let Some(rest) = in_home.filter(|rest| rest.is_empty() || rest.starts_with('/')) else {
+        return Ok(path.to_owned());
+    };
+    let ask = json!({"ref": "upload:00000000-0000-4000-8000-000000000000", "path": "~",
+        "roots": 1, "entries": 1, "size": 0});
+    let ask = proto::block(session, files, ask);
+    let (home, _) = control.call(proto::files::UPLOAD, ask)?;
+    let home = home["path"].as_str().ok_or(protocol("no home directory"))?;
+    Ok(format!("{home}{rest}"))
 }
 
 /// Moves the window holding `block` from `session` into `to`; one that
@@ -814,6 +897,82 @@ mod tests {
         assert_eq!(methods(&calls), ["session.view"]);
         assert!(own_window(&mut control, "session:a", "block:1").is_err());
         assert_eq!(methods(&calls).last().unwrap(), "block.close");
+    }
+
+    /// A server with a file, `/home/me/a b.csv`, and a directory, `/srv`, and
+    /// what [`open_item`] gives for `path` there.
+    fn open_there(path: &str) -> (Result<(String, Kind), Unmade>, Calls) {
+        let (mut control, calls) = server(|method, ask| match method {
+            "session.new_window" => ok(json!({"window_id": "w9", "block_ids": ["block:hold"]})),
+            "com.superlogical.fs.upload_begin" => ok(json!({"path": "/home/me"})),
+            "session.open_items" => {
+                let item = &ask["items"][0];
+                match (item["kind"].as_str(), item["path"].as_str()) {
+                    (Some("file"), Some("/home/me/a b.csv")) => ok(json!({"block_id": "block:f"})),
+                    (Some("directory"), Some("/srv")) => ok(json!({"block_id": "block:d"})),
+                    (_, Some("/srv")) => refuse("bad_request"),
+                    (_, Some("/old")) => refuse("method_not_found"),
+                    _ => refuse("not_found"),
+                }
+            }
+            "session.describe_block" => ok(json!({"block": {
+                "block_id": ask["block_id"], "creator_name": "com.example", "ui": ["terminal"]}})),
+            _ => ok(json!({})),
+        });
+        let opened = open_item(&mut control, "session:a", path);
+        (opened.map_err(Unmade::unopened), calls)
+    }
+
+    #[test]
+    fn a_file_opens_beside_a_block_that_holds_its_window_and_closes() {
+        let (opened, calls) = open_there("/home/me/a b.csv");
+        let screen = Kind::Screen("com.example".into());
+        assert_eq!(opened, Ok(("block:f".to_owned(), screen)));
+        let asked = [
+            "session.attach",
+            "session.new_window",
+            "session.open_items",
+            "block.close",
+            "session.describe_block",
+        ];
+        assert_eq!(methods(&calls), asked);
+        let calls = calls.lock().unwrap();
+        let item = json!({"kind": "file", "path": "/home/me/a b.csv"});
+        let open = json!({"session_id": "session:a", "opener": "block:hold",
+            "direction": "horizontal", "items": [item]});
+        assert_eq!(calls[2].1, open);
+        assert_eq!(calls[3].1["block_id"], "block:hold");
+    }
+
+    #[test]
+    fn a_path_from_home_is_from_the_server_s() {
+        let (opened, _) = open_there("~/a b.csv");
+        assert_eq!(opened.unwrap().0, "block:f");
+        let (opened, calls) = open_there("~me/a b.csv");
+        assert!(opened.is_err());
+        assert_eq!(
+            calls.lock().unwrap()[2].1["items"][0]["path"],
+            "~me/a b.csv"
+        );
+    }
+
+    #[test]
+    fn a_directory_is_opened_as_one() {
+        assert_eq!(open_there("/srv").0.unwrap().0, "block:d");
+    }
+
+    #[test]
+    fn a_path_that_does_not_open_leaves_no_window_and_a_server_too_old_is_said_to_be() {
+        let said = |path| {
+            let (opened, calls) = open_there(path);
+            assert_eq!(methods(&calls).last().unwrap(), "block.close");
+            opened.unwrap_err().to_string()
+        };
+        assert_eq!(said("/none"), "not_found");
+        assert_eq!(
+            said("/old"),
+            "the Rex server is too old to open files · Rex 1.1 can"
+        );
     }
 
     #[test]

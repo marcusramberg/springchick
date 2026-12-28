@@ -47,6 +47,7 @@ use crate::fonts::Fonts;
 use crate::gl::{Gl, Target};
 use crate::hints::{self, Shown, Then};
 use crate::input::Seat;
+use crate::links;
 use crate::notices::{About, Notices};
 use crate::server::{Request, Route, Server, Size};
 use crate::shell::{self, Shell, Wanted};
@@ -578,7 +579,19 @@ impl App {
         }
     }
 
-    fn launch(&self, block: &str, pattern: usize, text: &str) {
+    fn launch(&mut self, block: &str, pattern: usize, text: &str) {
+        let win = self.windows.iter().find(|w| w.block == block);
+        // Another machine's name isn't known, only its address.
+        let ours = win.filter(|w| is_local(&w.route.endpoint));
+        let name = ours.and_then(|_| std::fs::read_to_string("/proc/sys/kernel/hostname").ok());
+        if pattern == 0 && links::is_path(text) {
+            let path = links::path(text, name.as_deref().map(str::trim));
+            if let (Some(path), Some((shell, _))) = (path, &mut self.shell) {
+                let block = block.to_owned();
+                shell.say(&term_sock::Event::Open { block, path });
+            }
+            return;
+        }
         let launch = Launch {
             block: Some(block.to_owned()),
             command: self.hints.command(pattern, text),
@@ -700,8 +713,7 @@ impl App {
 
     fn on_asked(&mut self, route: &Route, request: &Value) {
         let endpoint = route.endpoint.as_str();
-        let local = sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
-            || endpoint.starts_with('/');
+        let local = is_local(endpoint);
         let name = endpoint.split("://").last().unwrap_or(endpoint);
         let uid = rustix::process::getuid().as_raw();
         let done = match open::judge(request, (!local).then_some(name), uid) {
@@ -1127,3 +1139,9 @@ silent!(
 
 delegate_registry!(App);
 delegate_dispatch2!(App);
+
+/// Whether the server at `endpoint` is this machine's.
+fn is_local(endpoint: &str) -> bool {
+    sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
+        || endpoint.starts_with('/')
+}

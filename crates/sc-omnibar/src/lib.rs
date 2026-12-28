@@ -286,6 +286,8 @@ pub enum Target {
     App(String),
     /// Opens a new window of the browser at this address.
     Url(String),
+    /// A path on the workspace's machine.
+    File(String),
     Window(u64),
     Workspace(usize),
     /// A built-in action, the one `springchick run` runs by name.
@@ -321,6 +323,7 @@ pub enum Target {
 pub enum Kind {
     App,
     Url,
+    File,
     Window,
     Workspace,
     Mode,
@@ -339,6 +342,7 @@ impl Kind {
         match self {
             Kind::App => "app",
             Kind::Url => "url",
+            Kind::File => "file",
             Kind::Window => "window",
             Kind::Workspace => "workspace",
             Kind::Mode => "mode",
@@ -355,6 +359,7 @@ impl Kind {
         match self {
             Kind::App => "apps",
             Kind::Url => "web",
+            Kind::File => "files",
             Kind::Window => "windows",
             Kind::Workspace => "spaces",
             Kind::Mode => "modes",
@@ -834,7 +839,11 @@ impl Omnibar {
             plan.diagram = Some(diagram::diagram(f, &plan.target, side));
             plan.hints = vec![("enter", "focus".into())];
         }
-        if matches!(plan.target, Target::App(_) | Target::Url(_)) && self.has_windows_here() {
+        if matches!(
+            plan.target,
+            Target::App(_) | Target::Url(_) | Target::File(_)
+        ) && self.has_windows_here()
+        {
             match side {
                 Side::Left => plan.hints[0].1 = format!("{} left", r.verb),
                 // Not while it is held for something else.
@@ -1223,19 +1232,19 @@ pub fn search(facts: &Facts, query: &str) -> Vec<Row> {
         .collect();
     best_first(&mut found);
     found.truncate(ROWS);
-    if let Some(url) = as_url(query) {
+    let url = as_url(query).map(|url| {
+        let target = Target::Url(url.clone());
+        row(Kind::Url, &url, "in the browser", "open", target, 0.0)
+    });
+    let file = || {
+        let path = as_path(query)?;
+        let machine = facts.session().map_or("this machine", Session::machine);
+        let (on, target) = (format!("on {machine}"), Target::File(path.to_owned()));
+        Some(row(Kind::File, path, &on, "open", target, 0.0))
+    };
+    if let Some(opens) = url.or_else(file) {
         found.truncate(ROWS - 1);
-        found.insert(
-            0,
-            row(
-                Kind::Url,
-                &url,
-                "in the browser",
-                "open",
-                Target::Url(url.clone()),
-                0.0,
-            ),
-        );
+        found.insert(0, opens);
     }
     grouped(found)
 }
@@ -1271,6 +1280,12 @@ pub fn as_url(query: &str) -> Option<String> {
             .last()
             .is_some_and(|tld| tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic));
     named.then(|| format!("https://{q}"))
+}
+
+/// The path `query` is, from the root or from home.
+fn as_path(query: &str) -> Option<&str> {
+    let q = query.trim();
+    (q == "~" || q.starts_with('/') || q.starts_with("~/")).then_some(q)
 }
 
 /// Each group together, in the order of its first row.
@@ -2141,6 +2156,21 @@ mod tests {
             o.key(Key::Enter),
             Some(Outcome::Run(Target::Url("https://docs.rs/smithay".into())))
         );
+    }
+
+    #[test]
+    fn enter_on_a_path_opens_it_on_the_workspace_s_machine() {
+        for path in ["/etc/hosts", "~", "~/my notes.md"] {
+            let rows = search(&with_sessions(), &format!(" {path} "));
+            assert_eq!(rows[0].target, Target::File(path.into()));
+            assert!(rows[0].meta.starts_with("on "), "{}", rows[0].meta);
+        }
+        for typed in ["etc/hosts", "~me/a", "telegram"] {
+            assert_ne!(
+                search(&facts(), typed).first().map(|r| r.kind),
+                Some(Kind::File)
+            );
+        }
     }
 
     #[test]

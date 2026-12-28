@@ -53,6 +53,7 @@ Under the verbs its rows show.
 |---|---|
 | `open APP_ID [--new]` (`ipc launch APP_ID [new]`) | As an icon tap (raise, else launch); `--new` forces another window. From an agent's terminal the focus stays: a new window opens beside it, and one that is open is not raised. `err unknown app` |
 | `page URL` | A web page as a new Rex block, right of the window it is asked from: `ok BLOCK`. From an agent's terminal the focus stays. `err` with the reason when no block came of it |
+| `file PATH` | A file or directory of this machine as a new Rex block, placed as `page` does: `ok BLOCK`. `err` with the reason when no block came of it |
 | `focus WINDOW` | Brings a window to the front, by its id from `windows`. `err unknown window` |
 | `go WORKSPACE` | A workspace by its name, else by its number from 1. `err unknown workspace` |
 | `run ACTION` (`ipc action NAME`) | A built-in binding action; `springchick run --help` and completion list them (`sc_config::ACTIONS`) |

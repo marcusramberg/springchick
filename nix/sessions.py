@@ -220,11 +220,23 @@ def page(name: str) -> None:
     opened(name, lambda: desktop(f"page {SITE}/{name}.html"))
 
 
+def in_omnibar(text: str) -> None:
+    desktop("omnibar")
+    for letter in text:
+        chord(*{"/": ["slash"], "~": ["Shift_L", "grave"]}.get(letter, [letter]))
+
+
+def links(name: str, path: str, rex: Callable[[str], str] = rex) -> None:
+    """The terminal shows a link to the file, which the next `s` presses."""
+    focus(name)
+    type_in(name, f"clear; ls --hyperlink=always {path}", rex)
+    time.sleep(1)
+    chord("Control_L", "Shift_L", "o")
+
+
 def attach(name: str) -> None:
     """The session of that name, by the omnibar."""
-    desktop("omnibar")
-    for letter in name:
-        desktop(f"key {letter}")
+    in_omnibar(name)
     offered = rf"^\*\S+ session {name}$"
     wait(f"{name} is offered", lambda: re.search(offered, desktop("sheet"), re.M) is not None)
     desktop("key Return")

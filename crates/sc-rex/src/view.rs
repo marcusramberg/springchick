@@ -66,7 +66,7 @@ pub struct Block {
     /// The block it is stacked directly under, as the lower part of a
     /// split in the vertical direction; `None` at the top of its column.
     pub over: Option<String>,
-    /// It shares its Rex window with no other block.
+    /// It shares its Rex window with no other block that is shown.
     pub alone: bool,
 }
 
@@ -77,7 +77,10 @@ pub fn blocks(view: &Value) -> Vec<Block> {
     let windows = view["windows"].as_array().into_iter().flatten();
     let layers = windows.flat_map(|window| {
         let layers = window["layers"].as_array().map_or(&[][..], Vec::as_slice);
-        let held = |layer: &Value| layer["blocks"].as_array().map_or(0, Vec::len);
+        let held = |layer: &Value| {
+            let blocks = layer["blocks"].as_array().into_iter().flatten();
+            blocks.filter_map(Kind::of).count()
+        };
         let alone = layers.iter().map(held).sum::<usize>() == 1;
         layers.iter().map(move |layer| (layer, alone))
     });
@@ -306,15 +309,17 @@ mod tests {
     }
 
     #[test]
-    fn a_block_is_alone_only_when_no_layer_of_its_window_holds_another() {
+    fn a_block_is_alone_only_when_no_layer_of_its_window_holds_another_that_is_shown() {
         let block = |id: &str| json!({"block_id": id, "creator_name": CREATOR});
         let layer = |id: &str| json!({"layout": {"block_id": id}, "blocks": [block(id)]});
+        let holder = json!({"blocks": [{"block_id": "h", "creator_name": "com.superlogical.fs"}]});
         let view = json!({"windows": [
             {"layers": [layer("a")]},
             {"layers": [layer("b"), layer("floating")]},
+            {"layers": [layer("c"), holder]},
         ]});
         let alone = |view: &Value| -> Vec<bool> { blocks(view).iter().map(|b| b.alone).collect() };
-        assert_eq!(alone(&view), [true, false, false]);
+        assert_eq!(alone(&view), [true, false, false, true]);
         assert_eq!(alone(&beside()), [false, false]);
     }
 

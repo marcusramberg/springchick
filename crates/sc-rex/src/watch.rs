@@ -20,6 +20,10 @@ use crate::wayland::Place;
 /// before it makes it in the other: 16 ms before, on a busy core.
 pub const BETWEEN: Duration = Duration::from_millis(50);
 
+/// Starts the label of a client that makes one block for a desktop, which
+/// knows by the rest what it asked for.
+pub const ASKED: &str = "asked:";
+
 #[derive(Debug)]
 pub enum Input<'a> {
     /// The sessions to follow from now on, and no other.
@@ -488,7 +492,8 @@ impl Server {
             "client_joined" => {
                 let client = &fields["client"];
                 let label = client["info"]["label"].as_str();
-                let from = label.filter(|label| label.starts_with("block:"));
+                let says = |label: &&str| label.starts_with("block:") || label.starts_with(ASKED);
+                let from = label.filter(says);
                 if let (Some(id), Some(block)) = (client["client_id"].as_str(), from) {
                     self.clients.insert(id.to_owned(), block.to_owned());
                 }
@@ -1470,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_s_maker_is_the_terminal_its_client_says_it_is_from() {
+    fn a_block_s_maker_is_the_terminal_or_the_ask_its_client_says_it_is_from() {
         let mut watch = watching();
         let mut made = |label: &str, client: &str, block: &str| {
             // As a 1.1.0 server tells a client's label.
@@ -1483,8 +1488,9 @@ mod tests {
             watch.event(in_session(A, "block_owner_changed", owned));
             watch.server.seen().makers.get(block).cloned()
         };
-        let maker = made("block:1", "client:1", "block:8");
-        assert_eq!(maker.as_deref(), Some("block:1"));
+        for maker in ["block:1", "asked:7"] {
+            assert_eq!(made(maker, "client:1", "block:8").as_deref(), Some(maker));
+        }
         assert_eq!(made("my phone", "client:2", "block:9"), None);
     }
 }

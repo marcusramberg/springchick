@@ -62,8 +62,8 @@ forward if you are still where you were, and never if an agent asked.
 | asked for | opens right of | comes forward |
 |---|---|---|
 | by you, in the omnibar, at Home or with a key | the window you are in (left of it with Shift+Enter) | if you are still in it |
-| by you, with a link in an app or an agent's terminal, pressed or approved | that window | if you are still in it |
-| by a program, such as a command you typed, `rex run` on this machine's server, or `webxy` on any | the window it runs in | if you are in it |
+| by you, with a link or a path in an app or an agent's terminal, pressed or approved | that window | if you are still in it |
+| by a program, such as a command you typed, `rex run` on this machine's server, `webxy` on any, or Rex's file browser | the window it runs in | if you are in it |
 | by an agent | its terminal | no |
 | on a server, by nobody known | the agent at work in the session, else where the session has it | no |
 | on another machine, an app's window | where the session has it | no |
@@ -103,6 +103,20 @@ others. You go with it as the table says.
   it is working or waits for an answer.
 - `springchick open` raises the window of an app that is open if a new one
   would come forward, and else leaves it where it is.
+
+## Files
+
+A path opens as a block of its own, drawn by what its server has for it: Rex's
+viewer, for a directory too. The file stays on its machine, and the server has
+to be Rex 1.1 or later.
+
+- `springchick file PATH` opens one of this machine, on a workspace as an app
+  does.
+- A path typed in the omnibar, from `/` or `~`, is on the machine of the
+  workspace it is typed on.
+- A path pressed in a terminal is on that terminal's machine. A link to a file
+  opens on a click. Where a program takes the clicks, and for a path that is
+  no link, hold Ctrl.
 
 ## Placeholders
 

@@ -962,11 +962,12 @@ impl Block {
             Some((p, p.places.iter().find(|p| covers(p))?))
         });
         let (paragraph, place) = here?;
-        if place.link.is_some() {
-            return place.link.clone();
-        }
         let index = paragraph.text[..place.start].chars().count();
-        links::at(&paragraph.text, index).map(str::to_owned)
+        let text = &paragraph.text;
+        let read = || links::at(text, index).or_else(|| links::path_at(text, index));
+        let link = place.link.as_deref().or_else(read)?;
+        let (held, takes) = (at.mods.contains(Mods::CTRL), self.reports(at.mods));
+        links::clicked(link, held, takes).then(|| link.to_owned())
     }
 
     /// The lines on the screen, put back together where they were wrapped.
@@ -1000,7 +1001,7 @@ impl Block {
                     .filter(|_| cell.is_some_and(|c| c.has_hyperlink().unwrap_or(false)))
                     .and_then(|h| h.hyperlink_uri(&mut uri).ok())
                     .and_then(|n| std::str::from_utf8(&uri[..n]).ok())
-                    .filter(|uri| links::allowed(uri) || *uri == REOPEN)
+                    .filter(|uri| links::opens(uri) || *uri == REOPEN)
                     .map(str::to_owned);
                 let Some(paragraph) = out.last_mut() else {
                     continue;

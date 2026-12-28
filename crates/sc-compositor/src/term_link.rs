@@ -11,6 +11,7 @@
 //! window, is left alone twice as long each time, and the user is told.
 //! Until a window comes the terminal key opens a plain terminal.
 
+use crate::provenance::Origin;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -75,6 +76,8 @@ pub(crate) struct TermLink {
     closed: HashSet<String>,
     /// Placeholders in which the person pressed to have the app open again.
     reopen: Vec<String>,
+    /// The blocks in which they pressed a path, and that.
+    open: Vec<(String, String)>,
     /// Whether a window has come since it was connected to.
     shown: bool,
     /// When it last wasn't there, and how long it is left alone: nothing
@@ -203,6 +206,7 @@ impl TermLink {
         match said {
             Event::Hello { pid } => self.pid = pid.try_into().ok(),
             Event::Reopen { block } => self.reopen.push(block),
+            Event::Open { block, path } => self.open.push((block, path)),
             Event::Closed { block, .. } => {
                 self.coming.retain(|c| c.block.1 != block);
                 self.closed.insert(block);
@@ -357,6 +361,7 @@ impl State {
         let mut term = std::mem::take(&mut self.rex.term);
         let news = term.poll(now, &self.rex_windows, |s| self.rex_endpoint(s));
         let reopen = std::mem::take(&mut term.reopen);
+        let open = std::mem::take(&mut term.open);
         self.rex.term = term;
         for text in news {
             self.say("rex", Said::News(text));
@@ -366,6 +371,15 @@ impl State {
             let id = shown.find(|(_, s)| s.block == block).map(|(id, _)| *id);
             if let Some(id) = id.filter(|id| !self.reopen_app(*id)) {
                 self.shake(id);
+            }
+        }
+        for (block, path) in open {
+            let mut shown = self.rex_windows.values();
+            let session = shown.find(|s| s.block == block).map(|s| &s.session);
+            let row = session.and_then(|s| self.workspaces.row_of_session(s));
+            if row.is_some() {
+                let opening = self.opening_by(Origin::Block(block), true);
+                self.rex_file_or_say(&path, row, opening);
             }
         }
     }
@@ -499,15 +513,19 @@ mod tests {
     }
 
     #[test]
-    fn it_says_in_which_placeholder_the_person_pressed() {
+    fn it_says_in_which_block_the_person_pressed_and_on_what_path() {
         let (mut term, mut theirs) = link();
-        let pressed = Event::Reopen {
-            block: "block:1".to_owned(),
+        let (block, path) = ("block:1".to_owned(), "/a b".to_owned());
+        let reopen = Event::Reopen {
+            block: block.clone(),
         };
-        let line = format!("{}\n", pressed.line());
-        theirs.write_all(line.as_bytes()).unwrap();
+        for pressed in [reopen, Event::Open { block, path }] {
+            let line = format!("{}\n", pressed.line());
+            theirs.write_all(line.as_bytes()).unwrap();
+        }
         term.read();
         assert_eq!(term.reopen, ["block:1"]);
+        assert_eq!(term.open, [("block:1".to_owned(), "/a b".to_owned())]);
     }
 
     #[test]

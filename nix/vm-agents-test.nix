@@ -40,6 +40,13 @@ mkSessionsTest {
       (starts "slow" "sleep 12; exec ${shows "slow"} 6000")
       (starts "splashed" "${shows "splash"} 1; sleep 1; exec ${shows "splashed"} 6000")
     ];
+    systemd.tmpfiles.rules = [
+      "d /srv/files"
+      "f /srv/files/file"
+      "f /srv/files/typed"
+      "f /srv/files/linked"
+      "f /home/tester/picked 0644 tester"
+    ];
     xdg.mime.defaultApplications."x-scheme-handler/http" = "webxy.desktop";
   };
 
@@ -50,6 +57,7 @@ mkSessionsTest {
         "xdg-open": "xdg-open {url}",
         "rex": "rex open {url}",
         "browser": "$BROWSER {url}",
+        "file": "springchick file /srv/files/file",
         "green": "springchick open green",
         "program": "foot --title=program sleep 6000",
         "astray": "env -u REX_BLOCK foot --title=astray sleep 6000",
@@ -85,6 +93,36 @@ mkSessionsTest {
         stays(["shell", "one", "red", "last"])
         assert front() == "one"
         close("last")
+
+    with subtest("Rex's file browser is a window, and what is opened in it is right of it"):
+        held = json.loads(rex("ls --json"))["sessions"][0]["session_id"]
+        layout = {"block": {"flavor": "com.superlogical.fs.browser"}}
+        ask = shlex.quote(json.dumps({"session_id": held, "layout": layout}))
+        opened("/home/tester", lambda: rex(f"api call session.new_window {ask}"))
+        focus("/home/tester")
+        opened("picked", lambda: desktop("key Return"))
+        stays(["shell", "one", "red", "/home/tester", "picked"])
+        assert front() == "picked", front()
+        close("picked")
+        close("/home/tester")
+        stays(["shell", "one", "red"])
+
+    with subtest("a path typed in the omnibar or linked in a terminal opens as a block"):
+        focus("shell")
+        in_omnibar("/srv/files/typed")
+        opened("typed", lambda: desktop("key Return"))
+        links("shell", "/srv/files/linked")
+        opened("linked", lambda: desktop("key s"))
+        stays(["shell", "linked", "typed", "one", "red"], seconds=1)
+        assert front() == "linked", front()
+        close("linked")
+        close("typed")
+
+    with subtest("a path that is not there opens nothing, says so, and leaves no session"):
+        desktop(f"go {len(workspaces()) + 1}")
+        said = tester("springchick file /srv/none 2>&1 || true")
+        assert "no such file or directory" in said, said
+        stays(["shell", "one", "red"])
 
     for way in WAYS:
         with subtest(f"what they open from a shell with {way} too"):
