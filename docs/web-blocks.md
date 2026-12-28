@@ -690,9 +690,6 @@ springchick run close-app       # close the focused window; the forward stops
 rex forward ls -A               # the tunnels Rex holds
 ```
 
-Or in the omnibar: type `as web`. Each listening block of an attached
-session has a row `open as web: TITLE`, with its port and session.
-
 The block must be in a session the shell has attached, or one its last
 search found.
 

@@ -167,11 +167,6 @@ impl Webs {
         }
     }
 
-    pub fn is_open(&self, block: &str) -> bool {
-        let web = self.blocks.get(block);
-        web.is_some_and(|w| w.tunnel != Tunnel::Down)
-    }
-
     pub fn port(&self, block: &str) -> Option<u16> {
         match self.stage(block)? {
             Stage::Forwarding => None,
@@ -295,21 +290,18 @@ mod tests {
     #[test]
     fn a_forward_that_ends_under_its_window_is_started_again_without_a_second_browser() {
         let mut webs = shown(7);
-        assert!(webs.is_open(BLOCK));
         assert_eq!(
             webs.transition(unforwarded("the server went away")),
             [Effect::Say(
                 "The tunnel to api closed: the server went away".into()
             )]
         );
-        assert!(!webs.is_open(BLOCK), "it can be asked for again");
         assert_eq!(webs.block_of(7), Some(BLOCK));
         assert_eq!(webs.port(BLOCK), Some(4000));
         assert!(matches!(
             webs.transition(open())[..],
             [Effect::Forward { .. }]
         ));
-        assert!(webs.is_open(BLOCK));
         assert_eq!(webs.transition(forwarded()), [Effect::Focus(7)]);
         assert_eq!(webs.transition(open()), [Effect::Focus(7)]);
     }

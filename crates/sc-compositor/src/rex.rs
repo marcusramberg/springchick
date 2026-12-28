@@ -551,13 +551,6 @@ impl State {
         Some((session, endpoint, title.unwrap_or(label)))
     }
 
-    pub(crate) fn rex_blocks(&self) -> impl Iterator<Item = (&Attached, &str)> {
-        self.rex.attached.iter().flat_map(|(_, about)| {
-            let blocks = about.blocks.iter();
-            blocks.map(move |b| (about, b.id.as_str()))
-        })
-    }
-
     /// The window of a block that runs app `id`, in a session on this machine:
     /// apps run here only.
     pub(crate) fn rex_app_window(&self, id: &str) -> Option<ToplevelId> {

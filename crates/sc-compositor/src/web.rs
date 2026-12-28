@@ -305,24 +305,6 @@ impl State {
         }
     }
 
-    pub(crate) fn web_blocks(&self) -> Vec<sc_omnibar::Web> {
-        let listening = self.rex_blocks().filter_map(|(about, block)| {
-            let ports = self.web.ports_of(&about.endpoint, block);
-            let open = self.web.webs.is_open(block);
-            if ports.is_empty() || open {
-                return None;
-            }
-            let (_, _, title) = self.rex_block_place(block)?;
-            Some(sc_omnibar::Web {
-                block: block.to_owned(),
-                title,
-                session: about.name.clone(),
-                ports: ports.to_vec(),
-            })
-        });
-        listening.collect()
-    }
-
     pub(crate) fn is_web_window(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
