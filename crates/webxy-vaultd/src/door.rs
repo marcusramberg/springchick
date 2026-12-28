@@ -5,11 +5,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use webxy_vault::wire::{Said, LONGEST};
+use serde::de::DeserializeOwned;
+use webxy_vault::wire::LONGEST;
+
+use crate::asker;
 
 /// Each and what nixpkgs' `wrapProgram` renames it to.
-pub const WEBXY: [&str; 2] = ["webxy", ".webxy-wrapped"];
-pub const SHELL: [&str; 2] = ["springchick", ".springchick-wrapped"];
+const WEBXY: [&str; 2] = ["webxy", ".webxy-wrapped"];
+const TERMINAL: [&str; 2] = ["pwdxy", ".pwdxy-wrapped"];
+const WINDOW: [&str; 2] = ["pwdxy-window", ".pwdxy-window-wrapped"];
+const SHELL: [&str; 2] = ["springchick", ".springchick-wrapped"];
 const WRITE: Duration = Duration::from_secs(2);
 
 fn is_client(exe: &Path, agent: &Path, names: &[&str]) -> bool {
@@ -47,29 +52,63 @@ pub fn listen(runtime: &Path) -> Result<UnixListener, String> {
     UnixListener::bind(&path).map_err(|e| fail(&path, &e))
 }
 
-fn exe_of(stream: &UnixStream) -> io::Result<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Caller {
+    Webxy,
+    /// And what started it.
+    Terminal(String),
+    /// It only asks for the agent to start one: whoever started this one
+    /// could have put code of their own into it.
+    Window,
+}
+
+fn caller(exe: &Path, agent: &Path, by: impl FnOnce() -> String) -> Option<Caller> {
+    if is_client(exe, agent, &WEBXY) {
+        return Some(Caller::Webxy);
+    }
+    if is_client(exe, agent, &TERMINAL) {
+        return Some(Caller::Terminal(by()));
+    }
+    is_client(exe, agent, &WINDOW).then_some(Caller::Window)
+}
+
+fn exe_of(stream: &UnixStream) -> io::Result<(u32, PathBuf)> {
     let peer = rustix::net::sockopt::socket_peercred(stream)?;
     if peer.uid.as_raw() != me()? {
         return Err(io::Error::other("another user"));
     }
-    fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_nonzero()))
+    let pid = peer.pid.as_raw_nonzero();
+    Ok((
+        pid.get().unsigned_abs(),
+        fs::read_link(format!("/proc/{pid}/exe"))?,
+    ))
 }
 
-pub fn admit(stream: &UnixStream, agent: &Path, names: &[&str]) -> Result<(), String> {
-    let exe = exe_of(stream).map_err(|e| e.to_string())?;
-    if !is_client(&exe, agent, names) {
-        return Err(format!(
-            "{} is not the {} beside this agent",
-            exe.display(),
-            names[0]
-        ));
-    }
+pub fn bounded(stream: &UnixStream) -> Result<(), String> {
     stream
         .set_write_timeout(Some(WRITE))
         .map_err(|e| e.to_string())
 }
 
-pub fn hear(stream: UnixStream, mut each: impl FnMut(Said)) {
+pub fn admit(stream: &UnixStream, agent: &Path) -> Result<Caller, String> {
+    let (pid, exe) = exe_of(stream).map_err(|e| e.to_string())?;
+    let caller = caller(&exe, agent, || asker::of(pid)).ok_or_else(|| {
+        let exe = exe.display();
+        format!("{exe} is not the webxy, pwdxy or pwdxy-window beside this agent")
+    })?;
+    bounded(stream).map(|()| caller)
+}
+
+pub fn admit_shell(stream: &UnixStream, agent: &Path) -> Result<(), String> {
+    let (_, exe) = exe_of(stream).map_err(|e| e.to_string())?;
+    if !is_client(&exe, agent, &SHELL) {
+        let exe = exe.display();
+        return Err(format!("{exe} is not the springchick beside this agent"));
+    }
+    bounded(stream)
+}
+
+pub fn hear<S: DeserializeOwned>(stream: UnixStream, mut each: impl FnMut(S)) {
     let mut from = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -90,6 +129,8 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -97,7 +138,7 @@ mod tests {
         let (mut to, from) = UnixStream::pair().unwrap();
         let (ended, ends) = mpsc::channel();
         thread::spawn(move || {
-            hear(from, |_| panic!("it read one"));
+            hear(from, |_: Value| panic!("it read one"));
             ended.send(()).unwrap();
         });
         let _ = to.write_all(&vec![b' '; LONGEST + 1]);
@@ -115,5 +156,18 @@ mod tests {
         assert!(!may("/nix/store/a/bin/webxy-proxy"));
         assert!(!may("/home/fox/webxy"));
         assert!(!may("/nix/store/a/bin/springchick"));
+    }
+
+    #[test]
+    fn a_caller_is_known_by_its_program_and_no_caller_has_the_window_s_freedom() {
+        let agent = Path::new("/nix/store/a/bin/webxy-vaultd");
+        let who = |exe: &str| caller(Path::new(exe), agent, || "fish".into());
+        let terminal = Some(Caller::Terminal("fish".into()));
+        assert_eq!(who("/nix/store/a/bin/pwdxy"), terminal);
+        assert_eq!(who("/nix/store/a/bin/pwdxy-window"), Some(Caller::Window));
+        let wrapped = who("/nix/store/a/bin/.pwdxy-window-wrapped");
+        assert_eq!(wrapped, Some(Caller::Window));
+        assert_eq!(who("/nix/store/b/bin/pwdxy-window"), None);
+        assert_eq!(who("/nix/store/a/bin/webxy"), Some(Caller::Webxy));
     }
 }

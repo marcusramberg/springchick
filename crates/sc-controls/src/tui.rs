@@ -510,6 +510,7 @@ pub(crate) fn run(name: &str, path: &Path) -> Result<(), Fail> {
                 shell.close(&model).into_iter().for_each(|m| tool.send(m));
                 break Ok(());
             }
+            Ok(Event::Typed(_)) => {}
             Err(RecvTimeoutError::Timeout) => {}
         }
     };
