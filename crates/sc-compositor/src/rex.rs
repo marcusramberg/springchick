@@ -438,10 +438,11 @@ impl State {
             return;
         }
         self.needs_render = true;
-        let kind = match self.rex_block(session, block).map(|b| b.kind) {
-            Some(Kind::Web) => return self.open_page(session, block, opening),
-            Some(Kind::Wayland) => Kind::Placeholder,
-            _ => Kind::Terminal,
+        let known = self.rex_block(session, block);
+        let kind = match known.map(|b| b.kind.clone()).unwrap_or_default() {
+            Kind::Web => return self.open_page(session, block, opening),
+            Kind::Wayland => Kind::Placeholder,
+            kind => kind,
         };
         let block = (session.to_owned(), block.to_owned());
         let coming = crate::term_link::Coming::new(block, kind, opening);

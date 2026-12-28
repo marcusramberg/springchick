@@ -710,7 +710,7 @@ impl State {
             return;
         };
         let (label, kind) = (self.window_label(id), Kind::Wayland);
-        self.know_block(&shown.session, &shown.block, label, kind);
+        self.know_block(&shown.session, &shown.block, label, kind.clone());
         self.rex_windows.insert(id, Shown { kind, ..shown });
     }
 

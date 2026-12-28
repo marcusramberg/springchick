@@ -2218,7 +2218,7 @@ mod tests {
         let effects = desk.take(Event::Seen { endpoint, seen });
         assert_eq!(effects, [rehome("block:p", B, "two", false)]);
         let moved = desk.sessions.get(B).unwrap().blocks.last().unwrap();
-        assert_eq!((moved.id.as_str(), moved.kind), ("block:p", Kind::Web));
+        assert_eq!((moved.id.as_str(), &moved.kind), ("block:p", &Kind::Web));
     }
 
     fn labelled(desk: &mut Desk, id: &str, label: &str) -> Vec<Effect> {

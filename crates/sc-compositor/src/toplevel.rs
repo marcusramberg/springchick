@@ -407,7 +407,7 @@ impl State {
         });
         let id = self.toplevels.len();
         let kept = match (&coming, &claimed) {
-            (Some(coming), _) => Some((coming.block.clone(), coming.kind)),
+            (Some(coming), _) => Some((coming.block.clone(), coming.kind.clone())),
             (_, Some(launch)) => launch.block.clone().map(|block| (block, Kind::Web)),
             _ => None,
         };

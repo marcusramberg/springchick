@@ -1,15 +1,21 @@
 # Windows as blocks
 
 Every window on a springchick workspace is a block of a Rex session, and the
-workspace is that session. There are three kinds:
+workspace is that session. There are these kinds:
 
 | window | block | drawn by | opens |
 |---|---|---|---|
 | A terminal | `com.superlogical.terminal.shell` | `termxy` | on any client |
 | A web page | `org.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
+| Another of Rex's or a plugin's, such as the file browser and the viewer | any that lists `terminal` in its `ui` | `termxy` | on any client |
 | Any other | `org.fjordxy.wayland.window` | the app itself | only where the app runs, with a [placeholder](#placeholders) on any other client |
 
-A terminal or a page is the server's, and its window only shows it. An address
+The first name in a block's `ui` that springchick knows decides who draws it.
+Where the server gives no `ui`, as Rex 1.0 does, the block's creator does. A
+block with none that springchick knows has no window.
+
+A terminal or a page is the server's, and its window only shows it. What this
+page says of a terminal's window goes for the others `termxy` draws. An address
 opens as a page whoever opens it: you, a link in an app, an agent. The block
 of any other window is a note about it: the server is told the app, the title
 and the machine, and never what the window shows. A dialog is part of the
@@ -18,7 +24,7 @@ panel, which is on no workspace.
 
 ## Setting it up
 
-The Rex server's `init.lua` declares the third kind. The package installs what
+The Rex server's `init.lua` declares the last kind. The package installs what
 it loads in `share/springchick/rex`; on NixOS:
 
 ```lua

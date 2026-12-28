@@ -30,6 +30,12 @@ impl Route {
     fn method(&self, name: &str) -> String {
         format!("{}.{name}", self.creator)
     }
+
+    /// Whether anything is typed there: not in what stands for an app's
+    /// window.
+    pub fn takes_text(&self) -> bool {
+        self.creator != proto::wayland::CREATOR
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1131,6 +1137,16 @@ mod tests {
         assert_eq!(client.told(), "block:1 up");
         data.send(Message::binary(b"hello".to_vec())).unwrap();
         assert_eq!(shown(&pieces), "hello");
+    }
+
+    #[test]
+    fn text_is_typed_in_all_that_is_drawn_but_a_placeholder() {
+        let takes = |creator: &str| {
+            let (endpoint, creator) = (String::new(), creator.to_owned());
+            Route { endpoint, creator }.takes_text()
+        };
+        assert!(takes("com.superlogical.terminal") && takes("com.superlogical.fs"));
+        assert!(!takes("org.fjordxy.wayland"));
     }
 
     #[test]

@@ -4,10 +4,13 @@ use serde_json::Value;
 
 use crate::proto::{terminal, wayland, web};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Kind {
     #[default]
     Terminal,
+    /// What is drawn as a terminal is and is none, such as Rex's file
+    /// browser: its creator.
+    Screen(String),
     Web,
     /// A window of an app that runs on some desktop.
     Wayland,
@@ -17,16 +20,32 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn of(about: &Value) -> Option<Kind> {
-        let kinds = [Kind::Terminal, Kind::Web, Kind::Wayland];
-        let mut kinds = kinds.into_iter();
-        kinds.find(|kind| about["creator_name"] == kind.creator())
+    /// As a server describes the block: by the first `ui` we know, else, where
+    /// the server is too old to say one, by who made it.
+    pub fn of(about: &Value) -> Option<Kind> {
+        let creator = about["creator_name"].as_str()?;
+        // Its `ui` is that of what stands for the window elsewhere.
+        if creator == wayland::CREATOR {
+            return Some(Kind::Wayland);
+        }
+        let shown = |ui: &str| match ui {
+            terminal::UI if creator == terminal::CREATOR => Some(Kind::Terminal),
+            terminal::UI => Some(Kind::Screen(creator.to_owned())),
+            web::CREATOR => Some(Kind::Web),
+            _ => None,
+        };
+        match about["ui"].as_array() {
+            Some(ui) => ui.iter().filter_map(Value::as_str).find_map(shown),
+            None if creator == terminal::CREATOR => Some(Kind::Terminal),
+            None => shown(creator),
+        }
     }
 
     /// Whose methods a block of the kind answers.
-    pub fn creator(self) -> &'static str {
+    pub fn creator(&self) -> &str {
         match self {
             Kind::Terminal => terminal::CREATOR,
+            Kind::Screen(creator) => creator,
             Kind::Web => web::CREATOR,
             Kind::Wayland | Kind::Placeholder => wayland::CREATOR,
         }
@@ -34,8 +53,8 @@ impl Kind {
 
     /// Whether what a window shows is the server's, so that any client can
     /// open one on the block. A Wayland window is its own desktop's alone.
-    pub fn portable(self) -> bool {
-        self != Kind::Wayland
+    pub fn portable(&self) -> bool {
+        *self != Kind::Wayland
     }
 }
 
@@ -231,7 +250,48 @@ mod tests {
         assert_eq!(seen(&view)[1].1, Kind::Web);
         let other = &mut view["windows"][0]["layers"][0]["blocks"][1];
         other["creator_name"] = "com.example.web".into();
+        assert_eq!(seen(&view)[1].1, Kind::Web);
+        view["windows"][0]["layers"][0]["blocks"][1]["ui"].take();
         assert_eq!(seen(&view).len(), 1);
+    }
+
+    fn kind(about: Value) -> Option<Kind> {
+        Kind::of(&about)
+    }
+
+    #[test]
+    fn whoever_made_a_block_with_a_terminal_s_ui_it_is_drawn_as_a_terminal() {
+        let files = "com.superlogical.fs";
+        let browser = kind(json!({"creator_name": files, "ui": ["terminal"]})).unwrap();
+        assert_eq!(browser, Kind::Screen(files.into()));
+        assert_eq!(browser.creator(), files);
+        assert!(browser.portable());
+        let shell = json!({"creator_name": CREATOR, "ui": ["terminal"]});
+        assert_eq!(kind(shell), Some(Kind::Terminal));
+    }
+
+    #[test]
+    fn a_block_is_shown_by_the_first_ui_we_know() {
+        let ui = |ui: &[&str]| kind(json!({"creator_name": "com.example", "ui": ui}));
+        let screen = Kind::Screen("com.example".into());
+        assert_eq!(ui(&["terminal", "org.fjordxy.web"]), Some(screen));
+        let page = ui(&["com.example.new", "org.fjordxy.web", "terminal"]);
+        assert_eq!(page, Some(Kind::Web));
+    }
+
+    #[test]
+    fn a_block_with_no_ui_we_know_is_not_shown() {
+        // What `verbs::own_window` holds a window open with.
+        let holder = json!({"creator_name": "com.superlogical.fs"});
+        assert_eq!(kind(holder), None);
+        let new = json!({"creator_name": CREATOR, "ui": ["com.example.new"]});
+        assert_eq!(kind(new), None);
+    }
+
+    #[test]
+    fn a_block_of_an_app_s_window_is_that_whatever_its_ui() {
+        let window = json!({"creator_name": "org.fjordxy.wayland", "ui": ["terminal"]});
+        assert_eq!(kind(window), Some(Kind::Wayland));
     }
 
     #[test]

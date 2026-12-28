@@ -1014,7 +1014,7 @@ mod tests {
         let seen = watch.server.seen();
         let kinds: Vec<(&str, Kind)> = seen.blocks[A]
             .iter()
-            .map(|b| (b.id.as_str(), b.kind))
+            .map(|b| (b.id.as_str(), b.kind.clone()))
             .collect();
         assert_eq!(kinds, [("block:1", Kind::Terminal), ("block:p", Kind::Web)]);
         assert_eq!(seen.homes["block:p"], A);

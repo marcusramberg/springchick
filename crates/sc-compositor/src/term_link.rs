@@ -277,9 +277,9 @@ impl TermLink {
         windows.sort();
         let open = windows.into_iter().filter_map(|w| shown.get(w));
         let open = open.filter(|s| !self.closed.contains(&s.block));
-        let open = open.map(|s| (&s.session, &s.block, s.kind));
+        let open = open.map(|s| (&s.session, &s.block, &s.kind));
         let coming = self.coming.iter();
-        let coming = coming.map(|c| (&c.block.0, &c.block.1, c.kind));
+        let coming = coming.map(|c| (&c.block.0, &c.block.1, &c.kind));
         open.chain(coming)
             .filter_map(|(session, block, kind)| {
                 Some(Block {

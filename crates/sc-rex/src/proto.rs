@@ -44,6 +44,8 @@ pub fn block(session: &str, block: &str, args: Value) -> Value {
 pub mod terminal {
     /// A terminal block's `creator_name`.
     pub const CREATOR: &str = "com.superlogical.terminal";
+    /// What a block lists in its `ui` that a terminal renderer can draw.
+    pub const UI: &str = "terminal";
     pub const RESIZE: &str = "com.superlogical.terminal.resize";
     pub const PROGRAM_STATUS: &str = "com.superlogical.terminal.program_status";
     pub const TITLE: &str = "com.superlogical.terminal.title";
