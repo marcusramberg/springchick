@@ -379,6 +379,15 @@ namespace
             return entry->customData()->value("BrowserHideEntry") == "true";
         }
 
+        // KeePassXC counts a passkey's site as one, which is often above the one
+        // that the password is for.
+        static QStringList addresses(const Entry* entry)
+        {
+            auto all = entry->getAllUrls();
+            all.removeOne(filled(entry, entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY)));
+            return all;
+        }
+
         static bool within(const QString& host, const QString& rpId)
         {
             return host == rpId || host.endsWith("." + rpId);
@@ -405,7 +414,7 @@ namespace
         {
             const auto site = page(asked.origin);
             return only(*asked.db, name, [&](const Entry* entry) {
-                const auto urls = entry->getAllUrls();
+                const auto urls = addresses(entry);
                 return !entry->hasPasskey() && !entry->password().isEmpty()
                        && std::any_of(urls.begin(), urls.end(), [&](const QString& address) {
                               const auto at = addressed(address);
@@ -435,7 +444,7 @@ namespace
                     continue;
                 }
                 bool covered = false, same = false;
-                for (const auto& address : entry->getAllUrls()) {
+                for (const auto& address : addresses(entry)) {
                     if (covers(address, page)) {
                         covered = true;
                         same |= addressed(address).host() == page.host();
@@ -536,24 +545,16 @@ namespace
                 return error(why);
             }
             const auto id = asked["id"].toString();
-            auto* entry = id.isEmpty() ? passkeyToJoin(*db, site, asked["name"].toString()) : nullptr;
-            if (entry) {
-                entry->beginUpdate();
-                if (entry->title() == entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY) + " (Passkey)") {
-                    entry->setTitle(site.host());
-                }
-                const auto urls = entry->getAllUrls();
-                if (std::none_of(urls.begin(), urls.end(), [&](const QString& one) { return covers(one, site); })) {
-                    entry->setUrl(asked["origin"].toString());
-                }
-            } else if (id.isEmpty()) {
+            auto* joined = id.isEmpty() ? passkeyToJoin(*db, site, asked["name"].toString()) : nullptr;
+            auto* entry = joined;
+            if (!joined && id.isEmpty()) {
                 entry = new Entry();
                 entry->setUuid(QUuid::createUuid());
                 entry->setGroup(db->rootGroup());
                 entry->setTitle(site.host());
                 entry->setUsername(asked["name"].toString());
                 entry->setUrl(asked["origin"].toString());
-            } else {
+            } else if (!joined) {
                 for (auto* one : loginsFor(*db, site)) {
                     entry = one->uuidToHex() == id ? one : entry;
                 }
@@ -562,6 +563,18 @@ namespace
                 return error("that login is not for " + site.host());
             }
             entry->beginUpdate();
+            if (joined) {
+                if (entry->title() == entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY) + " (Passkey)") {
+                    entry->setTitle(site.host());
+                }
+                // The passkey may be of a host above, where the password is not.
+                const auto urls = addresses(entry);
+                if (std::none_of(urls.begin(), urls.end(), [&](const QString& one) {
+                        return covers(one, site) && addressed(one).host() == site.host();
+                    })) {
+                    entry->setUrl(asked["origin"].toString());
+                }
+            }
             entry->setPassword(password);
             entry->endUpdate();
             const auto wrong = write(*db);
@@ -694,6 +707,17 @@ namespace
             return PasswordGenerator().generatePassword();
         }
 
+        // A program could have its own login approved, and be given another's password in it.
+        static bool fillsIn(const QJsonObject& fields)
+        {
+            return std::any_of(fields.begin(), fields.end(), [](const QJsonValue& one) { return fillsIn(one.toString()); });
+        }
+
+        static QJsonObject notKept()
+        {
+            return error("{REF:...} and KeePassXC's other placeholders are not taken here");
+        }
+
         // What is not among the fields stays as it was.
         static void put(Entry* entry, const QJsonObject& fields)
         {
@@ -727,6 +751,9 @@ namespace
             if (fields["title"].toString().isEmpty()) {
                 return error("a login needs a name");
             }
+            if (fillsIn(fields)) {
+                return notKept();
+            }
             auto* entry = new Entry();
             entry->setUuid(QUuid::createUuid());
             entry->setGroup(db->rootGroup());
@@ -747,6 +774,9 @@ namespace
             }
             if (fields.contains("title") && fields["title"].toString().isEmpty()) {
                 return error("a login needs a name");
+            }
+            if (fillsIn(fields)) {
+                return notKept();
             }
             const auto before = entry->password();
             entry->beginUpdate();
@@ -823,9 +853,22 @@ namespace
             return response.isEmpty() ? error("the passkey did not sign") : QJsonObject{{"response", response}};
         }
 
+        // KeePassXC leaves out a zero that a coordinate of an ES256 key begins
+        // with, and a site refuses that key. The key's own form ends with both.
+        static bool cutShort(const PublicKeyCredential& made)
+        {
+            const auto response = made.response["response"].toObject();
+            const auto ends = browserMessageBuilder()->getArrayFromBase64(response["publicKey"].toString()).right(64);
+            return response["publicKeyAlgorithm"].toInt() == WebAuthnAlgorithms::ES256 && ends.size() == 64
+                   && (ends[0] == '\0' || ends[32] == '\0');
+        }
+
         QJsonObject make(const QString& replaced)
         {
-            const auto made = BrowserPasskeys::instance()->buildRegisterPublicKeyCredential(m_pending.options);
+            auto made = BrowserPasskeys::instance()->buildRegisterPublicKeyCredential(m_pending.options);
+            while (cutShort(made)) {
+                made = BrowserPasskeys::instance()->buildRegisterPublicKeyCredential(m_pending.options);
+            }
             if (made.key.isEmpty() || made.response.isEmpty()) {
                 return error("the passkey was not made");
             }

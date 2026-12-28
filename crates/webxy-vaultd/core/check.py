@@ -2,6 +2,7 @@
 """check.py WEBXY_VAULT_CORE KEEPASSXC_CLI: tries the core on vaults made for it."""
 import base64, hashlib, hmac, json, os, secrets, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
+from xml.etree import ElementTree
 
 CORE, CLI = sys.argv[1:3]
 PASSWORD = "throwaway"
@@ -159,6 +160,8 @@ def joining(ask, cli, vault, check):
     got = ask("find", kind="get", origin="https://my.join.test", publicKey={"challenge": b64(b"x" * 32), "rpId": "join.test"})
     check("and the passkey signs in", [a["title"] for a in got["accounts"]] == ["Mine"]
           and "response" in ask("finish", credential=got["accounts"][0]["id"]), got)
+    got = [a["title"] for host in ("my.join.test", "join.test") for a in ask("logins", origin=f"https://{host}")["accounts"]]
+    check("but its password is for its own site as before, not for all of the passkey's", got == [], got)
     got = make("ada@join.test", "join.test", "https://my.join.test")
     check("a login that has a passkey is not given another user's", got == (None, True) and len(titled("join.test (Passkey)")) == 1, got)
 
@@ -189,6 +192,15 @@ def joining(ask, cli, vault, check):
     got = titled("accounts.first.test")
     check("and does", len(got) == 1 and "passkey" in got[0] and not titled("first.test (Passkey)"), got)
     check("where it is filled in", ask("compare", **login) == {"known": "same"})
+    make("ada", "above.test", "https://above.test")
+    ask("save", **{**login, "origin": "https://accounts.above.test"})
+    got = [[a["title"] for a in ask("logins", origin=f"https://{host}")["accounts"]] for host in ("accounts.above.test", "users.above.test", "above.test")]
+    check("but is filled in only on the site it was saved on", got == [["accounts.above.test"], [], []], got)
+    texts = lambda e: {one.find("Key").text: one.find("Value").text for one in e.findall("String")}
+    every = ElementTree.fromstring(cli("export", "-q", "-f", "xml", vault).stdout.encode()).iter("Entry")
+    before = next(e.find("History") for e in every if e.find("History") is not None and texts(e)["Title"] == "accounts.above.test")
+    before = {(texts(e)["Title"], texts(e)["URL"]) for e in before}
+    check("and its history has what it was called", before == {("above.test (Passkey)", "https://above.test")}, before)
     for origin, name in (("https://accounts.first.test.evil.test", "ada"), ("http://accounts.first.test", "ada"), (login["origin"], "eve")):
         got = ask("compare", origin=origin, name=name, password="x")
         check(f"but not one of {name} on {origin}", got == {"known": "new", "joins": False}, got)
@@ -210,6 +222,10 @@ def entries(ask, cli, vault, check):
     add = {"title": "Havn Forge", "name": "ada", "site": "https://git.havn.example", "password": "één-pw"}
     check("a login is added", ask("add", fields=add) == {"done": True})
     check("stock KeePassXC reads it", shown("Havn Forge", "UserName", "Password", "URL") == ["ada", "één-pw", add["site"]])
+    for field in ("title", "name", "site", "password"):
+        sly = {**add, "title": "Sly", field: "a{x{REF:P@T:Exact}}"}
+        got = [ask("add", fields=sly), ask("change", id=listed()["Havn Forge"]["id"], fields={field: sly[field]})]
+        check(f"no {field} of an own login fills in another's password", all("placeholders" in g.get("error", "") for g in got) and "Sly" not in listed(), got)
     check("a login with no name is not added", "error" in ask("add", fields={"password": "x"}))
     check("a login's password can be made up", ask("add", fields={"title": "Made", "generate": True}) == {"done": True})
     made = shown("Made", "Password")[0]
@@ -366,6 +382,8 @@ def trial(alg):
         check("the attestation holds the site, the id and the key",
               hashlib.sha256(RP.encode()).digest() in attested and raw(made["id"]) in attested
               and (alg == "RS256" or spki[-32:] in attested))
+        if alg == "ES256":
+            check("both of the key's coordinates are whole", b"\x21\x58\x20" in attested and b"\x22\x58\x20" in attested)
         check("the private key is not in the answer", "PRIVATE" not in json.dumps(made))
 
         for name, allowed in (("by its id", [made["id"]]), ("with no id given", [])):

@@ -277,6 +277,9 @@ rustPlatform.buildRustPackage {
     install -Dm444 -t $out/share/applications crates/sc-enrol/share/sc-enrol.desktop
     wrapProgram $out/bin/pwdxy-window \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+    # For the clipboard.
+    wrapProgram $out/bin/webxy-vaultd \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ wayland ]}"
     # So webxy can be chosen as the browser that opens links.
     install -Dm444 -t $out/share/applications crates/webxy/share/webxy.desktop
     install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
