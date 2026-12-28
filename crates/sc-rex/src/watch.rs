@@ -3,7 +3,8 @@
 //! to make, whose answers come back the same way. Where each block is, in
 //! any session, is kept from the views read and from `block_created` and
 //! `block_closed`. What a followed session's terminals run and the ports they
-//! listen on are asked for once, and then kept from the terminals' events.
+//! listen on are asked for once, what the block of an app says of its window
+//! until it answers, and all of it is then kept from the blocks' events.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use serde_json::Value;
 
 use crate::program::Program;
 use crate::view::{self, Block, Kind};
+use crate::wayland::Place;
 
 /// How long a block that no session has may be on its way to one. Rex takes a
 /// block that is moved out of its session, and says that it closed there,
@@ -47,6 +49,15 @@ pub enum Input<'a> {
         block: &'a str,
         program: Option<Program>,
     },
+    /// What the block of an app said, if it answered.
+    Place {
+        block: &'a str,
+        place: Option<Place>,
+    },
+    /// The server answered a beat.
+    Beat,
+    /// The server was told that the block's window is here.
+    Shown(&'a str),
     /// The client is a program in the block's terminal.
     Client {
         id: &'a str,
@@ -92,6 +103,10 @@ pub enum Effect {
         session: String,
         block: String,
     },
+    Place {
+        session: String,
+        block: String,
+    },
 }
 
 impl Effect {
@@ -120,8 +135,12 @@ pub struct Seen {
     pub ports: HashMap<String, Vec<u16>>,
     /// What the followed terminals run, of those that say.
     pub programs: HashMap<String, Program>,
+    /// Of the followed blocks of apps.
+    pub places: HashMap<String, Place>,
     /// By block: the terminal whose program made it.
     pub makers: HashMap<String, String>,
+    /// How many of the arrangements asked of the watch it has made.
+    pub arranged: u64,
 }
 
 #[derive(Debug, Default)]
@@ -150,7 +169,9 @@ pub struct Server {
     closed: HashMap<String, Instant>,
     ports: HashMap<String, Vec<u16>>,
     programs: HashMap<String, Program>,
-    /// The terminals asked for their ports and their program.
+    places: HashMap<String, Place>,
+    /// The terminals asked for their ports and their program, and the blocks
+    /// of apps asked for their place.
     asked: HashSet<String>,
     /// By client: the block it runs in.
     clients: HashMap<String, String>,
@@ -180,6 +201,21 @@ impl Server {
                 if self.asked.contains(block) {
                     self.set_program(block, program);
                 }
+                Vec::new()
+            }
+            Input::Place { block, place } => {
+                match place {
+                    Some(place) if self.asked.contains(block) => {
+                        self.places.insert(block.to_owned(), place);
+                    }
+                    Some(_) => {}
+                    None => drop(self.asked.remove(block)),
+                }
+                Vec::new()
+            }
+            Input::Beat => self.ask_apps(),
+            Input::Shown(block) => {
+                self.show(block, true);
                 Vec::new()
             }
             Input::Client { id, block } => {
@@ -234,6 +270,7 @@ impl Server {
         seen.closed = self.closed.keys().cloned().collect();
         seen.ports = self.of_blocks_there(&self.ports);
         seen.programs = self.of_blocks_there(&self.programs);
+        seen.places = self.of_blocks_there(&self.places);
         seen.makers = self.of_blocks_there(&self.makers);
         seen
     }
@@ -246,6 +283,18 @@ impl Server {
     /// The session that has the block.
     pub fn home(&self, block: &str) -> Option<String> {
         self.homes.get(block).cloned()
+    }
+
+    /// Whether some desktop has the block's window, as far as its server said.
+    pub fn is_shown(&self, block: &str) -> bool {
+        let place = self.places.get(block);
+        place.is_none_or(|place| place.shown != Some(false))
+    }
+
+    fn show(&mut self, block: &str, shown: bool) {
+        if let Some(place) = self.places.get_mut(block) {
+            place.shown = Some(shown);
+        }
     }
 
     /// Whether the block, which left its session, may be on its way to another.
@@ -266,30 +315,31 @@ impl Server {
 
     fn lose(&mut self, id: &str) {
         self.sessions.remove(id);
-        self.forget_terminals(id);
+        self.forget_blocks(id);
         self.homes.retain(|_, home| home != id);
         if self.watched.contains(id) {
             self.gone.insert(id.to_owned());
         }
     }
 
-    fn ask_terminals_again(&mut self, id: &str) {
+    fn ask_blocks_again(&mut self, id: &str) {
         let homes = &self.homes;
         self.asked.retain(|block| !lives_in(homes, block, id));
     }
 
-    fn forget_terminals(&mut self, id: &str) {
-        self.ask_terminals_again(id);
+    fn forget_blocks(&mut self, id: &str) {
+        self.ask_blocks_again(id);
         let homes = &self.homes;
         self.ports.retain(|block, _| !lives_in(homes, block, id));
         self.programs.retain(|block, _| !lives_in(homes, block, id));
+        self.places.retain(|block, _| !lives_in(homes, block, id));
     }
 
     fn watch(&mut self, ids: &[String]) -> Vec<Effect> {
         let latest: BTreeSet<String> = ids.iter().cloned().collect();
         let dropped: Vec<String> = self.watched.difference(&latest).cloned().collect();
         for id in &dropped {
-            self.forget_terminals(id);
+            self.forget_blocks(id);
             if let Some(session) = self.sessions.get_mut(id) {
                 (session.blocks, session.others) = (None, None);
             }
@@ -360,6 +410,23 @@ impl Server {
             }
         }
         session.blocks = watched.then_some((blocks, seq));
+        effects.extend(self.ask_apps());
+        effects
+    }
+
+    /// Asks the followed blocks of apps that have not said what they are.
+    fn ask_apps(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for id in &self.watched {
+            let read = self.sessions.get(id).and_then(|s| s.blocks.as_ref());
+            let blocks = read.into_iter().flat_map(|(blocks, _)| blocks);
+            for block in blocks.filter(|b| b.kind == Kind::Wayland) {
+                if self.asked.insert(block.id.clone()) {
+                    let (session, block) = (id.clone(), block.id.clone());
+                    effects.push(Effect::Place { session, block });
+                }
+            }
+        }
         effects
     }
 
@@ -406,7 +473,7 @@ impl Server {
             }
             "event_dropped" => match fields["session_id"].as_str() {
                 Some(id) => {
-                    self.ask_terminals_again(id);
+                    self.ask_blocks_again(id);
                     self.reread(id)
                 }
                 None => {
@@ -452,7 +519,7 @@ impl Server {
                 }
             }
             ("block_event", Some(block)) if self.watched.contains(id) => {
-                self.terminal_event(block, fields["name"].as_str(), &fields["payload"]);
+                self.block_event(block, fields["name"].as_str(), &fields["payload"]);
             }
             _ => {}
         }
@@ -504,14 +571,16 @@ impl Server {
         self.closed.insert(block.to_owned(), now);
         self.ports.remove(block);
         self.programs.remove(block);
+        self.places.remove(block);
         self.makers.remove(block);
         self.asked.remove(block);
     }
 
-    fn terminal_event(&mut self, block: &str, name: Option<&str>, told: &Value) {
+    fn block_event(&mut self, block: &str, name: Option<&str>, told: &Value) {
         // The record with no id is the program's own.
         let own = |id: &Value| id.as_str().is_none_or(str::is_empty);
         match name {
+            Some("shown") => self.show(block, told["now"] == true),
             Some("ports_changed") => self.set_ports(block, crate::ports::listening(told)),
             Some("program_status_changed") if own(&told["id"]) => {
                 self.set_program(block, Program::of(&told["record"]));
@@ -949,6 +1018,115 @@ mod tests {
         let effects = watch.event(in_session(A, "block_closed", fields));
         assert_eq!(effects, [Effect::View(A.into())]);
         assert!(!watch.server.seen().homes.contains_key("block:p"));
+    }
+
+    /// [`watching`], and `A` has an app's window `block:w` too, which said
+    /// that it is there.
+    fn watching_an_app() -> Watch {
+        let mut watch = watching();
+        assert_eq!(view_with_app(&mut watch, 2), [place_of("block:w")]);
+        says_its_place(&mut watch);
+        watch
+    }
+
+    fn says_its_place(watch: &mut Watch) {
+        let place = Some(Place {
+            app: "maps".into(),
+            name: Some("Maps".into()),
+            shown: Some(true),
+        });
+        let block = "block:w";
+        watch.take(Input::Place { block, place });
+    }
+
+    fn view_with_app(watch: &mut Watch, revision: u64) -> Vec<Effect> {
+        let mut view = view(A, revision, &["block:1", "block:w"]);
+        view["windows"][0]["layers"][0]["blocks"][1]["creator_name"] =
+            crate::proto::wayland::CREATOR.into();
+        let (view, seq) = (&view, watch.seq);
+        watch.take(Input::Viewed { id: A, view, seq })
+    }
+
+    fn place_of(block: &str) -> Effect {
+        let (session, block) = (A.to_owned(), block.to_owned());
+        Effect::Place { session, block }
+    }
+
+    fn is_there(watch: &Watch) -> Option<bool> {
+        watch.server.seen().places.get("block:w")?.shown
+    }
+
+    #[test]
+    fn an_app_s_block_is_asked_once_what_it_is_and_then_says_when_its_window_goes_and_comes() {
+        let mut watch = watching_an_app();
+        assert_eq!(watch.server.seen().places["block:w"].app, "maps");
+        assert_eq!(is_there(&watch), Some(true));
+        for now in [false, true] {
+            let fields = json!({"block_id": "block:w", "name": "shown", "payload": {"now": now}});
+            assert!(watch.event(in_session(A, "block_event", fields)).is_empty());
+            assert_eq!(is_there(&watch), Some(now));
+            assert_eq!(watch.server.is_shown("block:w"), now);
+        }
+        assert!(view_with_app(&mut watch, 3).is_empty());
+    }
+
+    #[test]
+    fn an_app_s_block_that_does_not_answer_is_asked_again_on_each_beat_until_it_does() {
+        let mut watch = watching();
+        view_with_app(&mut watch, 2);
+        assert!(watch.take(Input::Beat).is_empty(), "it may be about to");
+        let block = "block:w";
+        for _ in 0..2 {
+            watch.take(Input::Place { block, place: None });
+            assert!(!watch.server.seen().places.contains_key(block));
+            assert_eq!(watch.take(Input::Beat), [place_of(block)]);
+        }
+        says_its_place(&mut watch);
+        assert!(watch.take(Input::Beat).is_empty());
+        assert_eq!(is_there(&watch), Some(true));
+        watch.take(Input::Place { block, place: None });
+        view_with_app(&mut watch, 3);
+        watch.take(Input::Place { block, place: None });
+        watch.viewed(A, 4, &["block:1"]);
+        assert!(watch.take(Input::Beat).is_empty(), "it is gone");
+    }
+
+    #[test]
+    fn a_window_that_was_shown_from_here_is_there_whatever_its_block_said() {
+        let mut watch = watching_an_app();
+        let fields = json!({"block_id": "block:w", "name": "shown", "payload": {"now": false}});
+        watch.event(in_session(A, "block_event", fields));
+        watch.take(Input::Shown("block:w"));
+        assert!(watch.server.is_shown("block:w"));
+        assert!(watch.server.is_shown("block:unknown"));
+    }
+
+    #[test]
+    fn after_a_gap_an_app_s_block_is_asked_again_and_what_it_said_stands_until_then() {
+        let mut watch = watching_an_app();
+        watch.seq += 1;
+        let fields = json!({"block_id": "block:w", "name": "shown", "payload": {"now": false}});
+        let effects = watch.event(in_session(A, "block_event", fields));
+        assert_eq!(effects, [Effect::List]);
+        let asked = view_with_app(&mut watch, 3);
+        assert!(asked.contains(&place_of("block:w")));
+        assert_eq!(is_there(&watch), Some(true));
+    }
+
+    #[test]
+    fn a_closed_window_and_one_of_a_session_no_longer_followed_say_nothing() {
+        let mut watch = watching_an_app();
+        watch.event(in_session(
+            A,
+            "block_closed",
+            json!({"block_id": "block:w"}),
+        ));
+        assert_eq!(is_there(&watch), None);
+        let mut watch = watching_an_app();
+        watch.take(Input::Watch(&[]));
+        watch.take(Input::Watch(&[A.to_owned()]));
+        assert_eq!(is_there(&watch), None);
+        assert!(view_with_app(&mut watch, 3).contains(&place_of("block:w")));
     }
 
     fn ports_changed(session: &str, block: &str, ports: &[u16]) -> Value {

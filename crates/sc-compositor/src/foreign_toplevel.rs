@@ -205,7 +205,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ToplevelId> for State {
                 state.needs_render = true;
             }
             // Not `detach_toplevel`: the client may refuse (unsaved work).
-            Request::Close => {
+            Request::Close if state.may_close(*id) => {
                 state.rex_closing(*id);
                 state.ask_to_close(*id);
             }

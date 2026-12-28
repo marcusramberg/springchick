@@ -7,7 +7,7 @@ workspace is that session. There are three kinds:
 |---|---|---|---|
 | A terminal | `com.superlogical.terminal.shell` | `termxy` | on any client |
 | A web page | `org.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
-| Any other | `org.fjordxy.wayland.window` | the app itself | only where the app runs |
+| Any other | `org.fjordxy.wayland.window` | the app itself | only where the app runs, with a [placeholder](#placeholders) on any other client |
 
 A terminal or a page is the server's, and its window only shows it. An address
 opens as a page whoever opens it: you, a link in an app, an agent. The block
@@ -44,7 +44,7 @@ all of your services, in `~/.config/environment.d`.
 
 ```bash
 rex block ls -s SESSION                    # its label is the window's title
-rex block call -s SESSION -b BLOCK about   # app, name, and host
+rex block call -s SESSION -b BLOCK about   # app, name, host, and whether a desktop has it
 rex block close BLOCK                      # closes the window
 ```
 
@@ -60,6 +60,7 @@ forward if you are still where you were, and never if an agent asked.
 | by a program, such as a command you typed, `rex run` on this machine's server, or `webxy` on any | the window it runs in | if you are in it |
 | by an agent | its terminal | no |
 | on a server, by nobody known | the agent at work in the session, else where the session has it | no |
+| on another machine, an app's window | where the session has it | no |
 | otherwise by nobody known: a service, an app that dropped its token | the window you are in | yes |
 
 A block that is part of a split (`rex split`) opens where the split has it.
@@ -67,11 +68,11 @@ What does not come forward leaves the workspace, the focus and an open omnibar
 alone.
 
 A workspace that is another machine's session holds only what its server can
-open on any desktop: terminals, web pages, and their dialogs. An app you open
-there runs on this machine, also one that runs in a terminal, and opens on the
-next workspace below that is not another machine's, right of the window you used
-last there. With none below it gets a new one, after all the others. You go with
-it as the table says.
+open on any desktop: terminals, web pages, their dialogs, and placeholders. An
+app you open there runs on this machine, also one that runs in a terminal, and
+opens on the next workspace below that is not another machine's, right of the
+window you used last there. With none below it gets a new one, after all the
+others. You go with it as the table says.
 
 - A window is from the one its activation token names, else one of its
   process's own or its nearest parent's, else the terminal or page whose
@@ -97,6 +98,32 @@ it as the table says.
 - `springchick open` raises the window of an app that is open if a new one
   would come forward, and else leaves it where it is.
 
+## Placeholders
+
+The block of an app's window shows what stands for the window wherever that is
+not: "LibreWolf window on fox". Another desktop and Rex's own clients have it in
+the same place and with the same words. It is seen and not used. springchick
+does not close it, as nobody there sees whether the app asks about unsaved work.
+`rex block close` and Rex's own clients do, and the app is asked to close.
+
+A window's place survives a restart and not a close. Once the window is gone
+because springchick or its machine stopped, its block says "LibreWolf was here,
+on fox", and any client may close it. Nothing starts by itself:
+
+- On fox, Enter or a press on the offer opens the app again, from its desktop
+  entry as the omnibar does, and the window is that same block, in that spot.
+  The window of a program that has no desktop entry leaves nothing.
+- The windows of an app that comes back take its places before any opens beside
+  them, however it was started: first the place it was opened from, then the
+  next one from the workspace in view on down. An app is coming back while all
+  its windows are less than ten seconds old.
+- What is in a place is the app alone, not the document or the tab it had open.
+- An app's splash screen takes its place, and gives it up as it closes. The
+  window that follows opens beside the one you are in then.
+
+The desktop that has a window says so to its block (`show`) for as long as it is
+connected, so a springchick that crashed leaves places too.
+
 ## Workspaces and sessions
 
 - A workspace gets its session with its first window, on this machine's
@@ -109,18 +136,18 @@ it as the table says.
   If this machine's server does not have the session, the workspace is as one
   that never had any.
 - A window taken to another workspace takes its block along, and passes by the
-  workspaces of other machines than its own: a terminal's and a page's is that
-  of its server, any other window's is this one.
+  workspaces of other machines than its own: an app's window's is this one, any
+  other's is that of its server.
 - A window gets one block, from a slow server too: when the answer is lost the
   same block is asked for again, and the server gives the one it made.
 - A new terminal or page is not waited for that long: a plain one opens, or you
   are told that there is none. One that this machine's server made all the same
   is closed. One on another machine opens when it comes: somebody there may be
   using it.
-- Windows go in the same order on the server as on the workspace, and windows
-  stacked in a column are a split in the vertical direction. A side-by-side
-  `rex split` stays whole there: what opens in the middle of it is after it on
-  the server, and here too after a restart.
+- Windows go in the same order on the server as on the workspace, whichever
+  client moves one, and windows stacked in a column are a split in the vertical
+  direction. A side-by-side `rex split` stays whole there: what opens in the
+  middle of it is after it on the server, and here too after a restart.
 
 ## Closing
 
@@ -138,9 +165,8 @@ it as the table says.
   program that was detached runs on in a session with no window.
 - Ending a session closes every window of its workspace. So does detaching
   another machine's, which keeps its terminals and pages.
-- After a restart of springchick this machine's terminals and pages are back.
-  Apps are not started again. A springchick that had no time to close the blocks
-  of their windows leaves them.
+- After a restart of springchick this machine's terminals and pages are back,
+  and the [places](#placeholders) of its apps' windows.
 
 ## The seams
 
@@ -152,7 +178,7 @@ it as the table says.
 | `place.rs` | `wants`: what the workspaces lack to be sessions through and through. `may_go`: which machine's windows a workspace takes. |
 | `sessions.rs` | The attached sessions, and what follows from whatever happens to them. |
 | `watch.rs` | A server's sessions, kept from its events. |
-| `wayland.rs` | The block of an app's window: what the server is told. `share/wayland.lua` is the server's half. |
+| `wayland.rs` | The block of an app's window: what the server is told, and what the block says of the window. `share/wayland.lua` is the server's half, and draws the placeholder. |
 
 `sc-compositor` connects them to windows:
 
@@ -163,7 +189,7 @@ it as the table says.
 | `rex.rs` | Turns what `sessions.rs` decides into windows and workspaces, and tells it what happens to them. |
 | `rex_watch.rs` | The thread that talks to one server. |
 | `rex_hosts.rs` | Which servers there are, and what comes back on start. |
-| `term_link.rs`, `rex_page.rs` | The window of a terminal and of a page. |
+| `term_link.rs`, `rex_page.rs` | The window of a terminal or a placeholder, and of a page. |
 | `rex_view.rs` | What is drawn of a session. |
 
 `workspaces.rs` knows which session a workspace is; nothing else keeps a copy.
@@ -186,5 +212,4 @@ it as the table says.
   (`foot & disown; exit`) opens it behind.
 - What `rex run` makes on another machine is by nobody known here: it opens
   where the session has it, and behind.
-- Windows of apps do not come back after a restart, not even as something to
-  start them from.
+- Nothing opens all the apps again whose places are left.

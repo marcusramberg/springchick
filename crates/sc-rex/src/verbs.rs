@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::program::Program;
 use crate::transport::Transport;
+use crate::wayland::Place;
 use crate::{proto, view, Control, Error};
 
 fn protocol(why: &str) -> Error {
@@ -149,6 +150,29 @@ pub fn program<S: Transport>(
     Ok(answer.map(|status| Program::in_status(&status)))
 }
 
+pub fn place<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+) -> Result<Place, Error> {
+    let ask = proto::block(session, block, json!({}));
+    let (about, _) = control.call(proto::wayland::ABOUT, ask)?;
+    Ok(Place::of(&about))
+}
+
+/// Says that the window that the block is of is open where this connection is
+/// from, until it is lost: of one not attached to its session, a block does
+/// not hear that.
+pub fn show<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+) -> Result<(), Error> {
+    control.call("session.attach", at(session))?;
+    let ask = proto::block(session, block, json!({}));
+    control.call(proto::wayland::SHOW, ask).map(|_| ())
+}
+
 /// How the server knows this connection.
 pub fn whoami<S: Transport>(control: &mut Control<S>) -> Result<Value, Error> {
     let (me, _) = control.call("server.whoami", json!({}))?;
@@ -175,20 +199,25 @@ pub fn create<S: Transport>(
         .ok_or_else(|| protocol("no session id"))
 }
 
-/// Makes `block` in the session, in a window of its own: its id. The
-/// connection must be able to act on the session. Asked again with the same
-/// `key` within minutes, the server makes no other and gives the first's id.
+/// Makes `block` in the session, in a window of its own, called `label` if
+/// not by the server: its id. The connection must be able to act on the
+/// session. Asked again with the same `key` within minutes, the server makes
+/// no other and gives the first's id.
 pub fn make_block<S: Transport>(
     control: &mut Control<S>,
     key: &str,
     session: &str,
+    label: Option<&str>,
     block: &Value,
 ) -> Result<String, Error> {
-    let ask = json!({
+    let mut ask = json!({
         "session_id": session,
         "layout": {"block": block},
         "idempotency_key": key,
     });
+    if let Some(label) = label {
+        ask["window_label"] = json!(label);
+    }
     let (made, _) = control.call("session.new_window", ask)?;
     let id = block_ids(&made).into_iter().next();
     id.ok_or_else(|| protocol("the server made no block"))
@@ -207,7 +236,7 @@ pub fn make_block_beside<S: Transport>(
     let session = session.ok_or_else(|| protocol(&format!("it has no {beside}")))?;
     control.call("session.attach", at(session))?;
     let key = control.welcome["client"]["id"].to_string();
-    make_block(control, &key, session, block)
+    make_block(control, &key, session, None, block)
 }
 
 /// Names the session; empty gives back the server's own label.
@@ -573,7 +602,7 @@ mod tests {
         let (mut control, _) = server(|_, _| ok(json!({})));
         let made = create(&mut control, None);
         assert!(matches!(made, Err(Error::Protocol(_))));
-        let made = make_block(&mut control, "1", "session:a", &json!({}));
+        let made = make_block(&mut control, "1", "session:a", None, &json!({}));
         assert!(matches!(made, Err(Error::Protocol(_))));
     }
 
@@ -581,7 +610,7 @@ mod tests {
     fn a_block_is_made_in_a_window_of_its_own() {
         let (mut control, calls) = server(|_, _| ok(json!({"block_ids": ["block:1"]})));
         let block = json!({"flavor": "shell"});
-        let made = make_block(&mut control, "1", "session:a", &block).unwrap();
+        let made = make_block(&mut control, "1", "session:a", None, &block).unwrap();
         assert_eq!(made, "block:1");
         let asked = json!({
             "session_id": "session:a",
@@ -592,6 +621,23 @@ mod tests {
             calls.lock().unwrap()[0],
             ("session.new_window".into(), asked)
         );
+    }
+
+    #[test]
+    fn the_window_a_block_is_made_in_is_called_what_it_is_asked_to_be() {
+        let (mut control, calls) = server(|_, _| ok(json!({"block_ids": ["block:1"]})));
+        make_block(&mut control, "1", "session:a", Some("Maps"), &json!({})).unwrap();
+        assert_eq!(calls.lock().unwrap()[0].1["window_label"], "Maps");
+    }
+
+    #[test]
+    fn a_window_is_said_to_be_here_by_a_client_of_its_session() {
+        let (mut control, calls) = server(|_, _| ok(json!({})));
+        show(&mut control, "session:a", "block:w").unwrap();
+        let asked = ["session.attach", "org.fjordxy.wayland.show"];
+        assert_eq!(methods(&calls), asked);
+        let block = json!({"session_id": "session:a", "block_id": "block:w", "args": {}});
+        assert_eq!(calls.lock().unwrap()[1].1, block);
     }
 
     #[test]

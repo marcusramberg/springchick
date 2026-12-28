@@ -19,7 +19,7 @@ use tracing::{debug, warn};
 
 use crate::columns::Mark;
 use crate::notices::Said;
-use crate::opening::Opening;
+use crate::opening::{Asked, Opening};
 use crate::rex_blocks::Blocks;
 use crate::rex_hosts::{Answers, Found, HostsTold, Servers};
 use crate::rex_view::RexView;
@@ -265,6 +265,7 @@ impl State {
                 } => {
                     let opening = match why {
                         Why::Attached => Opening::WithSession,
+                        Why::Elsewhere => Opening::Asked(Asked::default()),
                         Why::Made { by } => self.opening_of_made(&session, by),
                     };
                     self.rex_open_block(&session, &block, opening);
@@ -278,6 +279,7 @@ impl State {
                     asked,
                 } => self.rehome_block(&endpoint, &block, &to, &name, asked),
                 Effect::Stack { session, blocks } => self.rex_stack(&session, &blocks),
+                Effect::Order(session) => self.rex_order(&session),
                 Effect::Shut { session, block } => self.rex_shut(&session, &block),
                 Effect::Shake { endpoint, block } => {
                     if let Some(id) = self.rex_window_of(&endpoint, &block) {
@@ -404,6 +406,11 @@ impl State {
         shown.find(|(_, s)| of(s)).map(|(id, _)| *id)
     }
 
+    pub(crate) fn is_placeholder(&self, id: ToplevelId) -> bool {
+        let shown = self.rex_windows.get(&id);
+        shown.is_some_and(|s| s.kind == Kind::Placeholder)
+    }
+
     /// Whether window `id` shows only what a session keeps, whose workspace
     /// is then the only one for it.
     pub(crate) fn is_kept_by_rex(&self, id: ToplevelId) -> bool {
@@ -431,12 +438,13 @@ impl State {
             return;
         }
         self.needs_render = true;
-        let kind = self.rex_block(session, block).map(|b| b.kind);
-        if kind == Some(Kind::Web) {
-            return self.open_page(session, block, opening);
-        }
+        let kind = match self.rex_block(session, block).map(|b| b.kind) {
+            Some(Kind::Web) => return self.open_page(session, block, opening),
+            Some(Kind::Wayland) => Kind::Placeholder,
+            _ => Kind::Terminal,
+        };
         let block = (session.to_owned(), block.to_owned());
-        let coming = crate::term_link::Coming::new(block, opening);
+        let coming = crate::term_link::Coming::new(block, kind, opening);
         self.rex.term.coming.push(coming);
     }
 
@@ -498,6 +506,17 @@ impl State {
     /// Ends the session for every client, on every machine.
     pub(crate) fn end_session(&mut self, session: &str) {
         self.rex_take(Event::End(session.to_owned()));
+    }
+
+    /// Whether window `id` may be closed here ([`Sessions::closes`]). One
+    /// that may not says so.
+    pub(crate) fn may_close(&mut self, id: ToplevelId) -> bool {
+        let shown = self.rex_windows.get(&id);
+        let closes = shown.is_none_or(|s| self.rex.attached.closes(&s.session, &s.block));
+        if !closes {
+            self.shake(id);
+        }
+        closes
     }
 
     /// Window `id` is closed here by hand. One that closes by itself, as at
@@ -713,6 +732,21 @@ impl State {
             }
             self.needs_render = true;
         }
+    }
+
+    /// Puts the windows of `session` in the order of its blocks.
+    fn rex_order(&mut self, session: &str) {
+        let about = self.rex.attached.get(session);
+        let (Some(about), Some(row)) = (about, self.workspaces.row_of_session(session)) else {
+            return;
+        };
+        let blocks = about.blocks.iter();
+        let ids = blocks.filter_map(|b| self.rex_window(session, &b.id));
+        let ids: Vec<ToplevelId> = ids.collect();
+        self.pull_switcher_view();
+        self.workspaces.order(row, &ids);
+        self.sync_switcher();
+        self.needs_render = true;
     }
 
     /// Block `block` is attached session `to`'s now. Its window went there

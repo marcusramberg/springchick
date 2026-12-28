@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::frame::{Frame, Pixels};
 use crate::hints::Shown;
 use crate::notices::About;
+use crate::server::Route;
 
 pub enum Event {
     Frame {
@@ -59,7 +60,7 @@ pub enum Event {
     },
     /// A program asks this client for something: `client_perform_requested`.
     Asked {
-        server: String,
+        route: Route,
         request: Value,
     },
     /// What the clipboard held, for a block it is pasted in.

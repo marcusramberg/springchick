@@ -1,5 +1,5 @@
-//! One thread per Rex server. It owns the control connection, opens and
-//! resumes the blocks' streams, and sends what is typed.
+//! One thread per [`Route`]. It owns the control connection, opens and resumes
+//! the blocks' streams, and sends what is typed.
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::net::UnixStream;
@@ -10,7 +10,6 @@ use calloop::channel::{Channel, Event as ChannelEvent, Sender, channel};
 use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken};
-use sc_rex::proto::terminal::{RESIZE, WRITE};
 use sc_rex::proto::{self, Incoming};
 use sc_rex::{Control, Data, Error, Hangup, Link};
 use serde_json::{Value, json};
@@ -18,6 +17,20 @@ use serde_json::{Value, json};
 use crate::event::{Event, Why};
 use crate::rex;
 use crate::term;
+
+/// The blocks that `creator` draws on a server. They have a connection of their
+/// own: no terminal waits for what a plugin is slow to answer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Route {
+    pub endpoint: String,
+    pub creator: String,
+}
+
+impl Route {
+    fn method(&self, name: &str) -> String {
+        format!("{}.{name}", self.creator)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Pace {
@@ -34,8 +47,6 @@ const PACE: Pace = Pace {
 const FOLLOWS: usize = 3;
 /// JSON escaping can grow text sixfold, and every server takes 64 KiB.
 pub const TEXT_CHUNK: usize = 8 * 1024;
-
-const SET_THEME: &str = "com.superlogical.terminal.set_theme";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Size {
@@ -115,12 +126,12 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn spawn(endpoint: String, theme: Value, events: Sender<Event>) -> std::io::Result<Server> {
-        Server::paced(endpoint, theme, events, PACE)
+    pub fn spawn(route: Route, theme: Value, events: Sender<Event>) -> std::io::Result<Server> {
+        Server::paced(route, theme, events, PACE)
     }
 
     fn paced(
-        endpoint: String,
+        route: Route,
         theme: Value,
         events: Sender<Event>,
         pace: Pace,
@@ -130,8 +141,8 @@ impl Server {
         let thread = std::thread::Builder::new()
             .name("rex".into())
             .spawn(move || {
-                if let Err(e) = run(endpoint.clone(), theme, events, pace, own, rx) {
-                    eprintln!("termxy: {endpoint}: {e}");
+                if let Err(e) = run(route.clone(), theme, events, pace, own, rx) {
+                    eprintln!("termxy: {}: {e}", route.endpoint);
                 }
             })?;
         Ok(Server {
@@ -171,12 +182,15 @@ enum Fail {
     Moved,
     /// No session has it.
     Gone,
+    /// The plugin that draws it is not running.
+    Later,
     Away,
 }
 
 impl From<Error> for Fail {
     fn from(e: Error) -> Self {
         match e {
+            Error::Rpc(e) if e.code == "block_unavailable" => Fail::Later,
             Error::Rpc(_) => Fail::Moved,
             _ => Fail::Away,
         }
@@ -219,7 +233,7 @@ struct Live {
 }
 
 struct State {
-    endpoint: String,
+    route: Route,
     theme: Value,
     events: Sender<Event>,
     pace: Pace,
@@ -236,7 +250,7 @@ struct State {
 }
 
 fn run(
-    endpoint: String,
+    route: Route,
     theme: Value,
     events: Sender<Event>,
     pace: Pace,
@@ -246,7 +260,7 @@ fn run(
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let handle = event_loop.handle();
     let mut state = State {
-        endpoint,
+        route,
         theme,
         events,
         pace,
@@ -341,7 +355,7 @@ impl State {
                 if let Some(b) = self.blocks.get_mut(&block) {
                     b.size = size;
                     let payload = proto::block(&b.session, &block, size.args());
-                    self.send(RESIZE, payload);
+                    self.send(&self.route.method("resize"), payload);
                 }
             }
             Request::Key { block, key } => {
@@ -355,12 +369,10 @@ impl State {
             }
             Request::Focus { block, focused } => {
                 if focused && let Some(b) = self.blocks.get(&block) {
-                    let (session, size) = (b.session.clone(), b.size);
-                    self.send(
-                        "session.own_block",
-                        json!({"session_id": session, "block_ids": [block]}),
-                    );
-                    self.send(RESIZE, proto::block(&session, &block, size.args()));
+                    let own = json!({"session_id": b.session, "block_ids": [block]});
+                    let resize = proto::block(&b.session, &block, b.size.args());
+                    self.send("session.own_block", own);
+                    self.send(&self.route.method("resize"), resize);
                 }
                 let action = if focused { "in" } else { "out" };
                 self.event(&block, "focus", json!({"action": action}));
@@ -435,7 +447,7 @@ impl State {
         let n = b.unwritten.floor_char_boundary(TEXT_CHUNK);
         let text: String = b.unwritten.drain(..n).collect();
         let payload = proto::block(&b.session, block, json!({"data": text}));
-        let id = self.send(WRITE, payload);
+        let id = self.send(&self.route.method("write"), payload);
         if let Some(b) = self.blocks.get_mut(block) {
             b.writing = id;
         }
@@ -458,7 +470,7 @@ impl State {
             Incoming::Event { mut payload, .. } => {
                 if payload["type"] == "client_perform_requested" {
                     let _ = self.events.send(Event::Asked {
-                        server: self.endpoint.clone(),
+                        route: self.route.clone(),
                         request: payload["payload"].take(),
                     });
                 }
@@ -556,7 +568,7 @@ impl State {
 
     fn up(&mut self) {
         self.tried = Some(Instant::now());
-        let Ok(control) = rex::control(&self.endpoint, self.token.as_deref()) else {
+        let Ok(control) = rex::control(&self.route.endpoint, self.token.as_deref()) else {
             return;
         };
         let client = &control.welcome["client"];
@@ -638,7 +650,7 @@ impl State {
                 });
             }
             // Looked for again at the next tick.
-            Err(Fail::Moved) => {}
+            Err(Fail::Moved | Fail::Later) => {}
             Err(Fail::Gone) => {
                 self.blocks.remove(block);
                 let _ = self.events.send(Event::Closed {
@@ -656,7 +668,7 @@ impl State {
     }
 
     fn ask_holder(&self, block: &str) -> Result<Option<String>, Error> {
-        let mut control = rex::control(&self.endpoint, None)?;
+        let mut control = rex::control(&self.route.endpoint, None)?;
         let found = rex::find(&mut control, block);
         control.close();
         found
@@ -673,11 +685,9 @@ impl State {
                 "session.own_block",
                 json!({"session_id": b.session, "block_ids": [block]}),
             )?;
-            control.call(RESIZE, proto::block(&b.session, block, b.size.args()))?;
-            control.call(
-                SET_THEME,
-                proto::block(&b.session, block, self.theme.clone()),
-            )?;
+            let ask = |args| proto::block(&b.session, block, args);
+            control.call(&self.route.method("resize"), ask(b.size.args()))?;
+            control.call(&self.route.method("set_theme"), ask(self.theme.clone()))?;
             Ok(())
         };
         if !self.attached.contains(&b.session) {
@@ -688,7 +698,7 @@ impl State {
 
         let mut resumed = None;
         if let Stream::Parked(mut data) = std::mem::replace(&mut b.stream, Stream::Closed) {
-            let (link, hangup, wait) = data_link(&self.endpoint)?;
+            let (link, hangup, wait) = data_link(&self.route.endpoint)?;
             match data.resume(link) {
                 Ok(()) => {
                     wait.set_read_timeout(None)?;
@@ -704,7 +714,7 @@ impl State {
         let (data, hangup) = match resumed {
             Some(resumed) => resumed,
             None => {
-                let (link, hangup, wait) = data_link(&self.endpoint)?;
+                let (link, hangup, wait) = data_link(&self.route.endpoint)?;
                 let data = control.terminal(link, &b.session, block)?;
                 wait.set_read_timeout(None)?;
                 let _ = b.pieces.send(term::Piece::Start(data.nonce()));
@@ -794,6 +804,7 @@ fn read(
 mod tests {
     use std::os::unix::net::UnixListener;
 
+    use sc_rex::proto::terminal::{CREATOR, RESIZE, WRITE};
     use tungstenite::handshake::server::{Request as Asked, Response};
     use tungstenite::{Message, WebSocket};
 
@@ -801,6 +812,7 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
     const TICKET: &str = "AAECAwQFBgcICQoLDA0ODw";
+    const SET_THEME: &str = "com.superlogical.terminal.set_theme";
     const SIZE: Size = Size {
         cols: 80,
         rows: 24,
@@ -1003,7 +1015,11 @@ mod tests {
         }
 
         fn refuse(&mut self, id: &str) {
-            let error = json!({"code": "not_found", "message": "block not found", "status": 404});
+            self.fail(id, "not_found");
+        }
+
+        fn fail(&mut self, id: &str, code: &str) {
+            let error = json!({"code": code, "message": "no", "status": 404});
             self.say(json!({"type": "response", "id": id, "error": error}));
         }
 
@@ -1029,8 +1045,14 @@ mod tests {
 
     impl Client {
         fn new(endpoint: String, pace: Pace) -> Client {
+            Client::of(CREATOR, endpoint, pace)
+        }
+
+        fn of(creator: &str, endpoint: String, pace: Pace) -> Client {
+            let creator = creator.to_owned();
+            let route = Route { endpoint, creator };
             let (tx, events) = channel();
-            let server = Server::paced(endpoint, json!({"dark": true}), tx, pace).unwrap();
+            let server = Server::paced(route, json!({"dark": true}), tx, pace).unwrap();
             Client { server, events }
         }
 
@@ -1109,6 +1131,42 @@ mod tests {
         assert_eq!(client.told(), "block:1 up");
         data.send(Message::binary(b"hello".to_vec())).unwrap();
         assert_eq!(shown(&pieces), "hello");
+    }
+
+    #[test]
+    fn a_block_is_asked_by_the_methods_of_its_own_creator() {
+        let rex = Rex::new();
+        let client = Client::of("org.example", rex.endpoint(), PACE);
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        peer.take("session.attach");
+        peer.take("session.own_block");
+        assert_eq!(peer.take("org.example.resize")["args"]["columns"], 80);
+        peer.take("org.example.set_theme");
+        let (id, _) = peer.expect("data.connect");
+        peer.answer(&id, json!({"ticket": TICKET}));
+        rex.data()
+            .1
+            .send(Message::binary(welcome([1; 16], 7)))
+            .unwrap();
+        write(&client, "block:1", "a");
+        assert_eq!(peer.take("org.example.write")["args"]["data"], "a");
+    }
+
+    #[test]
+    fn a_block_whose_plugin_is_not_running_is_asked_again_on_each_tick_and_looked_for_nowhere() {
+        let rex = Rex::new();
+        let client = Client::of("org.example", rex.endpoint(), QUICK);
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        peer.take("session.attach");
+        for _ in 0..3 {
+            peer.take("session.own_block");
+            let (id, _) = peer.expect("org.example.resize");
+            peer.fail(&id, "block_unavailable");
+        }
+        assert!(rex.listener.accept().is_err());
+        assert!(client.events.try_recv().is_err(), "it is not closed");
     }
 
     #[test]

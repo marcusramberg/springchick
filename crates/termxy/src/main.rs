@@ -77,7 +77,10 @@ fn find(server: &str, blocks: &[&str]) -> Result<Vec<shell::Wanted>, Box<dyn Err
             Ok(shell::Wanted {
                 block: (*block).to_owned(),
                 session: session.ok_or_else(|| format!("no session holds {block}"))?,
-                server: server.to_owned(),
+                route: server::Route {
+                    endpoint: server.to_owned(),
+                    creator: sc_rex::proto::terminal::CREATOR.to_owned(),
+                },
                 visible: true,
             })
         })

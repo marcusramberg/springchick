@@ -12,7 +12,7 @@ use tracing::info;
 
 use crate::layer_shell;
 use crate::provenance::{self, Origin};
-use crate::state::State;
+use crate::state::{AppToplevel, State};
 use crate::ui_state::{self, transition, OpenMode, ToplevelId, UiEvent, UiState};
 use crate::workspaces::{Place, RowId};
 
@@ -21,12 +21,16 @@ use crate::workspaces::{Place, RowId};
 /// window it came from.
 const JUST_OPENED: Duration = Duration::from_secs(5);
 
+/// How long an app is coming back after its first window.
+const COMES_BACK: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     Asked(Asked),
     /// A block of a session that was attached or came back on start, where
     /// the session's layout has it. A screen that is on the session, or on
-    /// nothing, shows the session's first window.
+    /// nothing, shows the session's first window. An app's window is such a
+    /// block once it took the place of one before it.
     WithSession,
 }
 
@@ -111,6 +115,21 @@ fn reopens(came_forward: bool, forward: bool, another: bool, unseen: bool, age: 
         true => !forward && unseen,
         false => (forward || another) && (unseen || age <= JUST_OPENED),
     }
+}
+
+/// The place that a window of `app` takes, of the empty `places` of windows
+/// before it: the one it was opened `from`, or the next if its app `comes
+/// back`.
+fn place_of<'a>(
+    app: &str,
+    from: Option<ToplevelId>,
+    comes_back: bool,
+    places: impl Iterator<Item = (ToplevelId, &'a str)>,
+) -> Option<ToplevelId> {
+    let places = places.filter(|(_, of)| *of == app).map(|(place, _)| place);
+    let places: Vec<ToplevelId> = places.collect();
+    let asked = from.filter(|from| places.contains(from));
+    asked.or_else(|| places.first().copied().filter(|_| comes_back))
 }
 
 impl State {
@@ -315,8 +334,9 @@ impl State {
         self.pull_switcher_view();
         let home = self.rex_home(id);
         let was = self.workspaces.current_id();
-        let came_forward = match opening {
-            Opening::Asked(asked) => {
+        let came_forward = match (opening, self.place_to_fill(id)) {
+            (Opening::Asked(asked), Some(of)) => self.fill(id, of, &asked, was),
+            (Opening::Asked(asked), None) => {
                 let (mut beside, forward) = self.judged(&asked);
                 let nobody = asked.by == Origin::Unknown && beside.is_none();
                 let asked_on = self.workspaces.row_for(beside, forward);
@@ -338,11 +358,13 @@ impl State {
                 }
                 forward
             }
-            Opening::WithSession => {
+            (Opening::WithSession, _) => {
                 let row = home.unwrap_or(self.workspaces.layout().1);
                 self.workspaces.open_in(id, row);
                 self.place_block(id);
-                self.land(row, was);
+                if !self.is_placeholder(id) || self.in_front().is_none() {
+                    self.land(row, was);
+                }
                 false
             }
         };
@@ -354,14 +376,75 @@ impl State {
         self.needs_render = true;
     }
 
-    /// The first window of workspace `row` comes forward if the screen is on
-    /// that workspace, or on one with no window there or on its way.
+    /// The placeholder whose place window `id` takes: one of its app's, whose
+    /// windows go where it had some when it comes back.
+    fn place_to_fill(&self, id: ToplevelId) -> Option<ToplevelId> {
+        let tl = self.toplevels.get(id)?.as_ref()?;
+        let Opening::Asked(asked) = &tl.opening else {
+            return None;
+        };
+        if tl.dialog || self.is_kept_by_rex(id) {
+            return None;
+        }
+        let from = match asked.by {
+            Origin::Window(from) => Some(from),
+            _ => None,
+        };
+        let app = self.window_app(id);
+        let new = |tl: &AppToplevel| tl.opened_at.elapsed() < COMES_BACK;
+        let windows = self.toplevels.iter().enumerate();
+        let mut windows = windows.filter(|(id, _)| self.window_app(*id) == app);
+        let comes_back = windows.all(|(_, tl)| tl.as_ref().is_some_and(new));
+        // From the workspace in view on down, and then from the top.
+        let (rows, current) = self.workspaces.layout();
+        let (above, below) = rows.split_at(current);
+        let there = below.iter().chain(above).copied().flatten();
+        let places = there.filter_map(|w| Some((*w, self.empty_place(*w)?.app.as_str())));
+        place_of(app, from, comes_back, places)
+    }
+
+    /// Has the windows take their places that are known only now to have one.
+    pub(crate) fn fill_places(&mut self) {
+        for id in 0..self.toplevels.len() {
+            let placed = self.workspaces.is_there(Place::Window(id));
+            if placed && self.place_to_fill(id).is_some() {
+                self.place_anew(id);
+            }
+        }
+    }
+
+    /// Puts window `id` where placeholder `of` is, as the block that was
+    /// there. Whether it comes forward: for the person who asked for it, and
+    /// before one who is at the placeholder.
+    fn fill(&mut self, id: ToplevelId, of: ToplevelId, asked: &Asked, was: RowId) -> bool {
+        info!(toplevel = id, ?asked, "opens where its app had a window");
+        let front = self.in_front();
+        let theirs = asked.at.is_some() && self.judged(asked).1;
+        let forward = theirs || front == Some(of) || front == Some(id);
+        self.take_block(id, of);
+        self.workspaces.take_over(id, of);
+        if let Some(Some(tl)) = self.toplevels.get_mut(id) {
+            tl.opening = Opening::WithSession;
+        }
+        if forward {
+            self.workspaces.focus(id);
+            self.come_forward(id, was);
+        }
+        forward
+    }
+
+    /// The first window of workspace `row`, of placeholders only when there is
+    /// no other, comes forward if the screen is on that workspace, or on one
+    /// with no window there or on its way.
     fn land(&mut self, row: usize, was: RowId) {
         let (rows, current) = self.workspaces.layout();
         let session = self.workspaces.session_at(current);
         let coming = self.rex_open().any(|(of, _)| Some(of) == session);
         let nothing = rows[current].is_empty() && !coming;
-        let Some(&first) = rows[row].first().filter(|_| current == row || nothing) else {
+        let mut windows = rows[row].iter();
+        let first = windows.find(|w| !self.is_placeholder(**w));
+        let first = first.or(rows[row].first());
+        let Some(&first) = first.filter(|_| current == row || nothing) else {
             return;
         };
         if ui_state::keyboard_focus(&self.ui) != Some(first) {
@@ -397,13 +480,14 @@ impl State {
     /// browser that was running, a client that activates after its first
     /// commit. Whether it moved to where that has it open.
     pub(crate) fn reopen(&mut self, id: ToplevelId, to: Asked) -> bool {
-        // A block's place is its session's to say.
-        if to.by == Origin::Window(id) || self.is_kept_by_rex(id) {
-            return false;
-        }
         let Some(Some(tl)) = self.toplevels.get(id) else {
             return false;
         };
+        // A block's place is its session's to say.
+        let block = tl.opening == Opening::WithSession || self.is_kept_by_rex(id);
+        if to.by == Origin::Window(id) || block {
+            return false;
+        }
         let from = self.asked_from(&to);
         let another = !matches!(&tl.opening, Opening::Asked(was) if self.asked_from(was) == from);
         let awaiting = self.awaiting_buffer.contains(&id);
@@ -583,6 +667,34 @@ mod tests {
         let came = |id: ToplevelId| Some((window(if id == 7 { 9 } else { 7 }), None));
         assert!(!is_in(window(3), window(9), None, came));
         assert!(!is_in(window(3), window(7), None, came));
+    }
+
+    /// The place that a window of Maps takes, opened `from` a window or not,
+    /// while Maps has 4 and 6 and another app 5.
+    fn takes(from: Option<ToplevelId>, comes_back: bool) -> Option<ToplevelId> {
+        let places = [(5, "gimp"), (4, "maps"), (6, "maps")];
+        place_of("maps", from, comes_back, places.into_iter())
+    }
+
+    #[test]
+    fn the_windows_of_an_app_that_comes_back_fill_its_places_in_turn() {
+        assert_eq!(takes(None, true), Some(4));
+        assert_eq!(takes(Some(1), true), Some(4), "whoever opened it");
+    }
+
+    #[test]
+    fn an_app_opened_from_a_place_of_its_own_takes_that_one() {
+        for comes_back in [true, false] {
+            assert_eq!(takes(Some(6), comes_back), Some(6));
+        }
+        assert_eq!(takes(Some(5), true), Some(4), "not another app's");
+    }
+
+    #[test]
+    fn a_new_window_of_an_app_that_was_open_takes_no_place() {
+        assert_eq!(takes(None, false), None);
+        assert_eq!(takes(Some(1), false), None);
+        assert_eq!(takes(Some(5), false), None);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use sc_rex::term_sock::{Call, Closed, Event, Failed};
 
 use crate::event::Why;
+use crate::server::Route;
 
 const MAX_LINE: usize = 1024 * 1024;
 
@@ -14,7 +15,7 @@ const MAX_LINE: usize = 1024 * 1024;
 pub struct Wanted {
     pub block: String,
     pub session: String,
-    pub server: String,
+    pub route: Route,
     pub visible: bool,
 }
 
@@ -94,7 +95,7 @@ impl Shell {
         self.say(&event(block, why));
     }
 
-    fn say(&mut self, event: &Event) {
+    pub fn say(&mut self, event: &Event) {
         self.unsent.extend_from_slice(event.line().as_bytes());
         self.unsent.push(b'\n');
         self.flush();
@@ -116,7 +117,10 @@ fn parse(line: &[u8]) -> Option<Vec<Wanted>> {
     let wanted = blocks.into_iter().map(|b| Wanted {
         block: b.id,
         session: b.session,
-        server: b.server,
+        route: Route {
+            endpoint: b.server,
+            creator: b.creator,
+        },
         visible: b.visible,
     });
     Some(wanted.collect())

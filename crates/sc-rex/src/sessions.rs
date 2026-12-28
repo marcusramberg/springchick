@@ -8,17 +8,18 @@
 //! is attached from [`Event::Attach`], or from a block here moving into it,
 //! until nothing here keeps it ([`Sessions::unkept`]).
 //!
-//! A terminal or a page opens a window here for each of its blocks. A
-//! Wayland window's block is only this or another desktop's note of a window
-//! it has: none opens for it, and it goes when its window does.
+//! Each block opens a window here. The block of an app's window is a note of
+//! one that some desktop has or had: what opens for it is a placeholder,
+//! unless the window is this desktop's own, which the block goes with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::link::{self, Link};
 use crate::program::Program;
 use crate::view::{Block, Kind};
 use crate::watch::Seen;
+use crate::wayland::Place;
 
 /// The host of a session on this machine.
 pub const HERE: &str = "here";
@@ -48,6 +49,10 @@ pub struct Attached {
     /// Labels asked for here that the watch has not yet sent: until then it
     /// may still tell the old one.
     pub labelling: u32,
+    /// It came with blocks of apps, and its watch has yet to tell of them.
+    apps: bool,
+    /// Its blocks went in another order, which its windows have yet to take.
+    reordered: bool,
 }
 
 impl Attached {
@@ -60,6 +65,8 @@ impl Attached {
             others: Vec::new(),
             ended: None,
             labelling: 0,
+            apps: false,
+            reordered: false,
         }
     }
 
@@ -107,6 +114,9 @@ pub enum Ask {
     EndEmpty(String),
     /// Close the block.
     Close(String),
+    /// Close the block, whose window went, unless the whole desktop goes: the
+    /// block then keeps the window's place.
+    Went(String),
     /// Name the block as its window is called now.
     Title { block: String, label: String },
     /// Arrange a block of the session as it was arranged here.
@@ -118,6 +128,8 @@ pub enum Ask {
 pub enum Why {
     /// Its session was attached here.
     Attached,
+    /// It is of an app's window that opened on its own machine since.
+    Elsewhere,
     /// It was made elsewhere: by a program in terminal `by`, where that is
     /// known.
     Made { by: Option<String> },
@@ -159,7 +171,7 @@ pub enum Event {
         went: Result<(), String>,
     },
     /// The server made the block, which was asked for here: whoever asked
-    /// opens its window.
+    /// opens its window. An app's window here is the block already.
     Made { session: String, block: Block },
     /// Name the session as its workspace was named here.
     Relabel { session: String, label: String },
@@ -232,6 +244,9 @@ pub enum Effect {
         session: String,
         blocks: Vec<String>,
     },
+    /// The session's blocks are in another order on the server, and its
+    /// windows go in that.
+    Order(String),
     /// Close the block's window.
     Shut {
         session: String,
@@ -252,7 +267,8 @@ struct Moving {
 }
 
 /// A server's watch: what it was asked to follow, when it last answered, by
-/// the wall's clock too, and what the terminals it follows run.
+/// the wall's clock too, what the terminals it follows run, and what the
+/// blocks of apps say of their windows.
 #[derive(Debug)]
 struct Watched {
     asked: Vec<String>,
@@ -260,6 +276,9 @@ struct Watched {
     clock: String,
     rtt: Duration,
     programs: HashMap<String, Program>,
+    places: HashMap<String, Place>,
+    /// How many arrangements it was asked for.
+    arranged: u64,
 }
 
 #[derive(Debug, Default)]
@@ -270,6 +289,8 @@ pub struct Sessions {
     watches: HashMap<String, Watched>,
     /// Blocks asked to move to another session.
     moving: HashMap<Key, Moving>,
+    /// The blocks that apps' windows here are.
+    ours: HashSet<String>,
 }
 
 impl<'a> IntoIterator for &'a Sessions {
@@ -319,6 +340,8 @@ impl Sessions {
                     clock,
                     rtt: Duration::ZERO,
                     programs: HashMap::new(),
+                    places: HashMap::new(),
+                    arranged: 0,
                 };
                 self.watches.insert(endpoint, watch);
                 Vec::new()
@@ -348,6 +371,9 @@ impl Sessions {
                 went,
             } => self.moved(endpoint, block, went),
             Event::Made { session, block } => {
+                if block.kind == Kind::Wayland {
+                    self.ours.insert(block.id.clone());
+                }
                 let about = self.attached.get_mut(&session);
                 if let Some(about) = about.filter(|about| about.block(&block.id).is_none()) {
                     about.blocks.push(block);
@@ -396,10 +422,13 @@ impl Sessions {
     }
 
     /// The attached sessions that nothing here keeps, by id. What keeps one
-    /// is a block of it, `open` here or on its way, and a workspace that
-    /// `stays`. Once it ended or was detached, only its blocks do.
+    /// is a block of it, `open` here or on its way, blocks of apps that its
+    /// watch has yet to tell of, and a workspace that `stays`. Once it ended
+    /// or was detached, only its open blocks do.
     pub fn unkept(&self, open: impl Fn(&str) -> bool, stays: impl Fn(&str) -> bool) -> Vec<String> {
-        let kept = |id: &str, about: &Attached| open(id) || (about.ended.is_none() && stays(id));
+        let kept = |id: &str, about: &Attached| {
+            open(id) || (about.ended.is_none() && (about.apps || stays(id)))
+        };
         let unkept = self.attached.iter().filter(|(id, about)| !kept(id, about));
         let mut unkept: Vec<String> = unkept.map(|(id, _)| id.clone()).collect();
         unkept.sort();
@@ -430,6 +459,30 @@ impl Sessions {
     pub fn program(&self, session: &str, block: &str) -> Option<&Program> {
         let about = self.attached.get(session)?;
         self.watches.get(&about.endpoint)?.programs.get(block)
+    }
+
+    /// What the block of an app says of its window.
+    pub fn place(&self, session: &str, block: &str) -> Option<&Place> {
+        let about = self.attached.get(session)?;
+        self.watches.get(&about.endpoint)?.places.get(block)
+    }
+
+    /// The place of a window that this machine had, while none is there and
+    /// its app can be opened again.
+    pub fn empty(&self, session: &str, block: &str) -> Option<&Place> {
+        let here = self.attached.get(session)?.host == HERE;
+        let place = self.place(session, block);
+        place.filter(|place| here && place.shown == Some(false) && place.name.is_some())
+    }
+
+    /// Whether the block's window may be closed here. A placeholder may not
+    /// while its window is open or its block has yet to say: nobody here sees
+    /// what the app asks then, as about unsaved work.
+    pub fn closes(&self, session: &str, block: &str) -> bool {
+        let about = self.attached.get(session).and_then(|a| a.block(block));
+        let app = about.is_some_and(|b| b.kind == Kind::Wayland);
+        let gone = |place: &Place| place.shown != Some(true);
+        !app || self.ours.contains(block) || self.place(session, block).is_some_and(gone)
     }
 
     /// What the session is in. `attaching` while a block of it is on its way.
@@ -464,19 +517,20 @@ impl Sessions {
         known.collect()
     }
 
-    fn attach(&mut self, id: &str, about: Attached) -> Vec<Effect> {
+    fn attach(&mut self, id: &str, mut about: Attached) -> Vec<Effect> {
         let known = self.attached.get(id);
         if known.is_some_and(|known| known.ended.is_none()) {
             return Vec::new();
         }
+        let apps = |b: &mut Block| b.kind == Kind::Wayland;
+        about.apps = about.blocks.extract_if(.., apps).count() > 0;
         let (endpoint, blocks) = (about.endpoint.clone(), about.blocks.clone());
         self.attached.insert(id.to_owned(), about);
         let mut effects = Vec::new();
         if !self.watches.contains_key(&endpoint) {
             effects.push(Effect::Watch(endpoint));
         }
-        let blocks = blocks.into_iter().filter(|b| b.kind.portable());
-        effects.extend(blocks.map(|block| Effect::Open {
+        effects.extend(blocks.into_iter().map(|block| Effect::Open {
             session: id.to_owned(),
             block: block.id,
             why: Why::Attached,
@@ -527,6 +581,9 @@ impl Sessions {
             }
             effects.extend(self.rehome(key.0, key.1, to.clone(), false));
         }
+        // Until all that was arranged here is so there, that stands.
+        let watch = self.watches.get(endpoint);
+        let latest = watch.is_some_and(|watch| watch.arranged == seen.arranged);
         for (id, blocks) in sorted(seen.blocks) {
             let Some(session) = self.attached.get_mut(&id) else {
                 continue;
@@ -551,25 +608,49 @@ impl Sessions {
                 });
             }
             let order: Vec<String> = blocks.iter().map(|b| b.id.clone()).collect();
+            let place = |known: &Block| order.iter().position(|id| *id == known.id);
+            session.reordered |= !session.blocks.iter().filter_map(place).is_sorted();
+            if latest && std::mem::take(&mut session.reordered) {
+                effects.push(Effect::Order(id.clone()));
+            }
+            let (came, here) = (session.apps, session.host == HERE);
+            let told = |b: &Block| b.kind != Kind::Wayland || seen.places.contains_key(&b.id);
+            session.apps = came && !blocks.iter().all(told);
             let mut new = blocks;
             new.retain(|b| session.block(&b.id).is_none() && !seen.closed.contains(&b.id));
+            new.retain(told);
             session.blocks.extend(new.iter().cloned());
-            session.blocks.sort_by_key(|known| {
-                let place = order.iter().position(|id| *id == known.id);
-                place.unwrap_or(order.len())
-            });
+            session
+                .blocks
+                .sort_by_key(|known| place(known).unwrap_or(order.len()));
             for block in new {
                 let key = (endpoint.to_owned(), block.id);
-                let elsewhere = open_in.get(&key).is_some_and(|from| *from != id);
-                if elsewhere || !block.kind.portable() {
+                if open_in.contains_key(&key) {
                     continue;
                 }
-                // Made elsewhere (`rex run`).
-                let by = seen.makers.get(&key.1).cloned();
+                let why = match seen.places.get(&key.1) {
+                    // Made elsewhere (`rex run`).
+                    None => Why::Made {
+                        by: seen.makers.get(&key.1).cloned(),
+                    },
+                    // Left here by an app that nothing can open again.
+                    Some(Place {
+                        name: None,
+                        shown: Some(false),
+                        ..
+                    }) if came && here => {
+                        let (endpoint, block) = key;
+                        let ask = Ask::Close(block);
+                        effects.push(Effect::Ask { endpoint, ask });
+                        continue;
+                    }
+                    Some(_) if came => Why::Attached,
+                    Some(_) => Why::Elsewhere,
+                };
                 effects.push(Effect::Open {
                     session: id.clone(),
                     block: key.1,
-                    why: Why::Made { by },
+                    why,
                 });
             }
         }
@@ -583,15 +664,15 @@ impl Sessions {
             }
         }
         if let Some(watch) = self.watches.get_mut(endpoint) {
-            watch.programs = seen.programs;
+            (watch.programs, watch.places) = (seen.programs, seen.places);
         }
         effects
     }
 
-    /// Forgets the blocks the server no longer has. The window of a terminal
-    /// or a page is its program's to close. A Wayland window is an app that
-    /// runs here, whatever its server lost: it goes only with a block that
-    /// was closed.
+    /// Forgets the blocks the server no longer has. The window of a terminal,
+    /// a page or a placeholder is its program's to close. An app runs here
+    /// whatever the server lost: its window goes only with a block that was
+    /// closed.
     fn shut(&mut self, endpoint: &str, seen: &Seen) -> Vec<Effect> {
         let mut effects = Vec::new();
         let ours = self.attached.iter_mut();
@@ -600,7 +681,7 @@ impl Sessions {
             let closed = |b: &Block| seen.closed.contains(&b.id);
             let gone = |b: &mut Block| closed(b) || (read && !seen.homes.contains_key(&b.id));
             for block in about.blocks.extract_if(.., gone) {
-                if block.kind == Kind::Wayland && closed(&block) {
+                if self.ours.remove(&block.id) && closed(&block) {
                     effects.push(Effect::Shut {
                         session: id.clone(),
                         block: block.id,
@@ -657,20 +738,19 @@ impl Sessions {
 
     fn close_by_hand(&self, session: &str, block: String) -> Vec<Effect> {
         let about = self.attached.get(session).filter(|a| a.ended.is_none());
-        let shown = about.filter(|a| a.block(&block).is_some_and(|b| b.kind.portable()));
+        let shown = about.filter(|a| a.block(&block).is_some() && !self.ours.contains(&block));
         let asked = shown.and_then(|a| self.ask(a.endpoint.clone(), Ask::Close(block)));
         asked.into_iter().collect()
     }
 
-    /// The block of an app's window goes with it, however it closed.
+    /// The block of an app's window goes with it, however it closed. It is
+    /// known until the server says that it is gone, so that nothing opens for
+    /// it.
     fn closed(&mut self, session: &str, block: String) -> Vec<Effect> {
-        let Some(about) = self.attached.get_mut(session) else {
-            return Vec::new();
-        };
-        let window = |b: &mut Block| b.id == block && b.kind == Kind::Wayland;
-        let noted = about.blocks.extract_if(.., window).next();
-        let endpoint = noted.map(|_| about.endpoint.clone());
-        let asked = endpoint.and_then(|endpoint| self.ask(endpoint, Ask::Close(block)));
+        // Of one that moved, the session it left has none.
+        let about = self.attached.get(session);
+        let about = about.filter(|a| a.block(&block).is_some() && self.ours.remove(&block));
+        let asked = about.and_then(|a| self.ask(a.endpoint.clone(), Ask::Went(block)));
         asked.into_iter().collect()
     }
 
@@ -783,12 +863,17 @@ impl Sessions {
     /// here. What is known of its blocks waits for the server to show it:
     /// until then the arrangement here stands, and it stands alone if the
     /// server refuses.
-    fn arrange(&self, session: String, how: Arrange) -> Vec<Effect> {
-        let Some(about) = self.attached.get(&session).filter(|a| a.ended.is_none()) else {
+    fn arrange(&mut self, session: String, how: Arrange) -> Vec<Effect> {
+        let about = self.attached.get(&session).filter(|a| a.ended.is_none());
+        let Some(endpoint) = about.map(|about| about.endpoint.clone()) else {
             return Vec::new();
         };
-        let asked = self.ask(about.endpoint.clone(), Ask::Arrange { session, how });
-        asked.into_iter().collect()
+        let Some(watch) = self.watches.get_mut(&endpoint) else {
+            return Vec::new();
+        };
+        watch.arranged += 1;
+        let ask = Ask::Arrange { session, how };
+        vec![Effect::Ask { endpoint, ask }]
     }
 
     fn relabel(&mut self, session: String, label: String) -> Vec<Effect> {
@@ -864,11 +949,17 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
+            Ask::Arrange { .. } => {
+                if let Some(watch) = self.watches.get_mut(&endpoint) {
+                    watch.arranged = watch.arranged.saturating_sub(1);
+                }
+                Vec::new()
+            }
             Ask::Follow(_)
             | Ask::EndEmpty(_)
             | Ask::Close(_)
-            | Ask::Title { .. }
-            | Ask::Arrange { .. } => Vec::new(),
+            | Ask::Went(_)
+            | Ask::Title { .. } => Vec::new(),
         }
     }
 }
@@ -903,6 +994,20 @@ mod tests {
         Block {
             kind: Kind::Wayland,
             ..block(id)
+        }
+    }
+
+    /// What the block of a window of Maps says on its own machine.
+    const MAPS: Place = Place {
+        app: String::new(),
+        name: None,
+        shown: Some(true),
+    };
+
+    fn of_apps(endpoint: &str, blocks: &[&str]) -> Attached {
+        Attached {
+            blocks: blocks.iter().map(|b| app(b)).collect(),
+            ..about("one", endpoint, &[])
         }
     }
 
@@ -955,6 +1060,10 @@ mod tests {
 
     fn close(block: &str) -> Effect {
         ask(FOX, Ask::Close(block.into()))
+    }
+
+    fn went(block: &str) -> Effect {
+        ask(FOX, Ask::Went(block.into()))
     }
 
     /// What comes of a session on fox that nothing here keeps.
@@ -1118,6 +1227,36 @@ mod tests {
             self.take(Event::Seen { endpoint, seen })
         }
 
+        /// Session [`A`] as its server has it, and what of its blocks of apps
+        /// said what they are.
+        fn told(
+            &mut self,
+            endpoint: &str,
+            blocks: Vec<Block>,
+            places: &[(&str, Place)],
+        ) -> Vec<Effect> {
+            self.told_in(A, endpoint, blocks, places)
+        }
+
+        fn told_in(
+            &mut self,
+            id: &str,
+            endpoint: &str,
+            blocks: Vec<Block>,
+            places: &[(&str, Place)],
+        ) -> Vec<Effect> {
+            let mut seen = Box::<Seen>::default();
+            seen.sessions.push((id.to_owned(), Some(Vec::new())));
+            let homes = blocks.iter().map(|b| (b.id.clone(), id.to_owned()));
+            seen.homes.extend(homes);
+            seen.blocks.insert(id.to_owned(), blocks);
+            let places = places.iter().cloned();
+            seen.places
+                .extend(places.map(|(block, place)| (block.to_owned(), place)));
+            let endpoint = endpoint.to_owned();
+            self.take(Event::Seen { endpoint, seen })
+        }
+
         /// The session is gone from its server, `closed` closed first.
         fn gone(&mut self, id: &str, closed: &[&str]) -> Vec<Effect> {
             let mut seen = Box::<Seen>::default();
@@ -1192,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn no_window_opens_for_another_desktop_s_window() {
+    fn a_placeholder_opens_for_another_desktop_s_window_once_it_said_what_it_is() {
         let mut desk = Desk::new();
         let mixed = Attached {
             blocks: vec![app("block:maps"), block("block:1")],
@@ -1200,10 +1339,125 @@ mod tests {
         };
         let effects = desk.attach(A, mixed);
         assert!(effects.contains(&opens(A, "block:1", Why::Attached)));
-        assert_eq!(desk.windows_of("block:maps"), [""; 0]);
-        let more = vec![app("block:maps"), block("block:1"), app("block:gimp")];
-        assert!(desk.shows(A, more, &[]).is_empty());
-        assert_eq!(desk.blocks(A), ["block:maps", "block:1", "block:gimp"]);
+        let blocks = || vec![app("block:maps"), block("block:1")];
+        assert!(desk.shows(A, blocks(), &[]).is_empty());
+        let maps = opens(A, "block:maps", Why::Attached);
+        assert_eq!(desk.told(FOX, blocks(), &[("block:maps", MAPS)]), [maps]);
+        assert_eq!(desk.blocks(A), ["block:maps", "block:1"]);
+    }
+
+    #[test]
+    fn a_placeholder_for_a_window_that_opened_since_comes_from_nobody_here() {
+        let mut desk = desk();
+        let blocks = || vec![block("block:1"), block("block:2"), app("block:maps")];
+        assert!(desk.shows(A, blocks(), &[]).is_empty());
+        let maps = opens(A, "block:maps", Why::Elsewhere);
+        assert_eq!(desk.told(FOX, blocks(), &[("block:maps", MAPS)]), [maps]);
+    }
+
+    #[test]
+    fn a_session_of_apps_alone_stays_until_they_said_what_they_are() {
+        let mut desk = Desk::new();
+        let effects = desk.attach(A, of_apps(FOX, &["block:maps"]));
+        assert_eq!(effects, [Effect::Watch(FOX.into()), follow(FOX, &[A])]);
+        let maps = || vec![app("block:maps")];
+        assert!(desk.shows(A, maps(), &[]).is_empty());
+        desk.told(FOX, maps(), &[("block:maps", MAPS)]);
+        assert_eq!(desk.windows_of("block:maps"), [A]);
+        assert_eq!(desk.closed("block:maps")[..2], let_go(A));
+    }
+
+    #[test]
+    fn what_a_window_left_goes_when_its_own_machine_cannot_open_it_again() {
+        let left = |name, shown| Place {
+            name,
+            shown,
+            ..Place::default()
+        };
+        let comes_back = |endpoint, place| {
+            let mut desk = Desk::new();
+            desk.attach(A, of_apps(endpoint, &["block:maps"]));
+            desk.told(endpoint, vec![app("block:maps")], &[("block:maps", place)])
+        };
+        let named = || Some("Maps".to_owned());
+        let gone = Some(false);
+        let effects = comes_back(SOCK, left(None, gone));
+        assert_eq!(effects[0], ask(SOCK, Ask::Close("block:maps".into())));
+        assert_eq!(effects[1], ask(SOCK, Ask::EndEmpty(A.into())));
+        let stays = [opens(A, "block:maps", Why::Attached)];
+        assert_eq!(comes_back(SOCK, left(named(), gone)), stays);
+        assert_eq!(comes_back(SOCK, left(None, Some(true))), stays);
+        assert_eq!(comes_back(SOCK, left(None, None)), stays, "it may be there");
+        assert_eq!(comes_back(FOX, left(None, gone)), stays, "not ours to say");
+    }
+
+    #[test]
+    fn no_placeholder_opens_for_a_window_that_is_here_nor_while_its_block_closes() {
+        let mut desk = desk();
+        desk.app(B, "block:maps");
+        let blocks = || vec![block("block:3"), app("block:maps")];
+        let mut told = || desk.told_in(B, FOX, blocks(), &[("block:maps", MAPS)]);
+        assert!(told().is_empty());
+        desk.closed("block:maps");
+        let mut told = || desk.told_in(B, FOX, blocks(), &[("block:maps", MAPS)]);
+        assert!(told().is_empty());
+    }
+
+    #[test]
+    fn a_placeholder_is_closed_here_only_once_its_window_is_gone() {
+        let mut desk = Desk::new();
+        desk.attach(A, of_apps(FOX, &["block:maps"]));
+        let maps = || vec![app("block:maps")];
+        desk.told(FOX, maps(), &[("block:maps", MAPS)]);
+        assert!(!desk.sessions.closes(A, "block:maps"));
+        // A new connection, on which it has yet to be asked.
+        desk.told(FOX, maps(), &[]);
+        assert_eq!(desk.windows_of("block:maps"), [A]);
+        assert!(!desk.sessions.closes(A, "block:maps"));
+        let shown = Some(false);
+        let left = [("block:maps", Place { shown, ..MAPS })];
+        desk.told(FOX, maps(), &left);
+        assert!(desk.sessions.closes(A, "block:maps"));
+        assert_eq!(desk.close_by_hand(A, "block:maps"), [close("block:maps")]);
+        desk.app(A, "block:gimp");
+        let blocks = vec![block("block:1"), app("block:gimp")];
+        desk.told(FOX, blocks, &[("block:gimp", MAPS)]);
+        assert!(
+            desk.sessions.closes(A, "block:gimp"),
+            "a window here may be"
+        );
+        assert!(desk.sessions.closes(A, "block:1"), "and a terminal");
+    }
+
+    #[test]
+    fn a_place_is_empty_where_its_window_was_while_no_desktop_has_it() {
+        let left = Place {
+            name: Some("Maps".into()),
+            shown: Some(false),
+            ..MAPS
+        };
+        let empty = |endpoint, place| {
+            let mut desk = Desk::new();
+            desk.attach(A, of_apps(endpoint, &["block:maps"]));
+            desk.told(endpoint, vec![app("block:maps")], &[("block:maps", place)]);
+            desk.sessions.empty(A, "block:maps").is_some()
+        };
+        assert!(empty(SOCK, left.clone()));
+        assert!(!empty(FOX, left.clone()), "its app is on fox");
+        let shown = Some(true);
+        assert!(!empty(SOCK, Place { shown, ..left }));
+    }
+
+    #[test]
+    fn a_block_that_does_not_say_whether_its_window_is_there_is_closed_by_hand_alone() {
+        let mut desk = Desk::new();
+        desk.attach(A, of_apps(SOCK, &["block:maps"]));
+        let about = serde_json::json!({"app": "maps", "host": "fox", "desktop": "1/2/3/4"});
+        let of_before = [("block:maps", Place::of(&about))];
+        desk.told(SOCK, vec![app("block:maps")], &of_before);
+        assert_eq!(desk.windows_of("block:maps"), [A]);
+        assert!(desk.sessions.empty(A, "block:maps").is_none());
+        assert!(desk.sessions.closes(A, "block:maps"));
     }
 
     #[test]
@@ -1397,13 +1651,17 @@ mod tests {
         desk.app(B, "block:maps");
         assert_eq!(desk.blocks(B), ["block:3", "block:maps"]);
         assert!(desk.close_by_hand(B, "block:maps").is_empty());
-        assert_eq!(desk.closed("block:maps"), [close("block:maps")]);
-        assert_eq!(desk.blocks(B), ["block:3"]);
+        assert_eq!(desk.closed("block:maps"), [went("block:maps")]);
+        assert_eq!(
+            desk.blocks(B),
+            ["block:3", "block:maps"],
+            "until it is gone"
+        );
         desk.app(B, "block:gimp");
         desk.closed("block:3");
         assert!(desk.sessions.contains_key(B), "it still has a window");
         let effects = desk.closed("block:gimp");
-        assert_eq!(effects[0], close("block:gimp"), "before it is to end");
+        assert_eq!(effects[0], went("block:gimp"), "before it is to end");
         assert_eq!(effects[1..3], let_go(B));
     }
 
@@ -1567,17 +1825,9 @@ mod tests {
     #[test]
     fn a_session_of_apps_alone_that_ended_elsewhere_is_no_news() {
         let mut desk = Desk::new();
-        let apps = Attached {
-            blocks: vec![app("block:maps")],
-            ..about("one", SOCK, &[])
-        };
-        desk.open.push((A.into(), "block:maps".into()));
-        desk.attach(A, apps);
-        let mut seen = Box::<Seen>::default();
-        seen.sessions.push((A.to_owned(), None));
-        let endpoint = SOCK.to_owned();
-        let effects = desk.take(Event::Seen { endpoint, seen });
-        assert_eq!(effects, [follow(SOCK, &[])]);
+        desk.attach(A, of_apps(FOX, &["block:maps"]));
+        desk.told(FOX, vec![app("block:maps")], &[("block:maps", MAPS)]);
+        assert_eq!(desk.gone(A, &["block:maps"]), [follow(FOX, &[])]);
     }
 
     #[test]
@@ -1632,6 +1882,72 @@ mod tests {
         assert_eq!(desk.blocks(A), ["block:1"]);
         assert_eq!(desk.blocks(B), ["block:3", "block:2"]);
         assert_eq!(desk.windows_of("block:2"), [B]);
+    }
+
+    #[test]
+    fn windows_go_in_the_order_that_another_client_gives_their_blocks() {
+        let mut desk = desk();
+        let there: &[(&str, &[&str])] = &[(A, &["block:2", "block:1"])];
+        assert_eq!(desk.seen(FOX, there), [Effect::Order(A.into())]);
+        assert_eq!(desk.blocks(A), ["block:2", "block:1"]);
+        assert!(desk.seen(FOX, there).is_empty());
+    }
+
+    #[test]
+    fn until_what_was_arranged_here_is_so_on_the_server_no_window_goes_elsewhere() {
+        let mut desk = desk();
+        let how = || Arrange::Order(vec!["block:2".into(), "block:1".into()]);
+        let session = || A.to_owned();
+        let arrange = || Event::Arrange {
+            session: session(),
+            how: how(),
+        };
+        let asked = Ask::Arrange {
+            session: session(),
+            how: how(),
+        };
+        assert_eq!(desk.take(arrange()), [ask(FOX, asked.clone())]);
+        let there: &[(&str, &[&str])] = &[(A, &["block:2", "block:1"])];
+        assert!(desk.seen(FOX, there).is_empty());
+        let endpoint = FOX.to_owned();
+        desk.take(Event::Unsent {
+            endpoint,
+            ask: asked,
+        });
+        let there: &[(&str, &[&str])] = &[(A, &["block:1", "block:2"])];
+        assert_eq!(desk.seen(FOX, there), [Effect::Order(A.into())]);
+    }
+
+    #[test]
+    fn an_order_told_before_what_was_arranged_here_is_followed_after_it() {
+        let mut desk = desk();
+        let session = || B.to_owned();
+        let how = || Arrange::Out("block:3".into());
+        desk.take(Event::Arrange {
+            session: session(),
+            how: how(),
+        });
+        let there: &[(&str, &[&str])] = &[(A, &["block:2", "block:1"])];
+        assert!(desk.seen(FOX, there).is_empty());
+        let endpoint = FOX.to_owned();
+        let ask = Ask::Arrange {
+            session: session(),
+            how: how(),
+        };
+        desk.take(Event::Unsent { endpoint, ask });
+        assert_eq!(desk.seen(FOX, there), [Effect::Order(A.into())]);
+        assert!(desk.seen(FOX, there).is_empty(), "once");
+    }
+
+    #[test]
+    fn an_app_s_window_that_is_moved_takes_its_block_along() {
+        let mut desk = desk();
+        desk.app(A, "block:maps");
+        desk.take(move_block(A, "block:maps", B));
+        let there = [rehome("block:maps", B, "two", true)];
+        assert_eq!(desk.take(moved("block:maps", Ok(()))), there);
+        assert_eq!(desk.blocks(B), ["block:3", "block:maps"]);
+        assert_eq!(desk.closed("block:maps"), [went("block:maps")]);
     }
 
     #[test]

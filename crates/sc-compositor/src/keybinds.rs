@@ -362,7 +362,7 @@ fn key_input(
                 PressOutcome::Forward
                     if pressed
                         && !handle.modified_sym().is_modifier_key()
-                        && state.rex_refuses_key() =>
+                        && state.rex_refuses_key(keysym) =>
                 {
                     state.keys.swallowed.insert(keysym);
                     FilterResult::Intercept(())

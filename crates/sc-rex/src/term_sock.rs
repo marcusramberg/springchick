@@ -12,6 +12,10 @@ pub fn socket() -> Option<PathBuf> {
     Some(sc_env::runtime_dir(std::env::var_os)?.join("springchick/term.sock"))
 }
 
+/// The link that a placeholder has for its offer to open the app again
+/// (`share/wayland.lua`).
+pub const REOPEN: &str = "springchick:reopen";
+
 /// What springchick tells termxy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "lowercase")]
@@ -28,6 +32,9 @@ pub struct Block {
     pub id: String,
     pub session: String,
     pub server: String,
+    /// Whose methods it answers ([`crate::view::Kind::creator`]).
+    #[serde(default = "terminal")]
+    pub creator: String,
     #[serde(default = "yes", deserialize_with = "bool_or_yes")]
     pub visible: bool,
 }
@@ -51,6 +58,10 @@ pub enum Event {
         why: Option<Closed>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<i64>,
+    },
+    /// The person pressed the offer to open the block's app again.
+    Reopen {
+        block: String,
     },
     /// It can't show a block.
     Failed {
@@ -107,6 +118,10 @@ fn yes() -> bool {
     true
 }
 
+fn terminal() -> String {
+    crate::proto::terminal::CREATOR.to_owned()
+}
+
 fn bool_or_yes<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
     Ok(Value::deserialize(from)?.as_bool().unwrap_or(true))
 }
@@ -132,6 +147,7 @@ mod tests {
             id: id.to_owned(),
             session: "session:1".to_owned(),
             server: "/s".to_owned(),
+            creator: "c".to_owned(),
             visible,
         }
     }
@@ -158,8 +174,8 @@ mod tests {
             },
             concat!(
                 r#"{"call":"blocks","blocks":["#,
-                r#"{"id":"block:1","session":"session:1","server":"/s","visible":true},"#,
-                r#"{"id":"block:2","session":"session:1","server":"/s","visible":false}]}"#
+                r#"{"id":"block:1","session":"session:1","server":"/s","creator":"c","visible":true},"#,
+                r#"{"id":"block:2","session":"session:1","server":"/s","creator":"c","visible":false}]}"#
             ),
         );
     }
@@ -168,7 +184,7 @@ mod tests {
     fn a_block_that_cannot_be_read_is_left_out() {
         let line = concat!(
             r#"{"call":"blocks","new":1,"blocks":[{"id":"block:1"},7,"#,
-            r#"{"id":"block:2","session":"session:1","server":"/s","visible":"?","new":1},"#,
+            r#"{"id":"block:2","session":"session:1","server":"/s","creator":"c","visible":"?","new":1},"#,
             r#"{"id":3,"session":"session:1","server":"/s"}]}"#
         );
         assert_eq!(
@@ -177,6 +193,15 @@ mod tests {
                 blocks: vec![block("block:2", true)]
             })
         );
+    }
+
+    #[test]
+    fn a_block_of_no_creator_is_a_terminal() {
+        let line = r#"{"call":"blocks","blocks":[{"id":"b","session":"s","server":"/s"}]}"#;
+        let Some(Call::Blocks { blocks }) = Call::parse(line.as_bytes()) else {
+            panic!("no list");
+        };
+        assert_eq!(blocks[0].creator, "com.superlogical.terminal");
     }
 
     #[test]
@@ -195,6 +220,12 @@ mod tests {
     #[test]
     fn events_are_one_line_each() {
         both_ways_event(Event::Hello { pid: 42 }, r#"{"event":"hello","pid":42}"#);
+        both_ways_event(
+            Event::Reopen {
+                block: "b".to_owned(),
+            },
+            r#"{"event":"reopen","block":"b"}"#,
+        );
         both_ways_event(
             Event::Closed {
                 block: "b".to_owned(),

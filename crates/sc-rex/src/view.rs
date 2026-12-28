@@ -11,20 +11,29 @@ pub enum Kind {
     Web,
     /// A window of an app that runs on some desktop.
     Wayland,
+    /// What stands for such a window where it is not, or is no more. Its
+    /// block is the window's own.
+    Placeholder,
 }
 
 impl Kind {
     fn of(about: &Value) -> Option<Kind> {
-        match about["creator_name"].as_str()? {
-            terminal::CREATOR => Some(Kind::Terminal),
-            web::CREATOR => Some(Kind::Web),
-            wayland::CREATOR => Some(Kind::Wayland),
-            _ => None,
+        let kinds = [Kind::Terminal, Kind::Web, Kind::Wayland];
+        let mut kinds = kinds.into_iter();
+        kinds.find(|kind| about["creator_name"] == kind.creator())
+    }
+
+    /// Whose methods a block of the kind answers.
+    pub fn creator(self) -> &'static str {
+        match self {
+            Kind::Terminal => terminal::CREATOR,
+            Kind::Web => web::CREATOR,
+            Kind::Wayland | Kind::Placeholder => wayland::CREATOR,
         }
     }
 
-    /// Whether any client can open a window on the block: what it shows is
-    /// the server's. A Wayland window is its own desktop's alone.
+    /// Whether what a window shows is the server's, so that any client can
+    /// open one on the block. A Wayland window is its own desktop's alone.
     pub fn portable(self) -> bool {
         self != Kind::Wayland
     }
@@ -226,12 +235,14 @@ mod tests {
     }
 
     #[test]
-    fn a_window_of_a_desktop_is_the_one_kind_other_clients_cannot_open() {
+    fn an_app_s_window_is_the_one_kind_that_is_not_its_server_s_to_keep() {
         let mut view = beside();
         view["windows"][0]["layers"][0]["blocks"][1]["creator_name"] = "org.fjordxy.wayland".into();
         assert_eq!(seen(&view)[1], (PAGE.to_owned(), Kind::Wayland, None));
         assert!(!Kind::Wayland.portable());
-        assert!(Kind::Terminal.portable() && Kind::Web.portable());
+        for kind in [Kind::Terminal, Kind::Web, Kind::Placeholder] {
+            assert!(kind.portable());
+        }
     }
 
     #[test]

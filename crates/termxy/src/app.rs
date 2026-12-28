@@ -48,10 +48,11 @@ use crate::gl::{Gl, Target};
 use crate::hints::{self, Shown, Then};
 use crate::input::Seat;
 use crate::notices::{About, Notices};
-use crate::server::{Request, Server, Size};
+use crate::server::{Request, Route, Server, Size};
 use crate::shell::{self, Shell, Wanted};
 use crate::term::{self, Command, Options, View};
 use sc_rex::open::{self, Verdict};
+use sc_rex::term_sock::{self, REOPEN};
 
 const APP_ID: &str = "rex";
 const DEFAULT_SIZE: (u32, u32) = (800, 600);
@@ -65,7 +66,7 @@ const POINTS: f64 = 96.0 / 72.0;
 pub struct Win {
     pub block: String,
     session: String,
-    server: String,
+    pub route: Route,
     pub window: Window,
     viewport: WpViewport,
     fraction: Option<WpFractionalScaleV1>,
@@ -113,7 +114,7 @@ impl Win {
 pub struct Launch {
     block: Option<String>,
     command: Vec<String>,
-    asked: Option<(String, Value)>,
+    asked: Option<(Route, Value)>,
 }
 
 /// The block a `client_perform_requested` is for, when the asker named one.
@@ -146,7 +147,7 @@ pub struct App {
     pub hints: Arc<hints::Settings>,
     fonts: HashMap<u32, Fonts>,
     pub windows: Vec<Win>,
-    servers: HashMap<String, Server>,
+    servers: HashMap<Route, Server>,
     pub events: Sender<Event>,
     pub notices: Option<Notices>,
     pub seat: Option<Seat>,
@@ -328,7 +329,7 @@ impl App {
             win.visible = wanted.visible;
             if win.session != wanted.session {
                 win.session = wanted.session.clone();
-                if let Some(server) = self.servers.get(&win.server) {
+                if let Some(server) = self.servers.get(&win.route) {
                     server.send(Request::Move {
                         block: wanted.block,
                         session: wanted.session,
@@ -358,7 +359,7 @@ impl App {
         self.windows.push(Win {
             block: wanted.block,
             session: wanted.session,
-            server: wanted.server,
+            route: wanted.route,
             window,
             viewport,
             fraction,
@@ -394,13 +395,13 @@ impl App {
         if let Some(token) = win.settling {
             self.handle.remove(token);
         }
-        if tell_server && let Some(server) = self.servers.get(&win.server) {
+        if tell_server && let Some(server) = self.servers.get(&win.route) {
             server.send(Request::Remove {
                 block: block.to_owned(),
             });
         }
-        if !self.windows.iter().any(|w| w.server == win.server) {
-            self.servers.remove(&win.server);
+        if !self.windows.iter().any(|w| w.route == win.route) {
+            self.servers.remove(&win.route);
         }
         if let Some(target) = win.target {
             self.gl.destroy(target);
@@ -427,7 +428,7 @@ impl App {
 
     pub fn send(&self, block: &str, request: Request) {
         let win = self.windows.iter().find(|w| w.block == block);
-        if let Some(server) = win.and_then(|w| self.servers.get(&w.server)) {
+        if let Some(server) = win.and_then(|w| self.servers.get(&w.route)) {
             server.send(request);
         }
     }
@@ -552,6 +553,11 @@ impl App {
                 }
                 self.point();
             }
+            Event::Open { block, uri } if uri == REOPEN => {
+                if let Some((shell, _)) = &mut self.shell {
+                    shell.say(&term_sock::Event::Reopen { block });
+                }
+            }
             Event::Open { block, uri } => {
                 self.launch(&block, 0, &uri);
             }
@@ -568,7 +574,7 @@ impl App {
                 self.redraw(&block);
             }
             Event::Closed { block, why } => self.on_closed(&block, &why),
-            Event::Asked { server, request } => self.on_asked(&server, &request),
+            Event::Asked { route, request } => self.on_asked(&route, &request),
         }
     }
 
@@ -605,8 +611,8 @@ impl App {
     fn run(&self, launch: &Launch, token: Option<&str>) {
         let done = open::launch(&launch.command, launch.block.as_deref(), token);
         match &launch.asked {
-            Some((endpoint, request)) => {
-                if let Some(server) = self.servers.get(endpoint) {
+            Some((route, request)) => {
+                if let Some(server) = self.servers.get(route) {
                     server.send(Request::Reply(open::reply(request, done)));
                 }
             }
@@ -692,7 +698,8 @@ impl App {
         }
     }
 
-    fn on_asked(&mut self, endpoint: &str, request: &Value) {
+    fn on_asked(&mut self, route: &Route, request: &Value) {
+        let endpoint = route.endpoint.as_str();
         let local = sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
             || endpoint.starts_with('/');
         let name = endpoint.split("://").last().unwrap_or(endpoint);
@@ -703,7 +710,7 @@ impl App {
                 let launch = Launch {
                     block: block.map(str::to_owned),
                     command: vec!["xdg-open".to_owned(), url],
-                    asked: Some((endpoint.to_owned(), request.clone())),
+                    asked: Some((route.clone(), request.clone())),
                 };
                 return self.launch_from(launch, None);
             }
@@ -720,7 +727,7 @@ impl App {
             }
             Err(refusal) => Err(refusal),
         };
-        if let Some(server) = self.servers.get(endpoint) {
+        if let Some(server) = self.servers.get(route) {
             server.send(Request::Reply(open::reply(request, done)));
         }
     }
@@ -809,16 +816,15 @@ impl App {
     fn start(&mut self, at: usize) {
         let (size, placing) = self.layout(at);
         let win = &self.windows[at];
-        let (block, session, endpoint) =
-            (win.block.clone(), win.session.clone(), win.server.clone());
-        if !self.servers.contains_key(&endpoint) {
-            let server = Server::spawn(endpoint.clone(), theme(&self.config), self.events.clone());
+        let (block, session, route) = (win.block.clone(), win.session.clone(), win.route.clone());
+        if !self.servers.contains_key(&route) {
+            let server = Server::spawn(route.clone(), theme(&self.config), self.events.clone());
             match server {
-                Ok(server) => drop(self.servers.insert(endpoint.clone(), server)),
+                Ok(server) => drop(self.servers.insert(route.clone(), server)),
                 Err(e) => return eprintln!("termxy: {e}"),
             }
         }
-        let server = &self.servers[&endpoint];
+        let server = &self.servers[&route];
         let options = Options {
             copy_on_select: self.config.copy_on_select,
             scrollback: self.config.scrollback_limit,

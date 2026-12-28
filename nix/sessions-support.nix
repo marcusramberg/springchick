@@ -42,6 +42,16 @@ let
       exec = "${pkgs.foot}/bin/foot --app-id=${name} --title=${name} -e sleep 6000";
     };
 
+  # A name and an authority of our own, for a server that is on no tailnet.
+  certificates = pkgs.runCommand "certificates" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out && cd $out
+    key="-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500"
+    openssl req -x509 $key -keyout ca.key -out ca.pem -subj "/CN=the authority"
+    openssl req -x509 $key -keyout fox.key -out fox.pem -subj "/CN=fox" \
+      -CA ca.pem -CAkey ca.key \
+      -addext subjectAltName=DNS:fox -addext basicConstraints=critical,CA:FALSE
+  '';
+
   # `listen` is the address of the proxy the server's pages are browsed through.
   serve =
     { listen, flags }:
@@ -84,16 +94,39 @@ in
 {
   inherit serve server;
 
+  # Another machine, `fox`, whose server a desktop reaches by that name: what
+  # each of the two is, and the flags of the server there.
+  fox = {
+    flags = "--extra-listen http://127.0.0.1:7300 --allow-anonymous";
+    here = {
+      security.pki.certificateFiles = [ "${certificates}/ca.pem" ];
+      environment.etc."environment.d/authority.conf".text = ''
+        SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+      '';
+    };
+    there = {
+      systemd.services.tls = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = builtins.concatStringsSep "," [
+          "${pkgs.socat}/bin/socat OPENSSL-LISTEN:443"
+          "reuseaddr,fork,verify=0,cert=${certificates}/fox.pem,key=${certificates}/fox.key TCP:127.0.0.1:7300"
+        ];
+      };
+      networking.firewall.allowedTCPPorts = [ 443 ];
+    };
+  };
+
   mkSessionsTest =
     {
       name,
       testScript,
       serverFlags ? "",
       extraMachineConfig ? { },
+      desktops ? [ "machine" ],
       otherNodes ? { },
     }:
     mkTest {
-      inherit name otherNodes;
+      inherit name desktops otherNodes;
       # 16:10, so `layout = "auto"` tiles columns.
       resolution = {
         width = 1280;

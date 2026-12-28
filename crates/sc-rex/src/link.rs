@@ -116,9 +116,13 @@ fn millis(rtt: Duration) -> String {
     format!("{} ms", rtt.as_millis().max(1))
 }
 
+/// What a desktop's watch on a server is called. It shows nothing itself.
+pub const WATCH: &str = "springchick";
+
 /// Who else is attached to a session, from `session.list_clients`: every
-/// client but ours, named by its device and listed once. Ours are the
-/// `programs` clients that reached the server as `me` did (`server.whoami`).
+/// client but ours and a [`WATCH`], named by its device and listed once. Ours
+/// are the `programs` clients that reached the server as `me` did
+/// (`server.whoami`).
 pub fn others(
     clients: &serde_json::Value,
     me: &serde_json::Value,
@@ -130,6 +134,9 @@ pub fn others(
     let mut names: Vec<String> = Vec::new();
     for client in clients["clients"].as_array().into_iter().flatten() {
         let (who, info) = (&client["principal"], &client["info"]);
+        if info["name"] == WATCH {
+            continue;
+        }
         let ours = info["name"].as_str().is_some_and(|n| programs.contains(&n));
         if ours && same(who, &me["principal"]) {
             continue;
@@ -223,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn others_are_every_client_but_ours_each_device_once() {
+    fn others_are_every_client_but_ours_and_a_desktop_s_watch_each_device_once() {
         let me = json!({"principal": {"kind": "tailscale", "node": "laptop", "user_id": "u1"}});
         let client = |node: &str, name: &str| {
             json!({
@@ -236,6 +243,7 @@ mod tests {
             client("laptop", "termxy"),
             client("mac", "Rex.app"),
             client("mac", "rex"),
+            client("fox", "springchick"),
             client("laptop", "rex"),
             {"principal": {"kind": "peer", "uid": 1000, "display": "uid 1000"}, "info": {"name": "rex", "label": "studio"}},
         ]});
