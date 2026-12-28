@@ -328,8 +328,8 @@ KeePassXC's browser protocol, as the approval would be a
 KeePassXC window; and a vault of our own in Rust, as its format and its
 cryptography would be ours to get right.
 
-On NixOS, `programs.springchick.vault.enable` sets it up and
-`programs.springchick.vault.file` says where the vault is, `~/Passwords.kdbx`
+On NixOS, `programs.springchick.vault.enable` sets it up, the Passwords app
+too, and `programs.springchick.vault.file` says where the vault is, `~/Passwords.kdbx`
 unless set. Make that first, in KeePassXC or with `keepassxc-cli db-create -p
 ~/Passwords.kdbx`, then run `systemctl --user start webxy-vaultd`; later
 logins start it. `nix/vault-core.nix` is KeePassXC as nixpkgs has it, with

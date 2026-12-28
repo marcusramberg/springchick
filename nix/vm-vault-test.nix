@@ -52,6 +52,23 @@ mkTest {
         pid = machine.succeed(f"pgrep -o -f '[/]{name}'").strip()
         machine.fail(tester(f"head -c1 /proc/{pid}/environ"))
 
+    machine.succeed("test -e /run/current-system/sw/share/applications/pwdxy-window.desktop")
+    said = machine.fail(tester("pwdxy show nothing 2>&1"))
+    assert "turned away" not in said, said
+
+    # The window is the agent's child, and outlives it.
+    machine.succeed(f"{IPC} open pwdxy-window")
+    WINDOW = "pgrep -f '[p]wdxy-window-wrapped --connected'"
+    machine.wait_until_succeeds(WINDOW, timeout=30)
+    machine.wait_until_succeeds(f"{IPC} windows | grep -q Passwords", timeout=30)
+    pid = machine.succeed(WINDOW).strip()
+    machine.fail(tester(f"head -c1 /proc/{pid}/environ"))
+    cgroup = machine.succeed(f"cat /proc/{pid}/cgroup")
+    assert "pwdxy-window.scope" in cgroup, cgroup
+    machine.succeed(f"{CTL} restart webxy-vaultd.service")
+    machine.wait_until_succeeds(f"test -S {RUN}/webxy/vault.sock", timeout=20)
+    assert machine.succeed(WINDOW).strip() == pid
+
     # It ends with its core, and comes back.
     machine.succeed("pkill -KILL -f '[/]webxy-vault-core'")
     machine.wait_until_succeeds("pgrep -f '[/]webxy-vault-core'", timeout=30)

@@ -132,7 +132,7 @@ in
   options.programs.springchick.vault = {
     enable = lib.mkEnableOption ''
       the agent that keeps a KeePassXC vault for webxy's passwords and passkeys,
-      and its drawer by the rail'';
+      its drawer by the rail and the Passwords app'';
 
     file = lib.mkOption {
       type = lib.types.str;
@@ -160,6 +160,7 @@ in
       ++ lib.optional cfg.vault.enable (
         pkgs.runCommand "webxy-vault-drawer" { } ''
           install -Dm444 -t $out/share/springchick/controls ${cfg.package}/share/webxy/vault.toml
+          install -Dm444 -t $out/share/applications ${cfg.package}/share/webxy/pwdxy-window.desktop
         ''
       );
 
