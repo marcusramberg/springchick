@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod ca;
+mod copies;
 mod devices;
 mod door;
 mod gate;

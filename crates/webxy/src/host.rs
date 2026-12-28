@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use gtk::glib;
 
 use crate::notes::note;
-use crate::private;
 use crate::wire::{self, Reply, Request};
+use webxy_way::private;
 
 pub const HOST: &str = "WEBXY_HOST";
 pub const WAITS: Duration = Duration::from_secs(sc_env::TOKEN_LIFE.as_secs() - 20);

@@ -62,7 +62,7 @@ fn refusal(status: u16, text: &str) -> String {
     match (status, text.trim()) {
         (409, _) => "another machine put its storage back since".to_owned(),
         (413, _) => "it is larger than the proxy takes".to_owned(),
-        (407, _) => crate::remote::REFUSED.to_owned(),
+        (407, _) => webxy_way::remote::REFUSED.to_owned(),
         (status, text) => format!("the proxy answered {status} {text}"),
     }
 }
