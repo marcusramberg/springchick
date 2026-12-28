@@ -68,7 +68,7 @@ impl From<tungstenite::Error> for Error {
     }
 }
 
-fn closed(frame: Option<CloseFrame>) -> Error {
+pub(crate) fn closed(frame: Option<CloseFrame>) -> Error {
     match frame {
         Some(f) => Error::Closed(f.code.into(), f.reason.to_string()),
         None => Error::Closed(1005, String::new()),
@@ -76,7 +76,7 @@ fn closed(frame: Option<CloseFrame>) -> Error {
 }
 
 /// `None` when a non-blocking stream had nothing to give or no room to take.
-fn would_block<T, E: Into<Error>>(result: Result<T, E>) -> Result<Option<T>, Error> {
+pub(crate) fn would_block<T, E: Into<Error>>(result: Result<T, E>) -> Result<Option<T>, Error> {
     match result.map_err(Into::into) {
         Ok(value) => Ok(Some(value)),
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
@@ -288,7 +288,7 @@ impl<S: Transport> Control<S> {
         )?;
         let hello = proto::data_hello(ticket["ticket"].as_str().unwrap_or_default())
             .ok_or_else(|| Error::Protocol("data.connect returned no usable ticket".into()))?;
-        let (ws, welcome) = data_handshake(stream, &hello)?;
+        let (ws, welcome) = data_handshake(stream, proto::TERMINAL, &hello)?;
         Ok(Data {
             ws: Some(ws),
             welcome,
@@ -297,11 +297,12 @@ impl<S: Transport> Control<S> {
     }
 }
 
-fn data_handshake<S: Transport>(
+pub(crate) fn data_handshake<S: Transport>(
     stream: S,
+    subprotocol: &'static str,
     first: &[u8],
 ) -> Result<(WebSocket<S>, DataWelcome), Error> {
-    let mut ws = websocket(stream, "/api/data", proto::TERMINAL)?;
+    let mut ws = websocket(stream, "/api/data", subprotocol)?;
     ws.send(Message::binary(first.to_vec()))?;
     loop {
         match ws.read()? {
@@ -362,7 +363,7 @@ impl<S: Transport> Data<S> {
         // The server refuses a resume while the old connection is still up.
         self.ws = None;
         let resume = proto::data_resume(&self.welcome.token, self.received);
-        let (ws, welcome) = data_handshake(stream, &resume)?;
+        let (ws, welcome) = data_handshake(stream, proto::TERMINAL, &resume)?;
         (self.ws, self.welcome) = (Some(ws), welcome);
         Ok(())
     }

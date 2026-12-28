@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bytes;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod hosts;
