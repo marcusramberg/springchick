@@ -17,8 +17,5 @@ sc-layout = { path = "../sc-layout" }
 sc-panel = { path = "../sc-panel" }
 sc-skia = { path = "../sc-skia" }
 skia-safe = { version = "0.158", features = ["gl"] }
-# A window of its own with Skia on GL in it, as hassmote has.
+sc-window = { path = "../sc-window" }
 winit = { version = "0.30", default-features = false, features = ["wayland", "rwh_06"] }
-glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
-glutin-winit = { version = "0.5", default-features = false, features = ["egl", "wayland"] }
-raw-window-handle = "0.6"

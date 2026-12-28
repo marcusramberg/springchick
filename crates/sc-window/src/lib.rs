@@ -1,4 +1,7 @@
-//! The window, its GL context and Skia's surface on it: hassmote's.
+//! A window of its own with Skia on GL in it: hassmote's.
+
+// glutin makes its context and its surface from a raw window handle.
+#![deny(unsafe_code)]
 
 use std::ffi::CString;
 use std::num::NonZeroU32;
@@ -19,9 +22,12 @@ use winit::event_loop::ActiveEventLoop;
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Fullscreen, Window};
 
-const APP_ID: &str = "sc-enrol";
-/// A window that is not a phone's whole screen, in logical px.
-const WINDOW: (u32, u32) = (420, 640);
+pub struct Attributes {
+    pub title: &'static str,
+    pub app_id: &'static str,
+    /// In logical px, or over the whole panel.
+    pub size: Option<(u32, u32)>,
+}
 
 /// Dropped from the top: Skia before its context, and the window, which the
 /// GL surface is on, last.
@@ -60,15 +66,13 @@ fn surface(skia: &mut DirectContext, (w, h): (u32, u32), stencil: usize) -> Opti
 }
 
 impl Gfx {
-    /// `fullscreen`: over the whole panel, where the sensor is under it.
-    pub fn new(el: &ActiveEventLoop, fullscreen: bool) -> Result<Gfx, Failed> {
+    pub fn new(el: &ActiveEventLoop, wanted: Attributes) -> Result<Gfx, Failed> {
         let attrs = Window::default_attributes()
-            .with_title("Fingerprints")
-            .with_name(APP_ID, APP_ID);
-        let attrs = if fullscreen {
-            attrs.with_fullscreen(Some(Fullscreen::Borderless(None)))
-        } else {
-            attrs.with_inner_size(LogicalSize::new(WINDOW.0, WINDOW.1))
+            .with_title(wanted.title)
+            .with_name(wanted.app_id, wanted.app_id);
+        let attrs = match wanted.size {
+            Some((w, h)) => attrs.with_inner_size(LogicalSize::new(w, h)),
+            None => attrs.with_fullscreen(Some(Fullscreen::Borderless(None))),
         };
         let template = ConfigTemplateBuilder::new()
             .with_alpha_size(8)
