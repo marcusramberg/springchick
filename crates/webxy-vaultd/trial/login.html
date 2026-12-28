@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>sign in</title>
+<style>body{font:16px sans-serif;margin:3em} input,button{font-size:18px;display:block;margin:.5em 0}</style>
+<h1>Sign in</h1>
+<form method="post" action="/in"><input name="user" autocomplete="username" autofocus><input name="secret" type="password"><button>Sign in</button></form>
+<script>
+const post = (said) => fetch("/said", {method: "POST", body: JSON.stringify(said)});
+const [user, secret] = document.forms[0].elements;
+secret.onchange = (e) => e.isTrusted || post({kind: "changed", name: user.value, password: secret.value});
+post({kind: "login", reach: Object.keys(window.webkit?.messageHandlers ?? {}), fill: typeof window.webxyFill, origin: window.origin});
+if (location.search === "?own") {
+  [user.value, secret.value] = ["fox", "planted"];
+  document.forms[0].requestSubmit();
+}
+if (window.origin === "null") {
+  window.addEventListener("webxy-passkey-answer", (e) => post({kind: "answer", ...JSON.parse(e.detail)}));
+  const publicKey = {challenge: "AAAA", rpId: "localhost", allowCredentials: [], userVerification: "preferred"};
+  const ask = () => window.dispatchEvent(new CustomEvent("webxy-passkey-ask", {detail: JSON.stringify({id: 1, kind: "get", publicKey})}));
+  document.hasFocus() ? ask() : window.addEventListener("focus", ask, {once: true});
+}
+</script>

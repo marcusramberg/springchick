@@ -364,6 +364,16 @@ KeePassXC's browser protocol, as the approval would be a KeePassXC window; and a
 vault of our own in Rust, as its format and its cryptography would be ours to
 get right.
 
+On NixOS, `programs.springchick.vault.enable` sets it up, the Passwords app too,
+and `programs.springchick.vault.file` says where the vault is,
+`~/Passwords.kdbx` unless set. Make that first, in KeePassXC or with
+`keepassxc-cli db-create -t 1000 -p ~/Passwords.kdbx`, where `-t` is how many
+milliseconds a password takes to try, then run
+`systemctl --user start webxy-vaultd`; later logins start it.
+`nix/vault-core.nix` is KeePassXC as nixpkgs has it, with nixpkgs' security
+patches, and runs `check.py` as it builds. The agent is not restarted by a
+rebuild, as it would forget the key.
+
 To try it from a checkout, with a vault made for it:
 
 ```bash
@@ -373,7 +383,11 @@ make -C build webxy-vault-core
 webxy-vaultd --vault test.kdbx --core <the built webxy-vault-core>
 ```
 
-`crates/webxy-vaultd/core/check.py` tries the core alone.
+`crates/webxy-vaultd/core/check.py` tries the core alone, and
+`crates/webxy-vaultd/trial/run.py` the whole of it, springchick, `sc-lock` and
+`pwdxy` too, in a hidden sway with a sensor and a logind that are made up.
+springchick finds the drawer by `crates/webxy-vaultd/share/vault.toml`, in
+`springchick/controls` of a data directory. Run the check `vm-vault` too.
 
 Not there yet: packages for other systems than NixOS, passkeys offered in a
 form's fields (conditional mediation, which pages are told is missing), passkeys

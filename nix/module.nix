@@ -129,6 +129,24 @@ in
     };
   };
 
+  options.programs.springchick.vault = {
+    enable = lib.mkEnableOption ''
+      the agent that keeps a KeePassXC vault for webxy's passwords and passkeys,
+      its drawer by the rail and the Passwords app'';
+
+    file = lib.mkOption {
+      type = lib.types.str;
+      default = "%h/Passwords.kdbx";
+      example = "%h/Sync/Passwords.kdbx";
+      description = ''
+        The vault, where `%h` is the user's home. The agent starts only once
+        it is there: make it with KeePassXC, or with
+        `keepassxc-cli db-create -t 1000 -p ~/Passwords.kdbx`, and then run
+        `systemctl --user start webxy-vaultd`.
+      '';
+    };
+  };
+
   config = lib.mkIf cfg.enable {
     environment = {
 
@@ -138,7 +156,13 @@ in
       ++ lib.optionals cfg.whitesur.enable [
         pkgs.whitesur-gtk-theme
         pkgs.whitesur-kde
-      ];
+      ]
+      ++ lib.optional cfg.vault.enable (
+        pkgs.runCommand "webxy-vault-drawer" { } ''
+          install -Dm444 -t $out/share/springchick/controls ${cfg.package}/share/webxy/vault.toml
+          install -Dm444 -t $out/share/applications ${cfg.package}/share/webxy/pwdxy-window.desktop
+        ''
+      );
 
       pathsToLink =
         # Where a Rex server's init.lua finds the block of a window.
@@ -149,7 +173,7 @@ in
         ]
         # The tools' manifests, which is where every shell finds the tools:
         # these and anyone else's.
-        ++ lib.optional cfg.controls.enable "/share/springchick/controls";
+        ++ lib.optional (cfg.controls.enable || cfg.vault.enable) "/share/springchick/controls";
       # Kvantum falls back to this when the user has no config of their own.
       etc."xdg/Kvantum/kvantum.kvconfig" = lib.mkIf cfg.whitesur.enable {
         text = ''
@@ -263,6 +287,25 @@ in
         ExecStart = "${cfg.package}/bin/sc-osk";
         Restart = "on-failure";
       };
+    };
+
+    # Not part of the compositor either: the vault's key is in its memory, and a
+    # restart of springchick must not ask for the password again.
+    systemd.user.services.webxy-vaultd = lib.mkIf cfg.vault.enable {
+      description = "the vault for webxy's passwords and passkeys";
+      wantedBy = [ "springchick.service" ];
+      # The Passwords window has the agent's environment: its display and PATH.
+      after = [ "springchick.service" ];
+      enableDefaultPath = false;
+      unitConfig.ConditionPathExists = cfg.vault.file;
+      serviceConfig = {
+        ExecStart = ''${cfg.package}/bin/webxy-vaultd --vault "${cfg.vault.file}"'';
+        Restart = "on-failure";
+        RestartSec = 2;
+        LimitCORE = 0;
+      };
+      # A new version starts at the next login, not in the middle of this one.
+      restartIfChanged = false;
     };
 
     # Not part of the compositor: restarting it leaves the notices alone.

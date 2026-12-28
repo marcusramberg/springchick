@@ -35,6 +35,7 @@
   glib-networking,
   gsettings-desktop-schemas,
   adwaita-icon-theme,
+  webxy-vault-core,
   src ? ../.,
   version ? "0.1.0",
 }:
@@ -228,6 +229,14 @@ rustPlatform.buildRustPackage {
     # And the Rex plugin that makes a page a block of a session.
     "-p"
     "webxy-block"
+    # The agent that keeps the vault for webxy.
+    "-p"
+    "webxy-vaultd"
+    # The Passwords app, whose window the agent starts from beside itself.
+    "-p"
+    "pwdxy"
+    "-p"
+    "pwdxy-window"
   ];
 
   cargoTestFlags = [ "--workspace" ];
@@ -265,6 +274,11 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/sc-enrol \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
     install -Dm444 -t $out/share/applications crates/sc-enrol/share/sc-enrol.desktop
+    wrapProgram $out/bin/pwdxy-window \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+    # The agent puts a copied password on the clipboard itself.
+    wrapProgram $out/bin/webxy-vaultd \
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ wayland ]}"
     # So webxy can be chosen as the browser that opens links.
     install -Dm444 -t $out/share/applications crates/webxy/share/webxy.desktop
     install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
@@ -278,6 +292,13 @@ rustPlatform.buildRustPackage {
     # nmcli's, which a system with NetworkManager has on its PATH.
     wrapProgram $out/bin/sc-controls-switches \
       --suffix PATH : "${lib.makeBinPath [ glib ]}"
+
+    # The agent looks for the vault's core beside itself.
+    ln -s ${webxy-vault-core}/bin/webxy-vault-core $out/bin/
+    # Not among the others: the module puts them there where the vault is on.
+    install -Dm444 -t $out/share/webxy \
+      crates/webxy-vaultd/share/vault.toml \
+      crates/pwdxy-window/share/pwdxy-window.desktop
 
     # How a drawer's tool is found: its manifest, and its icon beside it.
     install -Dm444 -t $out/share/springchick/controls \
