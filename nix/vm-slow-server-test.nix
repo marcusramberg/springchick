@@ -1,5 +1,6 @@
 # A Rex server that answers late, or for a while not at all: once it does,
-# every window there is has one block, and what was closed has none.
+# every window there is has one block, and what was closed has none. And a webxy
+# that is late to say which page a window is for.
 #
 # Run:  nix build .#checks.x86_64-linux.vm-slow-server -L
 {
@@ -126,6 +127,22 @@ mkSessionsTest {
         signal("pipe", "USR2")
         # An app's block has its title, and a page nothing here opened a `?`.
         stays(["shell", "one"], seconds=8)
+        close("one")
+        stays(["shell"])
+
+    with subtest("a window that says late which page it is for is that page's, and no other block's"):
+        page("one")
+        # The process that draws the pages, which flushes to the display with `sendmsg`.
+        drawing = "grep -q webxy $p/comm && grep -qz ^WEBXY_WINDOW= $p/environ"
+        pid = machine.succeed(f"for p in /proc/[0-9]*; do {drawing} && basename $p; done; true")
+        slowly = "-e trace=sendmsg -e inject=sendmsg:delay_enter=400000"
+        machine.succeed(
+            f"systemd-run --unit=slowly ${pkgs.strace}/bin/strace -o /dev/null {slowly} -p {int(pid)}"
+        )
+        page("two")
+        machine.succeed("systemctl stop slowly")
+        stays(["shell", "one", "two"])
+        close("two")
         close("one")
         stays(["shell"])
 

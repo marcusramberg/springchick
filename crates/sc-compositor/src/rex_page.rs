@@ -124,10 +124,11 @@ impl State {
     }
 
     pub(crate) fn poll_pages(&mut self, now: Instant) {
+        let awaited = self.launching.iter().any(|l| l.block.is_some());
         let pages = &mut self.rex.pages;
         pages.parked.retain(|(surface, _)| surface.alive());
         let over =
-            |since: &Instant| now.saturating_duration_since(*since) >= provenance::TOKEN_WAIT;
+            |since: &Instant| !provenance::waits(now.saturating_duration_since(*since), awaited);
         let late: Vec<ToplevelSurface> = pages
             .parked
             .extract_if(.., |(_, since)| over(since))
