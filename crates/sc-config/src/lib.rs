@@ -7,6 +7,7 @@ pub mod style;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::time::Duration;
 use tracing::warn;
 
 /// No lock modifiers: a stuck Caps Lock must not disable every binding.
@@ -430,6 +431,7 @@ pub struct Config {
     pub predict: Predict,
     pub rex: Rex,
     pub clock: Clock,
+    pub vault_lock: VaultLock,
     pub bar: Bar,
     pub theme: Theme,
     pub osk: OskColors,
@@ -571,6 +573,25 @@ pub struct Bar {
     /// `[bar] rail`: the icons at the rail's foot, top to bottom. `None`
     /// shows every one the machine has.
     pub rail: Option<Vec<RailIcon>>,
+}
+
+/// `[vault] lock_after`: how long the password vault goes unused before a login
+/// takes a finger or the vault's password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultLock {
+    TenMinutes,
+    Day,
+    Restart,
+}
+
+impl VaultLock {
+    pub fn after(self) -> Option<Duration> {
+        match self {
+            VaultLock::TenMinutes => Some(Duration::from_secs(10 * 60)),
+            VaultLock::Day => Some(Duration::from_secs(24 * 60 * 60)),
+            VaultLock::Restart => None,
+        }
+    }
 }
 
 /// An icon at the foot of the rail.
@@ -1064,6 +1085,19 @@ fn is_memory_size(s: &str) -> bool {
         )
 }
 
+fn parse_vault_lock(raw: Option<RawVault>) -> VaultLock {
+    let lock_after = raw.and_then(|vault| vault.lock_after);
+    match lock_after.as_ref().map(toml::Value::as_str) {
+        Some(Some("restart")) => VaultLock::Restart,
+        None | Some(Some("24h")) => VaultLock::Day,
+        Some(Some("10m")) => VaultLock::TenMinutes,
+        Some(_) => {
+            warn!("[vault] lock_after must be \"10m\", \"24h\" or \"restart\"; taken as \"10m\"");
+            VaultLock::TenMinutes
+        }
+    }
+}
+
 /// `"auto"` or px; negative clamps to 0.
 fn parse_card_radius(v: Option<&toml::Value>) -> Option<f32> {
     match v? {
@@ -1145,6 +1179,7 @@ struct RawConfigFile {
     predict: Option<RawPredict>,
     rex: Option<RawRex>,
     clock: Option<RawClock>,
+    vault: Option<RawVault>,
     bar: Option<RawBar>,
     theme: Option<RawTheme>,
     osk: Option<RawOsk>,
@@ -1195,6 +1230,13 @@ struct RawPredict {
 #[derive(Deserialize, Default)]
 struct RawRex {
     local_terminals: Option<bool>,
+    #[serde(flatten)]
+    unknown: toml::Table,
+}
+
+#[derive(Deserialize, Default)]
+struct RawVault {
+    lock_after: Option<toml::Value>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
@@ -1318,6 +1360,9 @@ fn unknown_keys(file: &RawConfigFile) -> Vec<String> {
     if let Some(clock) = &file.clock {
         add("clock.", &clock.unknown);
     }
+    if let Some(vault) = &file.vault {
+        add("vault.", &vault.unknown);
+    }
     if let Some(bar) = &file.bar {
         add("bar.", &bar.unknown);
     }
@@ -1434,6 +1479,7 @@ impl Config {
         let rex = file.rex.map_or_else(Rex::default, |r| Rex {
             local_terminals: r.local_terminals.unwrap_or(true),
         });
+        let vault_lock = parse_vault_lock(file.vault);
         let clock = file.clock.map_or_else(Clock::default, |c| {
             let mut names = c.names.unwrap_or_default();
             let named = |zone: String| {
@@ -1519,6 +1565,7 @@ impl Config {
             predict,
             rex,
             clock,
+            vault_lock,
             bar,
             theme,
             osk,
@@ -2629,6 +2676,18 @@ mod tests {
         let x = Config::parse("[xkb]\nrepeat_delay = 650\nrepeat_rate = 0\n").xkb;
         assert_eq!((x.repeat_delay, x.repeat_rate), (650, 0));
         assert_eq!(x.layout, "");
+    }
+
+    #[test]
+    fn a_vault_lock_that_is_misspelled_is_the_shortest() {
+        let p = |s: &str| Config::parse(&format!("[vault]\nlock_after = {s}\n")).vault_lock;
+        assert_eq!(Config::parse("").vault_lock, VaultLock::Day);
+        assert_eq!(Config::defaults().vault_lock, VaultLock::Day);
+        assert_eq!(p("\"restart\""), VaultLock::Restart);
+        assert_eq!(p("\"24h\""), VaultLock::Day);
+        for text in ["\"10m\"", "\"10min\"", "10"] {
+            assert_eq!(p(text), VaultLock::TenMinutes);
+        }
     }
 
     #[test]

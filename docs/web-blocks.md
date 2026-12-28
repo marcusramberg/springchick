@@ -233,6 +233,109 @@ folder until the next host of the profile on that machine puts it back, and
 is lost if another machine puts its storage back first or the machine
 restarts.
 
+### Passkeys and passwords
+
+WebKitGTK has no WebAuthn. Where `webxy-vaultd` runs as a window opens, pages
+get a `navigator.credentials` of webxy's, and the passkeys live in a KeePassXC
+vault. `webxy-vault-core` is KeePassXC 2.8's own code, unmodified, with no
+window code in it; `crates/webxy-vaultd/core/hook.cmake` adds it to KeePassXC's
+build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
+
+- KeePassXC's code tells every site that the user was verified, whatever the
+  site asked for. So every use takes a finger, the vault's PIN or its password.
+- The vault's password is typed into springchick's drawer and never into webxy,
+  whose messages have no place for one. The drawer is a tool of the agent's
+  (`docs/controls.md`), and opens only when webxy's own drawer is told to use
+  the password.
+- fprintd tells every program of a match, whoever asked for the finger, and lets
+  one program at a time hold the sensor. So `sc-fingerprint` counts nothing that
+  came before its own claim, or the finger that opens the lock screen would
+  approve the next passkey, and it waits for its turn when the sensor is held.
+- A fingerprint sensor says yes or no and holds no key. The vault's key is in
+  the core's memory from the first password until the agent ends, and is never
+  written down.
+- A PIN of six digits is found in no time by whoever can try them all. So its
+  hash is in the vault itself, under this device's own name, where the vault's
+  password comes first: it does not work before that is typed after a restart.
+  The tries are counted over all requests, and after five wrong ones the PIN is
+  off until the password is typed. One is offered on a device with a
+  touchscreen, when what the password was typed for is done.
+- KeePassXC's code also says that nothing framed the page. So the scripts go
+  into the top frame only.
+- The page's script can be read and changed by the page. The relay is in a
+  script world of its own, and only that world has the message handler. webxy
+  compares the origin it gives with the address the window shows.
+- A page can draw a copy of webxy's drawer but nothing above itself, so the
+  drawer starts inside the address bar, joined to its key button. In a window
+  too narrow for that it is a sheet at the foot, over a shade that covers the
+  address bar too.
+- A page decides when a passkey is asked for. So neither a key nor a finger does
+  anything in the half second after the question or what can be chosen changes,
+  and an offer to save leaves the keyboard with the page until `Ctrl+Shift+L`.
+- How fast a refusal comes would tell a page whether the person has a passkey
+  there. So it hears nothing before the person has closed the notice that there
+  is none.
+- The agent goes by logind's `LockedHint`, which springchick sets. After
+  logind's `Lock` signal the key is forgotten when five seconds go by without
+  the hint.
+- The agent turns away programs that are not the `webxy` beside it, and from the
+  drawer those that are not the `springchick` beside it. Neither the agent nor
+  the core can be read by another program of the user. A program that runs as
+  the user can still start webxy, or draw a window that looks like it: this is
+  no wall against malware in the user's own session.
+
+Logins, in the same vault:
+
+- The core matches a login to a site, on the scheme, the port and the host or
+  one above it, and matches again before a password leaves it. KeePassXC's own
+  matching is in its window code, and its list of the names that anyone can have
+  a host under, as `github.io`, is years old. The agent says where those end,
+  from the list that `webxy-proxy` has.
+- webxy says which site it shows and the agent takes its word. The agent gives
+  the logins of one site at a time and never the list, but a webxy that was
+  taken over could ask for site after site.
+- A login is offered once the site seems to have taken it: the page that comes
+  next, or the same one, no longer asks for a password.
+- A login is filled in with one press and no finger while the vault is open. It
+  locks after ten minutes or a day without use, or not before a restart
+  (`[vault] lock_after`: `10m`, `24h` unless set, `restart`). Locked, a login
+  takes a finger or the vault's password as a passkey always does. The key stays
+  in the core, or the finger could not open it again. The time is counted while
+  the machine sleeps too.
+- The page's own events do not count as the person typing, and the script that
+  reads and fills forms is in the relay's world.
+- An update leaves the old password in the entry's history, and is refused where
+  the vault's settings keep none. Each save leaves the vault as it was in
+  `<name>.old.kdbx`.
+- KeePassXC checks that the file is the one it read, works on the key for a
+  second, and then writes over whatever is there. It also says that it saved a
+  file that the disk had no room for the end of. So `core/file.cpp` writes a new
+  file beside the vault, whole, and swaps the two (`RENAME_EXCHANGE`), and swaps
+  back when the old one is not what it read. KeePassXC itself can still write
+  over what the core saved in that second.
+
+Tried and left: the password in webxy's own drawer, as webxy runs the pages;
+KeePassXC's browser protocol, as the approval would be a KeePassXC window; and a
+vault of our own in Rust, as its format and its cryptography would be ours to
+get right.
+
+To try it from a checkout, with a vault made for it:
+
+```bash
+cmake -S <keepassxc 2.8.0 source> -B build \
+  -DCMAKE_PROJECT_KeePassXC_INCLUDE=$PWD/crates/webxy-vaultd/core/hook.cmake
+make -C build webxy-vault-core
+webxy-vaultd --vault test.kdbx --core <the built webxy-vault-core>
+```
+
+`crates/webxy-vaultd/core/check.py` tries the core alone.
+
+Not there yet: packages for other systems than NixOS, passkeys offered in a
+form's fields (conditional mediation, which pages are told is missing), passkeys
+in frames, logins in frames or in a page's shadow trees, a list of sites never
+to offer for, and making up a password in a page. No interface changes or
+removes the PIN.
+
 ### What comes from outside, and what was weighed and left
 
 The code's comments do not repeat this document. What its tests cannot

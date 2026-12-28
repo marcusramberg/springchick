@@ -5413,6 +5413,34 @@ name = "webxy-state"
 version = "0.1.0"
 
 [[package]]
+name = "webxy-vault"
+version = "0.1.0"
+dependencies = [
+ "publicsuffix",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "webxy-vaultd"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "rustix 1.1.4",
+ "sc-config",
+ "sc-controls-model",
+ "sc-controls-server",
+ "sc-env",
+ "sc-fingerprint",
+ "sc-ipc",
+ "sc-status",
+ "serde",
+ "serde_json",
+ "webxy-vault",
+]
+
+[[package]]
 name = "webxy-way"
 version = "0.1.0"
 dependencies = [
@@ -6186,6 +6214,9 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "zerotrie"

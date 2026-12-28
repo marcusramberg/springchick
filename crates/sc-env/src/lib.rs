@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+mod touch;
+pub use touch::has_touchscreen;
+
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
