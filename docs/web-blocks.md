@@ -311,6 +311,8 @@ The same vault on several devices (`webxy-vaultd --server HOST`):
   server, and `<name>.old.kdbx` on each device, that the old password opens.
 - `HOST` is reached with `rex forward`, which needs a session there. One that the
   agent made for it is labelled `webxy-vaultd` and ends when it is empty.
+- `rex cp` writes nothing where less than 2 GiB would stay free, so a new device
+  cannot add itself to a server that is that full.
 
 Tried and left: the password in webxy's own drawer, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a

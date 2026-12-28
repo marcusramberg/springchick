@@ -349,6 +349,7 @@ impl Server {
     }
 
     fn serve(mut self, jobs: &Receiver<Job>, tell: impl Fn(Event)) {
+        let mut last = None;
         loop {
             let job = match jobs.recv_timeout(LINGERS) {
                 Ok(job) => job,
@@ -365,6 +366,11 @@ impl Server {
                 Job::Fetch { have } => self.fetch(&have),
                 Job::Send { base } => self.send(&base),
             };
+            let away = did.as_ref().err().cloned();
+            if let Some(why) = away.as_ref().filter(|_| away != last) {
+                eprintln!("webxy-vaultd: {}: {why}", self.rex.server);
+            }
+            last = away;
             tell(did.unwrap_or_else(Event::Away));
         }
     }

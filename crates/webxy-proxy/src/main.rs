@@ -320,21 +320,28 @@ async fn on_shelf<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&mut lock(&shared.shelf))).await
 }
 
+/// What went wrong, for [`plain`].
+type Wrong = (StatusCode, String);
+
+fn broke(err: impl std::fmt::Display) -> Wrong {
+    (StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n"))
+}
+
 async fn on_vault<T: Send + 'static>(
     shared: &Arc<Shared>,
     work: impl FnOnce(&Vault) -> io::Result<T> + Send + 'static,
-) -> Result<T, Response<Body>> {
+) -> Result<T, Wrong> {
     let shared = Arc::clone(shared);
     match tokio::task::spawn_blocking(move || work(&lock(&shared.vault))).await {
         Ok(Ok(done)) => Ok(done),
-        Ok(Err(err)) => Err(failed(format!("the shared vault: {err}"))),
-        Err(err) => Err(failed(err)),
+        Ok(Err(err)) => Err(broke(format!("the shared vault: {err}"))),
+        Err(err) => Err(broke(err)),
     }
 }
 
 /// The body, or the answer to one that is larger than `most`.
-async fn body_of(req: Request<Body>, most: u64) -> Result<Bytes, Response<Body>> {
-    let too_large = || plain(StatusCode::PAYLOAD_TOO_LARGE, "too large\n");
+async fn body_of(req: Request<Body>, most: u64) -> Result<Bytes, Wrong> {
+    let too_large = || (StatusCode::PAYLOAD_TOO_LARGE, "too large\n".to_owned());
     let said = req.headers().get(CONTENT_LENGTH);
     let said = said.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     if said.is_some_and(|n| n > most) {
@@ -343,7 +350,7 @@ async fn body_of(req: Request<Body>, most: u64) -> Result<Bytes, Response<Body>>
     match Limited::new(req.into_body(), most as usize).collect().await {
         Ok(body) => Ok(body.to_bytes()),
         Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => Err(too_large()),
-        Err(err) => Err(plain(StatusCode::BAD_REQUEST, format!("{err}\n"))),
+        Err(err) => Err((StatusCode::BAD_REQUEST, format!("{err}\n"))),
     }
 }
 
@@ -351,24 +358,24 @@ async fn vault_page(
     req: Request<Body>,
     mark: Option<String>,
     shared: &Arc<Shared>,
-) -> Result<Response<Body>, Response<Body>> {
-    let mark = mark.ok_or_else(|| plain(StatusCode::BAD_REQUEST, "which copy?\n"))?;
+) -> Result<Response<Body>, Wrong> {
+    let mark = mark.ok_or((StatusCode::BAD_REQUEST, "which copy?\n".to_owned()))?;
     if req.method() == Method::GET {
         let Some((mark, bytes)) = on_vault(shared, move |vault| vault.get(&mark)).await? else {
             return Ok(answer(StatusCode::NO_CONTENT, "text/plain", ""));
         };
         let mut res = answer(StatusCode::OK, "application/x-keepass2", bytes);
-        let mark = HeaderValue::from_str(&mark).map_err(failed)?;
+        let mark = HeaderValue::from_str(&mark).map_err(broke)?;
         res.headers_mut().insert(shared_vault::MARK, mark);
         return Ok(res);
     }
     let bytes = body_of(req, shared_vault::LARGEST).await?;
     if bytes.is_empty() {
-        return Err(plain(StatusCode::BAD_REQUEST, "no vault\n"));
+        return Err((StatusCode::BAD_REQUEST, "no vault\n".to_owned()));
     }
     match on_vault(shared, move |vault| vault.put(&mark, &bytes)).await? {
         Ok(mark) => Ok(plain(StatusCode::OK, format!("{mark}\n"))),
-        Err(Stale) => Err(plain(StatusCode::CONFLICT, "stale\n")),
+        Err(Stale) => Err((StatusCode::CONFLICT, "stale\n".to_owned())),
     }
 }
 
@@ -441,7 +448,7 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
             };
             let bytes = match body_of(req, LARGEST).await {
                 Ok(bytes) => bytes,
-                Err(answer) => return answer,
+                Err((status, why)) => return plain(status, why),
             };
             let put =
                 move |shelf: &mut Shelf| shelf.put(&holder, base, &bytes, engine.as_ref(), now);
@@ -454,7 +461,9 @@ async fn own_page(holder: &str, req: Request<Body>, shared: &Arc<Shared>) -> Res
         }
         ("GET" | "PUT", shared_vault::PATH) => {
             let mark = ask("copy");
-            vault_page(req, mark, shared).await.unwrap_or_else(|no| no)
+            vault_page(req, mark, shared)
+                .await
+                .unwrap_or_else(|(status, why)| plain(status, why))
         }
         _ => plain(StatusCode::NOT_FOUND, "not found\n"),
     }

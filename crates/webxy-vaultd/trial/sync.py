@@ -140,8 +140,8 @@ class Device(Machine):
     def add(self, name, password, url=ORIGIN):
         self.cli("add", "-u", name, "--url", url, "-p", self.vault, name, more=f"{password}\n")
 
-    def names(self):
-        return sorted(line for line in self.cli("ls", self.vault).splitlines() if line and not line.endswith("/"))
+    def names(self, vault=None):
+        return sorted(line for line in self.cli("ls", vault or self.vault).splitlines() if line and not line.endswith("/"))
 
     def agent(self):
         self.vaultd = self.start("vaultd", bin_ / "webxy-vaultd", "--vault", self.vault, "--server", "far", WEBXY_REX=str(self.far))
@@ -273,6 +273,17 @@ def together():
     two.look_away_and_back()
     two.has("bank", "mail")
     check("what was deleted on one is gone on the other", True)
+    kept = sorted(server.copies(), key=lambda copy: int(copy.stem))
+    old = kept[-1].with_stem(str(int(kept[-1].stem) + 1))
+    shutil.copy(kept[0], old)
+    one.look_away_and_back()
+    until("a copy newer than the old one", lambda: server.copies() and max(int(copy.stem) for copy in server.copies()) > int(old.stem))
+    newest = max(server.copies(), key=lambda copy: int(copy.stem))
+    two.look_away_and_back()
+    one.says("up to date")
+    two.says("up to date")
+    there = one.names(newest)
+    check("an old copy put back on the server undoes nothing", one.names() == two.names() == there == ["bank", "mail"], (one.names(), two.names(), there))
     listed = server.device("ls").stdout
     check("each device is a device of its own", len(listed.splitlines()) == 2, listed)
     secrets(server, one, two)

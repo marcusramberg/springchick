@@ -30,6 +30,8 @@ mkTest {
       pkgs.keepassxc
     ];
     networking.firewall.allowedTCPPorts = [ 7300 ];
+    # `rex cp` leaves 2 GiB free or does nothing.
+    virtualisation.diskSize = 4096;
     users.users.tester = {
       isNormalUser = true;
       linger = true;
