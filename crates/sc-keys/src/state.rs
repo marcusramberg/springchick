@@ -70,10 +70,10 @@ impl KeyBindings {
         self.map.get(&(keysym, mods))
     }
 
-    /// Diagnostics only: matching needs the modifiers too (see
-    /// [`PressTracker::on_release`]).
-    pub fn binds_keysym(&self, keysym: u32) -> bool {
-        self.map.keys().any(|(k, _)| *k == keysym) || self.in_chord(keysym)
+    /// Whether it types nothing just now, so that a log may name it.
+    pub fn names(&self, keysym: u32, mods: ModMask) -> bool {
+        let shortcut = mods.ctrl || mods.alt || mods.logo;
+        shortcut || self.slot(keysym, mods).is_some() || self.in_chord(keysym)
     }
 
     /// Short or long: the blanking policy asks before that's decided.
@@ -305,6 +305,32 @@ mod tests {
             PressOutcome::Swallow
         );
         assert_eq!(t.on_release(VOL_DOWN, at(t0, 100)), PressOutcome::Swallow);
+    }
+
+    #[test]
+    fn a_letter_that_is_typed_is_not_named_though_a_shortcut_has_it() {
+        const H: u32 = 0x68;
+        let logo = ModMask {
+            logo: true,
+            ..ModMask::NONE
+        };
+        let shift = ModMask {
+            shift: true,
+            ..ModMask::NONE
+        };
+        let bound = [
+            (H, logo, PressKind::Short, Action::Command("home".into())),
+            (
+                VOL_UP,
+                ModMask::NONE,
+                PressKind::Short,
+                Action::Command("up".into()),
+            ),
+        ];
+        let keys = KeyBindings::new(bound, Duration::from_millis(500));
+        assert!(keys.names(H, logo) && keys.names(VOL_UP, ModMask::NONE));
+        assert!(!keys.names(H, ModMask::NONE) && !keys.names(H, shift));
+        assert!(!keys.names(UNBOUND, shift));
     }
 
     #[test]

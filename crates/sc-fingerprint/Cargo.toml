@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 sc-panel = { path = "../sc-panel" }
 sc-skia = { path = "../sc-skia" }
+sc-status = { path = "../sc-status", default-features = false }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"
 skia-safe = { version = "0.158", features = ["gl"] }

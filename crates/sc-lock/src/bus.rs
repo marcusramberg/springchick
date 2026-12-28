@@ -7,6 +7,7 @@ use std::time::Duration;
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
+use sc_status::bus::is_from;
 
 /// Calls `send` when logind asks this session to lock (`true`, as `loginctl
 /// lock-session` and the compositor's `lock_on_blank` do) or unlock.
@@ -33,12 +34,12 @@ pub fn watch_lock(send: impl Fn(bool) + Send + 'static) {
         };
         let rule = MatchRule::new()
             .with_type(dbus::MessageType::Signal)
-            // Anyone on the bus may send a signal: only logind's count.
             .with_sender(LOGIN)
             .with_interface("org.freedesktop.login1.Session")
             .with_path(path);
-        let _ = bus.add_match(rule, move |_: (), _, msg| {
-            match msg.member().as_deref() {
+        let _ = bus.add_match(rule, move |_: (), bus, said| {
+            match said.member().as_deref() {
+                _ if !is_from(bus, said, LOGIN) => {}
                 Some("Lock") => send(true),
                 Some("Unlock") => send(false),
                 _ => {}

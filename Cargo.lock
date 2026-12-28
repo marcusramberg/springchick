@@ -3740,6 +3740,7 @@ dependencies = [
  "dbus",
  "sc-panel",
  "sc-skia",
+ "sc-status",
  "skia-safe",
 ]
 

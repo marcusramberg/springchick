@@ -270,12 +270,11 @@ fn key_input(
         |state, mods, handle| {
             let keysym = fold_case(handle.modified_sym().raw());
             let mask = mod_mask(mods);
-            // Only name bound keys and modifiers: anything else is the user's typing,
-            // lock-screen passwords included.
+            // Anything else is the user's typing, lock-screen passwords included.
             debug!(
                 target: "springchick::debug",
                 "key {} {} mods={mask:?}",
-                if state.keys.tracker.bindings().binds_keysym(keysym) || mask != ModMask::NONE {
+                if state.keys.tracker.bindings().names(keysym, mask) {
                     xkb::keysym_get_name(handle.modified_sym())
                 } else {
                     "(unbound)".to_string()
