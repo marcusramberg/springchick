@@ -24,6 +24,7 @@ pub mod sessions;
 pub mod tailnet;
 pub mod term;
 pub mod term_sock;
+pub mod transfer;
 mod transport;
 pub mod verbs;
 pub mod view;

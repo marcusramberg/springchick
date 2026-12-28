@@ -11,10 +11,13 @@ fake = []
 [dependencies]
 sc-env = { path = "../sc-env" }
 base64 = "0.22"
+percent-encoding = "2"
+rustix = { version = "1", features = ["event"] }
 # TLS to a server on a tailnet.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tar = { version = "0.4", default-features = false }
 # Blocking WebSocket framing only. No TLS and no runtime: the transport is
 # whatever stream the caller hands in.
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
@@ -23,3 +26,4 @@ webpki-roots = "1"
 [dev-dependencies]
 # For examples/evloop.rs. Matches the compositor's.
 calloop = "0.14"
+tempfile = "3"

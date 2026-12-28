@@ -3937,10 +3937,14 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "calloop 0.14.5",
+ "percent-encoding",
+ "rustix 1.1.4",
  "rustls",
  "sc-env",
  "serde",
  "serde_json",
+ "tar",
+ "tempfile",
  "tungstenite",
  "webpki-roots 1.0.12",
 ]
