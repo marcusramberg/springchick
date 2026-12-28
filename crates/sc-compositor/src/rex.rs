@@ -281,7 +281,7 @@ impl State {
                 Effect::Shut { session, block } => self.rex_shut(&session, &block),
                 Effect::Shake { endpoint, block } => {
                     if let Some(id) = self.rex_window_of(&endpoint, &block) {
-                        self.send_back(id);
+                        self.rex_stayed(id);
                     }
                 }
                 Effect::Rename { session, label } => {
@@ -787,7 +787,7 @@ impl State {
         let moved = self.workspaces.move_focused(dy, |row| !open[row]);
         if moved {
             self.rex_carried(id, &column);
-        } else if self.is_kept_by_rex(id) {
+        } else {
             self.shake(id);
         }
         moved

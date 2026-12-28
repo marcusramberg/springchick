@@ -24,13 +24,14 @@ pub struct Row<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Want {
     /// A session for workspace `row`, on the server of session `with`, whose
-    /// blocks went there; on this machine's with none.
+    /// terminals or pages went there; on this machine's with none.
     Session { row: usize, with: Option<String> },
     /// A block for the window, in the session.
     Block(Window, String),
     /// The window's block, moved into the session.
     Move(Window, String),
-    /// The window rid of its block, which is another workspace's or was lost.
+    /// The window rid of its block, which was lost, or is of a window on no
+    /// workspace.
     Drop(Window),
 }
 
@@ -54,18 +55,18 @@ pub fn wants(
                 continue;
             };
             let home = row.session == Some(shows.session.as_str());
-            match (shows.kind.portable(), held(shows)) {
-                (false, held) if !home || !held => {
+            if held(shows) {
+                if !home {
                     lacks = true;
-                    wants.push(Want::Drop(window));
-                    wants.extend(session.map(|session| Want::Block(window, session)));
-                }
-                (true, true) if !home => {
-                    lacks = true;
-                    with.get_or_insert_with(|| shows.session.clone());
+                    if shows.kind.portable() {
+                        with.get_or_insert_with(|| shows.session.clone());
+                    }
                     wants.extend(session.map(|session| Want::Move(window, session)));
                 }
-                _ => {}
+            } else if !shows.kind.portable() {
+                lacks = true;
+                wants.push(Want::Drop(window));
+                wants.extend(session.map(|session| Want::Block(window, session)));
             }
         }
         if lacks && row.session.is_none() {
@@ -80,11 +81,32 @@ pub fn wants(
     wants
 }
 
-/// Whether a window may go to a workspace. Each is given by its server: the
-/// one that keeps the window's block, for a block that stays with it, and
-/// the one of the workspace's session.
-pub fn may_go(window: Option<&str>, workspace: Option<&str>) -> bool {
-    window.is_none() || workspace.is_none() || window == workspace
+/// The machine a window or a workspace is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Machine<'a> {
+    Here,
+    /// By its Rex server's endpoint.
+    Another(&'a str),
+}
+
+impl<'a> Machine<'a> {
+    pub fn of(endpoint: &'a str) -> Machine<'a> {
+        match crate::remote(endpoint) {
+            Some(_) => Machine::Another(endpoint),
+            None => Machine::Here,
+        }
+    }
+}
+
+/// Whether a window may go to a workspace, which is of no machine until
+/// something is there.
+pub fn may_go(window: Machine, workspace: Option<Machine>) -> bool {
+    workspace.is_none_or(|on| on == window)
+}
+
+/// The workspace a window opens on that was asked for on the one at `from`.
+pub fn opens_on(window: Machine, rows: &[Option<Machine>], from: usize) -> Option<usize> {
+    (from..rows.len()).find(|row| may_go(window, rows[*row]))
 }
 
 /// Where `mine` goes among its session's blocks already in the row
@@ -139,29 +161,32 @@ mod tests {
     }
 
     #[test]
-    fn a_block_follows_its_window_to_another_workspace_and_a_wayland_one_is_made_anew() {
+    fn a_block_follows_its_window_to_another_workspace() {
         let shown = HashMap::from([
             (1, shows("a", Kind::Terminal)),
             (3, shows("a", Kind::Wayland)),
         ]);
         assert_eq!(
             wants(&[row(Some("b"), &[1, 3])], &shown, |_| true),
-            [
-                Want::Move(1, "b".into()),
-                Want::Drop(3),
-                Want::Block(3, "b".into())
-            ]
+            [Want::Move(1, "b".into()), Want::Move(3, "b".into())]
         );
     }
 
     #[test]
-    fn a_new_workspace_s_session_is_on_the_server_of_the_blocks_that_went_there() {
-        let shown = HashMap::from([(2, shows("a", Kind::Web)), (3, shows("b", Kind::Wayland))]);
+    fn a_new_workspace_s_session_is_on_the_server_of_the_terminal_or_page_that_went_there() {
+        let shown = HashMap::from([(2, shows("a", Kind::Web)), (3, shows("a", Kind::Wayland))]);
         let with = Some("a".to_owned());
         assert_eq!(
             wants(&[row(None, &[3, 2])], &shown, |_| true),
-            [Want::Drop(3), Want::Session { row: 0, with }]
+            [Want::Session { row: 0, with }]
         );
+    }
+
+    #[test]
+    fn a_new_workspace_that_only_an_app_went_to_gets_its_session_as_with_a_new_app() {
+        let shown = HashMap::from([(3, shows("a", Kind::Wayland))]);
+        let of_new = wants(&[row(None, &[4])], &HashMap::new(), |_| true);
+        assert_eq!(wants(&[row(None, &[3])], &shown, |_| true), of_new);
     }
 
     #[test]
@@ -192,13 +217,42 @@ mod tests {
         assert_eq!(wants(&[], &shown, |_| true), [Want::Drop(3), Want::Drop(4)]);
     }
 
+    const FOX: Machine = Machine::Another("https://fox.x.ts.net");
+    const OWL: Machine = Machine::Another("https://owl.x.ts.net");
+
     #[test]
-    fn a_terminal_goes_only_where_its_server_can_keep_it_and_an_app_s_window_anywhere() {
-        assert!(may_go(Some("fox"), Some("fox")));
-        assert!(may_go(Some("fox"), None));
-        assert!(!may_go(Some("fox"), Some("here")));
-        assert!(may_go(None, Some("fox")));
-        assert!(may_go(None, None));
+    fn a_window_goes_only_to_a_workspace_of_its_own_machine_or_of_none_yet() {
+        for window in [Machine::Here, FOX] {
+            assert!(may_go(window, Some(window)));
+            assert!(may_go(window, None));
+        }
+        assert!(!may_go(FOX, Some(Machine::Here)), "nor a terminal here");
+        assert!(!may_go(FOX, Some(OWL)));
+        assert!(!may_go(Machine::Here, Some(FOX)), "nor an app there");
+    }
+
+    #[test]
+    fn an_app_asked_for_on_another_machine_s_workspace_opens_on_the_next_of_this_one() {
+        let rows = [
+            Some(Machine::Here),
+            Some(FOX),
+            Some(OWL),
+            Some(Machine::Here),
+            None,
+        ];
+        let on = |from| opens_on(Machine::Here, &rows, from);
+        assert_eq!(on(0), Some(0), "where it was asked for");
+        assert_eq!((on(1), on(2)), (Some(3), Some(3)));
+        assert_eq!(on(4), Some(4));
+        let below = [Some(Machine::Here), Some(FOX), None];
+        assert_eq!(opens_on(Machine::Here, &below, 1), Some(2), "a new one");
+    }
+
+    #[test]
+    fn a_server_reached_by_its_socket_is_this_machine_s() {
+        assert_eq!(Machine::of("/run/user/1000/rex/server.sock"), Machine::Here);
+        assert_eq!(Machine::of("unix:///run/rex.sock"), Machine::Here);
+        assert_eq!(Machine::of("https://fox.x.ts.net"), FOX);
     }
 
     #[test]

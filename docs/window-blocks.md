@@ -12,8 +12,9 @@ workspace is that session. There are three kinds:
 A terminal or a page is the server's, and its window only shows it. An address
 opens as a page whoever opens it: you, a link in an app, an agent. The block
 of any other window is a note about it: the server is told the app, the title
-and the machine, and never what the window shows. A picture-in-picture panel
-is on no workspace and is no block.
+and the machine, and never what the window shows. A dialog is part of the
+window it belongs to and is no block of its own, nor is a picture-in-picture
+panel, which is on no workspace.
 
 ## Setting it up
 
@@ -36,6 +37,11 @@ and close all the same, and terminals and pages are still blocks. With no Rex
 server on this machine, or with `local_terminals = false`, its workspaces are
 no sessions and their windows no blocks, and its server's sessions are left alone.
 
+Another machine's server is reached at its tailnet name. One whose certificate
+is by an authority of your own is too, with `SSL_CERT_FILE` naming a file that
+has it, as for `rex`. termxy, a service of its own, reads it too, so set it for
+all of your services, in `~/.config/environment.d`.
+
 ```bash
 rex block ls -s SESSION                    # its label is the window's title
 rex block call -s SESSION -b BLOCK about   # app, host, and the run of springchick
@@ -51,7 +57,7 @@ forward if you are still where you were, and never if an agent asked.
 |---|---|---|
 | by you, in the omnibar, at Home or with a key | the window you are in (left of it with Shift+Enter) | if you are still in it |
 | by you, with a link in an app or an agent's terminal, pressed or approved | that window | if you are still in it |
-| by a program, such as a command you typed, or `rex run` on this machine's server | the window it runs in | if you are in it |
+| by a program, such as a command you typed, `rex run` on this machine's server, or `webxy` on any | the window it runs in | if you are in it |
 | by an agent | its terminal | no |
 | on a server, by nobody known | the agent at work in the session, else where the session has it | no |
 | otherwise by nobody known: a service, an app that dropped its token | the window you are in | yes |
@@ -59,6 +65,13 @@ forward if you are still where you were, and never if an agent asked.
 A block that is part of a split (`rex split`) opens where the split has it.
 What does not come forward leaves the workspace, the focus and an open omnibar
 alone.
+
+A workspace that is another machine's session holds only what its server can
+open on any desktop: terminals, web pages, and their dialogs. An app you open
+there runs on this machine, also one that runs in a terminal, and opens on the
+next workspace below that is not another machine's, right of the window you used
+last there. With none below it gets a new one, after all the others. You go with
+it as the table says.
 
 - A window is from the one its activation token names, else one of its
   process's own or its nearest parent's, else the terminal or page whose
@@ -89,15 +102,15 @@ alone.
 - A workspace gets its session with its first window, on this machine's
   server. An unnamed workspace takes the name the server gave. A session that
   is attached gets a workspace of its own, or the locked one with its name that
-  has no session.
+  has no session and no window.
 - A locked workspace (`workspace-lock`) stays when it empties, and on the next
   start it is the session it was, by its id, under the name the server has for
   it. What you open there before the server has answered goes in that session.
   If this machine's server does not have the session, the workspace is as one
   that never had any.
-- A window taken to another workspace takes its block along. A terminal or a
-  page can only go where its own server keeps the session; any other window
-  can go anywhere, and gets a new block there.
+- A window taken to another workspace takes its block along, and passes by the
+  workspaces of other machines than its own: a terminal's and a page's is that
+  of its server, any other window's is this one.
 - A window gets one block, from a slow server too: when the answer is lost the
   same block is asked for again, and the server gives the one it made.
 - A new terminal or page is not waited for that long: a plain one opens, or you
@@ -108,8 +121,6 @@ alone.
   stacked in a column are a split in the vertical direction. A side-by-side
   `rex split` stays whole there: what opens in the middle of it is after it on
   the server, and here too after a restart.
-- On a workspace that is another machine's session, the titles of the windows
-  you open there are on that machine's server.
 
 ## Closing
 
@@ -125,8 +136,8 @@ alone.
   desktop and its workspace is not locked. One that is empty when springchick
   starts ends too, on this machine's server, unless a locked workspace is it. A
   program that was detached runs on in a session with no window.
-- Ending a session closes every window of its workspace. Detaching another
-  machine's closes its terminals and pages; the other windows stay.
+- Ending a session closes every window of its workspace. So does detaching
+  another machine's, which keeps its terminals and pages.
 - After a restart of springchick this machine's terminals and pages are back.
   Apps are not started again. Blocks left by a springchick that had no time to
   close them are closed by the next one on the same machine.
@@ -138,7 +149,7 @@ alone.
 | file | holds |
 |---|---|
 | `view.rs` | The kinds, and which of them open on any client (`Kind::portable`). |
-| `place.rs` | `wants`: what the workspaces lack to be sessions through and through. |
+| `place.rs` | `wants`: what the workspaces lack to be sessions through and through. `may_go`: which machine's windows a workspace takes. |
 | `sessions.rs` | The attached sessions, and what follows from whatever happens to them. |
 | `watch.rs` | A server's sessions, kept from its events. |
 | `wayland.rs` | A window's block: what the server is told, and which blocks are left over. `share/wayland.lua` is the server's half. |
@@ -173,5 +184,7 @@ alone.
 
 - A program that first opens a window once its terminal has closed
   (`foot & disown; exit`) opens it behind.
+- What `rex run` makes on another machine is by nobody known here: it opens
+  where the session has it, and behind.
 - Windows of apps do not come back after a restart, not even as something to
   start them from.

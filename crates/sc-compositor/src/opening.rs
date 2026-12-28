@@ -317,20 +317,20 @@ impl State {
         let was = self.workspaces.current_id();
         let came_forward = match opening {
             Opening::Asked(asked) => {
-                let (beside, forward) = self.judged(&asked);
-                info!(toplevel = id, ?asked, ?beside, forward, "opens");
-                let row = self.workspaces.row_for(beside, forward);
+                let (mut beside, forward) = self.judged(&asked);
                 let nobody = asked.by == Origin::Unknown && beside.is_none();
-                let split = self.is_split_in_rex(id);
-                match home.filter(|home| nobody || split || row != *home) {
-                    Some(home) => {
-                        self.workspaces.open_in(id, home);
-                        self.place_block(id);
-                    }
-                    None => {
-                        self.workspaces.open(id, beside, asked.side, forward);
-                        self.rex_reordered(id);
-                    }
+                let asked_on = self.workspaces.row_for(beside, forward);
+                let row = home.unwrap_or_else(|| self.row_open_to(id, asked_on));
+                if row != asked_on {
+                    beside = Some(Place::Workspace(self.workspaces.ids()[row]));
+                }
+                info!(toplevel = id, ?asked, ?beside, forward, "opens");
+                if home.is_some() && (nobody || self.is_split_in_rex(id)) {
+                    self.workspaces.open_in(id, row);
+                    self.place_block(id);
+                } else {
+                    self.workspaces.open(id, beside, asked.side, forward);
+                    self.rex_reordered(id);
                 }
                 if forward {
                     self.workspaces.focus(id);
@@ -420,6 +420,38 @@ impl State {
         if awaiting || !reopens {
             return awaiting;
         }
+        self.place_anew(id);
+        true
+    }
+
+    /// The workspace window `id` opens on, asked for on `row`: an app on one
+    /// of this machine's, and a dialog with the window it belongs to.
+    fn row_open_to(&mut self, id: ToplevelId, row: usize) -> usize {
+        let tl = self.toplevels.get(id).and_then(Option::as_ref);
+        let app = tl.is_some_and(|tl| !tl.dialog) && !self.is_kept_by_rex(id);
+        if !app || self.may_move_to(id, row) {
+            return row;
+        }
+        let own = self.own_row(row);
+        own.unwrap_or_else(|| self.workspaces.add_above_last())
+    }
+
+    /// Window `id` is only now known to be a dialog: it goes where it was
+    /// asked for, whichever machine's that is, if it went elsewhere as an app.
+    pub(crate) fn place_dialog(&mut self, id: ToplevelId) {
+        let Some(Some(tl)) = self.toplevels.get(id) else {
+            return;
+        };
+        let (Opening::Asked(asked), Some(at)) = (&tl.opening, self.workspaces.row_of_any(&[id]))
+        else {
+            return;
+        };
+        if self.workspaces.row_for(self.asked_from(asked), false) != at {
+            self.place_anew(id);
+        }
+    }
+
+    fn place_anew(&mut self, id: ToplevelId) {
         info!(toplevel = id, "moves to where it was to open");
         self.pull_switcher_view();
         self.workspaces.remove(id);
@@ -433,7 +465,6 @@ impl State {
             }
         }
         self.place(id);
-        true
     }
 }
 

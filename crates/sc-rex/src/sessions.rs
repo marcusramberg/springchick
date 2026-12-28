@@ -281,14 +281,6 @@ impl<'a> IntoIterator for &'a Sessions {
     }
 }
 
-/// Which windows of a session that is attached no more are asked to close, by
-/// what is known of their blocks.
-type Shuts = fn(Option<Kind>) -> bool;
-const ALL: Shuts = |_| true;
-/// The terminals and pages, which the session keeps. An app stays, in
-/// another session.
-const KEPT: Shuts = |kind| kind.is_some_and(Kind::portable);
-
 /// Whether a watch's `label` renames the session: none of ours is on its way.
 fn takes_label(session: &Attached, endpoint: &str, label: &str) -> bool {
     session.endpoint == endpoint
@@ -374,7 +366,7 @@ impl Sessions {
                 label,
             } => self.title(&session, block, label),
             Event::Detach(session) => match self.attached.get(&session) {
-                Some(about) if about.host != HERE => self.closing(&session, KEPT, open, now),
+                Some(about) if about.host != HERE => self.closing(&session, open, now),
                 _ => Vec::new(),
             },
             Event::Move { session, block, to } => self.move_block(session, block, to),
@@ -649,20 +641,13 @@ impl Sessions {
     }
 
     /// The session is over here: it stays attached, flagged, while its
-    /// windows close, of which `shuts` ones are asked to.
-    fn closing(
-        &mut self,
-        id: &str,
-        shuts: Shuts,
-        open: &[(String, String)],
-        now: Instant,
-    ) -> Vec<Effect> {
+    /// windows close.
+    fn closing(&mut self, id: &str, open: &[(String, String)], now: Instant) -> Vec<Effect> {
         let Some(about) = self.attached.get_mut(id) else {
             return Vec::new();
         };
         about.ended.get_or_insert(now);
-        let shuts = |b: &str| shuts(about.block(b).map(|b| b.kind));
-        let windows = open.iter().filter(|(s, b)| s == id && shuts(b));
+        let windows = open.iter().filter(|(s, _)| s == id);
         let shut = windows.map(|(session, block)| Effect::Shut {
             session: session.clone(),
             block: block.clone(),
@@ -725,7 +710,7 @@ impl Sessions {
         match (how, name) {
             (Ok(()), Some(name)) => {
                 let text = format!("ended {name}");
-                let mut effects = self.closing(id, ALL, open, now);
+                let mut effects = self.closing(id, open, now);
                 effects.push(Effect::Forget(id.to_owned()));
                 effects.push(Effect::Say(Said::Done(text)));
                 effects
@@ -1436,22 +1421,11 @@ mod tests {
     }
 
     #[test]
-    fn an_app_s_window_is_closed_with_its_session_and_not_with_one_let_go() {
+    fn an_app_s_window_is_closed_with_its_session() {
         let mut desk = desk();
         desk.app(A, "block:maps");
-        desk.app(B, "block:gimp");
         let effects = desk.take(ended(A));
         assert!(effects.contains(&shut(A, "block:maps")));
-        assert_eq!(
-            desk.take(Event::Detach(B.into())),
-            [shut(B, "block:3"), follow(FOX, &[])]
-        );
-        assert_eq!(desk.windows_of("block:gimp"), [B]);
-        assert_eq!(
-            desk.closed("block:gimp"),
-            [close("block:gimp"), Effect::Unwatch(FOX.into())],
-            "the session keeps no block of a window it lost"
-        );
     }
 
     #[test]

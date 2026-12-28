@@ -113,7 +113,8 @@ impl Row {
     }
 
     fn awaits(&self, name: &str) -> bool {
-        self.locked && self.session.is_none() && !name.is_empty() && self.name == name
+        let free = self.session.is_none() && self.windows.is_empty();
+        self.locked && free && !name.is_empty() && self.name == name
     }
 }
 
@@ -1053,6 +1054,14 @@ impl Workspaces {
         self.move_to(id, to)
     }
 
+    /// A new empty workspace just above the last, which is on its way to be
+    /// somebody's: it goes again unless something opens there now.
+    pub fn add_above_last(&mut self) -> usize {
+        let at = self.rows.len() - 1;
+        self.insert_row(at);
+        at
+    }
+
     /// A new empty workspace at `at`; the ones from there on go one down.
     fn insert_row(&mut self, at: usize) {
         self.rows.insert(at, Row::new());
@@ -1715,6 +1724,27 @@ mod tests {
         assert_eq!(w.host("s:3", "work", None), 3, "both are taken");
         assert_eq!(w.names(), ["work", "", "work", "work", ""]);
         assert_eq!(w.layout().1, 0, "the view stays");
+    }
+
+    #[test]
+    fn a_locked_workspace_that_has_a_window_takes_no_session_by_its_name() {
+        let mut w = Workspaces::with_locked(&["work".into()], &[]);
+        w.focus(1);
+        assert_eq!(w.host("s:1", "work", None), 1);
+        assert_eq!(sessions(&w), [None, Some("s:1"), None]);
+    }
+
+    #[test]
+    fn a_workspace_added_above_the_last_goes_again_unless_a_window_opens_there() {
+        let mut w = with(&[1, 2]);
+        assert_eq!(w.add_above_last(), 1);
+        let there = Place::Workspace(w.ids()[1]);
+        w.open(3, Some(there), Side::Right, false);
+        assert_eq!(w.describe(), "*1 [2] / [3] / ");
+        w.add_above_last();
+        w.focus(1);
+        w.open(4, None, Side::Right, false);
+        assert_eq!(layout(&w), [vec![1, 4, 2], vec![3], vec![]]);
     }
 
     #[test]

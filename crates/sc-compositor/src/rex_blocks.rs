@@ -10,7 +10,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use sc_rex::place::{self, Row, Shown, Want};
+use sc_rex::place::{self, Machine, Row, Shown, Want};
 use sc_rex::proto::{wayland::WINDOW, web::PAGE};
 use sc_rex::sessions::{Event, HERE};
 use sc_rex::verbs::{self, Unmade};
@@ -45,6 +45,8 @@ const AWAY: Duration = Duration::from_secs(2);
 const CLOSES: Duration = Duration::from_secs(3);
 
 const NO_SERVER: &str = "no Rex server here · a plain terminal";
+const NO_WINDOW_BLOCKS: &str =
+    "windows are no blocks here · declare springchick's wayland plugin in Rex's init.lua";
 
 pub(crate) static DESKTOP: LazyLock<Desktop> = LazyLock::new(Desktop::here);
 
@@ -122,8 +124,8 @@ pub(crate) struct Blocks {
     /// The windows a block was asked for, each in a session, by a label.
     windows: BTreeMap<u64, (ToplevelId, String, String)>,
     founding: HashMap<RowId, Founding>,
-    /// The servers to ask for no window's block, until when.
-    refused: HashMap<String, Instant>,
+    /// Until when this machine's server is asked for no window's block.
+    refused: Option<Instant>,
     /// The windows asked to close, their blocks gone.
     shut: HashMap<ToplevelId, Instant>,
     /// What was said and need not be again.
@@ -143,8 +145,8 @@ impl Blocks {
         self.makings.values().any(|m| m.row == row)
     }
 
-    fn lets_be(&self, endpoint: &str, now: Instant) -> bool {
-        self.refused.get(endpoint).is_some_and(|until| now < *until)
+    fn lets_be(&self, now: Instant) -> bool {
+        self.refused.is_some_and(|until| now < until)
     }
 }
 
@@ -236,13 +238,6 @@ fn no_terminal(host: &str, why: &Unmade, plain: bool) -> String {
     }
 }
 
-fn no_window_blocks(host: &str) -> String {
-    format!(
-        "windows are no blocks on {} · declare springchick's wayland plugin in its Rex init.lua",
-        machine(host)
-    )
-}
-
 impl State {
     /// This machine's server, while sessions are made on it.
     fn rex_here(&self) -> Option<String> {
@@ -278,11 +273,33 @@ impl State {
         cut.then(|| about.machine())
     }
 
+    /// The machine of window `id`: this one, but for what another's server
+    /// keeps. A dialog is of the window it belongs to.
+    fn machine_of(&self, id: ToplevelId) -> Machine<'_> {
+        let shown = self.rex_windows.get(&self.dialog_parent(id).unwrap_or(id));
+        let kept = shown.filter(|s| s.kind.portable());
+        let server = kept.and_then(|s| self.rex_endpoint(&s.session));
+        server.map_or(Machine::Here, Machine::of)
+    }
+
+    fn row_machine(&self, row: usize) -> Option<Machine<'_>> {
+        let (rows, _) = self.workspaces.layout();
+        let taken = !rows.get(row)?.is_empty() || self.workspaces.session_at(row).is_some();
+        let server = self.row_server(row).map(Machine::of);
+        server.or(taken.then_some(Machine::Here))
+    }
+
     /// Whether window `id` may go to workspace `row` ([`place::may_go`]).
     pub(crate) fn may_move_to(&self, id: ToplevelId, row: usize) -> bool {
-        let kept = self.rex_windows.get(&id).filter(|s| s.kind.portable());
-        let server = kept.and_then(|s| self.rex_endpoint(&s.session));
-        place::may_go(server, self.row_server(row))
+        place::may_go(self.machine_of(id), self.row_machine(row))
+    }
+
+    /// The workspace for an app of this machine that is asked for on `from`.
+    /// None while the last is being made another machine's.
+    pub(crate) fn own_row(&self, from: usize) -> Option<usize> {
+        let rows = 0..self.workspaces.layout().0.len();
+        let rows: Vec<_> = rows.map(|row| self.row_machine(row)).collect();
+        place::opens_on(Machine::Here, &rows, from)
     }
 
     /// The terminal keybinding, whose own command is `cmd`: a shell in the
@@ -313,12 +330,10 @@ impl State {
     /// Opens a terminal app from the catalog in a block on this machine.
     /// False leaves it to a plain terminal.
     pub(crate) fn rex_app(&mut self, app: App, opening: Opening) -> bool {
-        let row = self.row_for(&opening);
+        let asked = self.row_for(&opening);
+        let row = self.own_row(asked).unwrap_or(asked);
         let here = self.rex_here().filter(|here| Path::new(here).exists());
-        let elsewhere = self
-            .row_server(row)
-            .is_some_and(|s| sc_rex::remote(s).is_some());
-        if here.is_none() || elsewhere || self.row_cut(row).is_some() || !self.term_there() {
+        if here.is_none() || self.row_cut(row).is_some() || !self.term_there() {
             return false;
         }
         self.rex_make(row, What::App(app), opening);
@@ -381,17 +396,23 @@ impl State {
     }
 
     /// Asks for the block once the workspace it goes on has a session. One
-    /// whose workspace is gone goes on the one in view.
+    /// whose workspace is gone goes on the one in view, and an app where one
+    /// asked for there does.
     fn send_making(&mut self, ask: u64) {
+        let Some(making) = self.rex.blocks.makings.get(&ask) else {
+            return;
+        };
+        let app = matches!(making.what, What::App(_));
+        let row = self.workspaces.index_of(making.row);
+        let row = row.unwrap_or(self.workspaces.layout().1);
+        let Some(row) = (if app { self.own_row(row) } else { Some(row) }) else {
+            return;
+        };
+        let id = self.workspaces.ids()[row];
         let Some(making) = self.rex.blocks.makings.get_mut(&ask) else {
             return;
         };
-        let row = self.workspaces.index_of(making.row);
-        let row = row.unwrap_or_else(|| {
-            making.row = self.workspaces.current_id();
-            self.workspaces.layout().1
-        });
-        let id = making.row;
+        making.row = id;
         let session = self.workspaces.session_at(row).map(str::to_owned);
         let here = session.and_then(|id| Some((self.rex.attached.get(&id)?, id)));
         let Some((about, session)) = here else {
@@ -409,7 +430,6 @@ impl State {
             return;
         }
         let (endpoint, host) = (about.endpoint.clone(), about.host.clone());
-        let elsewhere = matches!(making.what, What::App(_)) && host != HERE;
         let make = Make {
             ask: Some(ask),
             key: DESKTOP.key(ask),
@@ -418,7 +438,7 @@ impl State {
             until: Some(Instant::now() + ANSWER),
         };
         making.session = Some(session);
-        if elsewhere || !self.ask_for(&endpoint, make) {
+        if !self.ask_for(&endpoint, make) {
             self.unmade(ask, &host, Unmade::Away);
         }
     }
@@ -492,8 +512,9 @@ impl State {
     /// from another goes back there.
     fn unfounded(&mut self, row: RowId, founding: &Founding, why: Unmade) {
         let lacks = why == Unmade::NoCreator;
-        if !lacks || founding.needs == Some(WINDOW) {
-            self.let_be(&founding.endpoint, &founding.host, &why);
+        let ours = Machine::of(&founding.endpoint) == Machine::Here;
+        if ours && (!lacks || founding.needs == Some(WINDOW)) {
+            self.let_be(&why);
         }
         let makings = self.rex.blocks.makings.iter();
         let here = |m: &Making| m.row == row && m.session.is_none();
@@ -514,17 +535,16 @@ impl State {
         }
     }
 
-    /// Asks the server for no window's block for a while.
-    fn let_be(&mut self, endpoint: &str, host: &str, why: &Unmade) {
-        debug!(%why, endpoint, "a window is no block");
+    /// Asks this machine's server for no window's block for a while.
+    fn let_be(&mut self, why: &Unmade) {
+        debug!(%why, "a window is no block");
         let wait = match why {
             Unmade::NoCreator | Unmade::Refused(_) => REFUSED,
             Unmade::Away | Unmade::Gone => AWAY,
         };
-        let until = Instant::now() + wait;
-        self.rex.blocks.refused.insert(endpoint.to_owned(), until);
+        self.rex.blocks.refused = Some(Instant::now() + wait);
         if *why == Unmade::NoCreator {
-            self.say_once(no_window_blocks(host));
+            self.say_once(NO_WINDOW_BLOCKS.to_owned());
         }
     }
 
@@ -632,9 +652,8 @@ impl State {
         let block = match made {
             Ok(block) => block,
             Err(why) => {
-                if let Some(about) = self.rex.attached.get(&session) {
-                    let (endpoint, host) = (about.endpoint.clone(), about.host.clone());
-                    self.let_be(&endpoint, &host, &why);
+                if self.rex.attached.contains_key(&session) {
+                    self.let_be(&why);
                 }
                 return;
             }
@@ -707,16 +726,18 @@ impl State {
     }
 
     /// What each workspace wants, by its id. A window counts once it has
-    /// drawn, and no more once it was asked to close; so does a workspace
-    /// whose session is ending.
+    /// drawn, and no more once it was asked to close or its workspace's
+    /// session is ending. A dialog is part of the window it belongs to, and
+    /// another machine's session holds none of this one's.
     fn rex_wants(&self) -> Vec<(RowId, Want)> {
         if self.rex.attached.is_empty() && !self.rex.restored {
             return Vec::new();
         }
-        let counts = |id: &ToplevelId| {
-            let tl = self.toplevels.get(*id).and_then(Option::as_ref);
-            tl.is_some_and(|tl| layer_shell::is_mapped(tl.surface.wl_surface()))
-                && !self.rex.blocks.shut.contains_key(id)
+        let counts = |row: usize, id: ToplevelId| {
+            let tl = self.toplevels.get(id).and_then(Option::as_ref);
+            tl.is_some_and(|tl| !tl.dialog && layer_shell::is_mapped(tl.surface.wl_surface()))
+                && !self.rex.blocks.shut.contains_key(&id)
+                && self.may_move_to(id, row)
         };
         let ending = |row| {
             let about = self.rex_at(row).map(|(_, about)| about);
@@ -724,7 +745,7 @@ impl State {
         };
         let (rows, _) = self.workspaces.layout();
         let windows = rows.iter().enumerate().map(|(row, windows)| {
-            let windows = windows.iter().filter(|w| !ending(row) && counts(w));
+            let windows = windows.iter().filter(|w| !ending(row) && counts(row, **w));
             windows.copied().collect()
         });
         let windows: Vec<Vec<ToplevelId>> = windows.collect();
@@ -753,7 +774,7 @@ impl State {
             }
             None => self
                 .rex_here()
-                .filter(|here| self.rex.restored && !self.rex.blocks.lets_be(here, now))
+                .filter(|_| self.rex.restored && !self.rex.blocks.lets_be(now))
                 .map(|here| (here, HERE.to_owned(), Some(WINDOW))),
         };
         if let Some((endpoint, host, needs)) = on {
@@ -768,7 +789,7 @@ impl State {
             return;
         }
         let endpoint = self.rex_endpoint(&session).map(str::to_owned);
-        let Some(endpoint) = endpoint.filter(|on| !blocks.lets_be(on, now)) else {
+        let Some(endpoint) = endpoint.filter(|_| !blocks.lets_be(now)) else {
             return;
         };
         let ask = self.rex.number();
@@ -791,10 +812,19 @@ impl State {
         };
         let endpoint = self.rex_endpoint(&session);
         if endpoint != self.rex_endpoint(&to) {
-            return self.send_back(id);
+            return self.rex_stayed(id);
         }
         if endpoint.is_some_and(|on| !self.rex.attached.is_moving(on, &block)) {
             self.rex_take(Event::Move { session, block, to });
+        }
+    }
+
+    /// The block of window `id` did not go along to another workspace: the
+    /// window goes back to it, but for an app's, which gets another block.
+    pub(crate) fn rex_stayed(&mut self, id: ToplevelId) {
+        match self.is_kept_by_rex(id) {
+            true => self.send_back(id),
+            false => drop(self.rex_windows.remove(&id)),
         }
     }
 
@@ -933,11 +963,11 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_the_wayland_plugin_is_named_with_what_to_do() {
+    fn it_is_said_what_to_do_about_a_server_without_the_wayland_plugin() {
         assert_eq!(
-            no_window_blocks("mtop"),
-            "windows are no blocks on mtop · \
-             declare springchick's wayland plugin in its Rex init.lua"
+            NO_WINDOW_BLOCKS,
+            "windows are no blocks here · \
+             declare springchick's wayland plugin in Rex's init.lua"
         );
     }
 

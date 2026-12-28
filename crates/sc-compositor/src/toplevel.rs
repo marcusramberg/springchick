@@ -1623,6 +1623,9 @@ impl State {
         let Some(id) = self.toplevel_id(surface.wl_surface()) else {
             return;
         };
+        if !crate::layer_shell::is_mapped(surface.wl_surface()) {
+            self.place_dialog(id);
+        }
         if let Some(parent) = self.dialog_parent(id) {
             let parent_app = self.toplevels[parent].as_ref().map(|p| p.app_id.clone());
             if let (Some(tl), Some(app_id)) = (self.toplevels[id].as_mut(), parent_app) {
