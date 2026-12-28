@@ -90,7 +90,7 @@ namespace
             for (const auto& gone : db.deletedObjects()) {
                 const auto at = Clock::serialized(gone.deletionTime);
                 const auto known = deleted.constFind(gone.uuid);
-                if (known == deleted.constEnd() || at < *known) {
+                if (known == deleted.constEnd() || at > *known) {
                     deleted[gone.uuid] = at;
                 }
             }
@@ -196,7 +196,7 @@ namespace
             const auto* group = ours.groups.value(gone.key());
             const bool since = (entry && changed(entry->timeInfo()) > *gone) || (group && changed(group->timeInfo()) > *gone);
             const auto known = ours.deleted.constFind(gone.key());
-            if (!since && (known == ours.deleted.constEnd() || *known > *gone)) {
+            if (!since && (known == ours.deleted.constEnd() || *known < *gone)) {
                 return true;
             }
         }
@@ -247,6 +247,22 @@ namespace
         }
     }
 
+    // Of two deletions KeePassXC goes by the first. What was changed between
+    // them would come back from one device and be deleted by the other for good.
+    void settleDeletions(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        for (auto* db : {&one, &other}) {
+            auto deletions = db->deletedObjects();
+            for (auto& gone : deletions) {
+                for (const auto* known : {&ours, &theirs}) {
+                    gone.deletionTime = std::max(gone.deletionTime, known->deleted.value(gone.uuid, gone.deletionTime));
+                }
+            }
+            db->setDeletedObjects(deletions);
+        }
+    }
+
     // KeePassXC's merge does not say which group is the recycle bin.
     void joinBins(Database& db, Group* second)
     {
@@ -277,6 +293,7 @@ namespace
     void takeIn(Database& db, Database& other)
     {
         settleTies(db, other);
+        settleDeletions(db, other);
         const auto theirBin = other.metadata()->recycleBin() ? other.metadata()->recycleBin()->uuid() : QUuid();
 
         // With no limit, KeePassXC's merge leaves the histories as they are.
@@ -320,14 +337,6 @@ namespace
         }
 
         joinBins(db, ours.groups.value(theirBin));
-
-        // Of two times for one deletion KeePassXC goes by the first and keeps
-        // our own.
-        auto deletions = db.deletedObjects();
-        for (auto& gone : deletions) {
-            gone.deletionTime = std::min(gone.deletionTime, theirs.deleted.value(gone.uuid, gone.deletionTime));
-        }
-        db.setDeletedObjects(deletions);
     }
 
     QJsonObject failed(const QString& why)

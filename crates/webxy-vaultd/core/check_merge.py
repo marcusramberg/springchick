@@ -210,6 +210,24 @@ def deleted(folder):
     check("and does not come back", list(one.passwords()) == ["Shop"], one.passwords())
 
 
+def deleted_twice(folder):
+    one, two, shared = pair(folder)
+    three = Device(folder, "three", shared)
+    tick()
+    one.rm("Bank")
+    for device in (one, two, three):
+        device.sync(shared)
+    for device, what in ((one, "rm"), (three, "change"), (two, "rm")):
+        tick()
+        getattr(device, what)("Recycle Bin/Bank", *(["n"] if what == "change" else []))
+    for device in (one, three, two, one, three, two):
+        got = device.sync(shared)
+    kept = [device.read() for device in (one, two, three)]
+    check("of two deletions the last one counts, for what was changed between them",
+          not got["more"] and not any(read.entries for read in kept), [read.entries for read in kept])
+    check("on every device", not kept[1].but(kept[0]) and not kept[2].but(kept[0]), kept[1].but(kept[0]) + kept[2].but(kept[0]))
+
+
 def bins(folder):
     one, two, shared = pair(folder)
     one.add("Shop", "s")
@@ -394,7 +412,8 @@ def strolls(folder):
         acted[device.name] = int(time.time())
         if rng.random() < 0.3:
             rng.choice(devices).sync(shared)
-    for _ in range(2):
+    # A tie that one device settles last is news to the others once more.
+    for _ in range(3):
         for device in devices:
             device.sync(shared)
     ends = [device.read() for device in devices]
@@ -404,7 +423,7 @@ def strolls(folder):
     check(f"and have nothing more to send ({folder[-1]})", not any(r["more"] for r in rounds), rounds)
 
 
-CASES = [added, changed, deleted, bins, same_second, unlimited, pins, others, rekeyed] + [strolls] * 6
+CASES = [added, changed, deleted, deleted_twice, bins, same_second, unlimited, pins, others, rekeyed] + [strolls] * 6
 if os.environ.get("ONLY"):
     CASES = [case for case in CASES if case.__name__ in os.environ["ONLY"].split()]
 with tempfile.TemporaryDirectory(prefix="vault-merge-") as root, ThreadPoolExecutor(8) as pool:

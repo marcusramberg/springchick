@@ -39,7 +39,16 @@ pub fn token(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(fail(&path, err)),
     }
-    let token = crate::secret().map_err(|e| e.to_string())?;
+    let partial = path.with_extension("new");
+    let begun = fs::read_to_string(&partial).ok();
+    let token = match begun.and_then(|text| crate::remote::token(&text)) {
+        Some(token) => token,
+        None => {
+            let token = crate::secret().map_err(|e| e.to_string())?;
+            private::write(&partial, token.as_bytes()).map_err(|e| fail(&partial, e))?;
+            token
+        }
+    };
     let device = Device::new(crate::seal(&token), SystemTime::now());
     let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let name = device_name(&host, &device.seal);
@@ -49,8 +58,6 @@ pub fn token(
     let _ = fs::remove_file(&card);
     copied
         .map_err(|why| format!("this machine could not be added to the proxy's devices: {why}"))?;
-    let partial = path.with_extension("new");
-    private::write(&partial, token.as_bytes()).map_err(|e| fail(&partial, e))?;
     fs::rename(&partial, &path).map_err(|e| fail(&path, e))?;
     Ok(token)
 }
@@ -112,11 +119,21 @@ mod tests {
     }
 
     #[test]
-    fn a_token_the_proxy_was_never_told_of_is_not_kept() {
+    fn a_token_the_proxy_may_not_know_is_not_used_and_is_the_one_told_next_time() {
         let dir = new_dir("untold");
-        let why = token(&dir, &pin("a"), THERE, |_, _| Err("no way".to_owned()));
+        let mut names = Vec::new();
+        let why = token(&dir, &pin("a"), THERE, |_, to| {
+            names.push(to.to_owned());
+            Err("no way".to_owned())
+        });
         assert!(why.unwrap_err().ends_with("no way"));
         assert!(!held(&dir, &pin("a")).exists());
+        token(&dir, &pin("a"), THERE, |_, to| {
+            names.push(to.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(names[0], names[1]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
