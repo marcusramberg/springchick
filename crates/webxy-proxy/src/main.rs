@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod ca;
+mod devices;
 mod door;
 mod gate;
 mod jar;
@@ -14,7 +15,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hudsucker::certificate_authority::RcgenAuthority;
@@ -415,6 +416,7 @@ struct Args {
 
 const USAGE: &str = "\
 usage: webxy-proxy [--listen ADDRESS:PORT] [--profile NAME] [--state DIR]
+       webxy-proxy device ls|add NAME|remove NAME [--state DIR]
 
 Keeps a browser profile's cookies and site storage for webxy windows.
 
@@ -423,8 +425,14 @@ Keeps a browser profile's cookies and site storage for webxy windows.
   --profile  which profile to serve (default: default). Its name is
              letters, digits, - and _
   --state    where the profiles, the token and the pin are kept (default:
-             ~/.local/state/webxy). A window on another machine is given
-             DIR/token and DIR/pin.
+             ~/.local/state/webxy). DIR/token is for windows on this
+             machine alone.
+
+  device ls           the other machines that may come in, and when each
+                      was last seen
+  device add NAME     let another machine in: prints the token and the pin to
+                      give to webxy there. The token is not shown again.
+  device remove NAME  shut a machine out. What it has open is cut off.
 ";
 
 fn args() -> Result<Args, String> {
@@ -463,8 +471,38 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(out)
 }
 
+/// `webxy-proxy device …`, or nothing when a proxy is to be run.
+fn device(words: &[String]) -> Option<Result<String, String>> {
+    let mut words: Vec<&str> = words.iter().map(String::as_str).collect();
+    if words.first() != Some(&"device") {
+        return None;
+    }
+    words.remove(0);
+    let mut state = store::state_dir();
+    if let Some(at) = words.iter().position(|word| *word == "--state") {
+        if at + 1 == words.len() {
+            return Some(Err("--state needs a value".to_owned()));
+        }
+        state = PathBuf::from(words.remove(at + 1));
+        words.remove(at);
+    }
+    Some(devices::command(&state, &words, SystemTime::now()))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    match device(&words) {
+        Some(Ok(said)) => {
+            print!("{said}");
+            return ExitCode::SUCCESS;
+        }
+        Some(Err(why)) => {
+            eprintln!("webxy-proxy: {why}");
+            return ExitCode::FAILURE;
+        }
+        None => {}
+    }
     let args = match args() {
         Ok(args) => args,
         Err(why) if why.is_empty() => {
@@ -490,6 +528,7 @@ struct Opened {
     authority: ca::Authority,
     door: door::Door,
     token: String,
+    devices: devices::Devices,
     jar: Jar,
     store: Store,
     shelf: Shelf,
@@ -512,10 +551,18 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
     let door =
         door::load_or_make(state).map_err(|e| format!("the proxy's own certificate: {e}"))?;
     let store = Store::open(state, profile).map_err(|e| format!("the profile: {e}"))?;
+    let devices = devices::Devices::at(state);
     let token = {
         let lock = store::exclusive(&state.join("token.lock"));
         let _one_at_a_time = lock.map_err(|e| format!("the token: {e}"))?;
-        secret::load_or_make(state).map_err(|e| format!("the token: {e}"))?
+        let token = if devices.exist() {
+            secret::load_or_make(state)
+        } else {
+            secret::renew(state)
+        };
+        let token = token.map_err(|e| format!("the token: {e}"))?;
+        devices.make().map_err(|e| format!("the devices: {e}"))?;
+        token
     };
     let jar = store.jar()?;
     let shelf = Shelf::open(state, profile).map_err(|e| format!("the storage: {e}"))?;
@@ -524,6 +571,7 @@ fn open(state: &Path, profile: &str) -> Result<Opened, String> {
         authority,
         door,
         token,
+        devices,
         jar,
         store,
         shelf,
@@ -579,6 +627,7 @@ async fn serve(
         authority,
         door,
         token,
+        devices,
         jar,
         store,
         shelf,
@@ -608,7 +657,7 @@ async fn serve(
         listener,
         inner,
         door.config,
-        token,
+        door::Guests::new(token, devices),
         met,
         stopped.clone(),
     ));

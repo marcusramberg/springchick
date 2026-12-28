@@ -301,6 +301,91 @@ async fn nothing_is_answered_in_the_clear_or_without_the_token() {
     tidy(&run.stop().await);
 }
 
+impl Running {
+    fn device(&self, words: &[&str]) -> String {
+        devices::command(&self.dir, words, SystemTime::now()).unwrap()
+    }
+
+    fn add(&self, name: &str) -> Way {
+        let said = self.device(&["add", name]);
+        let token = said.lines().next().unwrap();
+        Way {
+            token: token.strip_prefix("WEBXY_TOKEN=").unwrap().to_owned(),
+            ..self.way(name)
+        }
+    }
+}
+
+async fn asks_the_proxy(way: &Way) -> String {
+    let mut stream = way.open().await.unwrap();
+    let line = request("GET http://webxy.proxy/", "X-Webxy: 1\r\n", "");
+    stream.write_all(&bytes(&line)).await.unwrap();
+    head(&mut stream).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_device_comes_in_by_its_own_token_until_it_is_removed_and_no_other_is_shut_out() {
+    let run = Running::start("devices").await;
+    let (phone, laptop) = (run.add("phone"), run.add("laptop"));
+    for way in [&phone, &laptop] {
+        assert_eq!(status(&asks_the_proxy(way).await), "200");
+    }
+    run.device(&["remove", "phone"]);
+    assert_eq!(status(&asks_the_proxy(&phone).await), "407");
+    assert_eq!(status(&asks_the_proxy(&laptop).await), "200");
+    assert_eq!(status(&asks_the_proxy(&run.way("w1")).await), "200");
+    tidy(&run.stop().await);
+}
+
+#[tokio::test]
+async fn what_a_removed_device_has_open_is_cut_off_and_nothing_else_is() {
+    let run = Running::start("cut").await;
+    let mut phone = run.add("phone").open().await.unwrap();
+    let mut laptop = run.add("laptop").open().await.unwrap();
+    // Past one look of the door's, so an open connection outlives those.
+    let mut byte = [0u8; 1];
+    let quiet = tokio::time::timeout(Duration::from_millis(1500), phone.read(&mut byte)).await;
+    assert!(quiet.is_err(), "cut off before it was removed");
+    run.device(&["remove", "phone"]);
+    let cut = tokio::time::timeout(Duration::from_secs(5), phone.read(&mut byte)).await;
+    assert!(!matches!(cut, Ok(Ok(1..)) | Err(_)), "{cut:?}");
+    let line = request("GET http://webxy.proxy/", "X-Webxy: 1\r\n", "");
+    laptop.write_all(&bytes(&line)).await.unwrap();
+    assert_eq!(status(&head(&mut laptop).await.unwrap()), "200");
+    tidy(&run.stop().await);
+}
+
+#[test]
+fn the_token_other_machines_were_given_is_replaced_once() {
+    let dir = new_dir("renewed");
+    let shared = "ab".repeat(32);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(secret::TOKEN), &shared).unwrap();
+    let first = open(&dir, "default").unwrap().token;
+    assert_ne!(first, shared);
+    assert_eq!(open(&dir, "default").unwrap().token, first);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_device_command_is_not_a_proxy_to_run() {
+    let said = |line: &str| {
+        let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        device(&words)
+    };
+    assert!(said("--listen 127.0.0.1:1").is_none());
+    assert_eq!(
+        said("device ls --state /nowhere"),
+        Some(Ok("no devices\n".to_owned()))
+    );
+    for wrong in ["device", "device rename a", "device add"] {
+        let why = said(wrong).unwrap().unwrap_err();
+        assert_eq!(why, "device takes ls, add NAME or remove NAME", "{wrong}");
+    }
+    let why = said("device ls --state").unwrap().unwrap_err();
+    assert_eq!(why, "--state needs a value");
+}
+
 #[tokio::test]
 async fn the_engine_reaches_a_site_through_its_hosts_relay_and_never_has_the_token() {
     let run = Running::start("relay").await;

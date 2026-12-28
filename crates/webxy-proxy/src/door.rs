@@ -16,6 +16,7 @@ use tokio_rustls::TlsAcceptor;
 use webxy_way::server::{self, Identity};
 use webxy_way::Pin;
 
+use crate::devices::Devices;
 use crate::lock;
 use crate::store::{exclusive, write_private};
 
@@ -24,6 +25,7 @@ const KEY: &str = "tls.key";
 pub use webxy_state::PIN;
 
 const GREETS: Duration = Duration::from_secs(10);
+const LOOKS: Duration = Duration::from_secs(1);
 
 pub struct Door {
     pub config: Arc<ServerConfig>,
@@ -74,6 +76,60 @@ impl Met {
     }
 }
 
+/// Who may come in: this machine, by its token, and the devices as their
+/// folder has them now.
+pub struct Guests {
+    token: String,
+    devices: Devices,
+    seals: watch::Sender<HashMap<String, String>>,
+}
+
+impl Guests {
+    pub fn new(token: String, devices: Devices) -> Self {
+        Self {
+            token,
+            devices,
+            seals: watch::Sender::default(),
+        }
+    }
+
+    fn look(&self) {
+        self.seals.send_if_modified(|seals| {
+            // Read under the lock, or an older look could replace a newer one.
+            let Ok(now) = self.devices.seals() else {
+                return false;
+            };
+            let changed = *seals != now;
+            *seals = now;
+            changed
+        });
+    }
+
+    /// The window, and the seal of its device's token when it has one.
+    fn greeted(&self, line: &str) -> Option<(String, Option<String>)> {
+        if let Some(window) = webxy_way::greeted(line, &self.token) {
+            return Some((window, None));
+        }
+        let shown = line.split(' ').nth(2)?;
+        let window = webxy_way::greeted(line, shown)?;
+        self.look();
+        let seal = webxy_way::seal(shown);
+        let name = self.seals.borrow().get(&seal).cloned()?;
+        self.devices.saw(&name);
+        Some((window, Some(seal)))
+    }
+
+    async fn removed(&self, seal: Option<String>) {
+        let mut seals = self.seals.subscribe();
+        if let Some(seal) = seal {
+            // An error is a sender that is gone, which `self` still holds.
+            let _ = seals.wait_for(|all| !all.contains_key(&seal)).await;
+        } else {
+            std::future::pending().await
+        }
+    }
+}
+
 struct Carried {
     met: Met,
     from: SocketAddr,
@@ -100,12 +156,13 @@ pub async fn answer(
     listener: TcpListener,
     inner: SocketAddr,
     door: Arc<ServerConfig>,
-    token: String,
+    guests: Guests,
     met: Met,
     mut stop: watch::Receiver<bool>,
 ) {
     let acceptor = TlsAcceptor::from(door);
-    let token: Arc<str> = token.into();
+    let guests = Arc::new(guests);
+    let mut look = tokio::time::interval(LOOKS);
     loop {
         let tcp = tokio::select! {
             got = listener.accept() => match got {
@@ -115,9 +172,13 @@ pub async fn answer(
                     continue;
                 }
             },
+            _ = look.tick() => {
+                guests.look();
+                continue;
+            }
             _ = stop.changed() => return,
         };
-        let (acceptor, token, met) = (acceptor.clone(), Arc::clone(&token), met.clone());
+        let (acceptor, guests, met) = (acceptor.clone(), Arc::clone(&guests), met.clone());
         tokio::spawn(async move {
             let _ = tcp.set_nodelay(true);
             let Ok(Ok(mut tls)) = timeout(GREETS, acceptor.accept(tcp)).await else {
@@ -125,8 +186,8 @@ pub async fn answer(
             };
             let line = timeout(GREETS, server::greeting_of(&mut tls)).await;
             let window = line.ok().flatten();
-            let window = window.and_then(|line| webxy_way::greeted(&line, &token));
-            let Some(window) = window else {
+            let window = window.and_then(|line| guests.greeted(&line));
+            let Some((window, seal)) = window else {
                 let _ = tls.write_all(&refusal()).await;
                 let _ = tls.shutdown().await;
                 return;
@@ -141,7 +202,10 @@ pub async fn answer(
             // Before a byte goes inward, and gone before the port is free.
             lock(&met.0).insert(from, window);
             let _carried = Carried { met, from };
-            let _ = tokio::io::copy_bidirectional(&mut tls, &mut inward).await;
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut tls, &mut inward) => {}
+                () = guests.removed(seal) => {}
+            }
         });
     }
 }
