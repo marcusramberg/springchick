@@ -357,6 +357,8 @@ pub(crate) struct State {
     pub clipboard_unit: Option<resources::AppCgroup>,
     /// Pointer press held on a client surface.
     pub pointer_grab: bool,
+    /// The pointer carries a client's drag and drop.
+    pub dragging: bool,
     /// False under winit, where the host draws the cursor.
     pub cursor_overlay: bool,
     /// Off until a pointer device moves; a touch-down hides it again.
@@ -860,6 +862,7 @@ impl State {
             bar_candidate: None,
             clipboard_unit: None,
             pointer_grab: false,
+            dragging: false,
             cursor_overlay: false,
             cursor_visible: false,
             popup_grabs: std::collections::HashSet::new(),
@@ -1030,6 +1033,10 @@ impl State {
     /// Drop every in-flight gesture without acting on it (e.g. the session
     /// locked mid-gesture). Client slots are dropped too.
     pub(crate) fn cancel_gestures(&mut self) {
+        // The release that would end it is no longer passed on.
+        if self.dragging {
+            crate::touch::take_from_client(self, crate::pip::DragInput::Pointer);
+        }
         self.pointer_down = false;
         self.pointer_grab = false;
         self.gesture_slot = None;

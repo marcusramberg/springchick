@@ -3,7 +3,8 @@
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::{PopupKind, PopupManager};
-use smithay::input::pointer::PointerHandle;
+use smithay::input::dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source};
+use smithay::input::pointer::{Focus, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -12,7 +13,7 @@ use smithay::reexports::wayland_server::protocol::wl_buffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
-use smithay::utils::{IsAlive, Rectangle, Serial};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     with_states, CompositorClientState, CompositorHandler, CompositorState,
@@ -369,8 +370,47 @@ impl PrimarySelectionHandler for State {
     }
 }
 
-// No server-initiated DnD; the default cancels the source.
-impl WaylandDndGrabHandler for State {}
+impl WaylandDndGrabHandler for State {
+    // shortcut: the drag's icon is not drawn, and a finger drags nothing.
+    fn dnd_requested<S: Source>(
+        &mut self,
+        source: S,
+        _icon: Option<WlSurface>,
+        seat: Seat<Self>,
+        serial: Serial,
+        by: GrabType,
+    ) {
+        let pointer = seat.get_pointer().filter(|_| by == GrabType::Pointer);
+        let press = pointer.and_then(|p| Some((p.grab_start_data()?, p)));
+        let Some((press, pointer)) = press.filter(|_| !self.session_lock.is_locked()) else {
+            source.cancel();
+            return;
+        };
+        self.dragging = true;
+        let drag = DnDGrab::new_pointer(&self.dh, press, source, seat);
+        pointer.set_grab(self, drag, serial, Focus::Keep);
+        // The pointer may be where it is let go already, and smithay offers it
+        // to a window on motion only. GTK 3 takes it at the second one.
+        crate::touch::pointer_again(self);
+        crate::touch::pointer_again(self);
+    }
+}
+
+impl DndGrabHandler for State {
+    fn dropped(
+        &mut self,
+        _: Option<DndTarget<'_, Self>>,
+        _: bool,
+        _: Seat<Self>,
+        _: Point<f64, Logical>,
+    ) {
+        self.dragging = false;
+    }
+
+    fn cancelled(&mut self, _: Seat<Self>, _: Point<f64, Logical>) {
+        self.dragging = false;
+    }
+}
 
 impl OutputHandler for State {}
 

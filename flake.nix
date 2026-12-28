@@ -103,6 +103,7 @@
           vm-outputs-multi = import ./nix/vm-outputs-multi-test.nix { inherit self pkgs; };
           vm-portal = import ./nix/vm-portal-test.nix { inherit self pkgs; };
           vm-pointer = import ./nix/vm-pointer-test.nix { inherit self pkgs; };
+          vm-drag = import ./nix/vm-drag-test.nix { inherit self pkgs; };
           vm-card-mask = import ./nix/vm-card-mask-test.nix { inherit self pkgs; };
           vm-osk-password = import ./nix/vm-osk-password-test.nix { inherit self pkgs; };
           vm-osk-card = import ./nix/vm-osk-card-test.nix { inherit self pkgs; };

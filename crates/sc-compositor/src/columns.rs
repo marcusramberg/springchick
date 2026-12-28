@@ -809,19 +809,20 @@ impl State {
             return true;
         }
         let front = ui_state::desired_focus(&self.ui);
-        let hit = self
-            .columns
-            .iter()
-            .find(|(t, r)| Some(*t) != front && r.contains(x, y))
-            .map(|(t, _)| *t);
-        match hit {
-            Some(tid) => {
+        match self.column_under(x, y).filter(|(t, _)| Some(*t) != front) {
+            Some((tid, _)) => {
                 self.raise_toplevel_centered(tid, true);
                 self.needs_render = true;
                 true
             }
             None => false,
         }
+    }
+
+    /// The window tiled there, and its top left corner.
+    pub(crate) fn column_under(&self, x: f32, y: f32) -> Option<(ToplevelId, (f64, f64))> {
+        let (tid, r) = self.columns.iter().find(|(_, r)| r.contains(x, y))?;
+        Some((*tid, (f64::from(r.x), f64::from(r.y))))
     }
 
     /// True where a wide output shows something other than the focused

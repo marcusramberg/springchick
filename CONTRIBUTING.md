@@ -136,7 +136,7 @@ nix build .#checks.aarch64-linux.vm-lock -L      # ext-session-lock (swaylock)
 The rest follow the same pattern: `vm-arrange` (arrange mode), `vm-icon-menu`
 (icon menu, multiple windows), `vm-library` (app library), `vm-capture`
 (screencopy, with grim as the oracle), `vm-portal` (file chooser fit),
-`vm-pointer` (USB mouse), `vm-outputs` (wlr-output-management, with
+`vm-pointer` (USB mouse), `vm-drag` (drag and drop between two apps), `vm-outputs` (wlr-output-management, with
 wlr-randr), `vm-outputs-multi` (two vkms screens: switching the main one,
 hotplug), `vm-sc-lock` (sc-lock: blank, PIN, keyboard,
 restart) and `vm-card-mask` (rounded mask on a viewported client). Each

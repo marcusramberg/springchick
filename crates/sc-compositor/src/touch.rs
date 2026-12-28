@@ -105,7 +105,11 @@ fn root_under(state: &State, x: f32, y: f32) -> Option<Target> {
         // Beside the focused column the shell takes the press: another
         // column to focus, or the rail.
         if !bar && state.beside_focused_column(x, y) {
-            return None;
+            let column = state.dragging.then(|| state.column_under(x, y));
+            return column.flatten().and_then(|(tid, origin)| {
+                let surface = state.toplevels[tid].as_ref()?.surface.wl_surface();
+                Some(Target::at(surface.clone(), origin, state.dpi))
+            });
         }
         if let Some(Some(tl)) = state.toplevels.get(*toplevel) {
             let (ox, oy) = state.app_origin();
@@ -423,6 +427,12 @@ pub fn pointer_motion(state: &mut State, x: f32, y: f32, time: InputTime) {
     }
     let (x, y) = to_view(state, x, y);
     pointer_motion_view(state, x, y, time);
+}
+
+/// Tells whatever is under the pointer that it is there, as if it had moved.
+pub(crate) fn pointer_again(state: &mut State) {
+    let (x, y) = cursor_pos(state);
+    pointer_motion_view(state, x, y, InputTime::now());
 }
 
 fn pointer_motion_view(state: &mut State, x: f32, y: f32, time: InputTime) {
