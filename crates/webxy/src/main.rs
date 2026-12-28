@@ -1990,10 +1990,12 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     bar.append(&field);
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    column.append(&bar);
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    head.append(&bar);
     let label = gtk::Label::builder().wrap(true).xalign(0.0).build();
     label.add_css_class("webxy-notice");
-    column.append(&label);
+    head.append(&label);
+    column.append(&head);
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2001,6 +2003,33 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     page.set_overflow(gtk::Overflow::Hidden);
     page.append(&view);
     column.append(&page);
+
+    view.connect_enter_fullscreen(glib::clone!(
+        #[weak]
+        head,
+        #[weak]
+        page,
+        #[upgrade_or]
+        false,
+        move |_| {
+            head.set_visible(false);
+            page.add_css_class("fullscreen");
+            false
+        }
+    ));
+    view.connect_leave_fullscreen(glib::clone!(
+        #[weak]
+        head,
+        #[weak]
+        page,
+        #[upgrade_or]
+        false,
+        move |_| {
+            head.set_visible(true);
+            page.remove_css_class("fullscreen");
+            false
+        }
+    ));
 
     let window = gtk::ApplicationWindow::builder()
         .application(&app)

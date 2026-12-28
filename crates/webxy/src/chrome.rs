@@ -156,6 +156,10 @@ label.webxy-notice {{
   background: {surface};
   border-radius: {corner}px {corner}px 0 0;
 }}
+.webxy-page.fullscreen {{
+  background: #000000;
+  border-radius: 0;
+}}
 "
     )
 }

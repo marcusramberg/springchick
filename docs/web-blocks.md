@@ -233,6 +233,11 @@ folder until the next host of the profile on that machine puts it back, and
 is lost if another machine puts its storage back first or the machine
 restarts.
 
+### Video
+
+A page that asks for the whole screen gets it without the address field and
+the notices.
+
 ### What comes from outside, and what was weighed and left
 
 The code's comments do not repeat this document. What its tests cannot
