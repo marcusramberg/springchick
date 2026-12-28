@@ -14,8 +14,8 @@ use crate::{proto, Control};
 const APART: Duration = Duration::from_millis(20);
 
 /// Welcomes, then sends an event and `answer`'s payload or error for every
-/// request, and after it the events it has under `then`. With no answer it
-/// hangs up.
+/// request, and after it the events it has under `then`, the first of them
+/// `ahead` counted as sent before it. With no answer it hangs up.
 pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>) {
     let mut ws = tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
         response.headers_mut().insert(
@@ -45,7 +45,8 @@ pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>
             then = response["then"].take();
             response["type"] = "response".into();
             response["id"] = msg["id"].clone();
-            response["seq"] = seq.into();
+            let ahead = response["ahead"].take().as_u64().unwrap_or(0);
+            response["seq"] = (seq + ahead).into();
             vec![
                 json!({"type": "event", "seq": seq, "payload": {"type": "noise"}}),
                 response,

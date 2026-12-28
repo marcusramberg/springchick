@@ -504,7 +504,8 @@ impl Watcher {
             }
             let server = self.server.as_ref();
             let due = self.owed.sessions.values().flatten().min().copied();
-            let settles = server.and_then(|joined| joined.sessions.settles());
+            let settles = server.map(|joined| &joined.sessions);
+            let settles = settles.filter(|s| s.caught_up()).and_then(|s| s.settles());
             let sooner = due.filter(|_| server.is_some()).into_iter().chain(settles);
             let until = sooner.fold(beat, Instant::min);
             let socket = server.map(|joined| &joined.socket);
@@ -710,7 +711,7 @@ impl Watcher {
             }
         }
         let settles = joined.sessions.settles();
-        if settles.is_none_or(|at| at <= Instant::now()) {
+        if joined.sessions.caught_up() && settles.is_none_or(|at| at <= Instant::now()) {
             joined.tell(&self.told, self.owed.made);
         }
         false
@@ -818,6 +819,62 @@ mod tests {
         };
         watch.ask(Ask::Make(Box::new(make))).unwrap();
         (watch, told, asked)
+    }
+
+    #[test]
+    fn a_block_is_told_with_its_maker_though_the_view_comes_before_the_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let (stream, _) = server.accept().unwrap();
+            let info = json!({"label": "asked:7"});
+            let client = json!({"client_id": "client:1", "info": info});
+            let of_session = |kind: &str, fields: Value| {
+                json!({"type": "session_event", "payload": {
+                    "session_id": "session:a",
+                    "event": {"type": kind, "payload": fields},
+                }})
+            };
+            let owned = json!({"block_id": "block:1", "owner": "client:1", "reason": "create"});
+            let late = [
+                json!({"type": "client_joined", "payload": {"client": client}}),
+                of_session("block_created", json!({"block_id": "block:1"})),
+                of_session("block_owner_changed", owned),
+            ];
+            let mut views = 0;
+            sc_rex::fake::serve(stream, |msg| {
+                Some(match msg["method"].as_str().unwrap() {
+                    "session.attach_all" => {
+                        let listed = json!({"session_id": "session:a", "label": "x"});
+                        json!({"payload": {"sessions": [listed]}})
+                    }
+                    "session.list_clients" if views == 1 => {
+                        json!({"payload": {}, "then": [of_session("block_created", json!({}))]})
+                    }
+                    "session.view" => {
+                        views += 1;
+                        let mut view = json!({"session_id": "session:a", "revision": views});
+                        if views != 2 {
+                            return Some(json!({"payload": view}));
+                        }
+                        let block =
+                            json!({"block_id": "block:1", "creator_name": "x", "ui": ["terminal"]});
+                        view["windows"] = json!([{"layers": [{"blocks": [block]}]}]);
+                        json!({"payload": view, "ahead": late.len(), "then": late})
+                    }
+                    _ => json!({"payload": {}}),
+                })
+            });
+        });
+        let (news, told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        let follow = sessions::Ask::Follow(vec!["session:a".into()]);
+        watch.ask(Ask::Session(follow)).unwrap();
+        let has = |s: &Seen| s.blocks.get("session:a").is_some_and(|b| !b.is_empty());
+        let first = seen(&told, has).unwrap();
+        let maker = first.makers.get("block:1");
+        assert_eq!(maker.map(String::as_str), Some("asked:7"));
     }
 
     /// The next answer to an ask, `None` when the watch ends without one.

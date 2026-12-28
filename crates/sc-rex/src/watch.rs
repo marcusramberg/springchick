@@ -314,6 +314,14 @@ impl Server {
         self.closed.values().max().map(|at| *at + BETWEEN)
     }
 
+    /// Whether every event from before the last views has come: a view can
+    /// overtake them, and they say who made the blocks it has. [`Self::seen`]
+    /// is told no sooner.
+    pub fn caught_up(&self) -> bool {
+        let mut read = self.sessions.values().filter_map(|s| s.blocks.as_ref());
+        read.all(|(_, at)| *at <= self.seq)
+    }
+
     /// What [`Self::seen`] gave was told.
     pub fn told(&mut self) {
         self.closed.clear();
