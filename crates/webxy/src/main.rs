@@ -10,6 +10,7 @@ mod host;
 mod kept;
 mod link;
 mod notes;
+mod pip;
 mod vault;
 mod wire;
 
@@ -1667,6 +1668,10 @@ struct Drawn {
     server: String,
     asked: String,
     reporting: Option<Rc<RefCell<block::Reporting>>>,
+    /// Kept as long as a window uses it: a popup may outlive the page that opened it.
+    content: webkit::UserContentManager,
+    float: gtk::Button,
+    pip: glib::WeakRef<gtk::Window>,
 }
 
 #[derive(Default)]
@@ -1771,6 +1776,9 @@ fn farewell(id: wire::Window) {
     };
     if let Some(reporting) = &drawn.reporting {
         settle(id, &drawn.view, reporting, false);
+    }
+    if let Some(pip) = drawn.pip.upgrade() {
+        pip.destroy();
     }
     say(&wire::Said::End { id });
 }
@@ -1942,6 +1950,70 @@ fn main() -> ExitCode {
     draw(near, data)
 }
 
+fn show_proxy_who_asks(view: &webkit::WebView, near: Near) {
+    view.connect_authenticate(move |_, request| {
+        let host = request.host().unwrap_or_default();
+        if !proxy_asks(request.is_for_proxy(), &host, request.port(), &near.address) {
+            return false;
+        }
+        if request.is_retry() {
+            // Asking again would not end.
+            request.cancel();
+            return true;
+        }
+        request.authenticate(Some(&webkit::Credential::new(
+            &near.name,
+            &near.secret,
+            webkit::CredentialPersistence::ForSession,
+        )));
+        true
+    });
+}
+
+/// A popup's page has the handlers of the page that opened it, and the engine
+/// does not say whose video it was.
+fn played(content: &webkit::UserContentManager) {
+    let shared: Vec<_> = STAGE.with_borrow(|stage| {
+        let all = stage.windows.values();
+        let shared = all.filter(|drawn| drawn.content == *content);
+        shared.map(|w| (w.view.clone(), w.float.clone())).collect()
+    });
+    for (view, float) in shared {
+        pip::has_played(&view, move |played| {
+            if played {
+                float.set_visible(true);
+            }
+        });
+    }
+}
+
+fn close_pip(id: wire::Window) -> bool {
+    let pip = STAGE.with_borrow(|stage| stage.windows.get(&id)?.pip.upgrade());
+    pip.map(|pip| pip.close()).is_some()
+}
+
+/// A page has one video out at a time.
+fn open_pip(id: wire::Window, opener: &webkit::WebView) -> Option<webkit::WebView> {
+    close_pip(id);
+    let (app, near) = STAGE.with_borrow(|stage| {
+        let set = stage.set.as_ref()?;
+        Some((set.app.clone(), set.near.clone()))
+    })?;
+    let (window, view) = pip::window(&app, opener, move || {
+        let page = STAGE.with_borrow(|stage| stage.windows.get(&id).map(|w| w.window.clone()));
+        if let Some(page) = page {
+            page.present();
+        }
+    });
+    show_proxy_who_asks(&view, near);
+    STAGE.with_borrow(|stage| {
+        if let Some(drawn) = stage.windows.get(&id) {
+            drawn.pip.set(Some(&window));
+        }
+    });
+    Some(view)
+}
+
 fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
     let set = STAGE.with_borrow(|stage| {
         let set = stage.set.as_ref()?;
@@ -1955,16 +2027,16 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     let Some((app, network, context, near)) = set else {
         return say(&wire::Said::End { id });
     };
-    let scripts = webkit::UserContentManager::new();
+    let content = pip::content(played);
     let view = webkit::WebView::builder()
-        .user_content_manager(&scripts)
+        .user_content_manager(&content)
         .network_session(&network)
         .web_context(&context)
         .vexpand(true)
         .hexpand(true)
         .build();
-    let has_vault = vault::serve(&scripts).then_some(scripts);
-    let (window, field) = frame(id, &app, near, &view, has_vault, block);
+    let has_vault = vault::serve(&content);
+    let (window, field) = frame(id, &app, near, &view, content, has_vault, block);
     let to = if block {
         block::page_url(url)
     } else {
@@ -1993,18 +2065,20 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
 /// The view a script's `window.open` gets. Only a related view has the page
 /// that opened it as its `window.opener`, which a login's popup answers to.
 fn open_popup(from: wire::Window, opener: &webkit::WebView) -> Option<webkit::WebView> {
-    let (id, app, near) = STAGE.with_borrow_mut(|stage| {
+    let (id, app, near, content) = STAGE.with_borrow_mut(|stage| {
         let set = stage.set.as_ref()?;
         let (app, near) = (set.app.clone(), set.near.clone());
+        let content = stage.windows.get(&from)?.content.clone();
         stage.popups += 1;
-        Some((wire::POPUPS + stage.popups, app, near))
+        Some((wire::POPUPS + stage.popups, app, near, content))
     })?;
     let view = webkit::WebView::builder()
         .related_view(opener)
         .vexpand(true)
         .hexpand(true)
         .build();
-    let (window, _) = frame(id, &app, near, &view, vault::scripts(from), false);
+    let has_vault = vault::serves(from);
+    let (window, _) = frame(id, &app, near, &view, content, has_vault, false);
     view.connect_ready_to_show(glib::clone!(
         #[weak]
         window,
@@ -2033,12 +2107,14 @@ fn open_popup(from: wire::Window, opener: &webkit::WebView) -> Option<webkit::We
     Some(view)
 }
 
+/// `content` is what the page is served by, which for a popup is not the view's own.
 fn frame(
     id: wire::Window,
     app: &gtk::Application,
     near: Near,
     view: &webkit::WebView,
-    has_vault: Option<webkit::UserContentManager>,
+    content: webkit::UserContentManager,
+    has_vault: bool,
     block: bool,
 ) -> (gtk::ApplicationWindow, gtk::Entry) {
     view.connect_web_process_terminated(|view, why| {
@@ -2046,23 +2122,7 @@ fn frame(
         let at = view.uri().unwrap_or_default();
         view.load_alternate_html(&ended_page(over), &at, None);
     });
-    view.connect_authenticate(move |_, request| {
-        let host = request.host().unwrap_or_default();
-        if !proxy_asks(request.is_for_proxy(), &host, request.port(), &near.address) {
-            return false;
-        }
-        if request.is_retry() {
-            // Asking again would not end.
-            request.cancel();
-            return true;
-        }
-        request.authenticate(Some(&webkit::Credential::new(
-            &near.name,
-            &near.secret,
-            webkit::CredentialPersistence::ForSession,
-        )));
-        true
-    });
+    show_proxy_who_asks(view, near);
 
     let theme = sc_config::load().theme;
     view.set_background_color(&chrome::rgba(chrome::page_ground(HOME, &theme)));
@@ -2070,6 +2130,8 @@ fn frame(
     let back = chrome::button(chrome::Icon::Back, "Back");
     let forward = chrome::button(chrome::Icon::Forward, "Forward");
     let reload = chrome::button(chrome::Icon::Reload, "Reload");
+    let float = chrome::button(chrome::Icon::Float, "Picture-in-picture (Alt+P)");
+    float.set_visible(false);
     let field = gtk::Entry::builder()
         .hexpand(true)
         .valign(gtk::Align::Center)
@@ -2084,17 +2146,20 @@ fn frame(
     bar.append(&forward);
     bar.append(&reload);
     bar.append(&field);
+    bar.append(&float);
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    column.append(&bar);
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    head.append(&bar);
     let label = gtk::Label::builder().wrap(true).xalign(0.0).build();
     label.add_css_class("webxy-notice");
-    column.append(&label);
+    head.append(&label);
+    column.append(&head);
     let vault = vault::Panel::new(id, &column);
     bar.append(vault.key());
     let whole = vault.widget().clone();
-    if let Some(scripts) = has_vault {
-        vault::install(id, scripts, view, vault);
+    if has_vault {
+        vault::install(id, view, vault);
     }
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
@@ -2103,6 +2168,37 @@ fn frame(
     page.set_overflow(gtk::Overflow::Hidden);
     page.append(view);
     column.append(&page);
+
+    view.connect_enter_fullscreen(glib::clone!(
+        #[weak]
+        head,
+        #[weak]
+        page,
+        #[upgrade_or]
+        false,
+        move |view| {
+            if vault::is_asking(id) {
+                vault::keep_small(view);
+                return true;
+            }
+            head.set_visible(false);
+            page.add_css_class("fullscreen");
+            false
+        }
+    ));
+    view.connect_leave_fullscreen(glib::clone!(
+        #[weak]
+        head,
+        #[weak]
+        page,
+        #[upgrade_or]
+        false,
+        move |_| {
+            head.set_visible(true);
+            page.remove_css_class("fullscreen");
+            false
+        }
+    ));
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -2168,11 +2264,16 @@ fn frame(
         back,
         #[weak]
         forward,
+        #[weak]
+        float,
         move |view, event| {
             back.set_sensitive(view.can_go_back());
             forward.set_sensitive(view.can_go_forward());
             if event == webkit::LoadEvent::Started {
                 show_asked(id, "");
+            }
+            if event == webkit::LoadEvent::Committed {
+                float.set_visible(false);
             }
         }
     ));
@@ -2189,7 +2290,13 @@ fn frame(
         let view = values.first()?.get::<webkit::WebView>().ok()?;
         let mut action = values.get(1)?.get::<webkit::NavigationAction>().ok()?;
         if action.navigation_type() != webkit::NavigationType::LinkClicked {
-            let popup = open_popup(id, &view).map(|view| view.upcast::<gtk::Widget>());
+            let asked = action.request().and_then(|request| request.uri());
+            let opened = if asked.as_deref().is_some_and(pip::asked) {
+                open_pip(id, &view)
+            } else {
+                open_popup(id, &view)
+            };
+            let popup = opened.map(|view| view.upcast::<gtk::Widget>());
             return Some(popup.to_value());
         }
         let asked = action.request().and_then(|request| request.uri());
@@ -2241,6 +2348,21 @@ fn frame(
             move |view| settle(id, view, &reporting, false)
         ));
     }
+
+    let turn = glib::clone!(
+        #[weak]
+        view,
+        move || {
+            if !close_pip(id) {
+                pip::ask(&view);
+            }
+        }
+    );
+    float.connect_clicked(glib::clone!(
+        #[strong]
+        turn,
+        move |_| turn()
+    ));
 
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Global);
@@ -2296,6 +2418,7 @@ fn frame(
             say(&wire::Said::New { id, url: None });
         }),
     );
+    key("<Alt>p", Box::new(turn));
     window.add_controller(keys);
     window.connect_close_request(move |_| {
         farewell(id);
@@ -2310,6 +2433,9 @@ fn frame(
             server: String::new(),
             asked: String::new(),
             reporting,
+            content,
+            float,
+            pip: glib::WeakRef::new(),
         };
         stage.windows.insert(id, drawn);
     });

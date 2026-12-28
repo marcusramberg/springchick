@@ -485,7 +485,7 @@ impl State {
         };
         // A block's place is its session's to say.
         let block = tl.opening == Opening::WithSession || self.is_kept_by_rex(id);
-        if to.by == Origin::Window(id) || block {
+        if to.by == Origin::Window(id) || block || self.pip(id) {
             return false;
         }
         let from = self.asked_from(&to);

@@ -99,8 +99,6 @@ struct All {
     open: HashMap<Window, Open>,
     forms: HashMap<Window, Forms>,
     marks: Marks,
-    /// Kept as long as a window uses it: a popup may outlive the page that opened it.
-    scripts: HashMap<Window, webkit::UserContentManager>,
 }
 
 thread_local! {
@@ -144,6 +142,22 @@ fn close(window: Window, said: &str) {
     }
 }
 
+/// A page that is refused the whole screen goes on as if it had it.
+pub fn keep_small(view: &webkit::WebView) {
+    let leave = "document.exitFullscreen()";
+    view.evaluate_javascript(
+        leave,
+        Some(WORLD),
+        None,
+        gtk::gio::Cancellable::NONE,
+        |_| {},
+    );
+}
+
+pub fn is_asking(window: Window) -> bool {
+    ALL.with_borrow(|all| all.open.contains_key(&window))
+}
+
 fn cancel(window: Window) {
     close(window, &refused(NOT_ALLOWED));
 }
@@ -158,13 +172,11 @@ pub fn closed(window: Window) {
         all.panels.remove(&window);
         all.forms.remove(&window);
         all.marks.forget(window);
-        all.scripts.remove(&window);
     });
 }
 
-/// What a page that `window` opens is served by, if the vault serves `window`.
-pub fn scripts(window: Window) -> Option<webkit::UserContentManager> {
-    ALL.with_borrow(|all| all.scripts.get(&window).cloned())
+pub fn serves(window: Window) -> bool {
+    ALL.with_borrow(|all| all.panels.contains_key(&window))
 }
 
 /// Gives the page that `view` now shows a mark, in the world that the page cannot reach.
@@ -319,18 +331,34 @@ fn heard_form(said: &str) {
     }
 }
 
+fn not_asked(back: Back) {
+    if let Back::Page {
+        reply: to, context, ..
+    } = back
+    {
+        reply(&to, &context, &refused(NOT_ALLOWED));
+    }
+}
+
+fn site(window: Window) -> Option<String> {
+    origin(&panel(window)?.view.upgrade()?.uri()?)
+}
+
 fn ask(window: Window, said: &Said, back: Back) {
-    let not_asked = |back: Back| {
-        if let Back::Page {
-            reply: to, context, ..
-        } = back
-        {
-            reply(&to, &context, &refused(NOT_ALLOWED));
-        }
-    };
-    let Some(line) = asks(said) else {
+    let (Some(line), Some(panel)) = (asks(said), panel(window)) else {
         return not_asked(back);
     };
+    let asked_on = site(window);
+    panel.with_bar(move || {
+        if site(window) == asked_on {
+            send(window, &line, back);
+        } else {
+            not_asked(back);
+        }
+    });
+}
+
+fn send(window: Window, line: &str, back: Back) {
     let stream = socket().and_then(|path| UnixStream::connect(path).ok());
     let Some((mut stream, hears)) = stream.and_then(|s| Some((s.try_clone().ok()?, s))) else {
         if !matches!(back, Back::Offer) {
@@ -429,13 +457,7 @@ pub fn serve(scripts: &webkit::UserContentManager) -> bool {
     true
 }
 
-/// `scripts` are what `view`'s page is served by, which for a popup are not the view's own.
-pub fn install(
-    window: Window,
-    scripts: webkit::UserContentManager,
-    view: &webkit::WebView,
-    panel: Panel,
-) {
+pub fn install(window: Window, view: &webkit::WebView, panel: Panel) {
     panel.view.set(Some(view));
     view.connect_load_changed(move |view, event| {
         if event != webkit::LoadEvent::Committed {
@@ -463,10 +485,7 @@ pub fn install(
             fill(window);
         }
     });
-    ALL.with_borrow_mut(|all| {
-        all.panels.insert(window, panel);
-        all.scripts.insert(window, scripts);
-    });
+    ALL.with_borrow_mut(|all| all.panels.insert(window, panel));
 }
 
 #[cfg(test)]

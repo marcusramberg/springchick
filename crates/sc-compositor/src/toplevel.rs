@@ -27,6 +27,16 @@ use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin
 use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
 
+pub(crate) fn title_of(surface: &WlSurface) -> String {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
+    })
+    .unwrap_or_default()
+}
+
 impl State {
     pub(crate) fn handle_return_home(&mut self) {
         // End any keyboard switch, or releasing the modifier would commit a card
@@ -107,13 +117,7 @@ impl State {
         let Some(Some(tl)) = self.toplevels.get(tid) else {
             return String::new();
         };
-        smithay::wayland::compositor::with_states(tl.surface.wl_surface(), |states| {
-            states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
-        })
-        .unwrap_or_default()
+        title_of(tl.surface.wl_surface())
     }
 
     /// Front window first, so "raise the app" lands there.
