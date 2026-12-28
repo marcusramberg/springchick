@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use sc_omnibar::Session;
 use sc_rex::link;
 use sc_rex::place::block_slot;
 use sc_rex::sessions::{self, Arrange, Attached, Event, Sessions, Why, HERE};
@@ -43,10 +44,10 @@ pub(crate) enum RexNews {
     Searched(u64),
     /// This machine's sessions, once its server is first reached.
     Restored(Vec<Found>),
-    /// The session made for the workspace.
+    /// The session the workspace is, or one made for it.
     Founded {
         row: RowId,
-        founded: Result<String, Unmade>,
+        founded: Result<Found, Unmade>,
     },
     /// The block asked for as `ask`.
     Made {
@@ -96,9 +97,9 @@ pub(crate) struct Rex {
     pub blocks: Blocks,
     pub term: crate::term_link::TermLink,
     pub pages: crate::rex_page::Pages,
-    /// The session and block of each window, here or on its way, that the
-    /// sessions are yet to be told went.
-    open: HashSet<(String, String)>,
+    /// The session and block of each window, here or on its way, and of each
+    /// block made here, that the sessions are yet to be told went.
+    pub open: HashSet<(String, String)>,
     /// The window that said no, and when.
     pub shake: Option<(ToplevelId, Instant)>,
     /// What the last frame was told to draw.
@@ -197,8 +198,8 @@ impl State {
         let now = Instant::now();
         self.poll_term(now);
         self.poll_pages(now);
-        self.rex_closed(now);
         self.rex_settle(now);
+        self.rex_closed(now);
         let view = self.rex_view(now);
         let marks = self.rex_marks(now);
         if view != self.rex.drawn || marks != self.rex.marked {
@@ -240,7 +241,8 @@ impl State {
             match effect {
                 Effect::Watch(endpoint) => {
                     let (id, news) = (self.rex.number(), self.rex.teller());
-                    if let Some(watch) = Watch::start(&endpoint, id, news) {
+                    let here = sc_rex::remote(&endpoint).is_none();
+                    if let Some(watch) = Watch::start(&endpoint, here, id, news) {
                         self.rex.watches.insert(endpoint.clone(), watch);
                         let clock = clock();
                         self.rex_take(Event::Watching { endpoint, clock });
@@ -262,12 +264,8 @@ impl State {
                     why,
                 } => {
                     let opening = match why {
-                        Why::Attached | Why::Back => Opening::WithSession,
-                        Why::Made { by } => {
-                            let known = self.rex_block(&session, &block);
-                            let alone = known.is_some_and(|b| b.alone);
-                            self.opening_of_made(&session, by.as_deref(), alone)
-                        }
+                        Why::Attached => Opening::WithSession,
+                        Why::Made { by } => self.opening_of_made(&session, by),
                     };
                     self.rex_open_block(&session, &block, opening);
                 }
@@ -297,19 +295,31 @@ impl State {
     }
 
     /// Tells the sessions of each window, here or on its way, that went
-    /// since they were last told. Windows go in many places, so they are
-    /// found here, by what is left.
-    pub(crate) fn rex_closed(&mut self, now: Instant) {
+    /// since they were last told, and lets go of what nothing keeps then.
+    /// Windows go in many places, so they are found here, by what is left.
+    fn rex_closed(&mut self, now: Instant) {
         let open: HashSet<(&str, &str)> = self.rex_open().collect();
         let left = |(s, b): &&(String, String)| !open.contains(&(s.as_str(), b.as_str()));
         let mut gone: Vec<_> = self.rex.open.iter().filter(left).cloned().collect();
-        if gone.is_empty() && open.len() == self.rex.open.len() {
-            return;
+        if !gone.is_empty() || open.len() != self.rex.open.len() {
+            self.rex.open = self.rex_open_now().into_iter().collect();
+            gone.sort();
+            for (session, block) in gone {
+                self.rex_take_at(Event::Closed { session, block }, now);
+            }
         }
-        self.rex.open = self.rex_open_now().into_iter().collect();
-        gone.sort();
-        for (session, block) in gone {
-            self.rex_take_at(Event::Closed { session, block }, now);
+        let open = |session: &str| self.rex_open().any(|(of, _)| of == session);
+        let asked = |row| self.rex.blocks.asked_on(row);
+        let stays = |session: &str| self.workspaces.stays(session, asked);
+        let left = self.rex.attached.unkept(open, stays);
+        let attached = &self.rex.attached;
+        let holds = |s: &str| attached.holds(s, now) && !left.iter().any(|left| left == s);
+        let was = (self.workspaces.current_id(), self.workspaces.layout().1);
+        if self.workspaces.keep_sessions(holds) {
+            self.rows_went(was);
+        }
+        for session in left {
+            self.rex_take_at(Event::Left(session), now);
         }
     }
 
@@ -331,12 +341,10 @@ impl State {
             }
             Told::Seen(seen) => {
                 self.web_ports(&endpoint, &seen.ports);
-                let seen = *seen;
                 Event::Seen { endpoint, seen }
             }
             Told::Labelled(session) => Event::Labelled { endpoint, session },
             Told::Ended(session, how) => Event::Ended { session, how },
-            Told::Emptied(session) => Event::Emptied(session),
             Told::Moved(block, went) => {
                 if let Err(why) = &went {
                     debug!(block, why, "the Rex block did not move");
@@ -360,7 +368,7 @@ impl State {
 
     /// What of the sessions is open here: each window's block, here or on
     /// its way, and an unnamed one for each asked for.
-    fn rex_open(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(crate) fn rex_open(&self) -> impl Iterator<Item = (&str, &str)> {
         let shown = self.rex_windows.values();
         let shown = shown.map(|s| (s.session.as_str(), s.block.as_str()));
         let asked = self.rex.blocks.asked().map(|session| (session, ""));
@@ -402,6 +410,14 @@ impl State {
         self.rex_windows.get(&id).is_some_and(|s| s.kind.portable())
     }
 
+    /// Whether the block window `id` shows is part of a split. One that is
+    /// gone already is part of nothing.
+    pub(crate) fn is_split_in_rex(&self, id: ToplevelId) -> bool {
+        let shown = self.rex_windows.get(&id);
+        let block = shown.and_then(|s| self.rex_block(&s.session, &s.block));
+        block.is_some_and(|b| !b.alone)
+    }
+
     /// The workspace of the session that keeps what window `id` shows.
     pub(crate) fn rex_home(&mut self, id: ToplevelId) -> Option<usize> {
         let shown = self.rex_windows.get(&id).filter(|s| s.kind.portable())?;
@@ -424,45 +440,52 @@ impl State {
         self.rex.term.coming.push(coming);
     }
 
-    /// On start, this machine's sessions come back on their own workspaces.
+    /// What this machine's server has on start comes back, and a locked
+    /// workspace is not a session that it lacks.
     fn rex_restored(&mut self, found: Vec<Found>) {
         self.rex.restored = true;
-        if !self.rex.local_terminals {
-            return;
-        }
-        for found in found {
-            if !self.rex.attached.contains_key(&found.session.id) {
-                self.attach(found, Why::Back);
-            }
+        let attached = &self.rex.attached;
+        let has = |id: &str| found.iter().any(|f| f.session.id == id);
+        let there = |id: &str| attached.contains_key(id) || has(id);
+        self.workspaces.keep_sessions(there);
+        if self.rex.local_terminals {
+            found.into_iter().for_each(|f| self.attach(f, None));
         }
     }
 
-    /// Opens the blocks of a session the search found that aren't open yet,
-    /// on a workspace of the session's own.
+    /// Opens a session the search found, and goes there.
     pub(crate) fn attach_session(&mut self, id: &str) {
         let mut found = self.rex.servers.found.iter();
         let Some(found) = found.find(|f| f.session.id == id).cloned() else {
             return warn!(id, "the Rex session to attach is not one the search found");
         };
-        let row = self.attach(found, Why::Attached);
-        self.workspace_go(row);
+        self.attach(found, None);
+        if let Some(row) = self.workspaces.row_of_session(id) {
+            self.workspace_go(row);
+        }
     }
 
-    fn attach(&mut self, found: Found, why: Why) -> usize {
+    /// Opens the session, unless it is open, on workspace `home` or the one that
+    /// awaits it, else on the last. With nothing to open it gets no other than
+    /// one that awaits it, and ends without.
+    pub(crate) fn attach(&mut self, found: Found, home: Option<RowId>) {
         let Found {
             session,
             endpoint,
             blocks,
         } = found;
-        let row = self.workspaces.host(&session.id, &session.name, None);
-        let about = Attached::new(session.name, session.host, endpoint, blocks);
-        self.rex_take(Event::Attach {
-            id: session.id,
-            about,
-            why,
-        });
+        let Session { id, name, host, .. } = session;
+        let known = self.rex.attached.get(&id);
+        if known.is_some_and(|known| known.ended.is_none()) {
+            return;
+        }
+        let awaited = home.is_some() || self.workspaces.awaits(&id, &name).is_some();
+        if session.blocks > 0 || awaited {
+            self.workspaces.host(&id, &name, home);
+        }
+        let about = Attached::new(name, host, endpoint, blocks);
+        self.rex_take(Event::Attach { id, about });
         self.needs_render = true;
-        row
     }
 
     /// Takes a remote session out of the stack: its windows close, and the
@@ -613,15 +636,14 @@ impl State {
         (one.session == other.session).then(pair)
     }
 
-    /// Window `id` was stacked here under the window above it in its
-    /// column: two blocks of one session are stacked on its server too.
+    /// Window `id` came to its place in its column, or moved there: two
+    /// blocks of one session, one above the other, are so on its server too.
     pub(crate) fn rex_stacked(&mut self, id: ToplevelId) {
-        let column = self.workspaces.column_of(id);
-        let above = column.iter().position(|w| *w == id);
-        let above = above.and_then(|i| column.get(i.checked_sub(1)?));
-        if let Some((session, block, above)) = above.and_then(|a| self.rex_pair(id, *a)) {
-            let how = Arrange::Under { block, above };
-            self.rex_take(Event::Arrange { session, how });
+        for pair in self.workspaces.column_of(id).windows(2) {
+            if let Some((session, block, above)) = self.rex_pair(pair[1], pair[0]) {
+                let how = Arrange::Under { block, above };
+                self.rex_take(Event::Arrange { session, how });
+            }
         }
     }
 
@@ -637,6 +659,14 @@ impl State {
         }
     }
 
+    /// Window `id` went out of `column`, its stack, to another workspace. Its
+    /// block follows once that one has a session; back here before then, the
+    /// window has a new place all the same.
+    pub(crate) fn rex_carried(&mut self, id: ToplevelId, column: &[ToplevelId]) {
+        self.rex_unstacked(id, column);
+        self.rex_reordered(id);
+    }
+
     /// Window `id` came to its place in the row, or moved there: its
     /// session's windows go in the row's order on its server too, which is
     /// the order they come back in.
@@ -649,23 +679,12 @@ impl State {
         let row = rows[row].iter().filter_map(|w| self.rex_windows.get(w));
         let blocks = row.filter(|other| other.session == shown.session);
         let blocks: Vec<String> = blocks.map(|other| other.block.clone()).collect();
-        // Whether they are in that order already is the server's to say: what
-        // is known of the blocks here keeps the order they were attached in.
         if blocks.len() < 2 {
             return;
         }
         let session = shown.session.clone();
         let how = Arrange::Order(blocks);
         self.rex_take(Event::Arrange { session, how });
-    }
-
-    /// Windows `id` and `other` swapped places in their stack: two blocks
-    /// of one session swap on its server too.
-    pub(crate) fn rex_swapped(&mut self, id: ToplevelId, other: ToplevelId) {
-        if let Some((session, block, other)) = self.rex_pair(id, other) {
-            let how = Arrange::Swap { block, other };
-            self.rex_take(Event::Arrange { session, how });
-        }
     }
 
     /// Puts the windows of `blocks`, and of the blocks the session's layout
@@ -771,8 +790,11 @@ impl State {
         };
         let rows = 0..self.workspaces.layout().0.len();
         let open: Vec<bool> = rows.map(|row| self.may_move_to(id, row)).collect();
+        let column = self.workspaces.column_of(id);
         let moved = self.workspaces.move_focused(dy, |row| !open[row]);
-        if !moved && self.is_kept_by_rex(id) {
+        if moved {
+            self.rex_carried(id, &column);
+        } else if self.is_kept_by_rex(id) {
             self.shake(id);
         }
         moved

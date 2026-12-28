@@ -99,4 +99,5 @@ calloop = { version = "0.14", features = ["signals"] }
 sd-notify = "0.4"
 
 [dev-dependencies]
+sc-rex = { path = "../sc-rex", features = ["fake"] }
 tempfile = "3"

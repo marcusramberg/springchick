@@ -326,7 +326,7 @@ impl State {
         if item.kind != Kind::Notification {
             match (alt, item.path.clone()) {
                 (false, _) => self.restore(id),
-                (true, Some(path)) => self.open_kept_file(&path),
+                (true, Some(path)) => self.xdg_open(&path),
                 (true, None) => {}
             }
             return;
@@ -336,32 +336,30 @@ impl State {
         } else {
             None
         };
-        if item.live && (!alt || action.is_some()) {
-            self.tell_notices(Op::Open {
-                id,
-                action,
-                keep: true,
-            });
-        }
-        if alt {
-            return;
-        }
+        let hears = item.live && (!alt || action.is_some());
         let goes = self
             .notice_facts()
             .into_iter()
-            .find(|n| n.id == id)
+            .find(|n| n.id == id && !alt)
             .and_then(|n| n.goes());
         match goes {
             Some(sc_omnibar::Target::Window(w)) => self.raise_toplevel_centered(w as usize, true),
             Some(sc_omnibar::Target::App(app)) => {
                 let (w, h) = self.output_size_f();
-                self.spawn_instance(
-                    &app,
-                    crate::ui_state::ZoomOrigin::icon((w / 2.0, h / 2.0)),
-                    crate::opening::Opening::FRONT,
-                );
+                let origin = crate::ui_state::ZoomOrigin::icon((w / 2.0, h / 2.0));
+                self.spawn_instance(&app, origin, self.opening_here());
             }
             _ => {}
+        }
+        // Only now, as what it opens is asked for from that window.
+        if hears {
+            let token = Some(self.token_for(self.opening_here()));
+            self.tell_notices(Op::Open {
+                id,
+                action,
+                keep: true,
+                token,
+            });
         }
     }
 

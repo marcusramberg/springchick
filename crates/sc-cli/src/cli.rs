@@ -123,7 +123,7 @@ fn command(cmd: &'static Command) -> Box<dyn Parser<Invocation>> {
         .to_options()
         .descr(cmd.help)
         .command(cmd.name)
-        .help(cmd.help)
+        .help(cmd.help.lines().next().unwrap_or_default())
         .boxed()
 }
 
@@ -234,6 +234,20 @@ mod tests {
             "record start /tmp/a.h264 0.5"
         );
         assert_eq!(sent("up"), "up");
+    }
+
+    #[test]
+    fn the_shell_line_in_token_s_help_hands_the_token_on_as_it_is_copied() {
+        let help = options("0").run_inner(&["token", "--help"]);
+        let help = help.unwrap_err().unwrap_stdout();
+        let line = "XDG_ACTIVATION_TOKEN=$(springchick token | cut -d' ' -f2) APP";
+        assert!(help.lines().any(|l| l == line), "{help}");
+        let line = line
+            .replace("springchick token", "echo ok t0k3n")
+            .replace("APP", "printenv XDG_ACTIVATION_TOKEN");
+        let mut shell = std::process::Command::new("sh");
+        let ran = shell.args(["-c", &line]).output().unwrap();
+        assert_eq!(ran.stdout, b"t0k3n\n");
     }
 
     #[test]

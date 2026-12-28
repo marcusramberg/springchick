@@ -53,7 +53,8 @@ use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
 
 use tracing::{debug, info, warn};
 
-use crate::opening::Opening;
+use crate::opening::{heard, Opening};
+use crate::provenance::Origin;
 use crate::state::{ClientState, State};
 
 impl CompositorHandler for State {
@@ -402,11 +403,9 @@ impl XdgActivationHandler for State {
         &mut self.xdg_activation_state
     }
 
-    /// Only the app the user is in may raise a window, or the one whose
-    /// picture-in-picture panel was just pressed (its "back to tab"). An app
-    /// in the background asking for itself (a new message) stays where it
-    /// is. Not judged by the token's serial: GTK sends none for a touch
-    /// already lifted.
+    /// Not judged by the token's serial: GTK sends none for a touch already
+    /// lifted. A picture-in-picture panel never has the focus, so a press on
+    /// it (its "back to tab") counts instead.
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         let focused = self
             .seat
@@ -419,8 +418,15 @@ impl XdgActivationHandler for State {
             .as_ref()
             .filter(|(_, at)| at.elapsed() < PIP_PRESS_GRANTS)
             .map(|(c, _)| c.clone());
-        let ok = data.client_id.is_some()
+        let in_use = data.client_id.is_some()
             && (focused == data.client_id || pip_pressed == data.client_id);
+        let made_in = data.surface.as_ref().and_then(|s| self.toplevel_id(s));
+        if let Some(id) = made_in {
+            // A serial says the person pressed there for it, not a program.
+            let opening = self.opening_by(Origin::Window(id), data.serial.is_some());
+            data.user_data.insert_if_missing_threadsafe(|| opening);
+        }
+        let ok = heard(made_in.filter(|id| !self.pip(*id)), in_use);
         if !ok {
             debug!(target: "springchick::debug", "activation token refused: not the focused app");
         }
@@ -430,7 +436,7 @@ impl XdgActivationHandler for State {
     fn request_activation(
         &mut self,
         token: XdgActivationToken,
-        token_data: XdgActivationTokenData,
+        _: XdgActivationTokenData,
         surface: WlSurface,
     ) {
         if self.page_token_came(&surface, token.as_str()) {
@@ -443,12 +449,14 @@ impl XdgActivationHandler for State {
             self.pending_activation.insert(surface, token);
             return;
         };
-        if let Some((origin, to)) = self.token_opening(&token, &token_data, Some(id)) {
-            if self.reopen(id, origin, to) {
-                return;
-            }
-            if let Opening::Behind(origin) = to {
-                debug!(target: "springchick::debug", id, origin, "activation left behind");
+        let opening = self.spend(token.as_str());
+        let mut launches = self.launching.iter();
+        if let Some(i) = launches.position(|l| l.token == token.as_str()) {
+            self.end_launch(i);
+        }
+        if let Some(Opening::Asked(asked)) = opening {
+            let (_, forward) = self.judged(&asked);
+            if self.reopen(id, asked) || !forward {
                 return;
             }
         }

@@ -12,6 +12,9 @@ mkTest {
 
   packages = [ pkgs.foot ];
 
+  # The check starts and stops one of its own.
+  extraMachineConfig.programs.springchick.osk.enable = false;
+
   testScript = ''
     machine.wait_for_unit("multi-user.target")
     machine.wait_until_succeeds(

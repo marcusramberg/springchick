@@ -1018,11 +1018,7 @@ impl State {
                     );
                 }
                 // The shell crate lets through only links to the web.
-                ShellVerb::Open => match std::process::Command::new("xdg-open").arg(&value).spawn()
-                {
-                    Ok(child) => self.keys.children.push(child),
-                    Err(e) => warn!(%e, "xdg-open failed"),
-                },
+                ShellVerb::Open => self.xdg_open(&value),
                 // A Rex block, by its id: its window, on its workspace.
                 ShellVerb::Focus => self.focus_rex_block(&value),
             }

@@ -7,6 +7,9 @@
     # vt-1.1.0, what libghostty-rs's bindings (termxy) were made from.
     ghostty.url = "github:ghostty-org/ghostty/58deb5fb92503433c9da25047f9e7932b0ef1a2c";
     ghostty.inputs.nixpkgs.follows = "nixpkgs";
+    # The server the checks of sessions run against, and nothing else.
+    rex.url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+    rex.inputs.nixpkgs.follows = "nixpkgs";
   };
   outputs =
     {
@@ -15,6 +18,7 @@
       rust-overlay,
       flake-utils,
       ghostty,
+      rex,
     }:
     let
       overlay = final: prev: {
@@ -95,6 +99,12 @@
           vm-vault = import ./nix/vm-vault-test.nix { inherit self pkgs; };
           vault-core = pkgs.callPackage ./nix/vault-core.nix { };
           vm-screenshots = import ./nix/vm-screenshots-test.nix { inherit self pkgs; };
+          vm-sessions = import ./nix/vm-sessions-test.nix { inherit self pkgs rex; };
+          vm-closing = import ./nix/vm-closing-test.nix { inherit self pkgs rex; };
+          vm-locks = import ./nix/vm-locks-test.nix { inherit self pkgs rex; };
+          vm-agents = import ./nix/vm-agents-test.nix { inherit self pkgs rex; };
+          vm-slow-server = import ./nix/vm-slow-server-test.nix { inherit self pkgs rex; };
+          vm-far-pages = import ./nix/vm-far-pages-test.nix { inherit self pkgs rex; };
         };
 
         devShells.default = pkgs.mkShell {

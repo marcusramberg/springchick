@@ -47,7 +47,7 @@ use crate::fonts::Fonts;
 use crate::gl::{Gl, Target};
 use crate::hints::{self, Shown, Then};
 use crate::input::Seat;
-use crate::notices::{Click, Notices};
+use crate::notices::{About, Notices};
 use crate::server::{Request, Server, Size};
 use crate::shell::{self, Shell, Wanted};
 use crate::term::{self, Command, Options, View};
@@ -111,6 +111,7 @@ impl Win {
 
 /// What to run, and the `rex open` request to answer once it has started.
 pub struct Launch {
+    block: Option<String>,
     command: Vec<String>,
     asked: Option<(String, Value)>,
 }
@@ -537,15 +538,14 @@ impl App {
                 if self.focus.as_ref() != Some(&block)
                     && let Some(notices) = &mut self.notices
                 {
-                    notices.show(&title, &body, Click::Raise(block));
+                    let about = About {
+                        block: Some(block),
+                        link: None,
+                    };
+                    notices.show(&title, &body, about);
                 }
             }
-            Event::Raise { block, token } => {
-                let win = self.windows.iter().find(|w| w.block == block);
-                if let (Some(win), Some(activation), Some(token)) = (win, &self.activation, token) {
-                    activation.activate::<App>(win.window.wl_surface(), token);
-                }
-            }
+            Event::Pressed { about, token } => self.on_pressed(about, token),
             Event::Shape { block, shape } => {
                 if let Some(win) = self.windows.iter_mut().find(|w| w.block == block) {
                     win.shape = shape;
@@ -574,17 +574,19 @@ impl App {
 
     fn launch(&self, block: &str, pattern: usize, text: &str) {
         let launch = Launch {
+            block: Some(block.to_owned()),
             command: self.hints.command(pattern, text),
             asked: None,
         };
-        self.launch_from(Some(block), launch);
+        self.launch_from(launch, None);
     }
 
-    /// Runs `launch` once the compositor has made a token for `block`'s
-    /// window, so that what it opens comes beside that window; at once
-    /// without the window or the protocol.
-    fn launch_from(&self, block: Option<&str>, launch: Launch) {
-        let win = block.and_then(|block| self.windows.iter().find(|w| w.block == block));
+    /// Runs `launch` once the compositor has made a token for its block's
+    /// window, so that what it opens comes beside that window; at once, with
+    /// `token` if there is one, without the window or the protocol.
+    fn launch_from(&self, launch: Launch, token: Option<&str>) {
+        let mut windows = self.windows.iter();
+        let win = windows.find(|w| Some(&w.block) == launch.block.as_ref());
         if let (Some(win), Some(activation)) = (win, &self.activation) {
             // A serial says the person pressed for it, not a program.
             let pressed = self.seat.as_ref().filter(|_| launch.asked.is_none());
@@ -597,11 +599,11 @@ impl App {
             activation.request_token(&self.qh, request);
             return;
         }
-        self.run(&launch, None);
+        self.run(&launch, token);
     }
 
     fn run(&self, launch: &Launch, token: Option<&str>) {
-        let done = open::launch(&launch.command, token);
+        let done = open::launch(&launch.command, launch.block.as_deref(), token);
         match &launch.asked {
             Some((endpoint, request)) => {
                 if let Some(server) = self.servers.get(endpoint) {
@@ -673,6 +675,23 @@ impl App {
         self.close(block, !matches!(why, Why::Gone));
     }
 
+    /// The window comes forward first, as a link opens beside the one that is.
+    fn on_pressed(&self, About { block, link }: About, token: Option<String>) {
+        let mut windows = self.windows.iter();
+        let win = windows.find(|w| Some(&w.block) == block.as_ref());
+        if let (Some(win), Some(activation), Some(token)) = (win, &self.activation, &token) {
+            activation.activate::<App>(win.window.wl_surface(), token.clone());
+        }
+        if let Some(url) = link {
+            let launch = Launch {
+                block,
+                command: self.hints.command(0, &url),
+                asked: None,
+            };
+            self.launch_from(launch, token.as_deref());
+        }
+    }
+
     fn on_asked(&mut self, endpoint: &str, request: &Value) {
         let local = sc_rex::local_socket().is_some_and(|s| s == std::path::Path::new(endpoint))
             || endpoint.starts_with('/');
@@ -680,17 +699,22 @@ impl App {
         let uid = rustix::process::getuid().as_raw();
         let done = match open::judge(request, (!local).then_some(name), uid) {
             Ok(Verdict::Open(url)) => {
+                let block = asking(request).or(self.focus.as_deref());
                 let launch = Launch {
+                    block: block.map(str::to_owned),
                     command: vec!["xdg-open".to_owned(), url],
                     asked: Some((endpoint.to_owned(), request.clone())),
                 };
-                self.launch_from(asking(request).or(self.focus.as_deref()), launch);
-                return;
+                return self.launch_from(launch, None);
             }
             Ok(Verdict::Ask { url, from }) => {
                 let title = format!("{from} wants to open a link");
                 if let Some(notices) = &mut self.notices {
-                    notices.show(&title, &url, Click::Open(url.clone()));
+                    let about = About {
+                        block: asking(request).map(str::to_owned),
+                        link: Some(url.clone()),
+                    };
+                    notices.show(&title, &url, about);
                 }
                 Ok(())
             }

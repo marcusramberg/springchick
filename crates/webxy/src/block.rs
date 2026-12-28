@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use webxy_state::{HEX64, NO_CERTIFICATE};
 
@@ -21,23 +19,16 @@ pub const SESSION_SENT: usize = 900 * 1024;
 pub const URL_MOST: usize = 8192;
 pub const REPORT_EVERY: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ids {
     pub block: String,
-    pub session: String,
     pub server: Option<String>,
 }
 
 impl Ids {
     pub fn sound(&self) -> bool {
         let server = self.server.as_deref();
-        id("block", &self.block).is_some()
-            && id("session", &self.session).is_some()
-            && server.is_none_or(|s| !s.is_empty() && !s.starts_with('-'))
-    }
-
-    pub fn stream(&self) -> (Option<String>, String) {
-        (self.server.clone(), self.session.clone())
+        id(&self.block).is_some() && server.is_none_or(|s| !s.is_empty() && !s.starts_with('-'))
     }
 }
 
@@ -50,9 +41,8 @@ fn uuid(text: &str) -> bool {
         })
 }
 
-pub fn id(kind: &str, text: &str) -> Option<String> {
-    let rest = text.strip_prefix(kind)?.strip_prefix(':')?;
-    uuid(rest).then(|| text.to_owned())
+pub fn id(text: &str) -> Option<String> {
+    uuid(text.strip_prefix("block:")?).then(|| text.to_owned())
 }
 
 pub fn page_url(text: &str) -> Option<String> {
@@ -107,50 +97,57 @@ fn with(mut command: Vec<String>, rest: &[&str]) -> Vec<String> {
 }
 
 pub fn asks(program: &str, ids: &Ids, method: &str) -> Vec<String> {
-    let call = ["block", "call", "-s", &ids.session, "-b", &ids.block];
+    let call = ["block", "call", "-s", &ids.block, "-b", &ids.block];
     with(with(rex(program, ids), &call), &[method, "{}"])
 }
 
 /// A report can be longer than an argument may be, and other users can
 /// read arguments with `ps`.
 pub fn tells(program: &str, ids: &Ids, method: &str) -> Vec<String> {
-    let call = ["block", "call", "-s", &ids.session, "-b", &ids.block];
+    let call = ["block", "call", "-s", &ids.block, "-b", &ids.block];
     with(with(rex(program, ids), &call), &[method, "-"])
 }
 
 pub fn follows(program: &str, ids: &Ids) -> Vec<String> {
-    with(rex(program, ids), &["events", "-s", &ids.session, "--json"])
+    with(rex(program, ids), &["events", "--all", "--json"])
 }
 
-pub fn forwards(program: &str, ids: &Ids, port: u16, on: Option<u16>) -> Vec<String> {
+pub fn sessions(program: &str, ids: &Ids) -> Vec<String> {
+    with(rex(program, ids), &["ls", "--quiet", "--short=false"])
+}
+
+pub fn forwards(
+    program: &str,
+    ids: &Ids,
+    session: &str,
+    port: u16,
+    on: Option<u16>,
+) -> Vec<String> {
     let on = on.map(|port| format!("--port={port}"));
     let mut open = vec!["forward", "open", "--url-only"];
     open.extend(on.as_deref());
-    open.extend(["--session", &ids.session]);
+    open.extend(["--session", session]);
     with(
         with(rex(program, ids), &open),
         &[&format!("127.0.0.1:{port}")],
     )
 }
 
-/// `rex api call` attaches to the session named in the arguments.
 pub fn adds(program: &str, ids: &Ids, url: Option<&str>) -> Vec<String> {
     let options = url.map_or_else(|| json!({}), |url| json!({ "url": url }));
-    let args = json!({
-        "session_id": ids.session,
-        "layout": { "block": { "flavor": FLAVOR, "label": "web", "options": options } },
-    });
-    let call = ["api", "call", "session.new_window", &args.to_string()];
+    let block = json!({ "flavor": FLAVOR, "label": "web", "options": options });
+    let args = json!({ "layout": { "block": block } }).to_string();
+    let call = ["api", "call", "-s", &ids.block, "session.new_window", &args];
     with(rex(program, ids), &call)
 }
 
 pub fn added(answer: &str) -> Result<String, String> {
     let value: Value = serde_json::from_str(answer.trim()).unwrap_or_default();
     let made = match value["block_ids"].as_array().map(Vec::as_slice) {
-        Some([one]) => one.as_str().and_then(|made| id("block", made)),
+        Some([one]) => one.as_str().and_then(id),
         _ => None,
     };
-    made.ok_or_else(|| "the session did not say which page it made".to_owned())
+    made.ok_or_else(|| "the server did not say which page it made".to_owned())
 }
 
 /// The command that has springchick make a page. It opens beside the window
@@ -163,7 +160,7 @@ pub fn opens(url: Option<&str>) -> Vec<String> {
 
 pub fn opened(answer: &str) -> Result<String, String> {
     let made = answer.trim().strip_prefix("ok ");
-    made.and_then(|made| id("block", made))
+    made.and_then(id)
         .ok_or_else(|| "springchick did not say which page it made".to_owned())
 }
 
@@ -179,16 +176,6 @@ pub fn opener(block: bool, springchick: bool) -> Opener {
     } else {
         Opener::Host
     }
-}
-
-/// The same rule as `socket_path` in `sc-ipc`.
-pub fn springchick_socket(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    let named = |name: &str| var(name).filter(|value| !value.is_empty());
-    if let Some(path) = named("SPRINGCHICK_IPC_SOCK").or_else(|| named("SPRINGCHICK_DEBUG_SOCK")) {
-        return path.into();
-    }
-    let runtime = named("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
-    PathBuf::from(runtime).join("springchick-ipc.sock")
 }
 
 pub fn loopback(address: &str) -> Option<u16> {
@@ -285,35 +272,39 @@ pub fn proxy(answer: &str) -> Result<Reach, String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Go { url: String, revision: Option<u64> },
-    Closed,
+    Go {
+        block: String,
+        url: String,
+        revision: Option<u64>,
+    },
+    Look(Option<String>),
 }
 
-pub fn event(line: &str, ids: &Ids) -> Option<(String, Event)> {
+pub fn event(line: &str) -> Option<Event> {
     let outer: Value = serde_json::from_str(line.trim()).ok()?;
     let inner = if outer["type"] == "session_event" {
-        let session = &outer["payload"]["session_id"];
-        if !session.is_null() && session != ids.session.as_str() {
-            return None;
-        }
         &outer["payload"]["event"]
     } else {
         &outer
     };
     let payload = &inner["payload"];
-    let block = id("block", payload["block_id"].as_str()?)?;
-    let event = match inner["type"].as_str()? {
-        "block_closed" => Event::Closed,
+    let block = || payload["block_id"].as_str().and_then(id);
+    Some(match inner["type"].as_str()? {
+        // Rex says no word of a move: the block closes in the one session and
+        // is made in the other. A session whose end can be undone ends without
+        // a word of its blocks.
+        "block_closed" | "block_created" => Event::Look(Some(block()?)),
+        "session_destroyed" => Event::Look(None),
         "block_event" if payload["creator_name"] == CREATOR && payload["name"] == ASKED => {
             let asked = &payload["payload"];
             Event::Go {
+                block: block()?,
                 url: asked["url"].as_str().and_then(page_url)?,
                 revision: asked["revision"].as_u64(),
             }
         }
         _ => return None,
-    };
-    Some((block, event))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -479,12 +470,10 @@ mod tests {
     use super::*;
 
     const BLOCK: &str = "block:0f8fad5b-d9cb-469f-a165-70867728950e";
-    const SESSION: &str = "session:7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
     fn ids(server: Option<&str>) -> Ids {
         Ids {
             block: BLOCK.to_owned(),
-            session: SESSION.to_owned(),
             server: server.map(str::to_owned),
         }
     }
@@ -498,18 +487,14 @@ mod tests {
     }
 
     #[test]
-    fn an_id_is_its_kind_and_a_uuid() {
-        assert_eq!(id("block", BLOCK).as_deref(), Some(BLOCK));
-        assert_eq!(id("session", SESSION).as_deref(), Some(SESSION));
-        assert_eq!(id("block", SESSION), None);
-        assert_eq!(id("block", "block:c2a9f3"), None);
-        assert_eq!(id("block", &BLOCK[6..]), None);
-        assert_eq!(id("block", &format!("{BLOCK} -S evil")), None);
-        assert_eq!(id("block", &BLOCK.replace('a', "g")), None);
-        assert_eq!(
-            id("block", "block:0f8fad5bd9cb-469f-a165-70867728950e-"),
-            None
-        );
+    fn a_blocks_id_is_its_kind_and_a_uuid() {
+        assert_eq!(id(BLOCK).as_deref(), Some(BLOCK));
+        assert_eq!(id(&BLOCK.replace("block", "session")), None);
+        assert_eq!(id("block:c2a9f3"), None);
+        assert_eq!(id(&BLOCK[6..]), None);
+        assert_eq!(id(&format!("{BLOCK} -S evil")), None);
+        assert_eq!(id(&BLOCK.replace('a', "g")), None);
+        assert_eq!(id("block:0f8fad5bd9cb-469f-a165-70867728950e-"), None);
     }
 
     #[test]
@@ -549,12 +534,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_page_is_asked_of_the_session_as_a_window_of_its_own() {
+    fn a_new_page_is_a_window_of_its_own_wherever_the_block_that_asks_is_now() {
         let server = "unix:///run/user/1000/rex/server.sock";
-        let args = format!(
-            "{{\"layout\":{{\"block\":{{\"flavor\":\"com.fjordxy.web.page\",\
-             \"label\":\"web\",\"options\":{{}}}}}},\"session_id\":\"{SESSION}\"}}"
-        );
         assert_eq!(
             adds("rex", &ids(Some(server)), None),
             [
@@ -564,23 +545,15 @@ mod tests {
                 "--autostart=false",
                 "api",
                 "call",
+                "-s",
+                BLOCK,
                 "session.new_window",
-                &args
+                r#"{"layout":{"block":{"flavor":"com.fjordxy.web.page","label":"web","options":{}}}}"#
             ]
         );
         let local = adds("/opt/rex", &ids(None), None);
         assert_eq!(local[..2], ["/opt/rex", "--autostart=false"]);
-        assert_eq!(local.len(), 6);
-    }
-
-    #[test]
-    fn nothing_of_the_window_that_asks_for_a_new_page_goes_along() {
-        for server in [None, Some("https://box:7443")] {
-            let line = adds("rex", &ids(server), None);
-            assert!(!line.iter().any(|part| part.contains(BLOCK)));
-            let args: Value = serde_json::from_str(line.last().unwrap()).unwrap();
-            assert_eq!(args["layout"]["block"]["options"], json!({}));
-        }
+        assert_eq!(local.len(), 8);
     }
 
     #[test]
@@ -594,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_a_session_made_is_the_one_block_of_its_answer() {
+    fn the_page_a_server_made_is_the_one_block_of_its_answer() {
         let other = "block:11111111-2222-3333-4444-555555555555";
         let answer = |blocks: &str| {
             format!("{{\"window_id\":\"window:x\",\"block_ids\":{blocks},\"revision\":7}}\n")
@@ -636,30 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn a_springchick_is_looked_for_where_its_clients_look() {
-        let at = |set: &[(&str, &str)]| {
-            springchick_socket(|name| {
-                let found = set.iter().find(|(known, _)| *known == name);
-                found.map(|(_, value)| OsString::from(value))
-            })
-        };
-        let run = ("XDG_RUNTIME_DIR", "/run/user/1000");
-        let there = PathBuf::from("/run/user/1000/springchick-ipc.sock");
-        assert_eq!(at(&[run]), there);
-        assert_eq!(
-            at(&[run, ("SPRINGCHICK_IPC_SOCK", "/a/b.sock")]),
-            PathBuf::from("/a/b.sock")
-        );
-        assert_eq!(
-            at(&[run, ("SPRINGCHICK_DEBUG_SOCK", "/c.sock")]),
-            PathBuf::from("/c.sock")
-        );
-        assert_eq!(at(&[run, ("SPRINGCHICK_IPC_SOCK", "")]), there);
-        assert_eq!(at(&[]), PathBuf::from("/tmp/springchick-ipc.sock"));
-    }
-
-    #[test]
-    fn a_method_without_arguments_is_called_on_the_block_of_the_session() {
+    fn a_method_without_arguments_is_called_on_the_block_wherever_it_is() {
         let server = "unix:///run/user/1000/rex/server.sock";
         assert_eq!(
             asks("rex", &ids(Some(server)), "state"),
@@ -671,7 +621,7 @@ mod tests {
                 "block",
                 "call",
                 "-s",
-                SESSION,
+                BLOCK,
                 "-b",
                 BLOCK,
                 "state",
@@ -686,7 +636,7 @@ mod tests {
                 "block",
                 "call",
                 "-s",
-                SESSION,
+                BLOCK,
                 "-b",
                 BLOCK,
                 "proxy",
@@ -708,7 +658,7 @@ mod tests {
                 "block",
                 "call",
                 "-s",
-                SESSION,
+                BLOCK,
                 "-b",
                 BLOCK,
                 "report",
@@ -718,24 +668,21 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_events_are_followed_as_json() {
+    fn the_events_of_every_session_of_the_server_are_followed_as_json() {
         assert_eq!(
             follows("rex", &ids(None)),
-            [
-                "rex",
-                "--autostart=false",
-                "events",
-                "-s",
-                SESSION,
-                "--json"
-            ]
+            ["rex", "--autostart=false", "events", "--all", "--json"]
+        );
+        assert_eq!(
+            sessions("rex", &ids(None)),
+            ["rex", "--autostart=false", "ls", "--quiet", "--short=false"]
         );
     }
 
     #[test]
     fn a_forward_goes_to_the_proxys_port_on_the_servers_loopback() {
         assert_eq!(
-            forwards("rex", &ids(Some("https://box:7443")), 7298, None),
+            forwards("rex", &ids(Some("https://box:7443")), BLOCK, 7298, None),
             [
                 "rex",
                 "-S",
@@ -745,11 +692,11 @@ mod tests {
                 "open",
                 "--url-only",
                 "--session",
-                SESSION,
+                BLOCK,
                 "127.0.0.1:7298"
             ]
         );
-        let again = forwards("rex", &ids(None), 7298, Some(41000));
+        let again = forwards("rex", &ids(None), "session:1", 7298, Some(41000));
         assert_eq!(
             again[2..],
             [
@@ -758,7 +705,7 @@ mod tests {
                 "--url-only",
                 "--port=41000",
                 "--session",
-                SESSION,
+                "session:1",
                 "127.0.0.1:7298"
             ]
         );
@@ -882,108 +829,65 @@ mod tests {
         assert!(proxy("").is_err());
     }
 
-    fn asked(session: &str, block: &str, creator: &str, name: &str, url: &str) -> String {
-        json!({"type": "session_event", "payload": {"session_id": session, "event": {
-            "type": "block_event", "payload": {"block_id": block, "creator_name": creator,
-                "name": name, "payload": {"url": url, "revision": 4}}}}})
+    /// As `rex events --all --json` says it of a block in some session.
+    fn said(name: &str, payload: Value) -> String {
+        json!({"type": "session_event", "payload": {
+            "session_id": "session:7c9e6679-7425-40de-944b-e07fc1f90ae7",
+            "event": {"type": name, "payload": payload}}})
         .to_string()
+    }
+
+    fn asked(block: &str, creator: &str, name: &str, url: &str) -> String {
+        let page = json!({"url": url, "revision": 4});
+        said(
+            "block_event",
+            json!({"block_id": block, "creator_name": creator, "name": name, "payload": page}),
+        )
     }
 
     #[test]
     fn the_page_goes_where_its_block_was_asked_to() {
-        let line = asked(
-            SESSION,
-            BLOCK,
-            CREATOR,
-            "navigate_asked",
-            "https://example.com/",
-        );
-        let go = |url: &str| {
-            let (url, revision) = (url.to_owned(), Some(4));
-            Some((BLOCK.to_owned(), Event::Go { url, revision }))
-        };
-        assert_eq!(event(&line, &ids(None)), go("https://example.com/"));
-        let blank = asked(SESSION, BLOCK, CREATOR, "navigate_asked", "about:blank");
-        assert_eq!(event(&blank, &ids(None)), go(BLANK));
+        for url in ["https://example.com/", BLANK] {
+            let go = Event::Go {
+                block: BLOCK.to_owned(),
+                url: url.to_owned(),
+                revision: Some(4),
+            };
+            assert_eq!(event(&asked(BLOCK, CREATOR, ASKED, url)), Some(go));
+        }
     }
 
     #[test]
-    fn what_was_asked_in_another_session_or_by_another_kind_is_not_obeyed() {
-        let other = "block:11111111-2222-3333-4444-555555555555";
-        let elsewhere = "session:11111111-2222-3333-4444-555555555555";
+    fn what_was_asked_by_another_kind_or_of_no_block_or_page_is_not_obeyed() {
         let url = "https://example.com/";
-        let me = ids(None);
-        let theirs = event(&asked(SESSION, other, CREATOR, "navigate_asked", url), &me);
-        assert_eq!(theirs.map(|(block, _)| block).as_deref(), Some(other));
-        assert_eq!(
-            event(
-                &asked(SESSION, "block:7", CREATOR, "navigate_asked", url),
-                &me
-            ),
-            None
-        );
-        assert_eq!(
-            event(
-                &asked(elsewhere, BLOCK, CREATOR, "navigate_asked", url),
-                &me
-            ),
-            None
-        );
-        assert_eq!(
-            event(
-                &asked(SESSION, BLOCK, "com.evil", "navigate_asked", url),
-                &me
-            ),
-            None
-        );
-        assert_eq!(
-            event(&asked(SESSION, BLOCK, CREATOR, "reported", url), &me),
-            None
-        );
-        let file = asked(
-            SESSION,
-            BLOCK,
-            CREATOR,
-            "navigate_asked",
-            "file:///etc/passwd",
-        );
-        assert_eq!(event(&file, &me), None);
-        let script = asked(
-            SESSION,
-            BLOCK,
-            CREATOR,
-            "navigate_asked",
-            "javascript:alert(1)",
-        );
-        assert_eq!(event(&script, &me), None);
+        assert_eq!(event(&asked("block:7", CREATOR, ASKED, url)), None);
+        assert_eq!(event(&asked(BLOCK, "com.evil", ASKED, url)), None);
+        assert_eq!(event(&asked(BLOCK, CREATOR, "reported", url)), None);
+        for bad in ["file:///etc/passwd", "javascript:alert(1)"] {
+            assert_eq!(event(&asked(BLOCK, CREATOR, ASKED, bad)), None);
+        }
     }
 
     #[test]
     fn a_blocks_state_changed_teaches_its_window_no_revision() {
-        let changed = asked(
-            SESSION,
-            BLOCK,
-            CREATOR,
-            "state_changed",
-            "https://example.com/",
-        );
-        assert_eq!(event(&changed, &ids(None)), None);
+        let changed = asked(BLOCK, CREATOR, "state_changed", "https://example.com/");
+        assert_eq!(event(&changed), None);
     }
 
     #[test]
-    fn a_closed_block_is_named_whether_or_not_the_event_is_wrapped() {
-        let closed = json!({"type": "session_event", "payload": {"session_id": SESSION, "event": {
-            "type": "block_closed", "payload": {"block_id": BLOCK}}}})
-        .to_string();
-        let it = Some((BLOCK.to_owned(), Event::Closed));
-        assert_eq!(event(&closed, &ids(None)), it);
-        let bare = json!({"type": "block_closed", "payload": {"block_id": BLOCK}}).to_string();
-        assert_eq!(event(&bare, &ids(None)), it);
+    fn a_block_that_closes_or_is_made_is_looked_at_and_every_block_when_a_session_ends() {
+        let block = json!({"block_id": BLOCK, "reason": "request"});
+        for name in ["block_closed", "block_created"] {
+            let look = Some(Event::Look(Some(BLOCK.to_owned())));
+            assert_eq!(event(&said(name, block.clone())), look);
+            assert_eq!(event(&said(name, json!({"block_id": "block:7"}))), None);
+        }
+        let ended = json!({"type": "session_destroyed", "payload": {"session_id": "session:x"}});
+        assert_eq!(event(&ended.to_string()), Some(Event::Look(None)));
     }
 
     #[test]
     fn a_line_that_is_no_event_means_nothing() {
-        let me = ids(None);
         for line in [
             "",
             "Error: server disconnected",
@@ -995,11 +899,11 @@ mod tests {
             r#"{"type":"block_event","payload":{"block_id":7}}"#,
             r#"{"type":"session_created","payload":{"session_id":"x"}}"#,
         ] {
-            assert_eq!(event(line, &me), None, "{line}");
+            assert_eq!(event(line), None, "{line}");
         }
-        let unnamed = json!({"type": "block_event", "payload": {"block_id": BLOCK,
-            "creator_name": CREATOR, "name": "navigate_asked", "payload": {}}});
-        assert_eq!(event(&unnamed.to_string(), &me), None);
+        let nowhere = json!({"block_id": BLOCK, "creator_name": CREATOR, "name": ASKED,
+            "payload": {}});
+        assert_eq!(event(&said("block_event", nowhere)), None);
     }
 
     #[test]
@@ -1220,10 +1124,6 @@ mod tests {
         let mut odd = ids(None);
         odd.block = "block:7".to_owned();
         assert!(!odd.sound());
-        let mut odd = ids(None);
-        odd.session = BLOCK.to_owned();
-        assert!(!odd.sound());
-        assert_eq!(ids(None).stream(), (None, SESSION.to_owned()));
     }
 
     #[test]

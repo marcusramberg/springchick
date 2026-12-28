@@ -1,7 +1,8 @@
 //! Which launch a mapped toplevel belongs to, and which window it came
 //! from. The client `app_id` is useless for this (`Terminal=true` apps
 //! report `foot`, PWAs report the runner), so we match the xdg-activation
-//! token, then the client's process ancestry.
+//! token, then the client's process ancestry, and go by the app only when
+//! neither says ([`app_of`]).
 
 /// Covers `foot -e sh -c 'exec app'` (three links); short enough that an
 /// unrelated client can't reach a launch through the session leader.
@@ -40,50 +41,75 @@ pub fn claim(token: Option<usize>, ancestor: Option<usize>, shared: bool, waited
     }
 }
 
+/// The app whose launch a window with no token is for. LibreOffice and Waydroid
+/// open a launch's window from the process that runs already, and drop its
+/// token. The window `says` it is an app the catalog has, if any, and came
+/// `from` a window of an app, of the same process or not.
+pub fn app_of<'a>(says: Option<&'a str>, from: Option<(&'a str, bool)>) -> Option<&'a str> {
+    match from {
+        Some((_, false)) => None,
+        Some((app, true)) => says.or(Some(app)),
+        None => says,
+    }
+}
+
 /// GTK presents a token of its own making first when its client has the focus.
 pub fn awaited<'a>(mut launches: impl Iterator<Item = &'a str>, token: &str) -> bool {
     launches.any(|launch| launch == token)
 }
 
 /// Where a process's new window came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Origin {
+    #[default]
     Unknown,
     Window(usize),
-    /// A Rex block that has no window here.
-    Elsewhere,
+    /// A Rex block. Whether it has a window here can change before the new
+    /// one comes.
+    Block(String),
 }
 
-/// The processes at the start of `chain` ([`ancestry`]) that run in the same
-/// Rex block as its first, by the block `of` each. With none, all of them.
-pub fn inside(mut chain: Vec<u32>, of: impl Fn(u32) -> Option<String>) -> Vec<u32> {
-    if let Some(block) = chain.first().and_then(|pid| of(*pid)) {
-        let left = |pid: &u32| of(*pid).as_deref() != Some(&block);
-        let left = chain.iter().position(left);
-        chain.truncate(left.unwrap_or(chain.len()));
+/// The Rex block that the first process of `chain` ([`ancestry`]) runs in, by
+/// the block `of` each: its own, else its nearest parent's. And the processes
+/// as far as that block goes, or all of them with none.
+pub fn inside(chain: Vec<u32>, of: impl Fn(u32) -> Option<String>) -> (Vec<u32>, Option<String>) {
+    let (mut inside, mut block) = (Vec::new(), None);
+    for pid in chain {
+        let its = of(pid);
+        if block.is_some() && its != block {
+            break;
+        }
+        block = its;
+        inside.push(pid);
     }
-    chain
+    (inside, block)
 }
 
 /// Among `windows`, each with its client's pid and the one to prefer first:
 /// one of the client itself, else its nearest ancestor's in `chain`
-/// ([`inside`]), else that of the Rex `block` they run in.
-pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<Option<usize>>) -> Origin {
+/// ([`inside`]), else the Rex `block` they run in.
+pub fn origin(chain: &[u32], windows: &[(usize, u32)], block: Option<String>) -> Origin {
     let of = |pid: &u32| windows.iter().find(|(_, p)| p == pid).map(|(w, _)| *w);
     match (chain.iter().find_map(of), block) {
-        (Some(window), _) | (None, Some(Some(window))) => Origin::Window(window),
-        (None, Some(None)) => Origin::Elsewhere,
+        (Some(window), _) => Origin::Window(window),
+        (None, Some(block)) => Origin::Block(block),
         (None, None) => Origin::Unknown,
     }
 }
 
 /// The Rex block a process's environment (`/proc/<pid>/environ`) names.
-pub fn rex_block(environ: &[u8]) -> Option<&str> {
+fn rex_block(environ: &[u8]) -> Option<&str> {
     environ
         .split(|&b| b == 0)
         .find_map(|var| var.strip_prefix(b"REX_BLOCK="))
         .and_then(|v| std::str::from_utf8(v).ok())
         .filter(|v| !v.is_empty())
+}
+
+/// Whether two processes run one program, by its name.
+pub fn same_program(a: u32, b: u32) -> bool {
+    let name = |pid: u32| std::fs::read(format!("/proc/{pid}/comm")).ok();
+    name(a).is_some_and(|a| name(b) == Some(a))
 }
 
 pub fn is_running(pid: u32) -> bool {
@@ -122,9 +148,11 @@ impl Child {
     }
 }
 
-/// Whether a launch started `age` ago is given up on.
-pub fn over(age: std::time::Duration, child: Child) -> bool {
-    child == Child::Failed || age >= PULSE
+/// Whether a launch started `age` ago is given up on. A web `page`'s process
+/// is there for as long as its window may come.
+pub fn over(age: std::time::Duration, child: Child, page: bool) -> bool {
+    let ended = child == Child::Failed || (page && child == Child::HandedOff);
+    ended || age >= sc_env::TOKEN_LIFE
 }
 
 #[cfg(test)]
@@ -132,13 +160,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_launch_is_over_when_it_failed_or_its_pulse_ran_out() {
-        let second = std::time::Duration::from_secs(1);
-        assert!(!over(second, Child::Running));
-        assert!(over(PULSE, Child::Running));
-        assert!(over(second, Child::Failed));
-        assert!(!over(second, Child::HandedOff));
-        assert!(over(PULSE, Child::HandedOff));
+    fn a_launch_lives_as_long_as_its_token_unless_it_failed() {
+        for page in [false, true] {
+            assert!(!over(PULSE, Child::Running, page), "its icon rests by then");
+            assert!(over(sc_env::TOKEN_LIFE, Child::Running, page));
+            assert!(over(PULSE, Child::Failed, page));
+        }
+        assert!(!over(PULSE, Child::HandedOff, false));
+        assert!(over(sc_env::TOKEN_LIFE, Child::HandedOff, false));
+    }
+
+    #[test]
+    fn a_page_s_launch_ends_with_its_process() {
+        assert!(over(PULSE, Child::HandedOff, true));
     }
 
     #[test]
@@ -168,6 +202,20 @@ mod tests {
     }
 
     #[test]
+    fn a_running_process_opens_the_window_of_the_app_it_says_or_of_the_one_it_was() {
+        let last = Some(("writer", true));
+        assert_eq!(app_of(Some("calc"), last), Some("calc"));
+        assert_eq!(app_of(None, last), Some("writer"));
+        assert_eq!(app_of(Some("calc"), None), Some("calc"));
+        assert_eq!(app_of(None, None), None);
+    }
+
+    #[test]
+    fn a_window_opened_from_another_app_s_is_no_launch_s_whatever_it_says_it_is() {
+        assert_eq!(app_of(Some("calc"), Some(("rex", false))), None);
+    }
+
+    #[test]
     fn a_waiting_window_s_token_is_a_launch_s_and_never_the_client_s_own() {
         let launches = ["launch-a", "launch-b"];
         assert!(awaited(launches.into_iter(), "launch-b"));
@@ -185,13 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_from_a_block_s_shell_comes_from_the_block_s_window_or_from_elsewhere() {
+    fn a_window_from_a_block_s_shell_comes_from_the_block_wherever_that_is_shown() {
         let windows = [(1, 300)];
-        let shown = Some(Some(7));
-        assert_eq!(origin(&[500], &windows, shown), Origin::Window(7));
-        assert_eq!(origin(&[500], &windows, Some(None)), Origin::Elsewhere);
+        let block = || Some("block:a".to_owned());
+        let from = Origin::Block("block:a".to_owned());
+        assert_eq!(origin(&[500], &windows, block()), from);
         assert_eq!(
-            origin(&[500, 300], &windows, shown),
+            origin(&[500, 300], &windows, block()),
             Origin::Window(1),
             "an editor started in the block has terminals of its own"
         );
@@ -204,10 +252,21 @@ mod tests {
             300 => Some("block:b".to_owned()),
             _ => None,
         };
-        assert_eq!(inside(vec![500, 400, 300, 1], of), [500, 400]);
-        assert_eq!(inside(vec![500, 400], of), [500, 400]);
-        assert_eq!(inside(vec![200, 400, 1], of), [200, 400, 1], "in no block");
-        assert!(inside(Vec::new(), of).is_empty());
+        let a = || Some("block:a".to_owned());
+        assert_eq!(inside(vec![500, 400, 300, 1], of), (vec![500, 400], a()));
+        assert_eq!(inside(vec![500, 400], of), (vec![500, 400], a()));
+        assert_eq!(inside(vec![200, 1], of), (vec![200, 1], None), "in none");
+    }
+
+    #[test]
+    fn a_process_that_names_no_block_runs_in_its_nearest_parent_s() {
+        let of = |pid: u32| match pid {
+            400 | 300 => Some(format!("block:{pid}")),
+            _ => None,
+        };
+        let (inside, block) = inside(vec![600, 500, 400, 300], of);
+        assert_eq!(block.as_deref(), Some("block:400"));
+        assert_eq!(inside, [600, 500, 400]);
     }
 
     #[test]
@@ -216,6 +275,32 @@ mod tests {
         assert_eq!(rex_block(env), Some("block:01a2"));
         assert_eq!(rex_block(b"REX_BLOCKS=x\0REX_BLOCK=\0"), None);
         assert_eq!(rex_block(b""), None);
+    }
+
+    #[test]
+    fn a_program_is_the_same_in_every_process_that_runs_it() {
+        use std::io::{Read, Write};
+        use std::process::{Command, Stdio};
+        // A child has its program's name a moment after `spawn` returns, and
+        // surely once it has answered.
+        let cat = || {
+            let pipe = Stdio::piped;
+            let mut child = Command::new("cat")
+                .stdin(pipe())
+                .stdout(pipe())
+                .spawn()
+                .unwrap();
+            child.stdin.as_mut().unwrap().write_all(b"?").unwrap();
+            child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+            child
+        };
+        let (mut a, mut b) = (cat(), cat());
+        let (one, other) = (a.id(), b.id());
+        assert!(same_program(one, other));
+        assert!(!same_program(one, std::process::id()));
+        a.wait().unwrap();
+        b.wait().unwrap();
+        assert!(!same_program(one, other), "neither is there any more");
     }
 
     #[test]

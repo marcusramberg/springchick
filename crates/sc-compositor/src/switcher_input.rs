@@ -405,7 +405,9 @@ fn drop_card(state: &mut State, dy: f32) {
     let mut held = held;
     state.pull_switcher_view();
     let allowed = state.may_move_to(held.toplevel, to);
+    let column = state.workspaces.column_of(held.toplevel);
     if to != before.row && allowed && state.workspaces.move_to(held.toplevel, to) {
+        state.rex_carried(held.toplevel, &column);
         debug!(target: "springchick::debug", "switcher moved toplevel={} to row {to}", held.toplevel);
         state.sync_switcher();
         // Keep the card under the finger: its slot moved, so the offset does too.

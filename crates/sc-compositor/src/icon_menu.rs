@@ -1,7 +1,6 @@
 //! The long-press icon menu. Rows depend on app state: start, raise, close,
 //! or pick one of several windows by title. Geometry is [`sc_layout::menu`].
 
-use crate::opening::Opening;
 use crate::ui_state::ToplevelId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +166,7 @@ impl crate::state::State {
                 self.last_origin = origin;
                 self.raise_toplevel(id, origin);
             }
-            MenuAction::NewWindow => self.spawn_instance(&app_id, origin, Opening::FRONT),
+            MenuAction::NewWindow => self.spawn_instance(&app_id, origin, self.opening_here()),
             MenuAction::CloseAll => self.close_all(&app_id),
             MenuAction::EditHome => self.enter_arrange("icon menu"),
             MenuAction::Remove => {

@@ -2,7 +2,6 @@
 //! one process draws them all: a window is its page's by the token of that
 //! launch, and waits for it ([`provenance::claim`]).
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use sc_rex::page;
@@ -14,13 +13,11 @@ use tracing::{info, warn};
 use crate::notices::Said;
 use crate::opening::Opening;
 use crate::provenance::{self, Claim};
-use crate::state::{Launching, State};
+use crate::state::State;
 use crate::ui_state::ToplevelId;
 
 #[derive(Default)]
 pub(crate) struct Pages {
-    /// The process behind each page's window.
-    hosts: HashMap<ToplevelId, i32>,
     parked: Vec<(ToplevelSurface, Instant)>,
     said_missing: bool,
 }
@@ -40,7 +37,7 @@ impl State {
         let default = default.as_deref().and_then(|path| path.to_str());
         let program = crate::launcher::beside(page::PROGRAM);
         let server = page::server(&endpoint, default);
-        let argv = page::command(&program, session, block, server);
+        let argv = page::command(&program, block, server);
         let entry = sc_catalog::AppEntry {
             id: page::launch_id(block),
             name: page::PROGRAM.to_owned(),
@@ -72,18 +69,9 @@ impl State {
         let Some(Some(tl)) = self.toplevels.get(id) else {
             return;
         };
-        let client = tl.surface.wl_surface().client();
-        let pid = client.and_then(|c| c.get_credentials(&self.dh).ok());
-        if let Some(pid) = pid.map(|c| c.pid) {
-            self.rex.pages.hosts.insert(id, pid);
-        }
         if !self.rex.attached.has(session, block) {
             tl.surface.send_close();
         }
-    }
-
-    pub(crate) fn page_window_went(&mut self, id: ToplevelId) {
-        self.rex.pages.hosts.remove(&id);
     }
 
     pub(crate) fn launch_claim(&self, surface: &WlSurface, waited: bool) -> Claim {
@@ -91,15 +79,13 @@ impl State {
         let token = self.pending_activation.get(surface).and_then(by_token);
         let client = surface.client();
         let pid = client.and_then(|c| c.get_credentials(&self.dh).ok());
-        let pid = pid.map(|c| c.pid);
-        let ancestor = pid.and_then(|pid| u32::try_from(pid).ok()).and_then(|pid| {
+        let pid = pid.and_then(|c| u32::try_from(c.pid).ok());
+        let ancestor = pid.and_then(|pid| {
             let pids: Vec<u32> = self.launching.iter().map(|l| l.pid).collect();
             provenance::match_ancestry(&pids, &provenance::ancestry(pid))
         });
-        let page = |l: &Launching| l.block.is_some();
-        let hosts = &self.rex.pages.hosts;
-        let shared = pid.is_some_and(|pid| hosts.values().any(|host| *host == pid))
-            || ancestor.is_some_and(|i| page(&self.launching[i]));
+        let mut pages = self.launching.iter().filter(|l| l.block.is_some());
+        let shared = pid.is_some_and(|pid| pages.any(|l| provenance::same_program(l.pid, pid)));
         provenance::claim(token, ancestor, shared, waited)
     }
 

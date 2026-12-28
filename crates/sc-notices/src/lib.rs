@@ -122,13 +122,16 @@ pub enum Op {
     /// A [`Event::Snapshot`] now, then every change.
     Subscribe,
     /// Run `action` (the default one if `None`), and it's done: gone, or
-    /// with `keep`, kept and read.
+    /// with `keep`, kept and read. The app shows what comes of it with
+    /// `token`, an xdg-activation token of this press.
     Open {
         id: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         keep: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     Dismiss {
         ids: Vec<u32>,
@@ -404,6 +407,7 @@ mod tests {
             id: 4,
             action: None,
             keep: false,
+            token: None,
         };
         assert_eq!(line(&op), b"{\"op\":\"open\",\"id\":4}\n");
         let back: Op = serde_json::from_str(r#"{"op":"dismiss","ids":[1,2]}"#).unwrap();

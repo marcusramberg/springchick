@@ -9,10 +9,10 @@ workspace is that session. There are three kinds:
 | A web page | `com.fjordxy.web.page` ([web-blocks.md](web-blocks.md)) | `webxy --block` | on any client |
 | Any other | `com.fjordxy.wayland.window` | the app itself | only where the app runs |
 
-A terminal or a page is the server's: it is there before its window and stays
-after it. The block of any other window is a note about it. The server is told
-the app, the title and the machine, and never what the window shows.
-A picture-in-picture panel is on no workspace and is no block.
+A terminal or a page is the server's, and its window only shows it. The block
+of any other window is a note about it: the server is told the app, the title
+and the machine, and never what the window shows. A picture-in-picture panel
+is on no workspace and is no block.
 
 ## Setting it up
 
@@ -33,7 +33,7 @@ A running springchick makes blocks for the windows already open within a
 minute. On a server that lacks the plugin it says so once: windows open, move
 and close all the same, and terminals and pages are still blocks. With no Rex
 server on this machine, or with `local_terminals = false`, its workspaces are
-no sessions and their windows no blocks.
+no sessions and their windows no blocks, and its server's sessions are left alone.
 
 ```bash
 rex block ls -s SESSION                    # its label is the window's title
@@ -43,47 +43,65 @@ rex block close BLOCK                      # closes the window
 
 ## Where a window opens
 
-Right of the window it comes from. Whether it comes forward depends on who
-opened it:
+A window opens beside the window it was asked from. When it is there, it comes
+forward if you are still where you were, and never if an agent asked.
 
-| opened | right of | comes forward |
+| asked for | opens right of | comes forward |
 |---|---|---|
-| from the omnibar, Home or a key | the focused window (left of it with Shift+Enter) | yes |
-| by a program in the window you are in: a command you typed, a link you followed | that window | yes |
-| by a program in a window you are not in | that window | no |
-| by an agent, wherever you are | the agent's terminal | no |
-| by you, from a link in an agent's terminal | that terminal | yes |
-| on the server, by a program in a terminal (`rex run`) | that terminal | as above |
-| on the server, by nobody known | the agent at work in the session, else where the session has it | no |
+| by you, in the omnibar, at Home or with a key | the window you are in (left of it with Shift+Enter) | if you are still in it |
+| by you, with a link in an app or an agent's terminal, pressed or approved | that window | if you are still in it |
+| by a program, such as a command you typed, or `rex run` on this machine's server | the window it runs in | if you are in it |
+| by an agent | its terminal | no |
+| on a server, by nobody known | the agent at work in the session, else where the session has it | no |
+| otherwise by nobody known: a service, an app that dropped its token | the window you are in | yes |
 
 A block that is part of a split (`rex split`) opens where the split has it.
-
 What does not come forward leaves the workspace, the focus and an open omnibar
 alone.
 
-- The window it comes from is the one its activation token names, else one of
-  its process's own or its nearest parent's, else the terminal or page whose
-  `REX_BLOCK` its process has. A token that comes after its window still moves
+- A window is from the one its activation token names, else one of its
+  process's own or its nearest parent's, else the terminal or page whose
+  `REX_BLOCK` its process has, or its nearest parent with one. A token is for
+  one window, within two minutes. One that comes after its window still moves
   it, for five seconds, but never takes away a window already seen in front.
+- What you launch opens one window: within two minutes the one with its token
+  or from its process, or within ten seconds the first of that app, as an app
+  that runs already may drop the token. The app's next window is its own.
 - You are still in a window while what is in front came from it less than five
-  seconds ago, so two programs run by one command line both come forward.
-- What comes from a window that is not on a workspace yet opens as if it came
-  from where that one does.
+  seconds ago, unless you opened that yourself since. So two programs run by
+  one command line both come forward.
+- When the window it was asked from has closed, it opens where that one was, or
+  beside yours if the workspace is gone too. It comes forward if you were there
+  as it was asked, as after `rex open URL; exit`. A window that has yet to come
+  counts as the one it is from.
 - An agent is a terminal whose program reports, with the Program Status
   Protocol (OSC 7501), that it is one of `sc_controls_agents::APPS`. It is one
-  for as long as that process runs. On another machine the process can't be
-  looked up, and it is one while it says it is working or waits for an answer.
-- `springchick open` raises the app's window only for the person: asked from
-  an agent's terminal, one that is open stays where it is.
+  for as long as that process runs, and what it asked for stays an agent's. On
+  another machine the process can't be looked up, and it is one while it says
+  it is working or waits for an answer.
+- `springchick open` raises the window of an app that is open if a new one
+  would come forward, and else leaves it where it is.
 
 ## Workspaces and sessions
 
 - A workspace gets its session with its first window, on this machine's
   server. An unnamed workspace takes the name the server gave. A session that
-  is attached gets a workspace of its own.
+  is attached gets a workspace of its own, or the locked one with its name that
+  has no session.
+- A locked workspace (`workspace-lock`) stays when it empties, and on the next
+  start it is the session it was, by its id, under the name the server has for
+  it. What you open there before the server has answered goes in that session.
+  If this machine's server does not have the session, the workspace is as one
+  that never had any.
 - A window taken to another workspace takes its block along. A terminal or a
   page can only go where its own server keeps the session; any other window
   can go anywhere, and gets a new block there.
+- A window gets one block, from a slow server too: when the answer is lost the
+  same block is asked for again, and the server gives the one it made.
+- A new terminal or page is not waited for that long: a plain one opens, or you
+  are told that there is none. One that this machine's server made all the same
+  is closed. One on another machine opens when it comes: somebody there may be
+  using it.
 - Windows go in the same order on the server as on the workspace, and windows
   stacked in a column are a split in the vertical direction.
 - On a workspace that is another machine's session, the titles of the windows
@@ -91,12 +109,18 @@ alone.
 
 ## Closing
 
-- A window that closes takes its block along, unless it is a terminal or a
-  page, which its session keeps. The last terminal or page of a session closed
-  by hand closes the ones closed before it: nothing would bring them back.
-- A block closed on the server closes its window. An app may refuse, to ask
-  about unsaved work: the window stays and gets a new block.
-- A session with no window left ends after two seconds.
+- A window you close takes its block along: a terminal's shell ends with it.
+  A server that is away is told when it is back, if springchick still runs.
+- A terminal closes when its program ends. Its server keeps one that failed
+  within a quarter of a second, or was started with `rex run --keep-open`: the
+  window stays, with what was said in it, until you close it.
+- A block closed on the server closes its window. An app's window stays and gets
+  a new block if the app refuses, to ask about unsaved work, or if springchick
+  had no connection to the server just then.
+- A session with no block left ends after two seconds, if it was open on this
+  desktop and its workspace is not locked. One that is empty when springchick
+  starts ends too, on this machine's server, unless a locked workspace is it. A
+  program that was detached runs on in a session with no window.
 - Ending a session closes every window of its workspace. Detaching another
   machine's closes its terminals and pages; the other windows stay.
 - After a restart of springchick this machine's terminals and pages are back.
@@ -119,7 +143,7 @@ alone.
 
 | file | holds |
 |---|---|
-| `opening.rs` | Where a window opens and whether it comes forward. Everything that opens a window gives it an `Opening`, and `State::place` is the only code that acts on one. |
+| `opening.rs` | Where a window opens and whether it comes forward. Everything that opens a window gives it an `Opening`, which says who asked and from where, and `State::place` judges it once the window is there. |
 | `rex_blocks.rs` | Asks for the sessions and blocks that `wants` finds missing, and for new terminals and pages. |
 | `rex.rs` | Turns what `sessions.rs` decides into windows and workspaces, and tells it what happens to them. |
 | `rex_watch.rs` | The thread that talks to one server. |
@@ -134,5 +158,16 @@ alone.
 - The block does not carry the window's size, its fullscreen or urgent state,
   its process or its command.
 - Another client can close a window through its block, but not focus it.
+- An app other than `webxy` whose one process opens all its windows, asked
+  without a token, opens a new one beside its last and may take the focus,
+  whoever asked. Two launches of one such app may be taken for each other. With
+  a token it opens where the table says:
+
+  ```bash
+  XDG_ACTIVATION_TOKEN=$(springchick token | cut -d' ' -f2) APP
+  ```
+
+- A program that first opens a window once its terminal has closed
+  (`foot & disown; exit`) opens it behind.
 - Windows of apps do not come back after a restart, not even as something to
   start them from.

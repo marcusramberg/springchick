@@ -26,7 +26,7 @@ use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagSurfaceData;
 use tracing::{info, warn};
 
 use crate::notices::Said;
-use crate::opening::Opening;
+use crate::opening::{Asked, Opening};
 use crate::state::State;
 use crate::ui_state::ToplevelId;
 
@@ -247,8 +247,12 @@ impl TermLink {
         }
         info!(block, "a termxy window went unasked, asking for it again");
         self.hang_up();
-        let opening = Opening::Placed { front };
-        self.coming.push(Coming::new((session, block), opening));
+        let again = Asked {
+            there: front,
+            ..Asked::default()
+        };
+        let coming = Coming::new((session, block), Opening::Asked(again));
+        self.coming.push(coming);
     }
 
     // Every block is sent as visible: a window that isn't drawn gets no
@@ -362,6 +366,11 @@ mod tests {
         (term, theirs)
     }
 
+    /// A child that another test starts holds the socket too, for a moment.
+    fn hang_up(theirs: UnixStream) {
+        theirs.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
     fn shows(id: &str) -> Shown {
         Shown {
             session: "session:1".to_owned(),
@@ -372,13 +381,21 @@ mod tests {
 
     fn coming(id: &str) -> Coming {
         let block = ("session:1".to_owned(), id.to_owned());
-        Coming::new(block, Opening::FRONT)
+        Coming::new(block, Opening::WithSession)
     }
 
     /// The blocks on their way, and how each is to open.
     fn on_their_way(term: &TermLink) -> Vec<(&str, Opening)> {
         let coming = term.coming.iter();
-        coming.map(|c| (c.block.1.as_str(), c.opening)).collect()
+        let coming = coming.map(|c| (c.block.1.as_str(), c.opening.clone()));
+        coming.collect()
+    }
+
+    fn again(there: bool) -> Opening {
+        Opening::Asked(Asked {
+            there,
+            ..Asked::default()
+        })
     }
 
     fn listed(id: &str) -> Block {
@@ -405,7 +422,7 @@ mod tests {
             .unwrap();
         term.read();
         assert!(term.closed.contains("block:2"));
-        drop(theirs);
+        hang_up(theirs);
         term.read();
         assert!(term.stream.is_none() && term.pid.is_none());
     }
@@ -467,15 +484,12 @@ mod tests {
         assert_eq!(term.list(&shown, |_| Some("/s")), both);
         term.send(both.clone());
 
-        drop(theirs);
+        hang_up(theirs);
         term.went(5, Some(shows("block:2")), true);
         term.went(3, Some(shows("block:1")), false);
         assert_eq!(
             on_their_way(&term),
-            [
-                ("block:2", Opening::Placed { front: true }),
-                ("block:1", Opening::Placed { front: false })
-            ],
+            [("block:2", again(true)), ("block:1", again(false))],
             "only the one that was in front comes back there"
         );
         assert!(term.stream.is_none() && term.pid.is_none());
@@ -544,7 +558,7 @@ mod tests {
         for wait in [RETRY, RETRY * 2, RETRY * 4] {
             let (ours, theirs) = UnixStream::pair().unwrap();
             term.take(ours, Instant::now()).unwrap();
-            drop(theirs);
+            hang_up(theirs);
             term.read();
             assert!(term.stream.is_none() && term.away.is_some());
             assert_eq!(term.wait, wait);
@@ -558,7 +572,7 @@ mod tests {
         term.take(ours, Instant::now()).unwrap();
         term.came(3);
         assert_eq!((term.away, term.wait), (None, Duration::ZERO));
-        drop(theirs);
+        hang_up(theirs);
         term.read();
         assert!(term.stream.is_none() && term.away.is_none());
     }
@@ -606,12 +620,12 @@ mod tests {
     fn a_block_taken_off_the_way_opens_as_it_was_to() {
         let mut term = TermLink::default();
         let behind = Coming {
-            opening: Opening::Behind(3),
+            opening: again(true),
             ..coming("block:2")
         };
         term.coming.extend([coming("block:1"), behind]);
         let taken = term.take_coming("block:2").map(|c| c.opening);
-        assert_eq!(taken, Some(Opening::Behind(3)));
+        assert_eq!(taken, Some(again(true)));
         assert!(term.take_coming("block:2").is_none());
         assert_eq!(term.coming.len(), 1);
     }

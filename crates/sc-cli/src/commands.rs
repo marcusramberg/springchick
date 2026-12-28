@@ -207,7 +207,7 @@ pub const COMMANDS: &[Command] = &[
         name: "token",
         group: Group::Shell,
         args: &[],
-        help: "An activation token for the window you run in: a window opened with it as XDG_ACTIVATION_TOKEN comes forward only while you're in that one",
+        help: "An activation token for one window, opened within two minutes: it opens beside the window you run this in, and comes forward only while you're still in that one and no agent runs there\n XDG_ACTIVATION_TOKEN=$(springchick token | cut -d' ' -f2) APP",
         examples: &["token"],
     },
     Command {

@@ -119,7 +119,7 @@ impl State {
                 Effect::Focus(window) => {
                     let block = self.web.webs.block_of(window);
                     let opening = block.and_then(|block| self.web.openings.get(block));
-                    if !matches!(opening, Some(Opening::Behind(_))) {
+                    if opening.is_some_and(|opening| self.comes_forward(opening)) {
                         self.raise_toplevel_centered(window, true);
                         self.needs_render = true;
                     }
@@ -268,8 +268,9 @@ impl State {
             ..Default::default()
         };
         let command = sc_catalog::LaunchCommand { argv, cwd: None };
-        let opening = self.web.openings.get(block).copied();
-        let opening = opening.unwrap_or(Opening::FRONT);
+        let Some(opening) = self.web.openings.get(block).cloned() else {
+            return false;
+        };
         self.launch_with(&entry, Some(command), &app_id, opening)
     }
 

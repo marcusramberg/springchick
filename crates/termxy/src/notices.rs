@@ -12,23 +12,40 @@ use dbus::channel::{BusType, Channel};
 
 use crate::app::App;
 use crate::event::Event;
-use sc_rex::open;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 
-#[derive(Clone, Debug)]
-pub enum Click {
-    Raise(String),
-    Open(String),
+const OPEN: &str = "open";
+
+/// What a notification is about: the block it is from, and a link that waits
+/// for the person's word.
+#[derive(Clone, Debug, PartialEq)]
+pub struct About {
+    pub block: Option<String>,
+    pub link: Option<String>,
+}
+
+impl About {
+    fn actions(&self) -> &'static [&'static str] {
+        match self.link {
+            Some(_) => &["default", "Show", OPEN, "Open"],
+            None => &["default", "Show"],
+        }
+    }
+
+    fn pressed(mut self, key: &str) -> About {
+        self.link = self.link.filter(|_| key == OPEN);
+        self
+    }
 }
 
 pub struct Notices {
     bus: Channel,
     events: Sender<Event>,
     /// By the call's serial, until the answer gives an id.
-    sent: HashMap<u32, Click>,
-    shown: HashMap<u32, Click>,
+    sent: HashMap<u32, About>,
+    shown: HashMap<u32, About>,
     token: Option<(u32, String)>,
 }
 
@@ -70,11 +87,7 @@ impl Notices {
         })
     }
 
-    pub fn show(&mut self, title: &str, body: &str, click: Click) {
-        let actions = match click {
-            Click::Raise(_) => ["default", "Show"],
-            Click::Open(_) => ["open", "Open"],
-        };
+    pub fn show(&mut self, title: &str, body: &str, about: About) {
         let title = if title.is_empty() { "Rex" } else { title };
         // Servers may read the body as markup.
         let body = body
@@ -91,10 +104,10 @@ impl Notices {
         };
         let notify = notify
             .append3("Rex", 0u32, "")
-            .append3(title, body, &actions[..])
+            .append3(title, body, about.actions())
             .append2(hints, -1i32);
         if let Ok(serial) = self.bus.send(notify) {
-            self.sent.insert(serial, click);
+            self.sent.insert(serial, about);
         }
         self.bus.flush();
     }
@@ -109,12 +122,12 @@ impl Notices {
     }
 
     fn on_message(&mut self, msg: &Message) {
-        if let Some(click) = msg
+        if let Some(about) = msg
             .get_reply_serial()
             .and_then(|serial| self.sent.remove(&serial))
         {
             if let Some(id) = msg.get1::<u32>() {
-                self.shown.insert(id, click);
+                self.shown.insert(id, about);
             }
             return;
         }
@@ -124,22 +137,15 @@ impl Notices {
                 self.token = msg.read2::<u32, String>().ok();
             }
             Some("ActionInvoked") => {
-                let Ok((id, _)) = msg.read2::<u32, String>() else {
+                let Ok((id, key)) = msg.read2::<u32, String>() else {
                     return;
                 };
                 let token = self.token.take().filter(|(of, _)| *of == id);
-                match self.shown.get(&id).cloned() {
-                    Some(Click::Raise(block)) => {
-                        let token = token.map(|(_, t)| t);
-                        let _ = self.events.send(Event::Raise { block, token });
-                    }
-                    Some(Click::Open(url)) => {
-                        let token = token.as_ref().map(|(_, token)| token.as_str());
-                        if let Err(e) = open::open(&url, token) {
-                            eprintln!("termxy: {e:?}");
-                        }
-                    }
-                    None => {}
+                if let Some(about) = self.shown.get(&id).cloned() {
+                    let _ = self.events.send(Event::Pressed {
+                        about: about.pressed(&key),
+                        token: token.map(|(_, token)| token),
+                    });
                 }
             }
             Some("NotificationClosed") => {
@@ -149,5 +155,24 @@ impl Notices {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_opens_by_its_own_action_alone_and_from_the_block_that_asked() {
+        let about = About {
+            block: Some("block:a".to_owned()),
+            link: Some("https://a.example".to_owned()),
+        };
+        assert_eq!(about.clone().pressed(OPEN), about);
+        let shown = About {
+            link: None,
+            ..about.clone()
+        };
+        assert_eq!(about.pressed("default"), shown);
     }
 }

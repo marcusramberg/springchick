@@ -139,11 +139,9 @@ repeat_rate = 25   # repeats per second; 0 turns repeat off
 [predict]
 
 
-# Specify hosts to look for rex sessions. Will also attempt auto detection on your tailnet
 # terminal can be ghostty or termxy
 [rex]
 
-hosts = []             # e.g. ["https://fox.example.ts.net:7297"]
 local_terminals = true
 
 # Work clock support, zones to show in time control.

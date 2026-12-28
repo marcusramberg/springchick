@@ -146,14 +146,14 @@ fn forgettable<'a>(hosts: &'a [Host], entry: &str) -> Result<&'a Host, String> {
     }
 }
 
-pub(crate) fn dial(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
+fn dial(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
     let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
     link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
     Control::open(link, "springchick", None)
 }
 
 /// A connection to `endpoint` that joins no session, and what it listed.
-fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Error> {
+pub(crate) fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), sc_rex::Error> {
     let mut control = dial(endpoint)?;
     let (all, _) = verbs::attach_all(&mut control)?;
     Ok((control, all))
@@ -164,49 +164,41 @@ fn opening(blocks: &[Block]) -> usize {
     blocks.iter().filter(|b| b.kind.portable()).count()
 }
 
-/// Session `id` as its `view` shows it; `None` when attaching it would open
-/// nothing.
-fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
+/// Session `id` as its `view` shows it.
+pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found {
     let blocks = sc_rex::view::blocks(view);
-    let opens = opening(&blocks);
-    if opens == 0 {
-        return None;
-    }
-    Some(Found {
+    Found {
         session: Session {
             id: id.to_owned(),
             name: view["label"].as_str().unwrap_or_default().to_owned(),
             host: host.to_owned(),
-            blocks: opens,
+            blocks: opening(&blocks),
             attached: false,
             workspace: None,
         },
         endpoint: endpoint.to_owned(),
         blocks,
-    })
+    }
 }
 
-fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
+/// Every session on the server at `endpoint`, the one called `host`, when it
+/// gives each answer within `limit`.
+fn sessions_on(
+    host: &str,
+    endpoint: &str,
+    limit: Option<Duration>,
+) -> Result<Vec<Found>, sc_rex::Error> {
     let (mut control, all) = reader(endpoint)?;
+    let link = control.get_ref();
+    link.set_timeout(limit).map_err(sc_rex::Error::Io)?;
     let mut found_here = Vec::new();
-    for session in all["sessions"].as_array().into_iter().flatten() {
-        let Some(id) = session["session_id"].as_str() else {
-            continue;
-        };
-        let view = match verbs::view(&mut control, id) {
-            Ok((view, _)) => view,
+    for (id, _) in verbs::sessions(&all) {
+        match verbs::view(&mut control, id) {
+            Ok((view, _)) => found_here.push(found(host, endpoint, id, &view)),
             // Gone since the server listed it.
-            Err(e @ sc_rex::Error::Rpc(_)) => {
-                debug!(%e, id, "no view of the Rex session");
-                continue;
-            }
-            // The connection failed: what it gave so far still stands.
-            Err(e) => {
-                debug!(%e, host, "the Rex server stopped answering");
-                break;
-            }
-        };
-        found_here.extend(found(host, endpoint, id, &view));
+            Err(e @ sc_rex::Error::Rpc(_)) => debug!(%e, id, "no view of the Rex session"),
+            Err(e) => return Err(e),
+        }
     }
     control.close();
     Ok(found_here)
@@ -250,7 +242,7 @@ fn ask(
 ) -> (Vec<Found>, Result<String, Answer>) {
     let mut last = Answer::Silent;
     for endpoint in endpoints {
-        let sessions = sessions_on(label, endpoint);
+        let sessions = sessions_on(label, endpoint, Some(TIMEOUT));
         let answer = sessions
             .as_ref()
             .map_or_else(Answer::of, |_| Answer::Server);
@@ -311,13 +303,14 @@ fn reach_of(answer: Result<String, Answer>) -> (Reach, Option<String>) {
     }
 }
 
-/// The sessions the servers answered with, in the order asked, each once.
+/// The sessions the servers answered with, in the order asked, each once,
+/// and none that would open nothing when attached.
 fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
     let mut answers: Vec<&(usize, Vec<Found>)> = answers.iter().collect();
     answers.sort_by_key(|(i, _)| *i);
     let mut found: Vec<Found> = Vec::new();
     for s in answers.into_iter().flat_map(|(_, sessions)| sessions) {
-        if !found.iter().any(|f| f.session.id == s.session.id) {
+        if s.session.blocks > 0 && !found.iter().any(|f| f.session.id == s.session.id) {
             found.push(s.clone());
         }
     }
@@ -451,9 +444,9 @@ fn sweep(endpoint: &str) -> Result<(), sc_rex::Error> {
     swept
 }
 
-/// Tells the sessions of this machine's server at `endpoint` unless they
-/// were `told`, then its host list, and that again each time the server says
-/// it changed, until the connection fails.
+/// Tells the sessions of this machine's server at `endpoint`, however slow it
+/// is, unless they were `told`, then its host list, and that again each time
+/// the server says it changed, until the connection fails.
 fn follow_hosts(
     endpoint: &str,
     told: &mut bool,
@@ -464,7 +457,7 @@ fn follow_hosts(
         if let Err(e) = sweep(endpoint) {
             debug!(%e, "the blocks of an earlier desktop's windows were not all closed");
         }
-        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint)?));
+        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint, None)?));
         *told = true;
     }
     let mut hash = None;
@@ -702,24 +695,51 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
     use sc_rex::view::Kind;
     use serde_json::json;
 
     use super::*;
 
     #[test]
-    fn a_session_is_found_only_with_a_block_that_opens_anywhere() {
-        let of = |blocks: Value| {
+    fn a_list_of_sessions_that_breaks_off_is_no_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for last in ["session:b", "session:c"] {
+                sc_rex::fake::serve(server.accept().unwrap().0, |msg| {
+                    let listed = |id| json!({"session_id": id, "label": "x"});
+                    let all = ["session:a", "session:b"].map(listed);
+                    let there = msg["payload"]["session_id"] != last;
+                    there.then(|| json!({"payload": {"sessions": all}}))
+                });
+            }
+        });
+        let list = || sessions_on(HERE, socket.to_str().unwrap(), None);
+        assert!(list().is_err());
+        assert_eq!(list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_search_finds_only_sessions_with_a_block_that_opens_anywhere() {
+        let of = |id: &str, blocks: Value| {
             let layer = json!({"blocks": blocks});
             let view = json!({"label": "work", "windows": [{"layers": [layer]}]});
-            found(HERE, "/run/rex.sock", "session:a", &view)
+            found(HERE, "/run/rex.sock", id, &view)
         };
         let window = json!({"block_id": "block:w", "creator_name": "com.fjordxy.wayland"});
-        assert!(of(json!([])).is_none());
-        assert!(of(json!([window])).is_none());
         let shell = json!({"block_id": "block:t", "creator_name": "com.superlogical.terminal"});
-        let found = of(json!([window, shell])).unwrap();
-        assert_eq!((found.session.blocks, found.blocks.len()), (1, 2));
+        let answered = vec![
+            of("session:empty", json!([])),
+            of("session:app", json!([window])),
+            of("session:both", json!([window, shell])),
+        ];
+        let found = merge(&[(0, answered)]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].session.id, "session:both");
+        assert_eq!((found[0].session.blocks, found[0].blocks.len()), (1, 2));
     }
 
     #[test]
@@ -729,7 +749,7 @@ mod tests {
         let files = json!({"block_id": "block:f", "creator_name": "com.superlogical.fs"});
         let layer = json!({"layout": {"block_id": "block:p"}, "blocks": [page, files]});
         let view = json!({"label": "read", "windows": [{"layers": [layer]}]});
-        let found = found(HERE, "/run/rex.sock", "session:a", &view).unwrap();
+        let found = found(HERE, "/run/rex.sock", "session:a", &view);
         assert_eq!(found.session.blocks, 1);
         assert_eq!(found.blocks[0].kind, Kind::Web);
     }

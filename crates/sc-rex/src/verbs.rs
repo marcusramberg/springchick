@@ -23,6 +23,11 @@ pub fn gone(e: &Error) -> bool {
     matches!(e, Error::Rpc(e) if e.code == "session_not_found")
 }
 
+/// Whether the server answered that the session has no such block, or is gone.
+pub fn lacks(e: &Error) -> bool {
+    gone(e) || matches!(e, Error::Rpc(e) if e.code == "not_found")
+}
+
 /// Why a session or a block that was asked for was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unmade {
@@ -67,7 +72,9 @@ pub fn labels(list: &Value) -> HashMap<String, String> {
         .collect()
 }
 
-pub(crate) fn sessions(list: &Value) -> impl Iterator<Item = (&str, &str)> {
+/// Each session's id and label in a `session.list` or `session.attach_all`
+/// answer.
+pub fn sessions(list: &Value) -> impl Iterator<Item = (&str, &str)> {
     let sessions = list["sessions"].as_array().into_iter().flatten();
     sessions.filter_map(|s| Some((s["session_id"].as_str()?, s["label"].as_str()?)))
 }
@@ -169,13 +176,19 @@ pub fn create<S: Transport>(
 }
 
 /// Makes `block` in the session, in a window of its own: its id. The
-/// connection must be able to act on the session.
+/// connection must be able to act on the session. Asked again with the same
+/// `key` within minutes, the server makes no other and gives the first's id.
 pub fn make_block<S: Transport>(
     control: &mut Control<S>,
+    key: &str,
     session: &str,
     block: &Value,
 ) -> Result<String, Error> {
-    let ask = json!({"session_id": session, "layout": {"block": block}});
+    let ask = json!({
+        "session_id": session,
+        "layout": {"block": block},
+        "idempotency_key": key,
+    });
     let (made, _) = control.call("session.new_window", ask)?;
     let id = block_ids(&made).into_iter().next();
     id.ok_or_else(|| protocol("the server made no block"))
@@ -222,6 +235,17 @@ pub fn end<S: Transport>(control: &mut Control<S>, id: &str) -> Result<(), Error
     ended.map(|_| ())
 }
 
+/// Ends the session if it has no block; whether it did. A program that was
+/// detached runs on in a block that is in no window.
+pub fn end_empty<S: Transport>(control: &mut Control<S>, id: &str) -> Result<bool, Error> {
+    let (held, _) = control.call("session.list_blocks", at(id))?;
+    let empty = held["blocks"].as_array().is_some_and(Vec::is_empty);
+    if empty {
+        end(control, id)?;
+    }
+    Ok(empty)
+}
+
 /// What holds a window open while a block is moved into it: a block that
 /// is no terminal, so nothing opens a window for it.
 const PLACEHOLDER: &str = "com.superlogical.fs.fs";
@@ -237,17 +261,6 @@ pub fn stack_under<S: Transport>(
     let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": above,
         "direction": "vertical", "side": "after"});
     control.call("session.move_block", ask).map(|_| ())
-}
-
-/// Swaps the places of two blocks of `session`.
-pub fn swap_blocks<S: Transport>(
-    control: &mut Control<S>,
-    session: &str,
-    block: &str,
-    other: &str,
-) -> Result<(), Error> {
-    let ask = json!({"session_id": session, "block_id": block, "other_block_id": other});
-    control.call("session.swap_blocks", ask).map(|_| ())
 }
 
 /// Puts the windows of `blocks` in their order among the session's windows,
@@ -305,8 +318,6 @@ fn new_window_for<S: Transport>(
     let holder = holder.ok_or(protocol("no block in the new window"))?;
     let ask = json!({"session_id": session, "block_id": block, "anchor_block_id": holder});
     let moved = control.call("session.move_block", ask);
-    // The placeholder goes whether the block came or not; alone, it takes
-    // the window with it.
     let closed = close_block(control, session, &holder);
     moved?;
     closed?;
@@ -314,25 +325,14 @@ fn new_window_for<S: Transport>(
     made.ok_or(protocol("no id for the new window"))
 }
 
-/// What became of the session a block left.
-#[derive(Debug)]
-pub struct Went {
-    /// It had no window left, and ended.
-    pub ended: bool,
-    /// Why it could not be read, or ended when empty.
-    pub left: Option<Error>,
-}
-
 /// Moves the window holding `block` from `session` into `to`; one that
-/// shares its window gets a window of its own first, and that one moves. A
-/// session left with no window ends. Fails only when the block stayed in
-/// its session.
+/// shares its window gets a window of its own first, and that one moves.
 pub fn move_block<S: Transport>(
     control: &mut Control<S>,
     session: &str,
     block: &str,
     to: &str,
-) -> Result<Went, Error> {
+) -> Result<(), Error> {
     let (shown, _) = view(control, session)?;
     let (window, held) = view::window_of(&shown, block).ok_or(protocol("not found"))?;
     let window = match held {
@@ -341,45 +341,7 @@ pub fn move_block<S: Transport>(
     };
     let ask =
         json!({"session_id": session, "window_id": window, "to_session_id": to, "focus": true});
-    control.call("session.transfer_window", ask)?;
-    // It moved: what fails from here is told, and a dead connection is the
-    // caller's next call to find.
-    let emptied = view(control, session).and_then(|(left, _)| {
-        let empty = view::is_empty(&left, session);
-        empty.then(|| end(control, session)).transpose()
-    });
-    let (ended, left) = match emptied {
-        Ok(ended) => (ended.is_some(), None),
-        Err(e) => (false, Some(e)),
-    };
-    Ok(Went { ended, left })
-}
-
-/// The first session in `list`, a `session.list` or `session.attach_all`
-/// answer, whose view has the terminal `block`, and its label. A session
-/// the server won't show is passed over.
-fn holder<S: Transport>(
-    control: &mut Control<S>,
-    list: &Value,
-    block: &str,
-) -> Result<Option<(String, String)>, Error> {
-    for (id, label) in sessions(list) {
-        match view(control, id) {
-            Ok((view, _)) if view::terminals(&view).iter().any(|b| b.id == block) => {
-                return Ok(Some((id.to_owned(), label.to_owned())));
-            }
-            Ok(_) | Err(Error::Rpc(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(None)
-}
-
-/// [`holder`]'s session, on a connection that has asked for nothing yet:
-/// it is let ask about every session first.
-pub fn find<S: Transport>(control: &mut Control<S>, block: &str) -> Result<Option<String>, Error> {
-    let (all, _) = attach_all(control)?;
-    Ok(holder(control, &all, block)?.map(|(session, _)| session))
+    control.call("session.transfer_window", ask).map(|_| ())
 }
 
 #[cfg(test)]
@@ -468,49 +430,6 @@ mod tests {
         assert!(gone(&rpc("session_not_found")));
         assert!(!gone(&rpc("conflict")));
         assert!(!gone(&protocol("session_not_found")));
-    }
-
-    #[test]
-    fn the_holder_is_the_first_listed_session_whose_view_has_the_block() {
-        let (mut control, _) = server(|_, ask| {
-            let id = ask["session_id"].as_str().unwrap();
-            if id == "session:gone" {
-                return refuse("session_not_found");
-            }
-            shown(id, vec![window("w", &[&id.replace("session", "block")])])
-        });
-        let list = json!({"sessions": [
-            {"session_id": "session:a", "label": "one"},
-            {"session_id": "session:gone", "label": "lost"},
-            {"session_id": "session:b", "label": "two"},
-        ]});
-        let mut holder = |block| holder(&mut control, &list, block).unwrap();
-        assert_eq!(holder("block:b"), Some(("session:b".into(), "two".into())));
-        assert_eq!(holder("block:a"), Some(("session:a".into(), "one".into())));
-        assert_eq!(holder("block:gone"), None);
-    }
-
-    #[test]
-    fn a_fresh_connection_lists_the_sessions_as_it_joins_and_finds_the_holder() {
-        let (mut control, calls) = server(|method, ask| match method {
-            "session.attach_all" => ok(json!({"sessions": [
-                {"session_id": "session:a", "label": "one"},
-            ]})),
-            _ => shown(
-                ask["session_id"].as_str().unwrap(),
-                vec![window("w", &["block:1"])],
-            ),
-        });
-        assert_eq!(
-            find(&mut control, "block:1").unwrap().as_deref(),
-            Some("session:a")
-        );
-        assert_eq!(find(&mut control, "block:2").unwrap(), None);
-        let scope = json!({"event_scope": "session"});
-        assert_eq!(
-            calls.lock().unwrap()[0],
-            ("session.attach_all".into(), scope)
-        );
     }
 
     #[test]
@@ -617,7 +536,7 @@ mod tests {
         let (mut control, _) = server(|_, _| ok(json!({})));
         let made = create(&mut control, None);
         assert!(matches!(made, Err(Error::Protocol(_))));
-        let made = make_block(&mut control, "session:a", &json!({}));
+        let made = make_block(&mut control, "1", "session:a", &json!({}));
         assert!(matches!(made, Err(Error::Protocol(_))));
     }
 
@@ -625,9 +544,13 @@ mod tests {
     fn a_block_is_made_in_a_window_of_its_own() {
         let (mut control, calls) = server(|_, _| ok(json!({"block_ids": ["block:1"]})));
         let block = json!({"flavor": "shell"});
-        let made = make_block(&mut control, "session:a", &block).unwrap();
+        let made = make_block(&mut control, "1", "session:a", &block).unwrap();
         assert_eq!(made, "block:1");
-        let asked = json!({"session_id": "session:a", "layout": {"block": block}});
+        let asked = json!({
+            "session_id": "session:a",
+            "layout": {"block": block},
+            "idempotency_key": "1",
+        });
         assert_eq!(
             calls.lock().unwrap()[0],
             ("session.new_window".into(), asked)
@@ -705,6 +628,25 @@ mod tests {
         let ended = end(&mut control, "session:a");
         assert!(ended.is_err_and(|e| gone(&e)));
         assert_eq!(methods(&calls), ["session.attach"]);
+    }
+
+    #[test]
+    fn a_session_is_ended_as_empty_only_when_it_has_no_block() {
+        let (mut control, calls) = server(|method, ask| match method {
+            "session.list_blocks" => match ask["session_id"].as_str().unwrap() {
+                "session:shown" => ok(json!({"blocks": [{"placement": "placed"}]})),
+                "session:runs-on" => ok(json!({"blocks": [{"placement": "detached"}]})),
+                "session:empty" => ok(json!({"blocks": []})),
+                _ => ok(json!({})),
+            },
+            _ => ok(json!({})),
+        });
+        for id in ["session:shown", "session:runs-on", "session:unsaid"] {
+            assert!(!end_empty(&mut control, id).unwrap(), "{id}");
+        }
+        assert_eq!(methods(&calls), ["session.list_blocks"; 3]);
+        assert!(end_empty(&mut control, "session:empty").unwrap());
+        assert_eq!(methods(&calls).last().unwrap(), "session.destroy");
     }
 
     #[test]
@@ -792,51 +734,26 @@ mod tests {
     }
 
     #[test]
-    fn stacking_and_swapping_ask_the_server_for_a_vertical_split_and_a_swap() {
+    fn stacking_asks_the_server_for_a_vertical_split() {
         let (mut control, calls) = server(|_, _| ok(json!({})));
         stack_under(&mut control, "session:a", "block:2", "block:1").unwrap();
-        swap_blocks(&mut control, "session:a", "block:2", "block:1").unwrap();
         let calls = calls.lock().unwrap();
         let stacked = json!({"session_id": "session:a", "block_id": "block:2",
             "anchor_block_id": "block:1", "direction": "vertical", "side": "after"});
         assert_eq!(calls[0], ("session.move_block".into(), stacked));
-        let swapped =
-            json!({"session_id": "session:a", "block_id": "block:2", "other_block_id": "block:1"});
-        assert_eq!(calls[1], ("session.swap_blocks".into(), swapped));
     }
 
     #[test]
-    fn a_block_moves_with_its_window_and_the_session_it_emptied_ends() {
-        let mut views = 0;
-        let (mut control, calls) = server(move |method, _| match method {
-            "session.view" => {
-                views += 1;
-                let windows = match views {
-                    1 => vec![window("w1", &["block:1"])],
-                    _ => Vec::new(),
-                };
-                shown("session:a", windows)
-            }
+    fn a_block_moves_with_its_window_and_the_session_it_left_is_left_alone() {
+        let (mut control, calls) = server(|method, _| match method {
+            "session.view" => shown("session:a", vec![window("w1", &["block:1"])]),
             _ => ok(json!({})),
         });
-        let went = move_block(&mut control, "session:a", "block:1", "session:b").unwrap();
-        assert!(went.ended && went.left.is_none());
+        move_block(&mut control, "session:a", "block:1", "session:b").unwrap();
+        assert_eq!(methods(&calls), ["session.view", "session.transfer_window"]);
         let asked = json!({"session_id": "session:a", "window_id": "w1",
             "to_session_id": "session:b", "focus": true});
-        assert_eq!(
-            calls.lock().unwrap()[1],
-            ("session.transfer_window".into(), asked)
-        );
-        assert_eq!(
-            methods(&calls),
-            [
-                "session.view",
-                "session.transfer_window",
-                "session.view",
-                "session.attach",
-                "session.destroy"
-            ]
-        );
+        assert_eq!(calls.lock().unwrap()[1].1, asked);
     }
 
     #[test]
@@ -846,8 +763,7 @@ mod tests {
             "session.new_window" => ok(json!({"window_id": "w9", "block_ids": ["block:hold"]})),
             _ => ok(json!({})),
         });
-        let went = move_block(&mut control, "session:a", "block:1", "session:b").unwrap();
-        assert!(!went.ended, "the other block is still there");
+        move_block(&mut control, "session:a", "block:1", "session:b").unwrap();
         assert_eq!(
             methods(&calls),
             [
@@ -855,8 +771,7 @@ mod tests {
                 "session.new_window",
                 "session.move_block",
                 "block.close",
-                "session.transfer_window",
-                "session.view"
+                "session.transfer_window"
             ]
         );
         let asked = json!({"session_id": "session:a", "window_id": "w9",
@@ -871,23 +786,5 @@ mod tests {
         let went = move_block(&mut control, "session:a", "block:9", "session:b");
         assert!(matches!(went, Err(Error::Protocol(_))));
         assert_eq!(methods(&calls), ["session.view"]);
-    }
-
-    #[test]
-    fn a_session_left_that_cannot_be_read_is_told_and_the_block_still_went() {
-        let mut views = 0;
-        let (mut control, _) = server(move |method, _| match method {
-            "session.view" => {
-                views += 1;
-                match views {
-                    1 => shown("session:a", vec![window("w1", &["block:1"])]),
-                    _ => refuse("conflict"),
-                }
-            }
-            _ => ok(json!({})),
-        });
-        let went = move_block(&mut control, "session:a", "block:1", "session:b").unwrap();
-        assert!(!went.ended);
-        assert!(matches!(went.left, Some(Error::Rpc(_))));
     }
 }

@@ -45,14 +45,6 @@ pub struct Block {
 /// A block whose creator is down (`availability`) comes back by itself under
 /// the same id.
 pub fn blocks(view: &Value) -> Vec<Block> {
-    shown(view, |_| true)
-}
-
-pub fn terminals(view: &Value) -> Vec<Block> {
-    shown(view, |kind| kind == Kind::Terminal)
-}
-
-fn shown(view: &Value, wanted: impl Fn(Kind) -> bool) -> Vec<Block> {
     let mut found = Vec::new();
     let windows = view["windows"].as_array().into_iter().flatten();
     let layers = windows.flat_map(|window| {
@@ -71,7 +63,7 @@ fn shown(view: &Value, wanted: impl Fn(Kind) -> bool) -> Vec<Block> {
             let mut over = None;
             for id in column {
                 let about = blocks.iter().find(|b| b["block_id"] == id);
-                let kind = about.and_then(Kind::of).filter(|kind| wanted(*kind));
+                let kind = about.and_then(Kind::of);
                 let (Some(about), Some(kind)) = (about, kind) else {
                     continue;
                 };
@@ -153,17 +145,6 @@ pub fn reordered(view: &Value, blocks: &[String]) -> Option<Vec<String>> {
     (now != wanted).then_some(wanted)
 }
 
-/// Whether `view` is session `id`'s own view and shows no window: what a
-/// session is ended on. An answer of any other shape is not empty.
-pub fn is_empty(view: &Value, id: &str) -> bool {
-    let Some(about) = view.as_object() else {
-        return false;
-    };
-    let absent = |key: &str| about.get(key).is_none_or(Value::is_null);
-    let no_window = absent("windows") || view["windows"].as_array().is_some_and(Vec::is_empty);
-    view["session_id"] == id && view["revision"].is_u64() && no_window && absent("active_window_id")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,8 +176,6 @@ mod tests {
             ]
         );
         assert_eq!(blocks(&view)[1].label, "page");
-        let terminals: Vec<String> = terminals(&view).into_iter().map(|b| b.id).collect();
-        assert_eq!(terminals, [SHELL]);
     }
 
     #[test]
@@ -211,7 +190,6 @@ mod tests {
                 (PAGE.to_owned(), Kind::Web, Some(SHELL.to_owned()))
             ]
         );
-        assert_eq!(terminals(&view)[0].over, None);
     }
 
     #[test]
@@ -221,7 +199,6 @@ mod tests {
         layer["layout"] = json!({"rect": [0, 0, 1, 1], "block_id": PAGE});
         layer["blocks"].as_array_mut().unwrap().remove(0);
         assert_eq!(seen(&view), [(PAGE.to_owned(), Kind::Web, None)]);
-        assert!(terminals(&view).is_empty());
     }
 
     #[test]
@@ -325,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn blocks_come_in_layout_order_and_only_terminals() {
+    fn blocks_come_in_layout_order_and_only_of_known_kinds() {
         let block =
             |id: &str, creator: &str| json!({"block_id": id, "label": id, "creator_name": creator});
         // As a 1.0.1 server sends it, cut down: the list is in creation
@@ -341,9 +318,9 @@ mod tests {
             }]},
             {"layers": [{"layout": {"block_id": "c"}, "blocks": [block("c", CREATOR), block("loose", CREATOR)]}]},
         ]});
-        let ids: Vec<String> = terminals(&view).into_iter().map(|b| b.id).collect();
+        let ids: Vec<String> = blocks(&view).into_iter().map(|b| b.id).collect();
         assert_eq!(ids, ["b", "a", "c", "loose"]);
-        assert_eq!(terminals(&json!({})), []);
+        assert_eq!(blocks(&json!({})), []);
     }
 
     fn leaf(id: &str) -> Value {
@@ -406,14 +383,14 @@ mod tests {
     }
 
     #[test]
-    fn terminals_name_the_block_each_is_stacked_under() {
+    fn blocks_name_the_block_each_is_stacked_under() {
         let block =
             |id: &str, creator: &str| json!({"block_id": id, "label": id, "creator_name": creator});
         let fs = "com.superlogical.fs";
         let view = json!({"windows": [
             {"layers": [{
                 "kind": "tiled",
-                // a | (files / b / c), files not a terminal.
+                // a | (files / b / c), files of no known kind.
                 "layout": split("horizontal", leaf("a"),
                     split("vertical", leaf("files"), split("vertical", leaf("b"), leaf("c")))),
                 "blocks": [block("a", CREATOR), block("b", CREATOR), block("c", CREATOR),
@@ -422,10 +399,8 @@ mod tests {
             {"layers": [{"layout": split("vertical", leaf("d"), leaf("e")),
                 "blocks": [block("d", CREATOR), block("e", CREATOR)]}]},
         ]});
-        let seen: Vec<(String, Option<String>)> = terminals(&view)
-            .into_iter()
-            .map(|b| (b.id, b.over))
-            .collect();
+        let seen: Vec<(String, Option<String>)> =
+            blocks(&view).into_iter().map(|b| (b.id, b.over)).collect();
         let expect = [
             ("a", None),
             ("b", None),
@@ -456,42 +431,5 @@ mod tests {
         assert_eq!(window_after(&view, "w1"), Some("w2".into()));
         assert_eq!(window_after(&view, "w2"), None);
         assert_eq!(window_after(&view, "w9"), None);
-    }
-
-    #[test]
-    fn only_a_session_s_own_view_with_no_window_is_empty() {
-        let view = |more: Value| {
-            let mut view =
-                json!({"revision": 10000000009u64, "session_id": "session:a", "label": "music"});
-            view.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            view
-        };
-        let empty = |view: &Value| is_empty(view, "session:a");
-        assert!(empty(&view(json!({}))));
-        assert!(empty(&view(json!({"windows": null}))));
-        assert!(empty(&view(
-            json!({"windows": [], "active_window_id": null})
-        )));
-
-        let window = json!([{"window_id": "w1", "layers": []}]);
-        assert!(!empty(&view(
-            json!({"windows": window, "active_window_id": "w1"})
-        )));
-        assert!(!empty(&view(json!({"windows": window}))));
-        assert!(!empty(&view(json!({"active_window_id": "w1"}))));
-        assert!(!empty(&view(json!({"windows": {"w1": {}}}))));
-        assert!(!empty(&view(json!({"windows": "none"}))));
-
-        assert!(!empty(&json!({})));
-        assert!(!empty(&json!({"windows": []})));
-        assert!(!empty(&json!({"session_id": "session:a"})));
-        assert!(!empty(&json!({"session_id": "session:a", "revision": "9"})));
-        assert!(!empty(&json!({"session_id": null, "revision": 9})));
-        assert!(!is_empty(&view(json!({})), "session:b"));
-        for other in [json!(null), json!([]), json!("ok"), json!(true), json!(0)] {
-            assert!(!empty(&other));
-        }
     }
 }

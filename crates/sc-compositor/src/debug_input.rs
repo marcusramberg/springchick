@@ -429,7 +429,6 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::time::Instant;
 
 use crate::input_common;
-use crate::opening::Opening;
 use crate::ui_state::UiState;
 use crate::State;
 
@@ -925,7 +924,7 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             let opening = state.opening_for(from);
             if new_window || !state.is_open(&app_id) {
                 state.spawn_instance(&app_id, origin, opening);
-            } else if matches!(opening, Opening::Front { .. }) {
+            } else if state.comes_forward(&opening) {
                 state.launch_or_raise(&app_id, origin);
             }
             state.needs_render = true;
@@ -976,11 +975,8 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             let _ = reply.send(format!("ok {}\n", sheet_dump(state.sheet_rows())));
         }
         DebugCmd::Token => {
-            let token = from.and_then(|pid| state.origin_token(pid));
-            let _ = reply.send(match token {
-                Some(token) => format!("ok {token}\n"),
-                None => "err no window of yours\n".to_string(),
-            });
+            let token = state.token_for(state.opening_for(from));
+            let _ = reply.send(format!("ok {token}\n"));
         }
         DebugCmd::Hosts => {
             let _ = reply.send(format!("ok {}\n", hosts_dump(&state.rex_hosts())));

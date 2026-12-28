@@ -202,7 +202,10 @@ fn main() {
         last_tick: 0.0,
     };
     let _ = globals.bind::<ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, ToplevelsData);
-    queue.roundtrip(&mut app).expect("roundtrip");
+    if let Err(e) = queue.roundtrip(&mut app) {
+        eprintln!("sc-osk: wayland roundtrip: {e}");
+        return;
+    }
     bind_input_method(&globals, &qh, &mut app);
     app.refresh_layouts();
     if std::env::args().any(|a| a == "--show") {
