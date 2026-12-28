@@ -678,7 +678,7 @@ impl State {
     /// and takes their news.
     pub(crate) fn poll_drawer(&mut self, rail_shown: bool) {
         let now = Instant::now();
-        self.poll_clock(rail_shown, now);
+        self.poll_clock(rail_shown);
         let drawer = &mut self.drawer;
         if !drawer.started {
             if !rail_shown {
@@ -824,14 +824,17 @@ impl State {
         Some(speaker)
     }
 
-    /// The clock's news: a zone change, and each second its drawer is open.
-    fn poll_clock(&mut self, rail_shown: bool, now: Instant) {
+    /// The clock's news: a zone change, a new minute, and each second its
+    /// drawer is open.
+    fn poll_clock(&mut self, rail_shown: bool) {
         let zone = self.drawer.clock.poll(rail_shown);
         let open = self.drawer.clock.open.is_some();
-        let second = open && self.drawer.clock.stale(crate::rail_status::wall().0);
+        let (unix, _) = crate::rail_status::wall();
+        let second = open && self.drawer.clock.stale(unix);
+        let minute = rail_shown && self.rail_status.stale(unix);
         let mut changed = second || zone && open;
-        if zone || second {
-            changed |= self.rail_status.retime(now);
+        if zone || second || minute {
+            changed |= self.rail_status.retime();
         }
         if open && (!rail_shown || self.session_lock.is_locked()) {
             self.close_drawer();
