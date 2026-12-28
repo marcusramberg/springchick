@@ -36,7 +36,7 @@
   glib-networking,
   gsettings-desktop-schemas,
   adwaita-icon-theme,
-  callPackage,
+  webxy-vault-core,
   src ? ../.,
   version ? "0.1.0",
 }:
@@ -292,7 +292,7 @@ rustPlatform.buildRustPackage {
       --suffix PATH : "${lib.makeBinPath [ glib ]}"
 
     # The agent looks for the vault's core beside itself.
-    ln -s ${callPackage ./vault-core.nix { }}/bin/webxy-vault-core $out/bin/
+    ln -s ${webxy-vault-core}/bin/webxy-vault-core $out/bin/
     # Not among the others: the module puts them there where the vault is on.
     install -Dm444 -t $out/share/webxy \
       crates/webxy-vaultd/share/vault.toml \

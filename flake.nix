@@ -10,6 +10,9 @@
     # The server the checks of sessions run against, and nothing else.
     rex.url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
     rex.inputs.nixpkgs.follows = "nixpkgs";
+    # KeePassXC 2.7.12 with its CVE patch: `crates/webxy-vaultd/core` builds on
+    # no other, and a flake that follows our nixpkgs with its own has 2.8.
+    nixpkgs-keepassxc.url = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504";
   };
   outputs =
     {
@@ -19,6 +22,7 @@
       flake-utils,
       ghostty,
       rex,
+      nixpkgs-keepassxc,
     }:
     let
       overlay = final: prev: {
@@ -30,6 +34,10 @@
             rustc = final.springchickRustToolchain;
           };
         };
+        webxy-vault-core =
+          nixpkgs-keepassxc.legacyPackages.${final.stdenv.hostPlatform.system}.callPackage
+            ./nix/vault-core.nix
+            { };
         springchickRustToolchain = final.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       };
     in
@@ -97,7 +105,7 @@
           vm-osk-card = import ./nix/vm-osk-card-test.nix { inherit self pkgs; };
           vm-switches = import ./nix/vm-switches-test.nix { inherit self pkgs; };
           vm-vault = import ./nix/vm-vault-test.nix { inherit self pkgs; };
-          vault-core = pkgs.callPackage ./nix/vault-core.nix { };
+          vault-core = pkgs.webxy-vault-core;
           vm-screenshots = import ./nix/vm-screenshots-test.nix { inherit self pkgs; };
           vm-sessions = import ./nix/vm-sessions-test.nix { inherit self pkgs rex; };
           vm-closing = import ./nix/vm-closing-test.nix { inherit self pkgs rex; };

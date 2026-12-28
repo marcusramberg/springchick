@@ -97,6 +97,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-keepassxc": {
+      "locked": {
+        "lastModified": 1792773339,
+        "narHash": "sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504",
+        "type": "github"
+      }
+    },
     "nixpkgs_2": {
       "locked": {
         "lastModified": 1744536153,
@@ -135,6 +151,7 @@
         "flake-utils": "flake-utils",
         "ghostty": "ghostty",
         "nixpkgs": "nixpkgs",
+        "nixpkgs-keepassxc": "nixpkgs-keepassxc",
         "rex": "rex",
         "rust-overlay": "rust-overlay"
       }
