@@ -106,9 +106,9 @@ others. You go with it as the table says.
 
 ## Files
 
-A path opens as a block of its own, drawn by what its server has for it: Rex's
-viewer, for a directory too. The file stays on its machine, and the server has
-to be Rex 1.1 or later.
+A path opens as a block of its own: a file in Rex's viewer, a directory in its
+file browser. Both stay on their machine, and the server has to be Rex 1.1 or
+later.
 
 - `springchick file PATH` opens one of this machine, on a workspace as an app
   does.
@@ -117,6 +117,8 @@ to be Rex 1.1 or later.
 - A path pressed in a terminal is on that terminal's machine. A link to a file
   opens on a click. Where a program takes the clicks, and for a path that is
   no link, hold Ctrl.
+- Files, an app, is the home directory of the machine of the workspace it is
+  opened on. The omnibar leaves it out where the server has no file browser.
 
 ## Placeholders
 

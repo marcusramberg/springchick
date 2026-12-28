@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Browser
+Comment=Files and folders, in Rex
+TryExec=rex
+Exec=springchick open springchick-files
+Icon=system-file-manager
+Categories=System;FileManager;

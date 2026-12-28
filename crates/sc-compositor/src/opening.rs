@@ -169,8 +169,8 @@ impl State {
         self.opening_by(self.origin_of_pid(pid), false)
     }
 
-    /// For the page process `pid` asks for: as the token it was started with
-    /// has a window open, if that says.
+    /// For the page or the file process `pid` asks for: as the token it was
+    /// started with has a window open, if that says.
     pub(crate) fn opening_of_page(&self, pid: Option<u32>) -> Opening {
         let token = pid.and_then(provenance::token_of);
         let said = token.and_then(|token| self.opening_by_token(&token.into()));

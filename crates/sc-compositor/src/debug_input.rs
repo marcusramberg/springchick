@@ -1018,10 +1018,8 @@ fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
             }
         }
         DebugCmd::File(path) => {
-            let opening = state.opening_for(from);
-            if let Err(why) = state.rex_file(&path, None, Some(reply.clone()), opening) {
-                let _ = reply.send(format!("err {why}\n"));
-            }
+            let opening = state.opening_of_page(from);
+            state.rex_file(&path, None, Some(reply), opening);
         }
         DebugCmd::Foot => {
             let _ = reply.send(format!("ok {}\n", state.foot_dump()));

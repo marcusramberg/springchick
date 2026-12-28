@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use sc_omnibar::{Host, HostSource, Reach, Session};
 use sc_rex::hosts::{self, Listed};
 use sc_rex::probe::{self, Answer, Memory, Server};
-use sc_rex::proto::Incoming;
+use sc_rex::proto::{files::BROWSER, Incoming};
 use sc_rex::sessions::HERE;
 use sc_rex::view::Block;
 use sc_rex::{verbs, Control};
@@ -70,6 +70,8 @@ pub(crate) enum HostsTold {
 pub(crate) struct Reached {
     host: Host,
     endpoint: Option<String>,
+    /// It answered, and has no file browser.
+    no_browser: bool,
 }
 
 /// What a search found: the sessions, and the servers to start one on.
@@ -176,12 +178,12 @@ pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found
 }
 
 /// Every session on the server at `endpoint`, the one called `host`, when it
-/// gives each answer within `limit`.
+/// gives each answer within `limit`, and whether it may have a file browser.
 fn sessions_on(
     host: &str,
     endpoint: &str,
     limit: Option<Duration>,
-) -> Result<Vec<Found>, sc_rex::Error> {
+) -> Result<(Vec<Found>, bool), sc_rex::Error> {
     let (mut control, all) = reader(endpoint)?;
     let link = control.get_ref();
     link.set_timeout(limit).map_err(sc_rex::Error::Io)?;
@@ -194,8 +196,9 @@ fn sessions_on(
             Err(e) => return Err(e),
         }
     }
+    let browses = verbs::makes(&mut control, BROWSER);
     control.close();
-    Ok(found_here)
+    Ok((found_here, browses.unwrap_or(true)))
 }
 
 /// What `tailscale status --json` says; `None` without Tailscale.
@@ -227,13 +230,13 @@ fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
 }
 
 /// The sessions on `server`, from the first of `endpoints` that answers as a
-/// Rex server, and that endpoint; else what the last one answered. What
-/// each answered goes into `memory`.
+/// Rex server, that endpoint, and whether it has a file browser; else what the
+/// last one answered. What each answered goes into `memory`.
 fn ask(
     label: &str,
     endpoints: &[String],
     memory: &Mutex<Memory>,
-) -> (Vec<Found>, Result<String, Answer>) {
+) -> (Vec<Found>, Result<(String, bool), Answer>) {
     let mut last = Answer::Silent;
     for endpoint in endpoints {
         let sessions = sessions_on(label, endpoint, Some(TIMEOUT));
@@ -245,7 +248,7 @@ fn ask(
             warn!(why, endpoint, "a Rex server does not let springchick in");
         }
         match sessions {
-            Ok(sessions) => return (sessions, Ok(endpoint.clone())),
+            Ok((sessions, browses)) => return (sessions, Ok((endpoint.clone(), browses))),
             Err(e) => debug!(%e, label, endpoint, "no Rex sessions from"),
         }
         last = answer;
@@ -264,6 +267,7 @@ struct Asked {
     known: bool,
     reach: Reach,
     endpoint: Option<String>,
+    no_browser: bool,
 }
 
 impl Asked {
@@ -283,6 +287,7 @@ impl Asked {
                 reach: self.reach.clone(),
             },
             endpoint: self.endpoint.clone(),
+            no_browser: self.no_browser,
         })
     }
 }
@@ -371,6 +376,7 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn Fn(Answers))
             known,
             reach: Reach::Asking,
             endpoint: None,
+            no_browser: false,
         };
         if endpoints.is_empty() {
             entry.reach = if last { Reach::NoServer } else { Reach::Silent };
@@ -411,7 +417,8 @@ fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn Fn(Answers))
         };
         let first = out_on.iter().any(|(at, _, first)| *at == i && *first);
         here_pending &= !(local.is_some() && i == 0);
-        (asked[i].reach, asked[i].endpoint) = reach_of(answer);
+        asked[i].no_browser = matches!(answer, Ok((_, false)));
+        (asked[i].reach, asked[i].endpoint) = reach_of(answer.map(|(endpoint, _)| endpoint));
         answers.push((i, sessions));
         if first && !here_pending && answers.len() < out_on.len() {
             send(&answers, &asked);
@@ -440,7 +447,7 @@ fn follow_hosts(
 ) -> Result<(), sc_rex::Error> {
     let mut control = dial(endpoint)?;
     if !*told {
-        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint, None)?));
+        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint, None)?.0));
         *told = true;
     }
     let mut hash = None;
@@ -650,6 +657,15 @@ impl State {
         Some((reached.host.label.clone(), reached.endpoint.clone()))
     }
 
+    /// Whether the machine of the workspace in view is known to have no file
+    /// browser.
+    pub(crate) fn rex_no_browser(&self) -> bool {
+        let here = self.rex_at(self.workspaces.layout().1);
+        let host = here.map_or(HERE, |(_, about)| &about.host);
+        let mut reached = self.rex.servers.reached.iter();
+        reached.any(|r| r.host.label == host && r.no_browser)
+    }
+
     /// Adds the server `entry` names to this machine's server's host list.
     pub(crate) fn rex_add_host(&mut self, entry: &str) -> Result<(), String> {
         let entry = entry.trim().to_owned();
@@ -696,13 +712,15 @@ mod tests {
                     let listed = |id| json!({"session_id": id, "label": "x"});
                     let all = ["session:a", "session:b"].map(listed);
                     let there = msg["payload"]["session_id"] != last;
-                    there.then(|| json!({"payload": {"sessions": all}}))
+                    let files = json!({"flavors": [{"flavor": BROWSER}]});
+                    there.then(|| json!({"payload": {"sessions": all, "creators": [files]}}))
                 });
             }
         });
         let list = || sessions_on(HERE, socket.to_str().unwrap(), None);
         assert!(list().is_err());
-        assert_eq!(list().unwrap().len(), 2);
+        let (sessions, browses) = list().unwrap();
+        assert!(sessions.len() == 2 && browses);
     }
 
     #[test]
@@ -753,6 +771,7 @@ mod tests {
                 known,
                 reach,
                 endpoint,
+                no_browser: false,
             }
             .reached()
             .map(|r| (r.host.reach, r.endpoint))
@@ -793,6 +812,7 @@ mod tests {
                 reach: Reach::Answering,
             },
             endpoint: Some(format!("https://{name}")),
+            no_browser: false,
         }
     }
 

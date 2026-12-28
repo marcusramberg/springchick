@@ -274,7 +274,7 @@ pub const COMMANDS: &[Command] = &[
         name: "file",
         group: Group::Shell,
         args: &[req("PATH", Kind::File, "A file or directory on this machine")],
-        help: "Open a file or directory in Rex's viewer as a new block, where `page` opens one, and answer the block's id",
+        help: "Open a file in Rex's viewer, or a directory in its file browser, as a new block, where `page` opens one, and answer the block's id",
         examples: &["file /etc/hosts", "file ~/my notes.md"],
     },
     Command {

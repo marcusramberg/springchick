@@ -45,6 +45,7 @@ mkSessionsTest {
       "f /srv/files/file"
       "f /srv/files/typed"
       "f /srv/files/linked"
+      "d /srv/folder"
       "f /home/tester/picked 0644 tester"
     ];
     xdg.mime.defaultApplications."x-scheme-handler/http" = "webxy.desktop";
@@ -58,6 +59,7 @@ mkSessionsTest {
         "rex": "rex open {url}",
         "browser": "$BROWSER {url}",
         "file": "springchick file /srv/files/file",
+        "/srv/folder": "springchick file /srv/folder",
         "green": "springchick open green",
         "program": "foot --title=program sleep 6000",
         "astray": "env -u REX_BLOCK foot --title=astray sleep 6000",
@@ -118,10 +120,38 @@ mkSessionsTest {
         close("linked")
         close("typed")
 
+    with subtest("a folder opens in the file browser, and so does the home folder as Files"):
+        focus("shell")
+        in_omnibar("files")
+        wait("Files is offered", lambda: re.search(r"^\*.*Files$", desktop("sheet"), re.M) is not None)
+        opened("/home/tester", lambda: desktop("key Return"))
+        asks = {
+            "typed": lambda: (in_omnibar("/srv/folder"), desktop("key Return")),
+            "pressed": lambda: (links("shell", "-d /srv/folder"), desktop("key s")),
+            "said": lambda: type_in("shell", "springchick file /srv/folder"),
+        }
+        for ask in asks.values():
+            stays(["shell", "/home/tester", "one", "red"], seconds=1)
+            focus("shell")
+            opened("/srv/folder", ask)
+            stays(["shell", "/srv/folder", "/home/tester", "one", "red"], seconds=1)
+            assert (front(), flavors("/srv/folder")) == ("/srv/folder", [FILES]), front()
+            close("/srv/folder")
+        assert flavors("/home/tester") == [FILES]
+        close("/home/tester")
+
+    def told(why):
+        desktop("omnibar notices")
+        wait(why, lambda: why in desktop("sheet"))
+        chord("Control_L", "d")
+        wait(f"no more of {why}", lambda: why not in desktop("sheet"))
+        desktop("omnibar close")
+
     with subtest("a path that is not there opens nothing, says so, and leaves no session"):
         desktop(f"go {len(workspaces()) + 1}")
         said = tester("springchick file /srv/none 2>&1 || true")
         assert "no such file or directory" in said, said
+        told("no such file or directory")
         stays(["shell", "one", "red"])
 
     for way in WAYS:

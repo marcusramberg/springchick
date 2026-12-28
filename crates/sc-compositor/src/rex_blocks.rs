@@ -50,6 +50,9 @@ const AWAY: Duration = Duration::from_secs(2);
 /// to stay open, and gets another.
 const CLOSES: Duration = Duration::from_secs(3);
 
+/// The app that is the server's file browser: its desktop entry.
+pub(crate) const FILES: &str = "springchick-files";
+
 const NO_SERVER: &str = "no Rex server here · a plain terminal";
 const NO_WINDOW_BLOCKS: &str =
     "windows are no blocks here · declare springchick's wayland plugin in Rex's init.lua";
@@ -395,24 +398,39 @@ impl State {
         row: Option<usize>,
         reply: Option<SyncSender<String>>,
         opening: Opening,
-    ) -> Result<(), String> {
+    ) {
         let own = || self.own_row(self.row_for(&opening));
-        let on = row.or_else(own).ok_or("no workspace of this machine")?;
-        self.row_makes(on)?;
+        let on = row
+            .or_else(own)
+            .ok_or("no workspace of this machine".into());
+        let on = match on.and_then(|on| self.row_makes(on).map(|()| on)) {
+            Ok(on) => on,
+            Err(why) => return self.unopened(reply, &opening, &why),
+        };
         let what = What::File {
             path: path.to_owned(),
             ours: row.is_none(),
             reply,
         };
         self.rex_make(on, what, opening);
-        Ok(())
     }
 
-    /// [`Self::rex_file`], for the person.
-    pub(crate) fn rex_file_or_say(&mut self, path: &str, row: Option<usize>, opening: Opening) {
-        if let Err(why) = self.rex_file(path, row, None, opening) {
-            self.say("rex", Said::News(why));
+    /// Says why a file did not open: to who asked and, as the desktop's opener
+    /// shows nobody that, to the person unless an agent did.
+    fn unopened(&mut self, reply: Option<SyncSender<String>>, opening: &Opening, why: &str) {
+        if let Some(reply) = reply {
+            let _ = reply.send(format!("err {why}\n"));
         }
+        if !matches!(opening, Opening::Asked(asked) if asked.agent) {
+            self.say("rex", Said::News(why.to_owned()));
+        }
+    }
+
+    /// Opens the home folder on the machine of the workspace it opens on.
+    pub(crate) fn rex_files(&mut self, opening: Opening) {
+        self.record_launch(FILES);
+        let row = Some(self.row_for(&opening));
+        self.rex_file("~", row, None, opening);
     }
 
     /// Whether a block can be asked for on workspace `row`, or why not.
@@ -670,13 +688,10 @@ impl State {
             What::App(app) => self.launch_outside_rex(&app.id, opening),
             What::Page {
                 reply: Some(reply), ..
-            }
-            | What::File {
-                reply: Some(reply), ..
             } => {
                 let _ = reply.send(format!("err {why}\n"));
             }
-            What::File { reply: None, .. } => self.say("rex", Said::News(why.to_string())),
+            What::File { reply, .. } => self.unopened(reply, &opening, &why.to_string()),
             What::Page { url, reply: None } => {
                 let text = format!("no page · {why}");
                 match why {

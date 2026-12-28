@@ -21,6 +21,7 @@ use tracing::{info, warn};
 use crate::launcher::spawn_command;
 use crate::opening::{Asked, Opening};
 use crate::provenance::Origin;
+use crate::rex_blocks::FILES;
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
@@ -234,6 +235,9 @@ impl State {
     /// attributed to. A terminal app opens in a Rex block when it can
     /// ([`Self::rex_app`]).
     fn launch(&mut self, entry: &sc_catalog::AppEntry, app_id: &str, opening: Opening) {
+        if app_id == FILES {
+            return self.rex_files(opening);
+        }
         if entry.terminal {
             if let Some(mut command) = sc_catalog::terminal_app_command(entry) {
                 // The block starts it with no shell to search a PATH.

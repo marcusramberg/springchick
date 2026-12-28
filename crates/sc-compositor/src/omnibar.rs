@@ -11,6 +11,7 @@ use sc_shell_model::eff;
 use smithay::backend::input::TouchSlot;
 use smithay::input::keyboard::{keysyms as ks, Keysym, ModifiersState};
 
+use crate::rex_blocks::FILES;
 use crate::state::State;
 use crate::ui_state::{ToplevelId, ZoomOrigin};
 
@@ -422,9 +423,11 @@ impl State {
 
     pub(crate) fn omnibar_facts(&self) -> Facts {
         let now = sc_env::unix_secs();
+        let no_files = self.rex_no_browser();
         let apps = self
             .app_catalog
             .values()
+            .filter(|e| e.id != FILES || !no_files)
             .map(|e| App {
                 id: e.id.clone(),
                 name: e.name.clone(),
@@ -594,7 +597,7 @@ impl State {
             Target::File(path) => {
                 let opening = self.opening_on(side);
                 let row = Some(self.row_for(&opening));
-                self.rex_file_or_say(&path, row, opening);
+                self.rex_file(&path, row, None, opening);
             }
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),

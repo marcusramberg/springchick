@@ -100,6 +100,8 @@ contents:
     dst: /usr/bin/sc-enrol
   - src: crates/sc-enrol/share/sc-enrol.desktop
     dst: /usr/share/applications/sc-enrol.desktop
+  - src: packaging/files/springchick-files.desktop
+    dst: /usr/share/applications/springchick-files.desktop
   - src: crates/sc-enrol/share/sc-enrol.svg
     dst: /usr/share/icons/hicolor/scalable/apps/sc-enrol.svg
   - src: ${PKG_BIN}/springchick-session

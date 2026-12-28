@@ -281,6 +281,8 @@ rustPlatform.buildRustPackage {
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ wayland ]}"
     # So webxy can be chosen as the browser that opens links.
     install -Dm444 -t $out/share/applications crates/webxy/share/webxy.desktop
+    install -Dm444 ${../packaging/files/springchick-files.desktop} \
+      $out/share/applications/springchick-files.desktop
     install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
 
     # The Sound tool follows PipeWire with pw-dump and changes it with

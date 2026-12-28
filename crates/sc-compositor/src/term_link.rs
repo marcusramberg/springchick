@@ -379,7 +379,7 @@ impl State {
             let row = session.and_then(|s| self.workspaces.row_of_session(s));
             if row.is_some() {
                 let opening = self.opening_by(Origin::Block(block), true);
-                self.rex_file_or_say(&path, row, opening);
+                self.rex_file(&path, row, None, opening);
             }
         }
     }

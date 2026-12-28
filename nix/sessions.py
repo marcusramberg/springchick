@@ -11,6 +11,7 @@ SERVER = "unix:///run/user/1000/rex/server.sock"
 APP = "org.fjordxy.wayland.window"
 SHELL = "com.superlogical.terminal.shell"
 PAGE = "org.fjordxy.web.page"
+FILES = "com.superlogical.fs.browser"
 PASSWORD = "2580"
 
 # A window is known by its title, and the block of a terminal or a page by what
@@ -120,8 +121,12 @@ def block(name: str) -> str:
 
 
 def is_page(name: str) -> bool:
+    return flavors(name) == [PAGE]
+
+
+def flavors(name: str) -> list[str]:
     held = [block for session in on_server() for block in session]
-    return [b["flavor"] for b in held if blocks.get(b["block_id"]) == name] == [PAGE]
+    return [b["flavor"] for b in held if blocks.get(b["block_id"]) == name]
 
 
 def wait(what: str, holds: Callable[[], bool], seconds: float = 20) -> None:

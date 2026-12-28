@@ -440,8 +440,9 @@ fn in_new_window<S: Transport, T>(
 }
 
 /// Has the server open the file or directory at `path` on its machine, with
-/// the block it chooses for it, in a window of its own: the new block, and how
-/// it is shown. A `path` may start with `~`.
+/// the block it chooses for a file and its file browser for a directory, in a
+/// window of its own: the new block, and how it is shown. A `path` may start
+/// with `~`.
 pub fn open_item<S: Transport>(
     control: &mut Control<S>,
     session: &str,
@@ -449,29 +450,34 @@ pub fn open_item<S: Transport>(
 ) -> Result<(String, Kind), Error> {
     let opened = in_new_window(control, session, |control, _, holder| {
         let path = at_home(control, session, holder, path)?;
-        let mut open = |kind: &str| {
+        let open = |control: &mut Control<S>, kind: &str| {
             let ask = json!({"session_id": session, "opener": holder, "direction": "horizontal",
                 "items": [{"kind": kind, "path": path}]});
-            control.call("session.open_items", ask)
+            let (opened, _) = control.call("session.open_items", ask)?;
+            let block = opened["block_id"].as_str().map(str::to_owned);
+            block.ok_or_else(|| protocol("no block id"))
         };
-        match open("file") {
+        match open(control, "file") {
             // Also what it says of one that is a directory.
             Err(Error::Rpc(e)) if e.code == "bad_request" => {
-                open("directory").map_err(|_| Error::Rpc(e))
+                let options = json!({"working_dir": path});
+                let browser = json!({"flavor": proto::files::BROWSER, "options": options});
+                match make_block(control, holder, session, None, &browser) {
+                    Err(Error::Rpc(_)) => open(control, "directory").map_err(|_| Error::Rpc(e)),
+                    made => made,
+                }
             }
             opened => opened,
         }
     })?;
-    let (opened, _) = opened;
-    let block = opened["block_id"].as_str().ok_or(protocol("no block id"))?;
-    let ask = json!({"session_id": session, "block_id": block});
+    let ask = json!({"session_id": session, "block_id": opened});
     let (about, _) = control.call("session.describe_block", ask)?;
     let Some(kind) = Kind::of(&about["block"]) else {
-        close_block(control, session, block)?;
-        let flavor = opened["flavor"].as_str().unwrap_or_default();
+        close_block(control, session, &opened)?;
+        let flavor = about["block"]["flavor"].as_str().unwrap_or_default();
         return Err(protocol(&format!("springchick can't show a {flavor}")));
     };
-    Ok((block.to_owned(), kind))
+    Ok((opened, kind))
 }
 
 /// `path` with the server's home directory for its `~`, which only a block
@@ -1009,18 +1015,24 @@ mod tests {
         assert_eq!(methods(&calls).last().unwrap(), "block.close");
     }
 
-    /// A server with a file, `/home/me/a b.csv`, and a directory, `/srv`, and
-    /// what [`open_item`] gives for `path` there.
+    /// A server with a file, `/home/me/a b.csv`, a directory, `/srv`, and one
+    /// that it has no file browser for, `/plain`, and what [`open_item`] gives
+    /// for `path` there.
     fn open_there(path: &str) -> (Result<(String, Kind), Unmade>, Calls) {
         let (mut control, calls) = server(|method, ask| match method {
-            "session.new_window" => ok(json!({"window_id": "w9", "block_ids": ["block:hold"]})),
+            "session.new_window" => match ask["layout"]["block"]["options"]["working_dir"].as_str()
+            {
+                None => ok(json!({"window_id": "w9", "block_ids": ["block:hold"]})),
+                Some("/srv") => ok(json!({"window_id": "w10", "block_ids": ["block:b"]})),
+                Some(_) => refuse("not_found"),
+            },
             "com.superlogical.fs.upload_begin" => ok(json!({"path": "/home/me"})),
             "session.open_items" => {
                 let item = &ask["items"][0];
                 match (item["kind"].as_str(), item["path"].as_str()) {
                     (Some("file"), Some("/home/me/a b.csv")) => ok(json!({"block_id": "block:f"})),
-                    (Some("directory"), Some("/srv")) => ok(json!({"block_id": "block:d"})),
-                    (_, Some("/srv")) => refuse("bad_request"),
+                    (Some("directory"), Some("/plain")) => ok(json!({"block_id": "block:d"})),
+                    (_, Some("/srv" | "/plain" | "/dev/null")) => refuse("bad_request"),
                     (_, Some("/old")) => refuse("method_not_found"),
                     _ => refuse("not_found"),
                 }
@@ -1067,8 +1079,15 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_is_opened_as_one() {
-        assert_eq!(open_there("/srv").0.unwrap().0, "block:d");
+    fn a_directory_opens_in_the_file_browser_or_as_the_server_has_it_without_one() {
+        let (opened, calls) = open_there("/srv");
+        assert_eq!(opened.unwrap().0, "block:b");
+        let asked = methods(&calls);
+        assert!(asked.contains(&"block.close".to_owned()), "the holder goes");
+        let browser = json!({"flavor": "com.superlogical.fs.browser",
+            "options": {"working_dir": "/srv"}});
+        assert_eq!(calls.lock().unwrap()[3].1["layout"]["block"], browser);
+        assert_eq!(open_there("/plain").0.unwrap().0, "block:d");
     }
 
     #[test]
@@ -1079,6 +1098,7 @@ mod tests {
             opened.unwrap_err().to_string()
         };
         assert_eq!(said("/none"), "not_found");
+        assert_eq!(said("/dev/null"), "bad_request");
         assert_eq!(
             said("/old"),
             "the Rex server is too old to open files · Rex 1.1 can"
