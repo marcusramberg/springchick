@@ -3534,7 +3534,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "rpassword",
- "rustix 1.1.4",
  "sc-controls-battery",
  "sc-controls-bluetooth",
  "sc-controls-client",
@@ -3544,6 +3543,7 @@ dependencies = [
  "sc-controls-tailscale",
  "sc-controls-wifi",
  "sc-env",
+ "sc-terminal",
  "serde_json",
  "unicode-width",
 ]
@@ -3716,9 +3716,6 @@ dependencies = [
 name = "sc-enrol"
 version = "0.1.0"
 dependencies = [
- "glutin",
- "glutin-winit",
- "raw-window-handle",
  "sc-config",
  "sc-fingerprint",
  "sc-fonts",
@@ -3726,6 +3723,7 @@ dependencies = [
  "sc-layout",
  "sc-panel",
  "sc-skia",
+ "sc-window",
  "skia-safe",
  "winit 0.30.13",
 ]
@@ -3933,6 +3931,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-terminal"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.4",
+ "sc-controls-model",
+ "sc-controls-shell",
+ "unicode-width",
+]
+
+[[package]]
 name = "sc-ui"
 version = "0.1.0"
 dependencies = [
@@ -3947,6 +3955,17 @@ name = "sc-web"
 version = "0.1.0"
 dependencies = [
  "sc-layout",
+]
+
+[[package]]
+name = "sc-window"
+version = "0.1.0"
+dependencies = [
+ "glutin",
+ "glutin-winit",
+ "raw-window-handle",
+ "skia-safe",
+ "winit 0.30.13",
 ]
 
 [[package]]

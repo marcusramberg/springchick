@@ -3,11 +3,9 @@
 //! screen and draws the sensor where it is; elsewhere it is a window with a
 //! picture of one.
 
-// glutin makes its context and its surface from a raw window handle.
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod draw;
-mod gfx;
 mod layout;
 mod screen;
 
@@ -18,19 +16,21 @@ use sc_config::Theme;
 use sc_fingerprint::enrol::{self, Cmd};
 use sc_haptics::Haptics;
 use sc_panel::Panel;
+use sc_window::{Attributes, Gfx};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
 
 use draw::{Fonts, Scene};
-use gfx::Gfx;
 use layout::{Layout, Place};
 use screen::{Event, Screen, Target};
 
 /// Not every fprintd says that its sensor waits for a finger, and the Pixel's
 /// takes half a minute to: after this long it is taken to.
 const PATIENCE: Duration = Duration::from_secs(40);
+/// A window that is not a phone's whole screen, in logical px.
+const WINDOW: (u32, u32) = (420, 640);
 /// The mouse, among the touches.
 const MOUSE: u64 = u64::MAX;
 
@@ -178,7 +178,15 @@ impl ApplicationHandler<enrol::Event> for App {
             .device
             .as_ref()
             .is_some_and(|p| p.fingerprint.is_some());
-        match Gfx::new(el, glass) {
+        match Gfx::new(
+            el,
+            Attributes {
+                title: "Fingerprints",
+                app_id: "sc-enrol",
+                // Over the whole panel, where the sensor is under it.
+                size: (!glass).then_some(WINDOW),
+            },
+        ) {
             Ok(gfx) => self.gfx = Some(gfx),
             Err(e) => {
                 eprintln!("sc-enrol: {e}");
