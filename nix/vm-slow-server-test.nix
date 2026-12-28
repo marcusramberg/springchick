@@ -106,9 +106,15 @@ mkSessionsTest {
         stays(["shell"])
 
     with subtest("a page it was too late to say it made is closed again"):
-        signal("pipe", "USR1")
-        desktop(f"page {SITE}/one.html || true")
-        wait("the server made it", lambda: len(ids()) == 2)
+        for _ in range(4):
+            signal("pipe", "USR1")
+            desktop(f"page {SITE}/one.html || true")
+            if len(ids()) == 2:
+                break
+            # A ping was on its way, and the server was not asked for the page.
+            signal("pipe", "USR2")
+            stays(["shell"])
+        assert len(ids()) == 2, sessions()
         time.sleep(4)
         signal("pipe", "USR2")
         stays(["shell"], seconds=8)
