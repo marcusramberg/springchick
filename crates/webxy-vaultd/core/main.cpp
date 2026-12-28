@@ -1,4 +1,5 @@
 #include "file.h"
+#include "merge.h"
 
 #include "BrowserMessageBuilder.h"
 #include "BrowserPasskeys.h"
@@ -79,6 +80,8 @@ namespace
             }
             if (op == "forget") {
                 m_key.reset();
+                m_before.reset();
+                m_copied.reset();
                 m_pending = {};
                 return {{"ok", true}};
             }
@@ -133,6 +136,19 @@ namespace
             if (op == "generate") {
                 return {{"generated", generated()}};
             }
+            if (op == "copy") {
+                m_copied = m_key;
+                return m_key ? shutBy(Shared::copy(m_vault, m_key, asked["to"].toString())) : error("the vault is locked");
+            }
+            if (op == "sent") {
+                if (m_copied && m_key && m_copied->rawKey() == m_key->rawKey()) {
+                    m_before.reset();
+                }
+                return {{"ok", true}};
+            }
+            if (op == "merge") {
+                return merge(asked["from"].toString(), asked["password"].toString());
+            }
             return error("unknown request");
         }
 
@@ -170,10 +186,47 @@ namespace
             return db->open(m_vault, key, why) ? db : nullptr;
         }
 
-        QJsonObject unlock(const QString& password)
+        static QSharedPointer<CompositeKey> keyOf(const QString& password)
         {
             auto key = QSharedPointer<CompositeKey>::create();
             key->addKey(QSharedPointer<PasswordKey>::create(password));
+            return key;
+        }
+
+        // The password only when it is not this vault's own.
+        QJsonObject merge(const QString& from, const QString& password)
+        {
+            m_pending = {};
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            using Key = Shared::Key;
+            const auto typed = password.isEmpty() ? nullptr : keyOf(password);
+            const bool former = typed && m_before && typed->rawKey() == m_before->rawKey();
+            const auto which = !typed ? Key::Vaults : former ? Key::FormerTyped : Key::Typed;
+            auto did = Shared::merge(m_vault, m_key, from, typed ? typed : m_key, which);
+            if (did.contains("merged") && !former) {
+                m_before.reset();
+            }
+            if (did.contains("other_key") && !typed && m_before) {
+                did = Shared::merge(m_vault, m_key, from, m_before, Key::Former);
+            }
+            return shutBy(did);
+        }
+
+        // What the server has opens with the password that was the vault's until
+        // now, and does so until the server has the vault with its new one.
+        QJsonObject shutBy(const QJsonObject& did)
+        {
+            if (did.contains("shut")) {
+                m_before = std::exchange(m_key, nullptr);
+            }
+            return did;
+        }
+
+        QJsonObject unlock(const QString& password)
+        {
+            const auto key = keyOf(password);
             if (!QFileInfo::exists(m_vault)) {
                 return error("there is no vault at " + m_vault);
             }
@@ -182,11 +235,13 @@ namespace
             if (!db) {
                 return {{"wrong", why}};
             }
+            if (m_key && m_key->rawKey() != key->rawKey()) {
+                m_before = m_key;
+            }
             m_key = key;
             return {{"ok", true}, {"pin", !pinOf(*db).isEmpty()}};
         }
 
-        // A vault that is synced holds a PIN for each device.
         static QString pinName()
         {
             // Not QSysInfo::machineUniqueId(): nixpkgs' Qt says that there is none.
@@ -196,7 +251,7 @@ namespace
                 return {};
             }
             const auto hash = QCryptographicHash::hash("webxy-vault pin " + device, QCryptographicHash::Sha256);
-            return "webxy-vault pin " + hash.toHex().left(32);
+            return Shared::PIN + hash.toHex().left(32);
         }
 
         static QString pinOf(Database& db)
@@ -1013,7 +1068,7 @@ namespace
         }
 
         QString m_vault;
-        QSharedPointer<CompositeKey> m_key;
+        QSharedPointer<CompositeKey> m_key, m_before, m_copied;
         Pending m_pending;
     };
 } // namespace

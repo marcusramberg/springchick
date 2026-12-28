@@ -38,7 +38,13 @@ keepassxc.overrideAttrs (old: {
     python3
   ];
   installCheckPhase = ''
-    python3 ${../crates/webxy-vaultd/core}/check.py $out/bin/webxy-vault-core ${keepassxc}/bin/keepassxc-cli
+    for check in check check_merge; do
+      python3 ${../crates/webxy-vaultd/core}/$check.py $out/bin/webxy-vault-core ${keepassxc}/bin/keepassxc-cli &
+      checks+=($!)
+    done
+    for check in "''${checks[@]}"; do
+      wait $check
+    done
   '';
 
   meta = old.meta // {
