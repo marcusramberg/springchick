@@ -11,6 +11,7 @@ SERVER = "unix:///run/user/1000/rex/server.sock"
 APP = "org.fjordxy.wayland.window"
 SHELL = "com.superlogical.terminal.shell"
 PAGE = "org.fjordxy.web.page"
+VIEWER = "com.superlogical.viewer.file"
 FILES = "com.superlogical.fs.browser"
 PASSWORD = "2580"
 

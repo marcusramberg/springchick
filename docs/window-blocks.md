@@ -119,6 +119,10 @@ later.
   no link, hold Ctrl.
 - Files, an app, is the home directory of the machine of the workspace it is
   opened on. The omnibar leaves it out where the server has no file browser.
+- It is also what the desktop opens every type of file with (`xdg-open`). The
+  package's `springchick-mimeapps.list` says so on this desktop alone, and any
+  other `mimeapps.list` goes before it: `xdg.mime.defaultApplications` on
+  NixOS, or your own.
 
 ## Placeholders
 

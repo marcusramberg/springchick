@@ -34,6 +34,7 @@
   gst_all_1,
   glib-networking,
   gsettings-desktop-schemas,
+  shared-mime-info,
   adwaita-icon-theme,
   webxy-vault-core,
   src ? ../.,
@@ -283,6 +284,8 @@ rustPlatform.buildRustPackage {
     install -Dm444 -t $out/share/applications crates/webxy/share/webxy.desktop
     install -Dm444 ${../packaging/files/springchick-files.desktop} \
       $out/share/applications/springchick-files.desktop
+    sh ${../packaging/mimeapps.sh} ${shared-mime-info}/share/mime/packages/freedesktop.org.xml \
+      > $out/share/applications/springchick-mimeapps.list
     install -Dm444 -t $out/share/icons/hicolor/scalable/apps crates/sc-enrol/share/sc-enrol.svg
 
     # The Sound tool follows PipeWire with pw-dump and changes it with

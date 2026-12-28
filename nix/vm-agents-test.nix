@@ -36,6 +36,17 @@ mkSessionsTest {
   extraMachineConfig = {
     environment.systemPackages = [
       pkgs.xdg-utils
+      pkgs.glib
+      (pkgs.makeDesktopItem {
+        name = "claims";
+        desktopName = "claims";
+        exec = "${pkgs.foot}/bin/foot --app-id=claims --title=claims -e sleep 6000";
+        mimeTypes = [
+          "application/pdf"
+          "video/mp4"
+          "text/html"
+        ];
+      })
       named
       (starts "slow" "sleep 12; exec ${shows "slow"} 6000")
       (starts "splashed" "${shows "splash"} 1; sleep 1; exec ${shows "splashed"} 6000")
@@ -45,13 +56,22 @@ mkSessionsTest {
       "f /srv/files/file"
       "f /srv/files/typed"
       "f /srv/files/linked"
+      "f /srv/files/opened - - - - words"
+      "f /srv/files/gio - - - - words"
+      "f /srv/files/secret 0600"
       "d /srv/folder"
       "f /home/tester/picked 0644 tester"
     ];
-    xdg.mime.defaultApplications."x-scheme-handler/http" = "webxy.desktop";
+    xdg.mime.defaultApplications = {
+      "x-scheme-handler/http" = "webxy.desktop";
+      "image/png" = "claims.desktop";
+    };
   };
 
   testScript = ''
+    import base64
+    import urllib.parse
+
     WAYS = {
         "webxy": "webxy {url}",
         "springchick": "springchick page {url}",
@@ -59,7 +79,9 @@ mkSessionsTest {
         "rex": "rex open {url}",
         "browser": "$BROWSER {url}",
         "file": "springchick file /srv/files/file",
-        "/srv/folder": "springchick file /srv/folder",
+        "opened": "xdg-open /srv/files/opened",
+        "gio": "gio open /srv/files/gio",
+        "/srv/folder": "xdg-open /srv/folder",
         "green": "springchick open green",
         "program": "foot --title=program sleep 6000",
         "astray": "env -u REX_BLOCK foot --title=astray sleep 6000",
@@ -129,6 +151,7 @@ mkSessionsTest {
             "typed": lambda: (in_omnibar("/srv/folder"), desktop("key Return")),
             "pressed": lambda: (links("shell", "-d /srv/folder"), desktop("key s")),
             "said": lambda: type_in("shell", "springchick file /srv/folder"),
+            "gio": lambda: type_in("shell", "gio open /srv/folder"),
         }
         for ask in asks.values():
             stays(["shell", "/home/tester", "one", "red"], seconds=1)
@@ -140,12 +163,52 @@ mkSessionsTest {
         assert flavors("/home/tester") == [FILES]
         close("/home/tester")
 
+    with subtest("every type of file opens in the viewer, though an app claims it"):
+        machine.succeed("truncate -s 300M /srv/files/big.bin")
+        texts = {
+            "a.pdf": "%PDF-1.4",
+            "a.svg": "<svg xmlns='http://www.w3.org/2000/svg'/>",
+            "a.mp4": "\0\0\0\x20ftypisom",
+            "a.html": "<!doctype html><title>a page</title>",
+            "a.zzz": "\x01\x02\x03",
+            "empty": "",
+            "it's \"50%20\" of a.txt": "words",
+        }
+        for name, text in texts.items():
+            told = shlex.quote(base64.b64encode(text.encode("latin-1")).decode())
+            machine.succeed(f"echo {told} | base64 -d > {shlex.quote(f'/srv/files/{name}')}")
+        for name in [*texts, "big.bin"]:
+            path = f"/srv/files/{name}"
+            uri = f"file://{urllib.parse.quote(path)}"
+            for opener, what in [("xdg-open", path), ("xdg-open", uri), ("gio open", uri)]:
+                focus("shell")
+                command = f"{opener} {shlex.quote(what)}"
+                opened(name, lambda: type_in("shell", command))
+                assert (front(), flavors(name)) == (name, [VIEWER]), (command, front())
+                close(name)
+        opened("three", lambda: type_in("shell", f"gio open {SITE}/three.html"))
+        assert is_page("three")
+        close("three")
+
+    with subtest("a type the person has an app of their own for is that app's"):
+        for ask in ["xdg-mime query default", "gio mime"]:
+            for kind, opener in [("image/png", "claims"), ("video/mp4", "springchick-files")]:
+                first = tester(f"XDG_CURRENT_DESKTOP=springchick {ask} {kind}").splitlines()[0]
+                assert first.endswith(f"{opener}.desktop"), first
+
     def told(why):
         desktop("omnibar notices")
         wait(why, lambda: why in desktop("sheet"))
         chord("Control_L", "d")
         wait(f"no more of {why}", lambda: why not in desktop("sheet"))
         desktop("omnibar close")
+
+    with subtest("a file the server may not read opens nothing, and the desktop says why"):
+        # Root may read it.
+        here = "XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=springchick-0"
+        machine.succeed(f"{here} XDG_CURRENT_DESKTOP=springchick xdg-open /srv/files/secret")
+        told("permission denied")
+        stays(["shell", "one", "red"])
 
     with subtest("a path that is not there opens nothing, says so, and leaves no session"):
         desktop(f"go {len(workspaces()) + 1}")

@@ -19,7 +19,8 @@ case "$DISTRO" in
       curl ca-certificates \
       python3 git samurai gn bash \
       wayland-dev wayland-protocols libxkbcommon-dev libinput-dev mesa-dev \
-      eudev-dev libseat-dev dbus-dev linux-pam-dev fontconfig-dev freetype-dev expat-dev zlib-dev
+      eudev-dev libseat-dev dbus-dev linux-pam-dev fontconfig-dev freetype-dev expat-dev zlib-dev \
+      shared-mime-info
     # No prebuilt skia exists for musl, so skia-bindings full-builds it (it
     # fetches the skia source itself); gn and ninja must be ours, the bundled
     # ones are glibc binaries.
@@ -41,7 +42,8 @@ case "$DISTRO" in
       clang libclang-dev rustup \
       libwayland-dev wayland-protocols libxkbcommon-dev libinput-dev \
       libgbm-dev libegl-dev libgles-dev libudev-dev libseat-dev \
-      libdbus-1-dev libpam0g-dev libfontconfig-dev libfreetype-dev libexpat1-dev zlib1g-dev
+      libdbus-1-dev libpam0g-dev libfontconfig-dev libfreetype-dev libexpat1-dev zlib1g-dev \
+      shared-mime-info
     rustup default stable
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     ;;
@@ -50,7 +52,7 @@ case "$DISTRO" in
     pacman -Syu --noconfirm --needed --disable-sandbox \
       base-devel pkgconf clang python git rustup \
       wayland wayland-protocols libxkbcommon libinput mesa seatd \
-      systemd-libs dbus pam fontconfig freetype2 expat zlib
+      systemd-libs dbus pam fontconfig freetype2 expat zlib shared-mime-info
     rustup default stable
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     ;;
@@ -75,6 +77,8 @@ install -m755 "$bin/springchick" "$bin/sc-osk" \
   "$OUT/"
 sed 's|@springchick@|/usr/bin/springchick|' nix/springchick-session > "$OUT/springchick-session"
 chmod 755 "$OUT/springchick-session"
+sh packaging/mimeapps.sh /usr/share/mime/packages/freedesktop.org.xml \
+  > "$OUT/springchick-mimeapps.list"
 # The drawers' tools: each unit names its binary by where a package puts it.
 for tool in wifi tailscale battery agents bluetooth sound displays switches; do
   sed 's|@bin@|/usr/bin|' "crates/sc-controls-$tool/systemd/sc-controls-$tool.service" \
