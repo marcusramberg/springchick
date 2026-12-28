@@ -1,9 +1,30 @@
 use std::io::{ErrorKind, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{Pin, Way};
 
 pub const PATIENT: Duration = Duration::from_secs(60);
+const PIECE: usize = 1 << 16;
+
+/// For a server that may say anything, for ever.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// With nothing heard.
+    pub patience: Duration,
+    /// From the first word to the last.
+    pub time: Duration,
+    pub bytes: u64,
+}
+
+impl From<Duration> for Limits {
+    fn from(patience: Duration) -> Self {
+        Self {
+            patience,
+            time: Duration::MAX,
+            bytes: u64::MAX,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Answer {
@@ -41,18 +62,36 @@ fn head(method: &str, path: &str, length: usize) -> String {
     )
 }
 
-fn converse(mut stream: impl Read + Write, head: &str, body: &[u8]) -> Result<Answer, String> {
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body))
-        .and_then(|()| stream.flush())
-        .map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    match stream.read_to_end(&mut raw) {
-        Ok(_) => {}
-        // An end without TLS's own goodbye.
-        Err(e) if e.kind() == ErrorKind::UnexpectedEof => {}
-        Err(e) => return Err(e.to_string()),
+fn converse(
+    mut stream: impl Read + Write,
+    head: &str,
+    body: &[u8],
+    limits: Limits,
+) -> Result<Answer, String> {
+    let began = Instant::now();
+    let in_time = || match began.elapsed() < limits.time {
+        true => Ok(()),
+        false => Err("the answer takes too long".to_owned()),
+    };
+    for piece in [head.as_bytes()].into_iter().chain(body.chunks(PIECE)) {
+        stream.write_all(piece).map_err(|e| e.to_string())?;
+        in_time()?;
+    }
+    stream.flush().map_err(|e| e.to_string())?;
+    let (mut raw, mut piece) = (Vec::new(), vec![0; PIECE]);
+    loop {
+        match stream.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => raw.extend_from_slice(&piece[..read]),
+            // An end without TLS's own goodbye.
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if raw.len() as u64 > limits.bytes {
+            return Err("the answer is too long".to_owned());
+        }
+        in_time()?;
     }
     parse(&raw).map_err(str::to_owned)
 }
@@ -95,14 +134,15 @@ impl Proxy {
         method: &str,
         path: &str,
         body: &[u8],
-        patience: Duration,
+        limits: impl Into<Limits>,
     ) -> Result<Answer, String> {
+        let limits = limits.into();
         let stream = self
             .way()
-            .connect(patience)
+            .connect(limits.patience)
             .map_err(|why| why.to_string())?;
         let asked = head(method, path, body.len());
-        converse(stream, &asked, body).map_err(|why| format!("{}: {why}", self.address))
+        converse(stream, &asked, body, limits).map_err(|why| format!("{}: {why}", self.address))
     }
 }
 
@@ -252,18 +292,46 @@ mod tests {
                 Ok(())
             }
         }
-        let cut = |answer: &str| Cut(std::io::Cursor::new(answer.as_bytes().to_vec()));
-        let whole = converse(
-            cut("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
-            "",
-            &[],
-        );
+        let said = |answer: &str| {
+            let cut = Cut(std::io::Cursor::new(answer.as_bytes().to_vec()));
+            converse(cut, "", &[], PATIENT.into())
+        };
+        let whole = said("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         assert_eq!(whole.unwrap().text(), "ok");
-        let short = converse(
-            cut("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok"),
-            "",
-            &[],
-        );
+        let short = said("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok");
         assert_eq!(short.unwrap_err(), "the answer was cut short");
+    }
+
+    #[test]
+    fn a_server_that_never_ends_is_given_up() {
+        /// Takes and gives a byte at a time.
+        struct Endless(Duration);
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(self.0);
+                buf[0] = b' ';
+                Ok(1)
+            }
+        }
+        impl Write for Endless {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(self.0);
+                Ok(1)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let limits = Limits {
+            patience: PATIENT,
+            time: Duration::from_millis(50),
+            bytes: 1000,
+        };
+        let long = converse(Endless(Duration::ZERO), "", &[], limits);
+        assert_eq!(long.unwrap_err(), "the answer is too long");
+        for head in ["", "GET /"] {
+            let slow = converse(Endless(Duration::from_millis(10)), head, &[], limits);
+            assert_eq!(slow.unwrap_err(), "the answer takes too long");
+        }
     }
 }

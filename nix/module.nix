@@ -11,6 +11,8 @@ let
   toml = pkgs.formats.toml { };
 in
 {
+  imports = [ ./webxy-proxy.nix ];
+
   options.programs.springchick = {
     enable = lib.mkEnableOption "springchick, a Springboard-style Wayland compositor";
 
@@ -142,7 +144,20 @@ in
         The vault, where `%h` is the user's home. The agent starts only once
         it is there: make it with KeePassXC, or with
         `keepassxc-cli db-create -t 1000 -p ~/Passwords.kdbx`, and then run
-        `systemctl --user start webxy-vaultd`.
+        `systemctl --user start webxy-vaultd`. With `server` set, a vault that
+        is not there yet comes from the server.
+      '';
+    };
+
+    server = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9._:/@-]*");
+      default = null;
+      example = "fox";
+      description = ''
+        The machine that keeps a copy of the vault for your other devices, as
+        `rex hosts` names it, and `rex` must be on your PATH. That machine
+        has `programs.springchick.webxy-proxy.enable` and a Rex server. The
+        copy is the vault's file, which cannot be read without its password.
       '';
     };
   };
@@ -294,12 +309,15 @@ in
     systemd.user.services.webxy-vaultd = lib.mkIf cfg.vault.enable {
       description = "the vault for webxy's passwords and passkeys";
       wantedBy = [ "springchick.service" ];
-      # The Passwords window has the agent's environment: its display and PATH.
+      # The Passwords window has the agent's environment: its display and PATH,
+      # which `rex` is on.
       after = [ "springchick.service" ];
       enableDefaultPath = false;
-      unitConfig.ConditionPathExists = cfg.vault.file;
+      unitConfig = lib.mkIf (cfg.vault.server == null) { ConditionPathExists = cfg.vault.file; };
       serviceConfig = {
-        ExecStart = ''${cfg.package}/bin/webxy-vaultd --vault "${cfg.vault.file}"'';
+        ExecStart =
+          ''${cfg.package}/bin/webxy-vaultd --vault "${cfg.vault.file}"''
+          + lib.optionalString (cfg.vault.server != null) " --server ${cfg.vault.server}";
         Restart = "on-failure";
         RestartSec = 2;
         LimitCORE = 0;

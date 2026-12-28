@@ -597,6 +597,46 @@ async fn the_storage_is_taken_put_back_and_refused_over_the_wire() {
     tidy(&run.stop().await);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shared_vault_is_fetched_put_and_refused_over_the_wire() {
+    const GET: &str = "GET http://webxy.proxy/vault?copy=";
+    const PUT: &str = "PUT http://webxy.proxy/vault?copy=";
+    let run = Running::start("vault").await;
+    let own = |line: String, body: &'static str| {
+        let run = &run;
+        async move { run.own("vault", &line, body).await }
+    };
+    let (answer, _) = own(format!("{GET}none"), "").await;
+    assert_eq!(status(&answer), "204");
+    let (answer, first) = own(format!("{PUT}none"), "one").await;
+    assert_eq!(status(&answer), "200");
+    let first = first.trim();
+    let (answer, body) = own(format!("{PUT}none"), "other").await;
+    assert_eq!((status(&answer), body.as_str()), ("409", "stale\n"));
+    let (answer, body) = own(format!("{GET}none"), "").await;
+    assert_eq!((status(&answer), body.as_str()), ("200", "one"));
+    assert_eq!(all(&answer, "x-vault-copy"), [first]);
+    let (answer, _) = own(format!("{GET}{first}"), "").await;
+    assert_eq!(status(&answer), "204");
+
+    for (line, body) in [
+        ("GET http://webxy.proxy/vault".to_owned(), ""),
+        (format!("{PUT}{first}"), ""),
+    ] {
+        assert_eq!(status(&own(line, body).await.0), "400");
+    }
+    let page = "X-Webxy: 1\r\nOrigin: https://evil.example\r\n";
+    let (answer, _) = run.ask("w1", &format!("{GET}none"), page, "").await;
+    assert_eq!(status(&answer), "403");
+    let (answer, _) = run.ask("w1", &format!("{GET}none"), "", "").await;
+    assert_eq!(status(&answer), "403");
+    for line in [format!("{GET}none"), format!("{PUT}{first}")] {
+        let (answer, _) = run.own("fox-7", &line, "two").await;
+        assert_eq!(status(&answer), "404", "a window of webxy: {line}");
+    }
+    tidy(&run.stop().await);
+}
+
 #[test]
 fn a_lock_is_still_given_after_a_thread_panicked_with_it() {
     let mutex = Arc::new(Mutex::new(1));
@@ -625,6 +665,7 @@ fn a_jar_no_window_has_asked_is_not_saved_anew() {
         jar: Mutex::new(opened.jar),
         store: Mutex::new(opened.store),
         shelf: Mutex::new(opened.shelf),
+        vault: Mutex::new(Vault::open(&dir, "default").unwrap()),
         cert_pem: String::new(),
         met: door::Met::default(),
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),

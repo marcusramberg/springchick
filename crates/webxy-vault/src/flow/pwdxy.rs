@@ -116,6 +116,17 @@ impl Flow {
         }
     }
 
+    /// Not while something is asked: the list would be refused.
+    pub(super) fn tell_changed(&mut self) -> Vec<Do> {
+        if self.request.is_some() || !std::mem::take(&mut self.changed) || !self.up {
+            return Vec::new();
+        }
+        let windows = self.peers.iter().filter(|(_, p)| p.face == Face::Window);
+        windows
+            .map(|(client, _)| Do::Reply(*client, Reply::Changed))
+            .collect()
+    }
+
     pub(super) fn heard(&mut self, client: Client, said: Said, now: Now) -> Vec<Do> {
         let Some(peer) = self.peers.get(&client).cloned() else {
             return Vec::new();
@@ -463,6 +474,37 @@ mod tests {
             Deed::Change(Fields::default()),
             Deed::Delete,
         ]
+    }
+
+    #[test]
+    fn a_vault_with_another_password_takes_what_is_shown_of_it() {
+        let mut trial = Trial::unlocked();
+        trial.want(TERMINAL, to("forge", Deed::Show(Field::Password)));
+        let out = trial.on(Event::KeyLost);
+        assert_eq!(failure(&out), Some("The vault has another password now."));
+        assert!(out.contains(&Do::Reply(WINDOW, Reply::Shut)), "{out:?}");
+        trial.want(WINDOW, Wish::Open);
+        trial.on(Event::Asked(WINDOW, Said::UsePassword));
+        assert!(trial.asks_password());
+    }
+
+    #[test]
+    fn a_window_hears_that_the_vault_was_saved_once_nothing_is_asked() {
+        let heard = |out: &[Do]| out.contains(&Do::Reply(WINDOW, Reply::Changed));
+        let mut trial = Trial::unlocked();
+        assert_eq!(
+            trial.on(Event::Changed),
+            [Do::Reply(WINDOW, Reply::Changed)]
+        );
+        assert!(!heard(&trial.on(Event::Tick)));
+
+        trial.want(TERMINAL, to("forge", Deed::Show(Field::Password)));
+        assert!(!heard(&trial.on(Event::Changed)));
+        assert!(heard(&trial.on(Event::Asked(TERMINAL, Said::Cancel))));
+
+        // It lists the vault when it opens.
+        trial.on(Event::Asked(WINDOW, Said::Lock));
+        assert!(!heard(&trial.on(Event::Changed)));
     }
 
     #[test]

@@ -207,6 +207,8 @@ pub enum Told {
     },
     /// The vault locked: what was shown of it is to go.
     Shut,
+    /// To the window: the vault was saved, here or on another device.
+    Changed,
 }
 
 #[cfg(test)]

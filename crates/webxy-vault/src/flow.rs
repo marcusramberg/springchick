@@ -14,6 +14,7 @@ use crate::pwdxy::{Entry, Face, Field, Fields, Told as Reply, Want as Wish};
 use crate::refusal::{dom_name, EXCLUDED, NOT_ALLOWED, SECURITY};
 use crate::secret::Secret;
 use crate::site::may_ask;
+use crate::sync::Sees;
 pub use crate::wire::Purpose;
 use crate::wire::{Account, Ask, Finger, Kind, Login, Said, Told};
 
@@ -110,6 +111,10 @@ pub enum Event {
     DrawerGone(u32),
     Gone(Client),
     Core(Answer),
+    /// The core's key opens the vault no more.
+    KeyLost,
+    /// The vault was saved, by whomever.
+    Changed,
     Finger(u32, Sensor),
     Screen(Screen),
     Tick,
@@ -398,6 +403,8 @@ pub struct Flow {
     peers: BTreeMap<Client, Peer>,
     /// What the peers may have on their screens is still theirs to show.
     up: bool,
+    /// And the windows among them are to list it again.
+    changed: bool,
     pin: Pin,
     pin_wrongs: u32,
     /// This is a device with a touchscreen.
@@ -427,6 +434,7 @@ impl Default for Flow {
             shut: false,
             peers: BTreeMap::new(),
             up: false,
+            changed: false,
             pin: Pin::Unset,
             pin_wrongs: 0,
             offers_pin: false,
@@ -609,6 +617,7 @@ impl Flow {
         out = self.one_at_a_time(out);
         out.extend(self.aside(now));
         out.extend(self.shut_peers(now));
+        out.extend(self.tell_changed());
         out
     }
 
@@ -745,6 +754,14 @@ impl Flow {
                 }
             }
             Event::Core(answer) => self.answered(answer, now),
+            Event::KeyLost => {
+                self.open = false;
+                self.end_all("The vault has another password now.", true)
+            }
+            Event::Changed => {
+                self.changed = true;
+                Vec::new()
+            }
             Event::Finger(read, sensor) => self.felt(read, sensor, now),
             Event::Screen(screen) => {
                 self.screen = screen;
@@ -798,6 +815,14 @@ impl Flow {
             why: request.why_password(),
             checking: request.waits_for_core(),
         })
+    }
+
+    pub fn sees(&self, now: Now) -> Sees {
+        Sees {
+            open: self.open && !self.locked(now),
+            screen: self.screen == Screen::Open,
+            idle: self.request.is_none() && self.offer.is_none() && self.owed.is_none(),
+        }
     }
 
     /// The screen was asked to lock and nothing said that it did, so nothing
@@ -2431,6 +2456,21 @@ mod tests {
         assert!(trial.flow.question().unwrap().checking);
         trial.on(Event::Core(Answer::PinSet));
         assert_eq!(trial.flow.question(), None);
+    }
+
+    #[test]
+    fn the_shared_vault_waits_while_anything_is_asked_or_the_core_still_works_for_it() {
+        let idle = |trial: &Trial| trial.flow.sees(trial.now).idle;
+        let (mut trial, _) = without_pin();
+        assert!(offered(&trial).is_some() && !idle(&trial));
+        trial.ask(Kind::Get);
+        assert!(!idle(&trial));
+        trial.on(Event::Gone(ME));
+        assert!(!idle(&trial));
+        trial.on(found(&["a"]));
+        assert!(idle(&trial));
+        trial.waiting();
+        assert!(!idle(&trial));
     }
 
     #[test]
