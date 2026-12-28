@@ -279,6 +279,7 @@ impl State {
                     asked,
                 } => self.rehome_block(&endpoint, &block, &to, &name, asked),
                 Effect::Stack { session, blocks } => self.rex_stack(&session, &blocks),
+                Effect::Order(session) => self.rex_order(&session),
                 Effect::Shut { session, block } => self.rex_shut(&session, &block),
                 Effect::Shake { endpoint, block } => {
                     if let Some(id) = self.rex_window_of(&endpoint, &block) {
@@ -731,6 +732,21 @@ impl State {
             }
             self.needs_render = true;
         }
+    }
+
+    /// Puts the windows of `session` in the order of its blocks.
+    fn rex_order(&mut self, session: &str) {
+        let about = self.rex.attached.get(session);
+        let (Some(about), Some(row)) = (about, self.workspaces.row_of_session(session)) else {
+            return;
+        };
+        let blocks = about.blocks.iter();
+        let ids = blocks.filter_map(|b| self.rex_window(session, &b.id));
+        let ids: Vec<ToplevelId> = ids.collect();
+        self.pull_switcher_view();
+        self.workspaces.order(row, &ids);
+        self.sync_switcher();
+        self.needs_render = true;
     }
 
     /// Block `block` is attached session `to`'s now. Its window went there

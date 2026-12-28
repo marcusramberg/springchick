@@ -426,6 +426,24 @@ impl Workspaces {
         row.focus = row.windows.iter().position(|&w| w == focused).unwrap_or(0);
     }
 
+    /// Those of `ids` that are in row `at` go in this order, and any other
+    /// window stays right of the one it is right of. The focus stays on the
+    /// window that had it.
+    pub fn order(&mut self, at: usize, ids: &[ToplevelId]) {
+        let row = &mut self.rows[at];
+        let focused = row.windows.get(row.focus).copied();
+        let mut place = None;
+        let mut placed: Vec<(Option<usize>, ToplevelId)> = Vec::new();
+        for &window in &row.windows {
+            place = ids.iter().position(|id| *id == window).or(place);
+            placed.push((place, window));
+        }
+        placed.sort_by_key(|(place, _)| *place);
+        row.windows = placed.into_iter().map(|(_, window)| window).collect();
+        let focus = row.windows.iter().position(|&w| Some(w) == focused);
+        row.focus = focus.unwrap_or(0);
+    }
+
     /// Place `at` of row `r`, as far as the row goes, or past the column it
     /// falls inside.
     fn between(&self, r: usize, at: usize) -> usize {
@@ -2393,6 +2411,25 @@ mod tests {
         w.consume();
         assert_eq!(stacks(&w), "[1]/2/3 4");
         w
+    }
+
+    #[test]
+    fn windows_put_in_another_order_keep_their_stacks_and_the_focus() {
+        let mut w = stacked();
+        w.focus(2);
+        w.order(0, &[4, 1, 2, 3]);
+        assert_eq!(stacks(&w), "4 1/[2]/3");
+        w.order(0, &[1, 2, 3, 9, 4]);
+        assert_eq!(stacks(&w), "1/[2]/3 4", "9 is not there");
+    }
+
+    #[test]
+    fn a_window_that_another_order_leaves_out_stays_beside_the_one_it_is_right_of() {
+        let mut w = with(&[8, 1, 9, 2, 3]);
+        assert!(w.stack_under(3, 2));
+        assert_eq!(stacks(&w), "8 1 9 2/[3]");
+        w.order(0, &[2, 3, 1]);
+        assert_eq!(stacks(&w), "8 2/[3] 1 9");
     }
 
     #[test]

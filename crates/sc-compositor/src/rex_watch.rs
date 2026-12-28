@@ -317,6 +317,7 @@ impl Joined {
         if let Some((session, how)) = owed.arranged.front() {
             self.arrange(session, how)?;
             owed.arranged.pop_front();
+            owed.made += 1;
         } else if let Some(block) = owed.close(&self.sessions) {
             self.pay(owed, &block)?;
         } else if let Some(call) = Call::next(&mut self.calls) {
@@ -382,8 +383,11 @@ impl Joined {
     }
 
     /// Tells the sessions when they changed, or were not told since the beat.
-    fn tell(&mut self, told: &Teller) {
-        let seen = self.sessions.seen();
+    fn tell(&mut self, told: &Teller, arranged: u64) {
+        let seen = Seen {
+            arranged,
+            ..self.sessions.seen()
+        };
         self.sessions.told();
         if self.told.as_ref() != Some(&seen) {
             told.tell(Told::Seen(Box::new(seen.clone())));
@@ -400,6 +404,8 @@ impl Joined {
 struct Owed {
     /// How the blocks of each session are arranged, the latest last.
     arranged: VecDeque<(String, Arrange)>,
+    /// How many of those were made.
+    made: u64,
     /// The blocks to give a label or, without one, to close, as soon as the
     /// server says which session has them.
     blocks: BTreeMap<String, Option<String>>,
@@ -689,7 +695,7 @@ impl Watcher {
         }
         let settles = joined.sessions.settles();
         if settles.is_none_or(|at| at <= Instant::now()) {
-            joined.tell(&self.told);
+            joined.tell(&self.told, self.owed.made);
         }
         false
     }
@@ -986,6 +992,22 @@ mod tests {
         let asked = holding(&socket, &[("session:a", &["block:1", "block:2"])]);
         let mut calls = std::iter::from_fn(|| asked.recv_timeout(link::BEAT * 2).ok());
         assert!(calls.any(|(method, ..)| method == "session.move_window"));
+    }
+
+    #[test]
+    fn it_tells_how_many_arrangements_it_has_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let asked = holding(&socket, &[("session:a", &["block:1", "block:2"])]);
+        std::thread::spawn(move || asked.iter().count());
+        let (news, told) = calloop::channel::channel();
+        let watch = Watch::start(socket.to_str().unwrap(), true, 1, news).unwrap();
+        assert_eq!(seen(&told, |_| true).unwrap().arranged, 0);
+        let how = Arrange::Order(vec!["block:2".into(), "block:1".into()]);
+        let session = "session:a".to_owned();
+        let arrange = sessions::Ask::Arrange { session, how };
+        watch.ask(Ask::Session(arrange)).unwrap();
+        assert_eq!(seen(&told, |s| s.arranged > 0).unwrap().arranged, 1);
     }
 
     /// The sessions that a block of `session:a` is closed in, one after the

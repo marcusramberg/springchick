@@ -139,6 +139,8 @@ pub struct Seen {
     pub places: HashMap<String, Place>,
     /// By block: the terminal whose program made it.
     pub makers: HashMap<String, String>,
+    /// How many of the arrangements asked of the watch it has made.
+    pub arranged: u64,
 }
 
 #[derive(Debug, Default)]

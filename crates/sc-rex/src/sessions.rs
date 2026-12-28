@@ -51,6 +51,8 @@ pub struct Attached {
     pub labelling: u32,
     /// It came with blocks of apps, and its watch has yet to tell of them.
     apps: bool,
+    /// Its blocks went in another order, which its windows have yet to take.
+    reordered: bool,
 }
 
 impl Attached {
@@ -64,6 +66,7 @@ impl Attached {
             ended: None,
             labelling: 0,
             apps: false,
+            reordered: false,
         }
     }
 
@@ -241,6 +244,9 @@ pub enum Effect {
         session: String,
         blocks: Vec<String>,
     },
+    /// The session's blocks are in another order on the server, and its
+    /// windows go in that.
+    Order(String),
     /// Close the block's window.
     Shut {
         session: String,
@@ -271,6 +277,8 @@ struct Watched {
     rtt: Duration,
     programs: HashMap<String, Program>,
     places: HashMap<String, Place>,
+    /// How many arrangements it was asked for.
+    arranged: u64,
 }
 
 #[derive(Debug, Default)]
@@ -333,6 +341,7 @@ impl Sessions {
                     rtt: Duration::ZERO,
                     programs: HashMap::new(),
                     places: HashMap::new(),
+                    arranged: 0,
                 };
                 self.watches.insert(endpoint, watch);
                 Vec::new()
@@ -572,6 +581,9 @@ impl Sessions {
             }
             effects.extend(self.rehome(key.0, key.1, to.clone(), false));
         }
+        // Until all that was arranged here is so there, that stands.
+        let watch = self.watches.get(endpoint);
+        let latest = watch.is_some_and(|watch| watch.arranged == seen.arranged);
         for (id, blocks) in sorted(seen.blocks) {
             let Some(session) = self.attached.get_mut(&id) else {
                 continue;
@@ -596,6 +608,11 @@ impl Sessions {
                 });
             }
             let order: Vec<String> = blocks.iter().map(|b| b.id.clone()).collect();
+            let place = |known: &Block| order.iter().position(|id| *id == known.id);
+            session.reordered |= !session.blocks.iter().filter_map(place).is_sorted();
+            if latest && std::mem::take(&mut session.reordered) {
+                effects.push(Effect::Order(id.clone()));
+            }
             let (came, here) = (session.apps, session.host == HERE);
             let told = |b: &Block| b.kind != Kind::Wayland || seen.places.contains_key(&b.id);
             session.apps = came && !blocks.iter().all(told);
@@ -603,10 +620,9 @@ impl Sessions {
             new.retain(|b| session.block(&b.id).is_none() && !seen.closed.contains(&b.id));
             new.retain(told);
             session.blocks.extend(new.iter().cloned());
-            session.blocks.sort_by_key(|known| {
-                let place = order.iter().position(|id| *id == known.id);
-                place.unwrap_or(order.len())
-            });
+            session
+                .blocks
+                .sort_by_key(|known| place(known).unwrap_or(order.len()));
             for block in new {
                 let key = (endpoint.to_owned(), block.id);
                 if open_in.contains_key(&key) {
@@ -847,12 +863,17 @@ impl Sessions {
     /// here. What is known of its blocks waits for the server to show it:
     /// until then the arrangement here stands, and it stands alone if the
     /// server refuses.
-    fn arrange(&self, session: String, how: Arrange) -> Vec<Effect> {
-        let Some(about) = self.attached.get(&session).filter(|a| a.ended.is_none()) else {
+    fn arrange(&mut self, session: String, how: Arrange) -> Vec<Effect> {
+        let about = self.attached.get(&session).filter(|a| a.ended.is_none());
+        let Some(endpoint) = about.map(|about| about.endpoint.clone()) else {
             return Vec::new();
         };
-        let asked = self.ask(about.endpoint.clone(), Ask::Arrange { session, how });
-        asked.into_iter().collect()
+        let Some(watch) = self.watches.get_mut(&endpoint) else {
+            return Vec::new();
+        };
+        watch.arranged += 1;
+        let ask = Ask::Arrange { session, how };
+        vec![Effect::Ask { endpoint, ask }]
     }
 
     fn relabel(&mut self, session: String, label: String) -> Vec<Effect> {
@@ -928,12 +949,17 @@ impl Sessions {
                 let (endpoint, block) = key;
                 vec![Effect::Shake { endpoint, block }]
             }
+            Ask::Arrange { .. } => {
+                if let Some(watch) = self.watches.get_mut(&endpoint) {
+                    watch.arranged = watch.arranged.saturating_sub(1);
+                }
+                Vec::new()
+            }
             Ask::Follow(_)
             | Ask::EndEmpty(_)
             | Ask::Close(_)
             | Ask::Went(_)
-            | Ask::Title { .. }
-            | Ask::Arrange { .. } => Vec::new(),
+            | Ask::Title { .. } => Vec::new(),
         }
     }
 }
@@ -1856,6 +1882,61 @@ mod tests {
         assert_eq!(desk.blocks(A), ["block:1"]);
         assert_eq!(desk.blocks(B), ["block:3", "block:2"]);
         assert_eq!(desk.windows_of("block:2"), [B]);
+    }
+
+    #[test]
+    fn windows_go_in_the_order_that_another_client_gives_their_blocks() {
+        let mut desk = desk();
+        let there: &[(&str, &[&str])] = &[(A, &["block:2", "block:1"])];
+        assert_eq!(desk.seen(FOX, there), [Effect::Order(A.into())]);
+        assert_eq!(desk.blocks(A), ["block:2", "block:1"]);
+        assert!(desk.seen(FOX, there).is_empty());
+    }
+
+    #[test]
+    fn until_what_was_arranged_here_is_so_on_the_server_no_window_goes_elsewhere() {
+        let mut desk = desk();
+        let how = || Arrange::Order(vec!["block:2".into(), "block:1".into()]);
+        let session = || A.to_owned();
+        let arrange = || Event::Arrange {
+            session: session(),
+            how: how(),
+        };
+        let asked = Ask::Arrange {
+            session: session(),
+            how: how(),
+        };
+        assert_eq!(desk.take(arrange()), [ask(FOX, asked.clone())]);
+        let there: &[(&str, &[&str])] = &[(A, &["block:2", "block:1"])];
+        assert!(desk.seen(FOX, there).is_empty());
+        let endpoint = FOX.to_owned();
+        desk.take(Event::Unsent {
+            endpoint,
+            ask: asked,
+        });
+        let there: &[(&str, &[&str])] = &[(A, &["block:1", "block:2"])];
+        assert_eq!(desk.seen(FOX, there), [Effect::Order(A.into())]);
+    }
+
+    #[test]
+    fn an_order_told_before_what_was_arranged_here_is_followed_after_it() {
+        let mut desk = desk();
+        let session = || B.to_owned();
+        let how = || Arrange::Out("block:3".into());
+        desk.take(Event::Arrange {
+            session: session(),
+            how: how(),
+        });
+        let there: &[(&str, &[&str])] = &[(A, &["block:2", "block:1"])];
+        assert!(desk.seen(FOX, there).is_empty());
+        let endpoint = FOX.to_owned();
+        let ask = Ask::Arrange {
+            session: session(),
+            how: how(),
+        };
+        desk.take(Event::Unsent { endpoint, ask });
+        assert_eq!(desk.seen(FOX, there), [Effect::Order(A.into())]);
+        assert!(desk.seen(FOX, there).is_empty(), "once");
     }
 
     #[test]

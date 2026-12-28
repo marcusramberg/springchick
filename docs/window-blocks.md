@@ -144,10 +144,10 @@ connected, so a springchick that crashed leaves places too.
   are told that there is none. One that this machine's server made all the same
   is closed. One on another machine opens when it comes: somebody there may be
   using it.
-- Windows go in the same order on the server as on the workspace, and windows
-  stacked in a column are a split in the vertical direction. A side-by-side
-  `rex split` stays whole there: what opens in the middle of it is after it on
-  the server, and here too after a restart.
+- Windows go in the same order on the server as on the workspace, whichever
+  client moves one, and windows stacked in a column are a split in the vertical
+  direction. A side-by-side `rex split` stays whole there: what opens in the
+  middle of it is after it on the server, and here too after a restart.
 
 ## Closing
 
