@@ -1,3 +1,5 @@
+#include "merge.h"
+
 #include "BrowserMessageBuilder.h"
 #include "BrowserPasskeys.h"
 #include "BrowserPasskeysClient.h"
@@ -98,6 +100,15 @@ namespace
             if (op == "save") {
                 return save(asked);
             }
+            if (op == "print") {
+                return {{"print", Shared::print(m_vault)}};
+            }
+            if (op == "copy") {
+                return m_key ? Shared::copy(m_vault, m_key, asked["to"].toString()) : error("the vault is locked");
+            }
+            if (op == "merge") {
+                return merge(asked["from"].toString(), asked["password"].toString());
+            }
             return error("unknown request");
         }
 
@@ -116,10 +127,26 @@ namespace
             return db->open(m_vault, key, why) ? db : nullptr;
         }
 
-        QJsonObject unlock(const QString& password)
+        static QSharedPointer<CompositeKey> keyOf(const QString& password)
         {
             auto key = QSharedPointer<CompositeKey>::create();
             key->addKey(QSharedPointer<PasswordKey>::create(password));
+            return key;
+        }
+
+        // The password only when it is not this vault's own.
+        QJsonObject merge(const QString& from, const QString& password)
+        {
+            m_pending = {};
+            if (!m_key) {
+                return error("the vault is locked");
+            }
+            return Shared::merge(m_vault, m_key, from, password.isEmpty() ? nullptr : keyOf(password));
+        }
+
+        QJsonObject unlock(const QString& password)
+        {
+            const auto key = keyOf(password);
             if (!QFileInfo::exists(m_vault)) {
                 return error("there is no vault at " + m_vault);
             }
@@ -132,7 +159,6 @@ namespace
             return {{"ok", true}, {"pin", !pinOf(*db).isEmpty()}};
         }
 
-        // A vault that is synced holds a PIN for each device.
         static QString pinName()
         {
             // Not QSysInfo::machineUniqueId(): nixpkgs' Qt says that there is none.
@@ -142,7 +168,7 @@ namespace
                 return {};
             }
             const auto hash = QCryptographicHash::hash("webxy-vault pin " + device, QCryptographicHash::Sha256);
-            return "webxy-vault pin " + hash.toHex().left(32);
+            return Shared::PIN + hash.toHex().left(32);
         }
 
         static QString pinOf(Database& db)
@@ -435,13 +461,9 @@ namespace
             return wrong.isEmpty() ? QJsonObject{{"saved", true}} : error(wrong);
         }
 
-        // Empty when it is saved. The vault as it was stays beside it.
         QString write(Database& db) const
         {
-            QString why;
-            const QFileInfo file(m_vault);
-            const bool saved = db.save(Database::Atomic, file.path() + "/" + file.completeBaseName() + ".old.kdbx", &why);
-            return saved ? QString() : "the vault was not saved: " + why;
+            return Shared::write(db, m_vault);
         }
 
         Entry* pick(const QString& credential) const

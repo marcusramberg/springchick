@@ -11,6 +11,7 @@ list(FILTER core_SOURCES EXCLUDE REGEX
 
 add_executable(webxy-vault-core
   ${VAULT_CORE}/main.cpp
+  ${VAULT_CORE}/merge.cpp
   ${core_SOURCES}
   ${KX}/keys/drivers/YubiKey.h
   ${KX}/keys/drivers/YubiKeyStub.cpp
