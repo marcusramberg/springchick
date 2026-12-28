@@ -23,7 +23,14 @@ pub fn match_ancestry(launch_pids: &[u32], chain: &[u32]) -> Option<usize> {
         .find_map(|pid| launch_pids.iter().position(|lp| lp == pid))
 }
 
-pub const TOKEN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// A busy webxy names a window's page long after it opened the window.
+const TOKEN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a window that has come without its token `age` ago is still kept
+/// back for it: some page that was launched has no window yet.
+pub fn waits(age: std::time::Duration, awaited: bool) -> bool {
+    awaited && age < TOKEN_WAIT
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
@@ -200,6 +207,14 @@ mod tests {
         assert_eq!(claim(None, Some(0), true, true), Claim::Unclaimed);
         assert_eq!(claim(None, None, true, true), Claim::Unclaimed);
         assert_eq!(claim(Some(0), Some(0), true, true), Claim::Launch(0));
+    }
+
+    #[test]
+    fn a_window_waits_for_its_token_only_while_a_page_has_no_window() {
+        let busy = std::time::Duration::from_secs(1);
+        assert!(waits(busy, true));
+        assert!(!waits(busy, false));
+        assert!(!waits(TOKEN_WAIT, true), "that page may never have one");
     }
 
     #[test]
