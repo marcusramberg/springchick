@@ -1,0 +1,3 @@
+id = "org.springchick.vault"
+name = "Vault"
+socket = "vault.sock"

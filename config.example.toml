@@ -149,6 +149,11 @@ local_terminals = true
 
 zones = [] # e.g. ["America/New_York", "Asia/Tokyo"]
 # names = { "America/New_York" = "the office" }
+
+[vault]
+
+lock_after = "24h"
+
 [bar]
 
 
