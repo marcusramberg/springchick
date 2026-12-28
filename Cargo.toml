@@ -32,6 +32,7 @@ members = [
   "crates/webxy-vaultd",
   "crates/sc-clipboard",
   "crates/pwdxy",
+  "crates/pwdxy-window",
   "crates/sc-osk",
   "crates/sc-notices",
   "crates/sc-status",

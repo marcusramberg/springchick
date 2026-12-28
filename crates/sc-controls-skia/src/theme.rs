@@ -57,7 +57,7 @@ impl Theme {
 }
 
 /// `fg` at an alpha, by job.
-pub(crate) mod wash {
+pub mod wash {
     /// The drawer's outline and the rule over its keys.
     pub const HAIRLINE: f32 = 0.16;
     pub const HOVER: f32 = 0.06;

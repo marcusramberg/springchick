@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Passwords
+Comment=The logins in your vault
+Exec=pwdxy-window
+Icon=dialog-password
+Categories=Utility;Security;
+StartupNotify=true
