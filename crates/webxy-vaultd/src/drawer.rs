@@ -104,9 +104,7 @@ pub fn server(shown: &Shown) -> Model<()> {
             Some(Tone::Attention),
         ),
         View::Unrelated => (
-            "The vault there is not this one. Keep one of them: the other stays as a file \
-             beside it."
-                .into(),
+            "The vault there is not this one.".into(),
             Some(Tone::Attention),
         ),
     };
@@ -141,8 +139,11 @@ pub fn server(shown: &Shown) -> Model<()> {
         ],
         _ => Vec::new(),
     };
+    let status = (*view == View::Unrelated)
+        .then(|| Status::new("The one you do not keep stays as a file.", None));
     Model {
         title: TITLE.into(),
+        status,
         sections: vec![Section {
             rows: vec![Row {
                 id: SERVER.into(),
@@ -378,6 +379,8 @@ mod tests {
         let verbs: Vec<_> = model.verbs.iter().map(|v| (&*v.id, &*v.label)).collect();
         assert_eq!(verbs, [(MINE, "keep this one"), (THEIRS, "keep fox's")]);
         assert_eq!(model.rows().next().unwrap().verbs, [MINE, THEIRS]);
+        let status = model.status.unwrap().text;
+        assert_eq!(status, "The one you do not keep stays as a file.");
         let (tx, rx) = std::sync::mpsc::channel();
         for (verb, side) in [(MINE, Side::Here), (THEIRS, Side::There)] {
             Drawer(tx.clone()).act(Some(SERVER), verb);

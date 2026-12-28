@@ -294,6 +294,24 @@ Logins, in the same vault:
 - An update leaves the old password in the entry's history, and each save leaves
   the vault as it was in `<name>.old.kdbx`.
 
+The same vault on several devices (`webxy-vaultd --server HOST`):
+
+- The proxy on `HOST` keeps a copy it cannot open, the three newest under
+  `vault/PROFILE` in its state folder, and knows each by its SHA-256. A copy is
+  taken only from a device that names the newest one, or two devices would write
+  over each other. The rules are the tests of `webxy-vault`'s `sync.rs`.
+- The agent asks nothing of the server after a restart until the vault's password
+  is typed, but on a device with no vault yet, which gets the copy first.
+- A file the agent has not seen is merged with the server's copy before it is sent:
+  it may be an old one that was put back, which lacks what was added since.
+- KeePassXC's merge takes two versions of an entry saved within one second for
+  the same one, and merges no history at all when a vault's history is without a
+  limit. `core/merge.cpp` says what else it corrects.
+- A vault whose password was changed leaves up to three older copies on the
+  server, and `<name>.old.kdbx` on each device, that the old password opens.
+- `HOST` is reached with `rex forward`, which needs a session there. One that the
+  agent made for it is labelled `webxy-vaultd` and ends when it is empty.
+
 Tried and left: the password in webxy's own drawer, as webxy runs the pages;
 KeePassXC's browser protocol, as the approval would be a
 KeePassXC window; and a vault of our own in Rust, as its format and its
@@ -303,7 +321,10 @@ On NixOS, `programs.springchick.vault.enable` sets it up and
 `programs.springchick.vault.file` says where the vault is, `~/Passwords.kdbx`
 unless set. Make that first, in KeePassXC or with `keepassxc-cli db-create -p
 ~/Passwords.kdbx`, then run `systemctl --user start webxy-vaultd`; later
-logins start it. `nix/vault-core.nix` is KeePassXC as nixpkgs has it, with
+logins start it. With `programs.springchick.vault.server` a device shares the
+vault, and gets it from there if it has none; the server has
+`programs.springchick.webxy-proxy.enable` and `users.users.NAME.linger`.
+`nix/vault-core.nix` is KeePassXC as nixpkgs has it, with
 nixpkgs' security patches, and runs `check.py` as it builds. The agent is not
 restarted by a rebuild, as it would forget the key.
 
@@ -320,7 +341,8 @@ webxy-vaultd --vault test.kdbx --core <the built webxy-vault-core>
 `crates/webxy-vaultd/trial/run.py` the whole of it, springchick and `sc-lock`
 too, in a hidden sway with a sensor and a logind that are made up. springchick
 finds the drawer by `crates/webxy-vaultd/share/vault.toml`, in
-`springchick/controls` of a data directory.
+`springchick/controls` of a data directory. `trial/sync.py` is a server and
+devices that share a vault.
 
 Not there yet: packages for other systems than NixOS, passkeys offered in a form's fields
 (conditional mediation, which pages are told is missing), passkeys in frames,

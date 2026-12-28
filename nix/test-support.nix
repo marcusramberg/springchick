@@ -29,6 +29,8 @@ let
       # Home pages as lists of .desktop ids. A fresh install's home is empty, so any
       # test that presses a grid icon must seed it.
       homePages ? [ ],
+      # Machines beside `machine`, by name.
+      extraNodes ? { },
     }:
     let
       seedState = homePages != [ ];
@@ -70,6 +72,7 @@ let
         extraPythonPackages
         ;
       testScript = seedPrelude + testScript;
+      imports = [ { nodes = extraNodes; } ];
 
       nodes.machine =
         {

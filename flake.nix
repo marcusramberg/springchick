@@ -7,6 +7,9 @@
     # vt-1.1.0, what libghostty-rs's bindings (termxy) were made from.
     ghostty.url = "github:ghostty-org/ghostty/58deb5fb92503433c9da25047f9e7932b0ef1a2c";
     ghostty.inputs.nixpkgs.follows = "nixpkgs";
+    # The server the checks of sessions run against, and nothing else.
+    rex.url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+    rex.inputs.nixpkgs.follows = "nixpkgs";
   };
   outputs =
     {
@@ -15,6 +18,7 @@
       rust-overlay,
       flake-utils,
       ghostty,
+      rex,
     }:
     let
       overlay = final: prev: {
@@ -93,6 +97,7 @@
           vm-osk-card = import ./nix/vm-osk-card-test.nix { inherit self pkgs; };
           vm-switches = import ./nix/vm-switches-test.nix { inherit self pkgs; };
           vm-vault = import ./nix/vm-vault-test.nix { inherit self pkgs; };
+          vm-vault-sync = import ./nix/vm-vault-sync-test.nix { inherit self pkgs rex; };
           vault-core = pkgs.callPackage ./nix/vault-core.nix { };
           vm-screenshots = import ./nix/vm-screenshots-test.nix { inherit self pkgs; };
         };
