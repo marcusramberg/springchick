@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -19,9 +20,11 @@ use crate::wire::Window;
 
 mod drawer;
 mod forms;
+mod marks;
 
 pub use drawer::Panel;
 use forms::{Forms, Heard};
+use marks::Marks;
 
 const WORLD: &str = "webxy";
 const HANDLER: &str = "passkeys";
@@ -36,8 +39,15 @@ const ABORT: &str = "AbortError";
 
 #[derive(Deserialize)]
 struct Message {
+    mark: String,
     id: u64,
     ask: Option<Ask>,
+}
+
+#[derive(Deserialize)]
+struct Form {
+    mark: String,
+    said: Heard,
 }
 
 /// The origin of the address the window shows, as `location.origin` says it.
@@ -88,6 +98,9 @@ struct All {
     panels: HashMap<Window, Panel>,
     open: HashMap<Window, Open>,
     forms: HashMap<Window, Forms>,
+    marks: Marks,
+    /// Kept as long as a window uses it: a popup may outlive the page that opened it.
+    scripts: HashMap<Window, webkit::UserContentManager>,
 }
 
 thread_local! {
@@ -144,7 +157,36 @@ pub fn closed(window: Window) {
     ALL.with_borrow_mut(|all| {
         all.panels.remove(&window);
         all.forms.remove(&window);
+        all.marks.forget(window);
+        all.scripts.remove(&window);
     });
+}
+
+/// What a page that `window` opens is served by, if the vault serves `window`.
+pub fn scripts(window: Window) -> Option<webkit::UserContentManager> {
+    ALL.with_borrow(|all| all.scripts.get(&window).cloned())
+}
+
+/// Gives the page that `view` now shows a mark, in the world that the page cannot reach.
+fn mark(window: Window, view: &webkit::WebView) {
+    let mut random = [0; 16];
+    let read = File::open("/dev/urandom").and_then(|mut from| from.read_exact(&mut random));
+    let mark = ALL.with_borrow_mut(|all| {
+        all.marks.forget(window);
+        // Without one the page is told so, and refused: its script waits for a mark.
+        read.map_or(String::new(), |()| all.marks.give(window, random))
+    });
+    let given = glib::VariantDict::new(None);
+    given.insert("mark", mark);
+    view.call_async_javascript_function(
+        // The relay may come after this.
+        "globalThis.webxyMark = mark; globalThis.webxyMarked?.()",
+        Some(&given.end()),
+        Some(WORLD),
+        None,
+        None::<&gtk::gio::Cancellable>,
+        |_| {},
+    );
 }
 
 fn tell(window: Window, said: &Said) {
@@ -244,8 +286,11 @@ fn fill(window: Window) {
     }
 }
 
-fn heard_form(window: Window, said: &str) {
-    let Ok(heard) = serde_json::from_str::<Heard>(said) else {
+fn heard_form(said: &str) {
+    let Ok(Form { mark, said: heard }) = serde_json::from_str(said) else {
+        return;
+    };
+    let Some(window) = ALL.with_borrow(|all| all.marks.window(&mark)) else {
         return;
     };
     let now = Instant::now();
@@ -318,14 +363,15 @@ fn ask(window: Window, said: &Said, back: Back) {
     });
 }
 
-fn heard(
-    window: Window,
-    view: &webkit::WebView,
-    said: &str,
-    to: &webkit::ScriptMessageReply,
-    context: webkit::javascriptcore::Context,
-) {
+fn heard(said: &str, to: &webkit::ScriptMessageReply, context: webkit::javascriptcore::Context) {
     let Ok(message) = serde_json::from_str::<Message>(said) else {
+        return reply(to, &context, &refused(NOT_ALLOWED));
+    };
+    let from = ALL.with_borrow(|all| {
+        let window = all.marks.window(&message.mark)?;
+        Some((window, all.panels.get(&window)?.view.upgrade()?))
+    });
+    let Some((window, view)) = from else {
         return reply(to, &context, &refused(NOT_ALLOWED));
     };
     let Some(asked) = message.ask else {
@@ -351,14 +397,9 @@ fn heard(
 
 /// Pages are given passkeys, and their forms read, only where the vault's agent runs as the window
 /// opens; without it they see an engine that has none.
-pub fn install(
-    window: Window,
-    scripts: &webkit::UserContentManager,
-    view: &webkit::WebView,
-    panel: Panel,
-) {
+pub fn serve(scripts: &webkit::UserContentManager) -> bool {
     if !socket().is_some_and(|path| UnixStream::connect(path).is_ok()) {
-        return;
+        return false;
     }
     // Frames are left without: the vault signs that nothing framed the page.
     let (top, start) = (
@@ -366,31 +407,41 @@ pub fn install(
         webkit::UserScriptInjectionTime::Start,
     );
     if !scripts.register_script_message_handler_with_reply(HANDLER, Some(WORLD)) {
-        return;
+        return false;
     }
     if !scripts.register_script_message_handler(LOGINS, Some(WORLD)) {
-        return;
+        return false;
     }
     for script in [RELAY, FORMS] {
         let script = webkit::UserScript::for_world(script, top, start, WORLD, &[], &[]);
         scripts.add_script(&script);
     }
     scripts.add_script(&webkit::UserScript::new(PAGE, top, start, &[], &[]));
-    panel.view.set(Some(view));
-    let shown = view.downgrade();
-    scripts.connect_script_message_with_reply_received(Some(HANDLER), move |_, said, to| {
-        if let (Some(view), Some(context)) = (shown.upgrade(), said.context()) {
-            heard(window, &view, &said.to_str(), to, context);
+    scripts.connect_script_message_with_reply_received(Some(HANDLER), |_, said, to| {
+        if let Some(context) = said.context() {
+            heard(&said.to_str(), to, context);
         }
         true
     });
-    scripts.connect_script_message_received(Some(LOGINS), move |_, said| {
-        heard_form(window, &said.to_str());
+    scripts.connect_script_message_received(Some(LOGINS), |_, said| {
+        heard_form(&said.to_str());
     });
+    true
+}
+
+/// `scripts` are what `view`'s page is served by, which for a popup are not the view's own.
+pub fn install(
+    window: Window,
+    scripts: webkit::UserContentManager,
+    view: &webkit::WebView,
+    panel: Panel,
+) {
+    panel.view.set(Some(view));
     view.connect_load_changed(move |view, event| {
         if event != webkit::LoadEvent::Committed {
             return;
         }
+        mark(window, view);
         let offered = ALL.with_borrow_mut(|all| {
             let now = origin(&view.uri().unwrap_or_default());
             all.forms.entry(window).or_default().went_to(now);
@@ -412,7 +463,10 @@ pub fn install(
             fill(window);
         }
     });
-    ALL.with_borrow_mut(|all| all.panels.insert(window, panel));
+    ALL.with_borrow_mut(|all| {
+        all.panels.insert(window, panel);
+        all.scripts.insert(window, scripts);
+    });
 }
 
 #[cfg(test)]

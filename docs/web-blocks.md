@@ -265,6 +265,11 @@ build. The rules are the tests of `webxy-vault`'s `flow.rs`. What they rest on:
 - The page's script can be read and changed by the page. The relay is in a
   script world of its own, and only that world has the message handler. webxy
   compares the origin it gives with the address the window shows.
+- WebKitGTK gives a popup's page the scripts and message handlers of the page
+  that opened it, and does not say which page a message is from. A manager given
+  to the popup's view is ignored, and the one the view answers with is not used
+  by its page. So each page is told a random mark in the relay's world as it is
+  shown, and its messages count for the window that has the mark.
 - A page can draw a copy of webxy's drawer but nothing above itself, so the
   drawer starts inside the address bar, joined to its key button. In a window
   too narrow for that it is a sheet at the foot, over a shade that covers the

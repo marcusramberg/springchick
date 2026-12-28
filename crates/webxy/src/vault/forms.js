@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const { logins } = window.webkit.messageHandlers;
-  const tell = (said) => logins.postMessage(JSON.stringify(said));
+  const tell = (said) => webxyTell(logins, { said });
   const { origin } = window;
   // In a sandbox of its own (CSP), it is not the site.
   if (origin !== location.origin) return;

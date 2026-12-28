@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|lock|pin|terminal|tui|clipboard|window|window-locks|window-starts|blocks
+"""run.py BIN_DIR CORE KEEPASSXC_CLI TOOLS passkeys|logins|popups|lock|pin|terminal|tui|clipboard|window|window-locks|window-starts|blocks
 
 springchick in a hidden sway, and webxy, webxy-proxy, webxy-vaultd and sc-lock
 in it, with a vault, a profile, a sensor and a logind made for the trial. The
@@ -283,6 +283,14 @@ def browse(url):
     return start("webxy", BIN / "webxy", "--proxy", f"127.0.0.1:{port}", url)
 
 
+def into_the_page():
+    for _ in range(6):
+        if heard.empty():
+            keys("Tab")
+            time.sleep(0.3)
+    said("focus", 5)
+
+
 def trial(part):
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
@@ -290,12 +298,7 @@ def trial(part):
     browse(f"http://localhost:{site.server_port}/")
     opened = said("open", 30)
     check("the page cannot reach the agent's handler", not opened["reach"]["has"], opened)
-
-    for _ in range(6):
-        if heard.empty():
-            keys("Tab")
-            time.sleep(0.3)
-    said("focus", 5)
+    into_the_page()
     part(path, agent, site)
     logs = "".join(p.read_text(errors="replace") for p in OUT.glob("*.log"))
     logs += "".join(p.read_text(errors="replace") for p in run_dir.glob("webxy/*.log"))
@@ -555,19 +558,112 @@ def passkeys(path, agent, site):
         keepassxc("rm", path, "localhost (Passkey)")
 
 
+def again():
+    """Two requests, which may overtake each other."""
+    came = {}
+    try:
+        while set(came) != {"open", "focus"}:
+            one = heard.get(timeout=15)
+            came[one["kind"]] = one
+    except queue.Empty:
+        picture("stuck")
+        raise SystemExit(f"the page said only {came}")
+    return came["open"]
+
+
+def saved(path):
+    got = subprocess.run([CLI, "show", "-q", "-s", "-a", "UserName", "-a", "Password", path, "localhost"],
+                         input=PASSWORD + "\n", text=True, env=env, capture_output=True)
+    return got.stdout.split()
+
+
+def popups(path, _agent, site):
+    """A popup's page has the script handlers of the page that opened it."""
+    global step
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    keys("Return")
+    time.sleep(0.5)
+    keys("Return")
+    password(PASSWORD)
+    time.sleep(1)
+    keys("Return")
+    made = said("create")
+    for whose, port in (("its opener's site", site.server_port), ("another site", other.server_port)):
+        at = f"http://localhost:{port}"
+        step = f"popup {at}/"
+        keys("Return")
+        opened = said("open")
+        into_the_page()
+        check(f"a popup of {whose} has its opener, and cannot reach the handler", opened["opener"] and not opened["reach"]["has"], opened)
+        step = "any"
+        keys("Return")
+        time.sleep(0.6)
+        picture(f"90-{port == site.server_port}-asks")
+        keys("Escape")
+        got = said("get")
+        check(f"a popup of {whose} asks in its own window, where Escape refuses", (got.get("error"), got.get("said")) == REFUSED, got)
+        keys("Return")
+        time.sleep(0.6)
+        touch("verify-match")
+        got = said("get")
+        check(f"and signs in to {whose}", "error" not in got and verified(made, got) and json.loads(raw(got["client"]))["origin"] == at, got)
+        if port == other.server_port:
+            step = "/login"
+            keys("Return")
+            sign_in("fox", "redden")
+            again()
+            until("the offer", green, 8)
+            picture("91-offer")
+            press_green("save")
+            until("the login is saved", lambda: saved(path) == ["fox", "redden"], 8)
+            check("a login typed in a popup is offered there", True)
+            until("the drawer goes", lambda: green() is None, 5)
+            keys("Return")
+            said("login")
+            time.sleep(0.6)
+            fill()
+            got = said("changed")
+            check("and is filled in there", (got["name"], got["password"]) == ("fox", "redden"), got)
+            picture("92-filled")
+            keys("Return")
+            said("in")
+            again()
+        step = "close"
+        keys("Return")
+        got = said("told")
+        check(f"a popup of {whose} answers its opener and goes", (got["said"], got["from"]) == ("done", at), got)
+        time.sleep(1)
+        picture(f"93-{port == site.server_port}-closed")
+        step = "get"
+        keys("Return")
+        time.sleep(0.6)
+        touch("verify-match")
+        signs("and the opener's page still signs in", made)
+    step = f"beside {at}/"
+    keys("Return")
+    said("open")
+    into_the_page()
+    shell("focus 0")
+    for what, name in (("down", "Super_L"), ("", "q"), ("up", "Super_L")):
+        shell(f"key{what} {name}")
+    # One window is left: "ok *3 1 unknown_0 trial".
+    until("the opener is gone", lambda: "|" not in shell("windows"), 5)
+    shell("focus " + shell("windows").split()[1].lstrip("*"))
+    step = "any"
+    time.sleep(0.5)
+    keys("Return")
+    time.sleep(0.6)
+    touch("verify-match")
+    got = said("get")
+    check("a popup that outlives its opener signs in", "error" not in got and verified(made, got), got)
+
+
 def logins(path, _agent, _site):
     global step
 
     def kept():
-        got = subprocess.run([CLI, "show", "-q", "-s", "-a", "UserName", "-a", "Password", path, "localhost"],
-                             input=PASSWORD + "\n", text=True, env=env, capture_output=True)
-        return got.stdout.split()
-
-    def again():
-        # Two requests, which may overtake each other.
-        came = {heard.get(timeout=15)["kind"] for _ in range(2)}
-        if came != {"open", "focus"}:
-            raise SystemExit(f"the page said {came}")
+        return saved(path)
 
     step = "/login?own"
     keys("Return")
@@ -1376,7 +1472,7 @@ try:
         filled(path) if part not in (window, window_locks, window_starts, blocks) else None
         part(path)
     else:
-        trial({"passkeys": passkeys, "logins": logins, "lock": lock, "pin": pin}[sys.argv[5]])
+        trial({"passkeys": passkeys, "logins": logins, "popups": popups, "lock": lock, "pin": pin}[sys.argv[5]])
 finally:
     for log in run_dir.glob("webxy/*.log"):
         shutil.copy(log, OUT)

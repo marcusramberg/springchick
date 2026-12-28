@@ -11,6 +11,12 @@ window.onkeydown = (e) => { if (e.key.length === 1) pressed += e.key; };
 go.onclick = async () => {
   const challenge = random(32), step = await (await fetch("/step")).text(), kind = ["create", "again", "number"].includes(step) ? "create" : "get";
   if (step.startsWith("/")) return void (location.href = step);
+  if (step.startsWith("beside ")) return void window.open(step.slice(7));
+  if (step.startsWith("popup ")) return void window.open(step.slice(6), "", "width=700,height=500");
+  if (step === "close") {
+    opener.postMessage("done", "*");
+    return void window.close();
+  }
   pressed = "";
   const signal = step === "abort" ? AbortSignal.timeout(3000) : undefined;
   if (step === "abort") setTimeout(() => post({kind: "pressed", keys: pressed}), 6000);
@@ -33,5 +39,6 @@ go.onclick = async () => {
 go.onfocus = () => { if (document.hasFocus() && !window.told) { window.told = true; post({kind: "focus"}); } };
 window.onfocus = () => { go.focus(); go.onfocus(); };
 window.reach = () => ({handlers: Object.keys(window.webkit?.messageHandlers ?? {}), has: !!window.webkit?.messageHandlers?.passkeys});
-post({kind: "open", reach: window.reach(), focus: document.hasFocus()});
+window.onmessage = (e) => post({kind: "told", said: e.data, from: e.origin});
+post({kind: "open", opener: !!window.opener, reach: window.reach(), focus: document.hasFocus()});
 </script>

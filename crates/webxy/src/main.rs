@@ -1765,6 +1765,7 @@ fn settle(
 }
 
 fn farewell(id: wire::Window) {
+    vault::closed(id);
     let Some(drawn) = STAGE.with_borrow_mut(|stage| stage.windows.remove(&id)) else {
         return;
     };
@@ -1962,7 +1963,8 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         .vexpand(true)
         .hexpand(true)
         .build();
-    let (window, field) = frame(id, &app, near, &view, block);
+    let has_vault = vault::serve(&scripts).then_some(scripts);
+    let (window, field) = frame(id, &app, near, &view, has_vault, block);
     let to = if block {
         block::page_url(url)
     } else {
@@ -2002,7 +2004,7 @@ fn open_popup(from: wire::Window, opener: &webkit::WebView) -> Option<webkit::We
         .vexpand(true)
         .hexpand(true)
         .build();
-    let (window, _) = frame(id, &app, near, &view, false);
+    let (window, _) = frame(id, &app, near, &view, vault::scripts(from), false);
     view.connect_ready_to_show(glib::clone!(
         #[weak]
         window,
@@ -2036,6 +2038,7 @@ fn frame(
     app: &gtk::Application,
     near: Near,
     view: &webkit::WebView,
+    has_vault: Option<webkit::UserContentManager>,
     block: bool,
 ) -> (gtk::ApplicationWindow, gtk::Entry) {
     view.connect_web_process_terminated(|view, why| {
@@ -2090,7 +2093,9 @@ fn frame(
     let vault = vault::Panel::new(id, &column);
     bar.append(vault.key());
     let whole = vault.widget().clone();
-    vault::install(id, &scripts, &view, vault);
+    if let Some(scripts) = has_vault {
+        vault::install(id, scripts, view, vault);
+    }
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2293,7 +2298,6 @@ fn frame(
     );
     window.add_controller(keys);
     window.connect_close_request(move |_| {
-        vault::closed(id);
         farewell(id);
         glib::Propagation::Proceed
     });
