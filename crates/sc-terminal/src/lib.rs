@@ -157,6 +157,15 @@ pub fn boxed(left: Line, right: Line, inner: usize) -> Line {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Typed {
     Key(Key),
+    /// With Ctrl held.
+    Ctrl(char),
+    Tab,
+    BackTab,
+    Left,
+    Right,
+    Home,
+    End,
+    Delete,
     /// Ctrl-C, Ctrl-D, or the terminal gone.
     Quit,
 }
@@ -178,11 +187,17 @@ pub fn decode(bytes: &mut Vec<u8>) -> Vec<Typed> {
                     let Some(end) = rest[2..].iter().position(|b| (0x40..=0x7e).contains(b)) else {
                         break;
                     };
-                    match rest[2 + end] {
-                        b'A' if end == 0 => keys.push(Typed::Key(Key::Up)),
-                        b'B' if end == 0 => keys.push(Typed::Key(Key::Down)),
-                        _ => {}
-                    }
+                    keys.extend(match &rest[2..=2 + end] {
+                        b"A" => Some(Typed::Key(Key::Up)),
+                        b"B" => Some(Typed::Key(Key::Down)),
+                        b"C" => Some(Typed::Right),
+                        b"D" => Some(Typed::Left),
+                        b"H" | b"1~" => Some(Typed::Home),
+                        b"F" | b"4~" => Some(Typed::End),
+                        b"3~" => Some(Typed::Delete),
+                        b"Z" => Some(Typed::BackTab),
+                        _ => None,
+                    });
                     at += 3 + end;
                 }
                 // Alt held: not a key the drawer has.
@@ -198,6 +213,14 @@ pub fn decode(bytes: &mut Vec<u8>) -> Vec<Typed> {
             }
             0x03 | 0x04 => {
                 keys.push(Typed::Quit);
+                at += 1;
+            }
+            b'\t' => {
+                keys.push(Typed::Tab);
+                at += 1;
+            }
+            byte @ 0x01..=0x1a => {
+                keys.push(Typed::Ctrl((byte + 0x60).into()));
                 at += 1;
             }
             byte if byte < 0x20 => at += 1,
@@ -314,10 +337,20 @@ mod tests {
             keys("æ→".as_bytes()).0,
             [key(Key::Char('æ')), key(Key::Char('→'))]
         );
-        // Keys the drawer has no use for: other arrows, function keys, Alt, Tab.
+        // Keys nobody has a use for: arrows with Ctrl, function keys, Alt.
+        assert_eq!(keys(b"\x1b[1;5A\x1b[15~\x1bxa").0, [key(Key::Char('a'))]);
         assert_eq!(
-            keys(b"\x1b[C\x1b[1;5A\x1b[15~\x1bx\ta").0,
-            [key(Key::Char('a'))]
+            keys(b"\t\x1b[Z\x13\x1b[D\x1b[C\x1b[3~\x1bOH\x1b[F").0,
+            [
+                Typed::Tab,
+                Typed::BackTab,
+                Typed::Ctrl('s'),
+                Typed::Left,
+                Typed::Right,
+                Typed::Delete,
+                Typed::Home,
+                Typed::End
+            ]
         );
         // Half a character, or half a sequence, waits for the rest.
         let (first, mut rest) = keys(&"jø".as_bytes()[..2]);

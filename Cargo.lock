@@ -3061,6 +3061,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwdxy"
+version = "0.1.0"
+dependencies = [
+ "rpassword",
+ "rustix 1.1.4",
+ "sc-controls-shell",
+ "sc-env",
+ "sc-terminal",
+ "serde_json",
+ "unicode-width",
+ "webxy-vault",
+ "zeroize",
+]
+
+[[package]]
 name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3469,6 +3484,16 @@ dependencies = [
  "sc-env",
  "sc-ipc",
  "serde_json",
+]
+
+[[package]]
+name = "sc-clipboard"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.4",
+ "wayland-client",
+ "wayland-protocols",
+ "webxy-vault",
 ]
 
 [[package]]
@@ -5449,6 +5474,7 @@ version = "0.1.0"
 dependencies = [
  "dbus",
  "rustix 1.1.4",
+ "sc-clipboard",
  "sc-config",
  "sc-controls-model",
  "sc-controls-server",

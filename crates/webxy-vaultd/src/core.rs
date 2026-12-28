@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use webxy_vault::flow::Answer;
+use webxy_vault::pwdxy::{Entry, Field, Fields};
 use webxy_vault::secret::Secret;
 use webxy_vault::site::suffix;
 use webxy_vault::wire::{Ask, Login};
@@ -26,6 +27,13 @@ pub enum Op {
     Login { origin: String, id: String },
     Compare(Login),
     Save(Login, Option<String>),
+    List,
+    Look(String),
+    Give { id: String, field: Field },
+    Add(Fields),
+    Change { id: String, fields: Fields },
+    Remove(String),
+    Generate,
     Drop,
     Forget,
 }
@@ -53,6 +61,13 @@ impl Op {
                 "op": "save", "origin": login.origin, "suffix": suffix(&login.origin),
                 "name": login.name, "password": login.password, "id": id.as_deref().unwrap_or_default(),
             }),
+            Op::List => json!({"op": "list"}),
+            Op::Look(entry) => json!({"op": "look", "entry": entry}),
+            Op::Give { id, field } => json!({"op": "give", "id": id, "field": field}),
+            Op::Add(fields) => json!({"op": "add", "fields": fields}),
+            Op::Change { id, fields } => json!({"op": "change", "id": id, "fields": fields}),
+            Op::Remove(id) => json!({"op": "remove", "id": id}),
+            Op::Generate => json!({"op": "generate"}),
             Op::Drop => json!({"op": "drop"}),
             Op::Forget => json!({"op": "forget"}),
         };
@@ -106,6 +121,27 @@ fn answer(said: &Value) -> Result<Answer, String> {
         Some("same") => return Ok(Answer::Same),
         Some("differs") => return Ok(Answer::Differs(part(&said["entry"])?)),
         _ => {}
+    }
+    if said["entry"].is_object() {
+        return Ok(Answer::Looked(part::<Entry>(&said["entry"])?));
+    }
+    if said["entries"].is_array() {
+        return Ok(Answer::Entries(part(&said["entries"])?));
+    }
+    if let Some(count) = said["matches"].as_u64() {
+        return Ok(Answer::Matches(count as usize));
+    }
+    if let Some(given) = said["given"].as_str() {
+        return Ok(Answer::Given {
+            text: Secret::new(given),
+            left: said["left"].as_u64().map(|left| left as u32),
+        });
+    }
+    if let Some(made) = said["generated"].as_str() {
+        return Ok(Answer::Generated(Secret::new(made)));
+    }
+    if said["done"] == true {
+        return Ok(Answer::Done);
     }
     if said["saved"] == true {
         return Ok(Answer::Saved);
@@ -221,6 +257,14 @@ mod tests {
         assert_eq!(read(r#"{"pin":"wrong"}"#), Answer::PinWrong);
         assert_eq!(read(r#"{"wrong":"Invalid credentials"}"#), Answer::Wrong);
         assert_eq!(read(r#"{"refused":28}"#), Answer::Refused(28));
+        assert_eq!(read(r#"{"matches":2}"#), Answer::Matches(2));
+        assert_eq!(read(r#"{"done":true}"#), Answer::Done);
+        let entry = r#"{"id":"1","title":"a","name":"b","site":"c","code":30,"changed":7}"#;
+        let one: Entry = serde_json::from_str(entry).unwrap();
+        assert_eq!(
+            read(&format!(r#"{{"entries":[{entry}]}}"#)),
+            Answer::Entries(vec![one])
+        );
         for odd in [
             "",
             "{}",

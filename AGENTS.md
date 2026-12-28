@@ -43,7 +43,7 @@ Build the check matching `builtins.currentSystem`: cross-building runs rustc und
 
 Every window on a workspace is a block of a Rex session, and the workspace is that session. `docs/window-blocks.md` has the rules for where a window opens and what closes it, and says which file keeps which.
 
-Push logic into pure crates (no GPU, no Wayland deps) and unit-test it there. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`, and beside them `crates/termxy` (the terminal) and `crates/webxy`, `crates/webxy-proxy`, `crates/webxy-way`, `crates/webxy-state` and `crates/webxy-block` (the browser whose profile lives on a server, `docs/web-blocks.md`), and `crates/webxy-vault` and `crates/webxy-vaultd` (the password vault, in the same document); the names say what they hold.
+Push logic into pure crates (no GPU, no Wayland deps) and unit-test it there. `sc-compositor` does integration and wiring only. The crates are `crates/sc-*`, and beside them `crates/termxy` (the terminal) and `crates/webxy`, `crates/webxy-proxy`, `crates/webxy-way`, `crates/webxy-state` and `crates/webxy-block` (the browser whose profile lives on a server, `docs/web-blocks.md`), and `crates/webxy-vault`, `crates/webxy-vaultd` and `crates/pwdxy` (the password vault, in the same document); the names say what they hold.
 
 In `sc-compositor`:
 

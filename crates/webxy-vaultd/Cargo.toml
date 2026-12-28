@@ -8,6 +8,7 @@ license.workspace = true
 webxy-vault = { path = "../webxy-vault" }
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-server = { path = "../sc-controls-server" }
+sc-clipboard = { path = "../sc-clipboard" }
 sc-ipc = { path = "../sc-ipc" }
 sc-config = { path = "../sc-config" }
 sc-env = { path = "../sc-env" }
@@ -15,6 +16,6 @@ sc-fingerprint = { path = "../sc-fingerprint", default-features = false }
 sc-status = { path = "../sc-status", default-features = false }
 # libdbus bindings, as sc-compositor uses.
 dbus = "0.9"
-rustix = { version = "1", features = ["net", "process", "time"] }
-serde = "1"
+rustix = { version = "1", features = ["event", "net", "process", "time"] }
 serde_json = "1"
+serde = "1"
