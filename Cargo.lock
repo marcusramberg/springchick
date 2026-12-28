@@ -3660,6 +3660,7 @@ dependencies = [
  "sc-controls-switches",
  "sc-controls-tailscale",
  "sc-controls-wifi",
+ "sc-fingerprint",
  "sc-fonts",
  "sc-skia",
  "skia-safe",

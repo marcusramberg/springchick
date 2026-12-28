@@ -152,8 +152,11 @@ impl Publisher {
     }
 }
 
+type Admit = Box<dyn Fn(&UnixStream) -> bool + Send>;
+
 pub struct Server {
     listener: UnixListener,
+    admit: Admit,
     id: String,
     shared: Arc<Shared>,
 }
@@ -190,9 +193,16 @@ impl Server {
     fn on(id: &str, listener: UnixListener) -> Server {
         Server {
             listener,
+            admit: Box::new(|_| true),
             id: id.into(),
             shared: Arc::default(),
         }
+    }
+
+    /// Serves the clients `admit` says yes to, and hangs up on the rest.
+    pub fn only(self, admit: impl Fn(&UnixStream) -> bool + Send + 'static) -> Server {
+        let admit = Box::new(admit);
+        Server { admit, ..self }
     }
 
     pub fn publisher(&self) -> Publisher {
@@ -204,6 +214,9 @@ impl Server {
         let tool = Arc::new(tool);
         for stream in self.listener.incoming() {
             let stream = stream?;
+            if !(self.admit)(&stream) {
+                continue;
+            }
             let (shared, tool, id) = (Arc::clone(&self.shared), Arc::clone(&tool), self.id.clone());
             thread::spawn(move || connection(stream, &id, &shared, &*tool));
         }

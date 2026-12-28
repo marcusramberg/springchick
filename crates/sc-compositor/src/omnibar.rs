@@ -359,7 +359,10 @@ impl State {
     /// Whether the shell asks for the on-screen keyboard: for its open
     /// sheet, or for a drawer that waits for a password.
     pub(crate) fn wants_keyboard(&self) -> bool {
-        (self.omnibar.open || self.drawer.asks_typing())
+        (self.omnibar.open
+            || self
+                .drawer
+                .asks_typing(self.rail_form() == crate::columns::RailForm::Bar))
             && self.omnibar_form().wants_keyboard(self.hw_keyboard)
     }
 
