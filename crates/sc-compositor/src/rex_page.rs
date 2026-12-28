@@ -12,8 +12,10 @@ use tracing::{info, warn};
 
 use crate::notices::Said;
 use crate::opening::Opening;
+use crate::pip::is_pip_title;
 use crate::provenance::{self, Claim};
 use crate::state::State;
+use crate::toplevel::title_of;
 use crate::ui_state::ToplevelId;
 
 #[derive(Default)]
@@ -113,6 +115,19 @@ impl State {
             .insert(surface.clone(), token.to_owned());
         self.place_waited(&toplevel);
         true
+    }
+
+    /// A picture-in-picture panel is no page's window, so no token is to come.
+    pub(crate) fn release_pip(&mut self, surface: &ToplevelSurface) {
+        let parked = &mut self.rex.pages.parked;
+        let Some(at) = parked.iter().position(|(p, _)| p == surface) else {
+            return;
+        };
+        if is_pip_title(&title_of(surface.wl_surface())) {
+            parked.remove(at);
+            self.register_toplevel(surface.clone());
+            self.configure_maximized(surface);
+        }
     }
 
     /// What configured it while it waited (its dialog hint, its decoration) may
