@@ -1,0 +1,813 @@
+#include "merge.h"
+
+#include "file.h"
+
+#include "core/AutoTypeAssociations.h"
+#include "core/Clock.h"
+#include "core/CustomData.h"
+#include "core/Database.h"
+#include "core/Entry.h"
+#include "core/EntryAttachments.h"
+#include "core/EntryAttributes.h"
+#include "core/Group.h"
+#include "core/Merger.h"
+#include "core/Metadata.h"
+#include "keys/CompositeKey.h"
+
+#include <QCryptographicHash>
+#include <QDataStream>
+#include <QFile>
+#include <QHash>
+#include <QSet>
+
+#include <algorithm>
+
+namespace
+{
+    enum class Opened
+    {
+        Yes,
+        WrongKey,
+        No,
+    };
+
+    Opened open(Database& db, const QString& path, const QSharedPointer<CompositeKey>& key, QString* why)
+    {
+        if (db.open(path, key, why)) {
+            return Opened::Yes;
+        }
+        return why->contains("Invalid credentials") ? Opened::WrongKey : Opened::No;
+    }
+
+    QDateTime changed(const TimeInfo& times)
+    {
+        return Clock::serialized(times.lastModificationTime());
+    }
+
+    QDateTime moved(const TimeInfo& times)
+    {
+        return Clock::serialized(times.locationChanged());
+    }
+
+    struct Contents
+    {
+        QHash<QUuid, Entry*> entries;
+        QHash<QUuid, Group*> groups;
+        QHash<QUuid, QDateTime> deleted;
+        Group* bin = nullptr;
+
+        explicit Contents(Database& db)
+            : bin(db.metadata()->recycleBin())
+        {
+            for (auto* entry : db.rootGroup()->entriesRecursive()) {
+                entries[entry->uuid()] = entry;
+            }
+            for (auto* group : db.rootGroup()->groupsRecursive(false)) {
+                groups[group->uuid()] = group;
+            }
+            for (const auto& gone : db.deletedObjects()) {
+                const auto at = Clock::serialized(gone.deletionTime);
+                const auto known = deleted.constFind(gone.uuid);
+                if (known == deleted.constEnd() || at > *known) {
+                    deleted[gone.uuid] = at;
+                }
+            }
+        }
+
+        bool removed(const QUuid& id, const TimeInfo& times) const
+        {
+            const auto at = deleted.constFind(id);
+            return at != deleted.constEnd() && changed(times) <= *at;
+        }
+    };
+
+    // The merge changes no times but those it means to.
+    void holdTimes(Database& db)
+    {
+        for (auto* entry : db.rootGroup()->entriesRecursive()) {
+            entry->setUpdateTimeinfo(false);
+        }
+        for (auto* group : db.rootGroup()->groupsRecursive(true)) {
+            group->setUpdateTimeinfo(false);
+        }
+    }
+
+    QList<Entry*> versions(Entry* entry)
+    {
+        return entry->historyItems() + QList<Entry*>{entry};
+    }
+
+    // Whether `mine` would have a version of `their` that it lacks, and keep it
+    // as KeePassXC keeps a history.
+    bool lacksHistory(Entry* mine, Entry* their, const Metadata* limits)
+    {
+        QMap<QDateTime, const Entry*> past;
+        QSet<QDateTime> have;
+        for (const auto* version : versions(their)) {
+            past[changed(version->timeInfo())] = version;
+        }
+        for (const auto* version : versions(mine)) {
+            past[changed(version->timeInfo())] = version;
+            have.insert(changed(version->timeInfo()));
+        }
+        past.remove(changed(mine->timeInfo()));
+        int left = limits->historyMaxItems();
+        qint64 room = limits->historyMaxSize();
+        while (!past.isEmpty()) {
+            const auto when = past.lastKey();
+            const auto size = past.take(when)->size();
+            if (left == 0 || (room >= 0 && size > room)) {
+                return false;
+            }
+            if (!have.contains(when)) {
+                return true;
+            }
+            left -= left > 0;
+            room -= room >= 0 ? size : 0;
+        }
+        return false;
+    }
+
+    template <typename... Values> QByteArray packed(const Values&... values)
+    {
+        QByteArray all;
+        QDataStream out(&all, QIODevice::WriteOnly);
+        // Two devices must come to the same.
+        out.setVersion(QDataStream::Qt_5_15);
+        (out << ... << values);
+        return all;
+    }
+
+    QByteArray hashed(const QByteArray& of)
+    {
+        return QCryptographicHash::hash(of, QCryptographicHash::Sha256);
+    }
+
+    // What an entry is made of, each part to be changed by itself. No field of
+    // a passkey is of use without its others.
+    using Parts = QMap<QString, QByteArray>;
+
+    QString fieldPart(const QString& name)
+    {
+        return "field " + (EntryAttributes::isPasskeyAttribute(name) ? EntryAttributes::PasskeyAttribute : name);
+    }
+
+    QString filePart(const QString& name)
+    {
+        return "file " + name;
+    }
+
+    QString dataPart(const QString& name)
+    {
+        return "data " + name;
+    }
+
+    void addData(Parts& all, const CustomData* data)
+    {
+        for (const auto& name : data->keys()) {
+            if (!data->isAutoGenerated(name)) {
+                all[dataPart(name)] = packed(data->value(name));
+            }
+        }
+    }
+
+    QByteArray typing(const Entry* of)
+    {
+        auto all = packed(of->autoTypeEnabled(), of->autoTypeObfuscation(), of->defaultAutoTypeSequence());
+        for (const auto& one : of->autoTypeAssociations()->getAll()) {
+            all += packed(one.window, one.sequence);
+        }
+        return all;
+    }
+
+    struct Setting
+    {
+        QString name;
+        QByteArray (*of)(const Entry*);
+        void (*take)(Entry*, const Entry*);
+    };
+
+    const QList<Setting> SETTINGS{
+        {"tags", [](const Entry* of) { return packed(of->tags()); }, [](Entry* to, const Entry* from) { to->setTags(from->tags()); }},
+        {"icon",
+         [](const Entry* of) { return packed(of->iconNumber(), of->iconUuid()); },
+         [](Entry* to, const Entry* from) {
+             from->iconUuid().isNull() ? to->setIcon(from->iconNumber()) : to->setIcon(from->iconUuid());
+         }},
+        {"colours",
+         [](const Entry* of) { return packed(of->foregroundColor(), of->backgroundColor()); },
+         [](Entry* to, const Entry* from) {
+             to->setForegroundColor(from->foregroundColor());
+             to->setBackgroundColor(from->backgroundColor());
+         }},
+        {"command",
+         [](const Entry* of) { return packed(of->overrideUrl()); },
+         [](Entry* to, const Entry* from) { to->setOverrideUrl(from->overrideUrl()); }},
+        {"end",
+         [](const Entry* of) { return packed(of->timeInfo().expires(), of->timeInfo().expiryTime()); },
+         [](Entry* to, const Entry* from) {
+             to->setExpires(from->timeInfo().expires());
+             to->setExpiryTime(from->timeInfo().expiryTime());
+         }},
+        {"typing",
+         typing,
+         [](Entry* to, const Entry* from) {
+             to->setAutoTypeEnabled(from->autoTypeEnabled());
+             to->setAutoTypeObfuscation(from->autoTypeObfuscation());
+             to->setDefaultAutoTypeSequence(from->defaultAutoTypeSequence());
+             to->autoTypeAssociations()->copyDataFrom(from->autoTypeAssociations());
+         }},
+        {"reports",
+         [](const Entry* of) { return packed(of->excludeFromReports()); },
+         [](Entry* to, const Entry* from) { to->setExcludeFromReports(from->excludeFromReports()); }},
+    };
+
+    Parts parts(const Entry* of)
+    {
+        Parts all;
+        const auto* fields = of->attributes();
+        for (const auto& name : fields->keys()) {
+            all[fieldPart(name)] += packed(name, fields->value(name), fields->isProtected(name));
+        }
+        for (const auto& name : of->attachments()->keys()) {
+            all[filePart(name)] = hashed(of->attachments()->value(name));
+        }
+        addData(all, of->customData());
+        for (const auto& setting : SETTINGS) {
+            all[setting.name] = setting.of(of);
+        }
+        return all;
+    }
+
+    Parts parts(const Group* of)
+    {
+        const auto times = of->timeInfo();
+        Parts all{{"itself",
+                   packed(of->name(), of->notes(), of->tags(), of->iconNumber(), of->iconUuid(), times.expires(), times.expiryTime())
+                       + packed(of->defaultAutoTypeSequence(), of->autoTypeEnabled(), of->searchingEnabled(), of->mergeMode())}};
+        addData(all, of->customData());
+        return all;
+    }
+
+    void take(Entry* to, const Entry* from, const QString& part)
+    {
+        const auto each = [&](auto* ours, const auto* theirs, auto partOf, auto set) {
+            for (const auto& name : ours->keys() + theirs->keys()) {
+                if (partOf(name) != part) {
+                    continue;
+                }
+                if (theirs->hasKey(name)) {
+                    set(ours, theirs, name);
+                } else {
+                    ours->remove(name);
+                }
+            }
+        };
+        const auto plain = [](auto* ours, const auto* theirs, const QString& name) { ours->set(name, theirs->value(name)); };
+        each(to->attributes(), from->attributes(), fieldPart, [](auto* ours, const auto* theirs, const QString& name) {
+            ours->set(name, theirs->value(name), theirs->isProtected(name));
+        });
+        each(to->attachments(), from->attachments(), filePart, plain);
+        each(to->customData(), from->customData(), dataPart, plain);
+        for (const auto& setting : SETTINGS) {
+            if (setting.name == part) {
+                setting.take(to, from);
+            }
+        }
+    }
+
+    QUuid place(const Entry* of)
+    {
+        return of->group()->uuid();
+    }
+
+    QUuid place(const Group* of)
+    {
+        return of->parentGroup()->uuid();
+    }
+
+    template <typename Thing> bool strays(const Thing* one, const Thing* other)
+    {
+        return moved(one->timeInfo()) == moved(other->timeInfo()) && place(one) != place(other);
+    }
+
+    template <typename Thing> void setMoved(Thing* thing, const QDateTime& when)
+    {
+        auto times = thing->timeInfo();
+        times.setLocationChanged(when);
+        thing->setTimeInfo(times);
+    }
+
+    template <typename Thing> void setChanged(Thing* thing, const QDateTime& when)
+    {
+        auto times = thing->timeInfo();
+        times.setLastModificationTime(when);
+        thing->setTimeInfo(times);
+    }
+
+    // Whether `one` would get something from `other`, once ties are settled.
+    bool lacks(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        const auto isBehind = [](const auto* mine, const auto* their) {
+            return changed(mine->timeInfo()) < changed(their->timeInfo())
+                   || moved(mine->timeInfo()) < moved(their->timeInfo()) || strays(mine, their);
+        };
+        for (auto* entry : theirs.entries) {
+            auto* mine = ours.entries.value(entry->uuid());
+            if (mine ? isBehind(mine, entry) || lacksHistory(mine, entry, one.metadata())
+                     : !ours.removed(entry->uuid(), entry->timeInfo())) {
+                return true;
+            }
+        }
+        for (const auto* group : theirs.groups) {
+            const auto* mine = ours.groups.value(group->uuid());
+            if (mine ? isBehind(mine, group) : !ours.removed(group->uuid(), group->timeInfo())) {
+                return true;
+            }
+        }
+        for (auto gone = theirs.deleted.constBegin(); gone != theirs.deleted.constEnd(); ++gone) {
+            const auto* entry = ours.entries.value(gone.key());
+            const auto* group = ours.groups.value(gone.key());
+            const bool since = (entry && changed(entry->timeInfo()) > *gone) || (group && changed(group->timeInfo()) > *gone);
+            const auto known = ours.deleted.constFind(gone.key());
+            if (!since && (known == ours.deleted.constEnd() || *known < *gone)) {
+                return true;
+            }
+        }
+        if (!theirs.bin || theirs.bin == ours.bin || ours.removed(theirs.bin->uuid(), theirs.bin->timeInfo())) {
+            return false;
+        }
+        return !ours.bin || theirs.bin->uuid() < ours.bin->uuid();
+    }
+
+    struct Version
+    {
+        Entry* entry;
+        Parts parts;
+        QByteArray has;
+
+        QDateTime when() const
+        {
+            return changed(entry->timeInfo());
+        }
+    };
+    using Line = QList<Version>;
+
+    // Each in the order it was saved in, whatever the clocks said.
+    Line line(Entry* entry)
+    {
+        Line all;
+        for (auto* version : versions(entry)) {
+            const auto has = parts(version);
+            all.append({version, has, hashed(packed(has))});
+        }
+        return all;
+    }
+
+    // Those that both have, and not the same.
+    QList<QPair<Entry*, Entry*>> differing(Database& one, Database& other)
+    {
+        QList<QPair<Entry*, Entry*>> all;
+        const Contents ours(one), theirs(other);
+        for (auto* entry : theirs.entries) {
+            auto* mine = ours.entries.value(entry->uuid());
+            if (mine && !mine->equals(entry, CompareItemIgnoreMilliseconds)) {
+                all.append(qMakePair(mine, entry));
+            }
+        }
+        return all;
+    }
+
+    template <typename Is> int last(const Line& line, Is is)
+    {
+        int at = line.size() - 1;
+        while (at >= 0 && !is(line[at])) {
+            --at;
+        }
+        return at;
+    }
+
+    // Of two versions of one second KeePassXC keeps one. The one that came
+    // first becomes a second older, on every device the same.
+    void settleTies(Entry* one, Entry* other)
+    {
+        const Line lines[] = {line(one), line(other)};
+        QMap<QDateTime, bool> seconds;
+        for (const auto& line : lines) {
+            for (const auto& version : line) {
+                seconds[version.when()] = true;
+            }
+        }
+        while (!seconds.isEmpty()) {
+            const auto when = seconds.lastKey(), before = when.addSecs(-1);
+            seconds.remove(when);
+            const auto isThen = [&](const Version& version) { return version.when() == when; };
+            const int ours = last(lines[0], isThen), theirs = last(lines[1], isThen);
+            const auto hadBefore = [&](const Line& line, int at, const QByteArray& has) {
+                return last(line.mid(0, at), [&](const Version& version) { return version.has == has; }) >= 0;
+            };
+            auto stays = (ours < 0 ? lines[1][theirs] : lines[0][ours]).has;
+            if (ours >= 0 && theirs >= 0) {
+                const auto their = lines[1][theirs].has;
+                const bool weChanged = hadBefore(lines[0], ours, their), theyChanged = hadBefore(lines[1], theirs, stays);
+                stays = weChanged == theyChanged ? std::max(stays, their) : theyChanged ? their : stays;
+            }
+            for (const auto& line : lines) {
+                for (const auto& version : line) {
+                    if (isThen(version) && version.has != stays) {
+                        setChanged(version.entry, before);
+                        seconds[before] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    void settleTies(Database& one, Database& other)
+    {
+        for (const auto& both : differing(one, other)) {
+            settleTies(both.first, both.second);
+        }
+        const auto settlePlaces = [](const auto& ours, const auto& theirs) {
+            for (auto* their : theirs) {
+                auto* mine = ours.value(their->uuid());
+                if (mine && strays(mine, their)) {
+                    auto* loses = place(mine) < place(their) ? their : mine;
+                    setMoved(loses, moved(loses->timeInfo()).addSecs(-1));
+                }
+            }
+        };
+        const Contents ours(one), theirs(other);
+        settlePlaces(ours.entries, theirs.entries);
+        settlePlaces(ours.groups, theirs.groups);
+        for (auto* their : theirs.groups) {
+            auto* mine = ours.groups.value(their->uuid());
+            if (mine && changed(mine->timeInfo()) == changed(their->timeInfo()) && parts(mine) != parts(their)) {
+                auto* loses = packed(parts(mine)) < packed(parts(their)) ? mine : their;
+                setChanged(loses, changed(loses->timeInfo()).addSecs(-1));
+            }
+        }
+    }
+
+    // Where in both lines the last version is that both have. One that was only
+    // moved since has another date, as KeePassXC gives it.
+    QPair<int, int> lastOfBoth(const Line& one, const Line& other)
+    {
+        const auto at = [](const Line& line, const QDateTime& when) {
+            return last(line, [&](const Version& version) { return version.when() == when; });
+        };
+        for (int here = one.size() - 1; here >= 0; --here) {
+            const int same = at(other, one[here].when());
+            const int there = same >= 0 ? same : last(other, [&](const Version& version) {
+                return version.has == one[here].has && at(one, version.when()) < 0;
+            });
+            if (there >= 0) {
+                return {here, there};
+            }
+        }
+        return {-1, -1};
+    }
+
+    // When the last version's `part` was set, if it was set after the version at
+    // `since`. Two devices' versions can lie between each other, so one that has
+    // what was there before does not say that it was set back.
+    QDateTime wasSet(const Line& line, int since, const QString& part)
+    {
+        const auto before = line[since].parts.value(part), now = line.last().parts.value(part);
+        bool set = now != before;
+        QDateTime when;
+        for (int at = line.size() - 1; at > since; --at) {
+            const auto had = line[at].parts.value(part);
+            if (had == now) {
+                when = line[at].when();
+            } else if (had != before || now == before) {
+                set = true;
+                break;
+            }
+        }
+        return set ? when : QDateTime();
+    }
+
+    // Whose password it is and where it goes: to pages, and in KeePassXC to
+    // windows and commands too.
+    bool goesWithPassword(const QString& part)
+    {
+        return part == fieldPart(EntryAttributes::UserNameKey) || part == fieldPart(EntryAttributes::URLKey)
+               || part.startsWith(fieldPart(EntryAttributes::AdditionalUrlAttribute)) || part == "command" || part == "typing";
+    }
+
+    // KeePassXC takes the later of two versions whole, with what is old in it.
+    // What the other device set last is put into it, as a version of its own.
+    void settleParts(Database& one, Database& other)
+    {
+        for (const auto& both : differing(one, other)) {
+            const bool isMine = changed(both.first->timeInfo()) > changed(both.second->timeInfo());
+            auto *later = isMine ? both.first : both.second, *earlier = isMine ? both.second : both.first;
+            const auto ours = line(later), theirs = line(earlier);
+            const auto shared = lastOfBoth(ours, theirs);
+            if (shared.first < 0) {
+                continue;
+            }
+            const auto differs = [&](const QString& part) {
+                return ours.last().parts.value(part) != theirs.last().parts.value(part);
+            };
+            const auto isTheirs = [&](const QString& part) {
+                const auto here = wasSet(ours, shared.first, part), there = wasSet(theirs, shared.second, part);
+                return there.isValid() && (!here.isValid() || here < there);
+            };
+            const auto password = fieldPart(EntryAttributes::PasswordKey);
+            QSet<QString> taken;
+            for (const auto& part : ours.last().parts.keys() + theirs.last().parts.keys()) {
+                if (differs(part) && isTheirs(differs(password) && goesWithPassword(part) ? password : part)) {
+                    taken.insert(part);
+                }
+            }
+            if (taken.isEmpty()) {
+                continue;
+            }
+            auto latest = std::max(ours.last().when(), theirs.last().when());
+            for (const auto& version : ours + theirs) {
+                latest = std::max(latest, version.when());
+            }
+            later->addHistoryItem(later->clone(Entry::CloneNoFlags));
+            for (const auto& part : taken) {
+                take(later, earlier, part);
+            }
+            setChanged(later, latest.addSecs(1));
+        }
+    }
+
+    // KeePassXC takes the name, the notes and the icon of a group that was
+    // changed later, and none of its settings.
+    void settleGroups(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        for (const auto* group : theirs.groups) {
+            auto* mine = ours.groups.value(group->uuid());
+            if (mine && changed(mine->timeInfo()) < changed(group->timeInfo())) {
+                const auto when = moved(mine->timeInfo());
+                mine->copyDataFrom(group);
+                setMoved(mine, when);
+            }
+        }
+    }
+
+    // KeePassXC's merge would hang two groups that were moved into each other
+    // on one another, and never end. The move that is not shared yet is undone.
+    void settleCircles(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        const auto above = [&](const QUuid& id) {
+            const auto *mine = ours.groups.value(id), *their = theirs.groups.value(id);
+            const auto* group = !mine || (their && moved(mine->timeInfo()) < moved(their->timeInfo())) ? their : mine;
+            return group && group->parentGroup() ? group->parentGroup()->uuid() : QUuid();
+        };
+        const auto circles = [&](const QUuid& id) {
+            QSet<QUuid> met;
+            for (auto at = above(id); !at.isNull() && !met.contains(at); at = above(at)) {
+                if (at == id) {
+                    return true;
+                }
+                met.insert(at);
+            }
+            return false;
+        };
+        for (auto* mine : ours.groups) {
+            const auto* their = theirs.groups.value(mine->uuid());
+            if (their && place(mine) != place(their) && moved(their->timeInfo()) < moved(mine->timeInfo()) && circles(mine->uuid())) {
+                mine->setParent(one.rootGroup(), -1, false);
+                setMoved(mine, moved(their->timeInfo()).addSecs(-1));
+            }
+        }
+    }
+
+    // Of two deletions KeePassXC goes by the first. What was changed between
+    // them would come back from one device and be deleted by the other for good.
+    void settleDeletions(Database& one, Database& other)
+    {
+        const Contents ours(one), theirs(other);
+        for (auto* db : {&one, &other}) {
+            auto deletions = db->deletedObjects();
+            for (auto& gone : deletions) {
+                for (const auto* known : {&ours, &theirs}) {
+                    gone.deletionTime = std::max(gone.deletionTime, known->deleted.value(gone.uuid, gone.deletionTime));
+                }
+            }
+            db->setDeletedObjects(deletions);
+        }
+    }
+
+    // KeePassXC's merge does not say which group is the recycle bin.
+    void joinBins(Database& db, Group* second)
+    {
+        auto* meta = db.metadata();
+        auto* bin = meta->recycleBin();
+        if (!second || second == bin) {
+            return;
+        }
+        if (!bin) {
+            meta->setRecycleBin(second);
+            return;
+        }
+        if (second->uuid() < bin->uuid()) {
+            meta->setRecycleBin(second);
+            std::swap(bin, second);
+        }
+        for (const auto* up = bin->parentGroup(); up; up = up->parentGroup()) {
+            if (up == second) {
+                bin->setParent(second->parentGroup(), -1, false);
+                break;
+            }
+        }
+        const auto entries = second->entries();
+        for (auto* entry : entries) {
+            entry->setGroup(bin, false);
+        }
+        const auto groups = second->children();
+        for (auto* group : groups) {
+            group->setParent(bin, -1, false);
+        }
+        delete second;
+    }
+
+    // When each was moved, by either.
+    QHash<QUuid, QDateTime> moves(Database& one, Database& other)
+    {
+        QHash<QUuid, QDateTime> last;
+        const auto note = [&](const auto& things) {
+            for (const auto* thing : things) {
+                const auto when = moved(thing->timeInfo());
+                last[thing->uuid()] = std::max(last.value(thing->uuid(), when), when);
+            }
+        };
+        for (auto* db : {&one, &other}) {
+            const Contents all(*db);
+            note(all.entries);
+            note(all.groups);
+        }
+        return last;
+    }
+
+    void takeIn(Database& db, Database& other)
+    {
+        settleParts(db, other);
+        settleGroups(db, other);
+        settleCircles(db, other);
+        settleDeletions(db, other);
+        const auto last = moves(db, other);
+        const auto theirBin = other.metadata()->recycleBin() ? other.metadata()->recycleBin()->uuid() : QUuid();
+
+        // With no limit, or a limit of one, KeePassXC's merge leaves the
+        // histories as they are.
+        auto* meta = db.metadata();
+        const int limit = meta->historyMaxItems();
+        int longest = 0;
+        for (auto* in : {&db, &other}) {
+            for (const auto* entry : in->rootGroup()->entriesRecursive()) {
+                longest = std::max(longest, int(entry->historyItems().size()));
+            }
+        }
+        meta->setHistoryMaxItems(2 * longest + 2);
+        Merger merger(&other, &db);
+        merger.setForcedMergeMode(Group::Synchronize);
+        merger.setSkipDatabaseCustomData(true);
+        merger.merge();
+        meta->setHistoryMaxItems(limit);
+        holdTimes(db);
+
+        // KeePassXC leaves an entry where it was moved last, with the time of
+        // the version it has now.
+        const Contents ours(db);
+        for (auto* entry : ours.entries) {
+            entry->truncateHistory();
+            setMoved(entry, last.value(entry->uuid()));
+        }
+        for (auto* group : ours.groups) {
+            setMoved(group, last.value(group->uuid()));
+        }
+
+        joinBins(db, ours.groups.value(theirBin));
+    }
+
+    QJsonObject failed(const QString& why)
+    {
+        return {{"error", why}};
+    }
+
+    // What the merge puts an old version into, and finds the last common one in.
+    bool forgets(const Database& db)
+    {
+        return db.metadata()->historyMaxItems() == 0 || db.metadata()->historyMaxSize() == 0;
+    }
+
+    const QString FORGETS =
+        "the vault's settings keep no history, so two devices could lose a password between them. Turn it on in KeePassXC";
+} // namespace
+
+const QString Shared::PIN = "webxy-vault pin ";
+
+QJsonObject Shared::copy(const QString& vault, const QSharedPointer<CompositeKey>& key, const QString& to)
+{
+    QString why;
+    Database db;
+    switch (open(db, vault, key, &why)) {
+    case Opened::WrongKey:
+        return {{"shut", true}};
+    case Opened::No:
+        return failed(why);
+    case Opened::Yes:
+        break;
+    }
+    const auto from = VaultFile::printOf(db, vault);
+    if (from.isEmpty()) {
+        return {{"again", true}};
+    }
+    if (forgets(db)) {
+        return failed(FORGETS);
+    }
+    auto* data = db.metadata()->customData();
+    for (const auto& name : data->keys()) {
+        if (name.startsWith(PIN)) {
+            data->remove(name);
+        }
+    }
+    why = VaultFile::store(db, to);
+    if (!why.isEmpty()) {
+        QFile::remove(to);
+        return failed("the copy to send was not made: " + why);
+    }
+    return {{"copied", from}};
+}
+
+QJsonObject Shared::merge(const QString& vault,
+                          QSharedPointer<CompositeKey>& key,
+                          const QString& from,
+                          const QSharedPointer<CompositeKey>& other,
+                          Key which)
+{
+    QString why;
+    Database db, shared;
+    switch (open(db, vault, key, &why)) {
+    case Opened::WrongKey:
+        return {{"shut", true}};
+    case Opened::No:
+        return failed(why);
+    case Opened::Yes:
+        break;
+    }
+    auto print = VaultFile::printOf(db, vault);
+    if (print.isEmpty()) {
+        return {{"again", true}};
+    }
+    if (forgets(db)) {
+        return failed(FORGETS);
+    }
+    switch (open(shared, from, other, &why)) {
+    case Opened::WrongKey:
+        return {{"other_key", true}};
+    case Opened::No:
+        return failed("the shared copy: " + why);
+    case Opened::Yes:
+        break;
+    }
+    if (db.rootGroup()->uuid() != shared.rootGroup()->uuid()) {
+        return {{"unrelated", true}};
+    }
+    holdTimes(db);
+    holdTimes(shared);
+
+    const auto ourKey = db.metadata()->databaseKeyChanged(), theirKey = shared.metadata()->databaseKeyChanged();
+    const bool isEarlier = theirKey < ourKey;
+    // An old vault put back, with its old password, would else get all that is new.
+    if (which == Key::Former && !isEarlier) {
+        return {{"other_key", true}};
+    }
+    const bool rekey = which == Key::Typed && ourKey < theirKey;
+    // The clock was wrong when it was changed.
+    const bool redate = which == Key::FormerTyped && !isEarlier;
+    settleTies(db, shared);
+    const bool takes = lacks(db, shared);
+    if (takes) {
+        takeIn(db, shared);
+    }
+    if (rekey && !db.setKey(other, false, true)) {
+        return failed("the vault did not take the new password: " + db.keyError());
+    }
+    if (rekey || redate) {
+        db.metadata()->setDatabaseKeyChanged(redate ? theirKey.addSecs(1) : theirKey);
+    }
+    if (takes || rekey || redate) {
+        const auto wrong = VaultFile::write(db, vault, &print);
+        if (wrong == VaultFile::REPLACED) {
+            return {{"again", true}};
+        }
+        if (!wrong.isEmpty()) {
+            return failed(wrong);
+        }
+    }
+    if (rekey) {
+        key = other;
+    }
+    return {{"merged", print}, {"more", (which != Key::Vaults && !rekey) || lacks(shared, db)}};
+}

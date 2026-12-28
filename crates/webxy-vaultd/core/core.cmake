@@ -10,6 +10,7 @@ file(GLOB core_SOURCES
 add_executable(webxy-vault-core
   ${VAULT_CORE}/main.cpp
   ${VAULT_CORE}/file.cpp
+  ${VAULT_CORE}/merge.cpp
   ${core_SOURCES}
   ${KX}/keys/drivers/YubiKey.h
   ${VAULT_CORE}/no_hardware_key.cpp
