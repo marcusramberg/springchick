@@ -34,6 +34,7 @@ pub fn serve(stream: UnixStream, mut answer: impl FnMut(&Value) -> Option<Value>
             vec![json!({
                 "type": "welcome",
                 "protocol": proto::CONTROL,
+                "client": {"id": "client:me"},
                 "limits": {"max_message_bytes": 65536},
             })]
         } else {

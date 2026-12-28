@@ -14,7 +14,8 @@ let
 
   # Between the desktop and the server. What the server says is held back from
   # USR1 to USR2, and what it is asked from HUP to USR2. After ALRM it takes four
-  # seconds, twice, to say what a session it has listed looks like.
+  # seconds, twice, to say what a session it has listed looks like. WINCH cuts
+  # every connection.
   pipe = pkgs.writers.writePython3 "pipe" { } ''
     import asyncio
     import os
@@ -43,6 +44,14 @@ let
         loop.add_signal_handler(signal.SIGHUP, asks.clear)
         loop.add_signal_handler(signal.SIGUSR2, both)
         loop.add_signal_handler(signal.SIGALRM, slower)
+        links = set()
+
+        def cut():
+            for link in links:
+                link.transport.abort()
+            links.clear()
+
+        loop.add_signal_handler(signal.SIGWINCH, cut)
 
         async def pump(come, go, let):
             global slow
@@ -62,6 +71,7 @@ let
 
         async def serve(come, go):
             real_come, real_go = await asyncio.open_unix_connection(REAL)
+            links.update((go, real_go))
             await asyncio.gather(
                 pump(come, real_go, asks), pump(real_come, go, answers)
             )
@@ -84,6 +94,16 @@ mkSessionsTest {
       serviceConfig = {
         ExecStart = pipe;
         ExecStartPost = "${pkgs.runtimeShell} -c 'until [ -S %t/rex/server.sock.real ] && [ -S %t/rex/server.sock ]; do sleep 0.1; done'";
+      };
+    };
+    # A directory, `slow`, that is silent from STOP to CONT.
+    disk = {
+      wantedBy = [ "default.target" ];
+      path = [ "/run/wrappers" ];
+      preStart = "mkdir -p files slow; touch files/file";
+      serviceConfig = {
+        ExecStart = "${pkgs.bindfs}/bin/bindfs --no-allow-other -f files slow";
+        WorkingDirectory = "%h";
       };
     };
     springchick = {
@@ -214,6 +234,27 @@ mkSessionsTest {
         wait("no window", lambda: workspaces() == [])
         time.sleep(4)
         signal("rex", "CONT")
+        stays()
+
+    with subtest("a file whose disk is silent leaves nothing when the desktop crashes or loses its server"):
+        slow = "springchick file /home/tester/slow/file"
+        terminal("desk")
+        signal("disk", "STOP")
+        background(slow)
+        wait("what holds a window for it", lambda: len(ids()) == 2)
+        desktop("go 2")
+        background(slow)
+        wait("another, in a session of its own", lambda: [len(s) for s in on_server()] == [2, 1])
+        signal("springchick", "KILL")
+        desktop_is_up()
+        stays(["desk"])
+        background(slow)
+        wait("what holds a window for it", lambda: len(ids()) == 2)
+        signal("pipe", "WINCH")
+        stays(["desk"])
+        signal("disk", "CONT")
+        stays(["desk"])
+        close("desk")
         stays()
 
     with subtest("all is back though it is slow to say what there is, and what is asked for meanwhile goes where it belongs"):

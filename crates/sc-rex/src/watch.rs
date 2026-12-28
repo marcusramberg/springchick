@@ -180,6 +180,8 @@ pub struct Server {
     /// By client: the block it runs in.
     clients: HashMap<String, String>,
     makers: HashMap<String, String>,
+    /// The blocks seen that hold a window open.
+    holders: HashSet<String>,
 }
 
 impl Server {
@@ -394,6 +396,9 @@ impl Server {
             session.label = view["label"].as_str().unwrap_or_default().to_owned();
         }
         session.revision = revision;
+        let holders = view::placed(view).filter(|b| view::is_holder(b));
+        let holders = holders.filter_map(|b| b["block_id"].as_str());
+        self.holders.extend(holders.map(str::to_owned));
         let blocks = view::blocks(view);
         // The events say where a block went after this was read.
         for block in &blocks {
@@ -523,6 +528,12 @@ impl Server {
                     self.makers.insert(block.to_owned(), maker.clone());
                 }
             }
+            // Its client is gone, and whoever reads the session closes it.
+            ("block_owner_changed", Some(block))
+                if fields["owner"].is_null() && self.holders.contains(block) =>
+            {
+                return vec![Effect::View(id.to_owned())];
+            }
             ("block_event", Some(block)) if self.watched.contains(id) => {
                 self.block_event(block, fields["name"].as_str(), &fields["payload"]);
             }
@@ -578,6 +589,7 @@ impl Server {
         self.programs.remove(block);
         self.places.remove(block);
         self.makers.remove(block);
+        self.holders.remove(block);
         self.asked.remove(block);
     }
 
@@ -1433,6 +1445,24 @@ mod tests {
         assert_eq!(known(&watch), Some(program("claude-code", true)));
         watch.event(status(A, "program_status_removed", json!({"ids": [""]})));
         assert_eq!(known(&watch), None);
+    }
+
+    #[test]
+    fn a_session_is_read_again_when_the_client_of_a_holder_in_it_is_gone() {
+        let mut watch = watching();
+        let mut holder = view(B, 2, &["block:2", "block:hold"]);
+        let block = &mut holder["windows"][0]["layers"][0]["blocks"][1];
+        block["flavor"] = crate::proto::files::FLAVOR.into();
+        block["label"] = view::HOLDER.into();
+        let (id, view, seq) = (B, &holder, watch.seq);
+        watch.take(Input::Viewed { id, view, seq });
+        let mut lost = |block: &str, owner: Value| {
+            let owned = json!({"block_id": block, "owner": owner, "reason": "lost"});
+            watch.event(in_session(B, "block_owner_changed", owned))
+        };
+        assert_eq!(lost("block:hold", Value::Null), [Effect::View(B.into())]);
+        assert!(lost("block:hold", "client:1".into()).is_empty());
+        assert!(lost("block:2", Value::Null).is_empty());
     }
 
     #[test]

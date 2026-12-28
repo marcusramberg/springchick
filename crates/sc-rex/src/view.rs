@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::proto::{terminal, wayland, web};
+use crate::proto::{files, terminal, wayland, web};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Kind {
@@ -134,6 +134,20 @@ pub fn columns(layout: &Value) -> Vec<Vec<&str>> {
         before.append(&mut after);
     }
     before
+}
+
+/// The label of a block that holds a new window open until another is in it.
+pub const HOLDER: &str = "springchick holder";
+
+pub fn is_holder(block: &Value) -> bool {
+    block["flavor"] == files::FLAVOR && block["label"] == HOLDER
+}
+
+/// Every block in the windows of a view, as the server describes it.
+pub fn placed(view: &Value) -> impl Iterator<Item = &Value> {
+    let windows = view["windows"].as_array().into_iter().flatten();
+    let layers = windows.flat_map(|window| window["layers"].as_array().into_iter().flatten());
+    layers.flat_map(|layer| layer["blocks"].as_array().into_iter().flatten())
 }
 
 /// The window that holds `block`, and how many blocks that window holds.

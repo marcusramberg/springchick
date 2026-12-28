@@ -294,15 +294,55 @@ pub fn end<S: Transport>(control: &mut Control<S>, id: &str) -> Result<(), Error
     ended.map(|_| ())
 }
 
-/// Ends the session if it has no block; whether it did. A program that was
-/// detached runs on in a block that is in no window.
-pub fn end_empty<S: Transport>(control: &mut Control<S>, id: &str) -> Result<bool, Error> {
-    let (held, _) = control.call("session.list_blocks", at(id))?;
-    let empty = held["blocks"].as_array().is_some_and(Vec::is_empty);
-    if empty {
-        end(control, id)?;
+/// What [`end_empty`] did with a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emptied {
+    Ended,
+    /// It has a block.
+    Kept,
+    /// Nothing but a client that is at work in it keeps it.
+    Held,
+}
+
+/// Ends the session if it has no block. A program that was detached runs on
+/// in a block that is in no window.
+pub fn end_empty<S: Transport>(control: &mut Control<S>, id: &str) -> Result<Emptied, Error> {
+    let (mut list, _) = control.call("session.list_blocks", at(id))?;
+    if close_left(control, id, list["blocks"].as_array().into_iter().flatten())? {
+        list = control.call("session.list_blocks", at(id))?.0;
     }
-    Ok(empty)
+    Ok(match list["blocks"].as_array() {
+        Some(blocks) if blocks.is_empty() => {
+            end(control, id)?;
+            Emptied::Ended
+        }
+        Some(blocks) if blocks.iter().all(view::is_holder) => Emptied::Held,
+        _ => Emptied::Kept,
+    })
+}
+
+/// Closes the holders among `blocks` whose client is gone; whether there were
+/// any. This connection has none in use as it asks: one that it owns is from
+/// before it was lost and came back.
+pub fn close_left<'a, S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    blocks: impl Iterator<Item = &'a Value>,
+) -> Result<bool, Error> {
+    let me = control.welcome["client"]["id"].clone();
+    let left = |b: &&Value| view::is_holder(b) && (b["owner"].is_null() || b["owner"] == me);
+    let mut closed = false;
+    for id in blocks.filter(left).filter_map(|b| b["block_id"].as_str()) {
+        control.call("session.attach", at(session))?;
+        // Only one that nobody owns becomes ours.
+        let ask = json!({"session_id": session, "block_id": id, "mode": "request"});
+        let (owned, _) = control.call("session.own_block", ask)?;
+        if me.is_string() && owned["blocks"][0]["owner"] == me {
+            close_block(control, session, id)?;
+            closed = true;
+        }
+    }
+    Ok(closed)
 }
 
 /// What holds a window open while a block is moved into it: a block that
@@ -385,7 +425,9 @@ fn in_new_window<S: Transport, T>(
     session: &str,
     put: impl FnOnce(&mut Control<S>, Option<&str>, &str) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let layout = json!({"block": {"flavor": PLACEHOLDER}});
+    // One made by a client that is not attached has no owner, as if left.
+    control.call("session.attach", at(session))?;
+    let layout = json!({"block": {"flavor": PLACEHOLDER, "label": view::HOLDER}});
     let ask = json!({"session_id": session, "focus": false, "layout": layout});
     let (made, _) = control.call("session.new_window", ask)?;
     let holder = block_ids(&made).into_iter().next();
@@ -405,7 +447,6 @@ pub fn open_item<S: Transport>(
     session: &str,
     path: &str,
 ) -> Result<(String, Kind), Error> {
-    control.call("session.attach", at(session))?;
     let opened = in_new_window(control, session, |control, _, holder| {
         let path = at_home(control, session, holder, path)?;
         let mut open = |kind: &str| {
@@ -796,6 +837,73 @@ mod tests {
         assert_eq!(methods(&calls), ["session.attach"]);
     }
 
+    /// A server whose session has `held`, and that closes and gives blocks as
+    /// asked. It tells who owns a block if it `tells`.
+    fn holding(held: Vec<Value>, tells: bool) -> (Control<impl Transport>, Calls) {
+        let mut held = held;
+        server(move |method, ask| {
+            let at = held.iter().position(|b| b["block_id"] == ask["block_id"]);
+            match (method, at) {
+                ("session.list_blocks", _) => ok(json!({ "blocks": held })),
+                ("session.own_block", Some(at)) => {
+                    if held[at]["owner"].is_null() && tells {
+                        held[at]["owner"] = "client:me".into();
+                    }
+                    ok(json!({"blocks": [held[at]]}))
+                }
+                ("block.close", Some(at)) => {
+                    held.remove(at);
+                    ok(json!({}))
+                }
+                _ => ok(json!({})),
+            }
+        })
+    }
+
+    fn holder(id: &str, owner: Option<&str>) -> Value {
+        json!({"block_id": id, "flavor": PLACEHOLDER, "label": view::HOLDER, "owner": owner})
+    }
+
+    #[test]
+    fn a_holder_is_closed_once_its_client_is_gone_and_no_other_block_is() {
+        let copies = json!({"block_id": "copies", "flavor": PLACEHOLDER, "label": "rex cp"});
+        let shell = json!({"block_id": "shell", "flavor": "a.x", "label": view::HOLDER});
+        let held = vec![
+            holder("left", None),
+            holder(
+                "ours, from before the connection was lost",
+                Some("client:me"),
+            ),
+            holder("in use", Some("client:other")),
+            copies,
+            shell,
+        ];
+        let (mut control, _) = holding(held.clone(), true);
+        assert!(close_left(&mut control, "session:a", held.iter()).unwrap());
+        let (list, _) = control.call("session.list_blocks", json!({})).unwrap();
+        let blocks = list["blocks"].as_array().unwrap().iter();
+        let left: Vec<_> = blocks.map(|b| b["block_id"].as_str().unwrap()).collect();
+        assert_eq!(left, ["in use", "copies", "shell"]);
+    }
+
+    #[test]
+    fn a_holder_stays_on_a_server_that_does_not_tell_who_owns_a_block() {
+        let held = vec![holder("block:hold", None)];
+        let (mut control, calls) = holding(held.clone(), false);
+        assert!(!close_left(&mut control, "session:a", held.iter()).unwrap());
+        assert_eq!(methods(&calls), ["session.attach", "session.own_block"]);
+    }
+
+    #[test]
+    fn a_session_with_nothing_but_a_holder_ends_when_the_holder_s_client_is_gone() {
+        for (owner, emptied) in [(None, Emptied::Ended), (Some("client:1"), Emptied::Held)] {
+            let (mut control, calls) = holding(vec![holder("block:hold", owner)], true);
+            assert_eq!(end_empty(&mut control, "session:a").unwrap(), emptied);
+            let ends = methods(&calls).iter().any(|m| m == "session.destroy");
+            assert_eq!(ends, emptied == Emptied::Ended);
+        }
+    }
+
     #[test]
     fn a_session_is_ended_as_empty_only_when_it_has_no_block() {
         let (mut control, calls) = server(|method, ask| match method {
@@ -808,10 +916,11 @@ mod tests {
             _ => ok(json!({})),
         });
         for id in ["session:shown", "session:runs-on", "session:unsaid"] {
-            assert!(!end_empty(&mut control, id).unwrap(), "{id}");
+            assert_eq!(end_empty(&mut control, id).unwrap(), Emptied::Kept, "{id}");
         }
         assert_eq!(methods(&calls), ["session.list_blocks"; 3]);
-        assert!(end_empty(&mut control, "session:empty").unwrap());
+        let ended = end_empty(&mut control, "session:empty").unwrap();
+        assert_eq!(ended, Emptied::Ended);
         assert_eq!(methods(&calls).last().unwrap(), "session.destroy");
     }
 
@@ -860,6 +969,7 @@ mod tests {
             methods(&calls),
             [
                 "session.view",
+                "session.attach",
                 "session.new_window",
                 "session.move_block",
                 "block.close",
@@ -869,14 +979,14 @@ mod tests {
         let calls = calls.lock().unwrap();
         let moved = json!({"session_id": "session:a", "block_id": "block:2",
             "anchor_block_id": "block:hold"});
-        assert_eq!(calls[2].1, moved);
+        assert_eq!(calls[3].1, moved);
         assert_eq!(
-            calls[3].1,
+            calls[4].1,
             json!({"session_id": "session:a", "block_id": "block:hold"})
         );
         let placed =
             json!({"session_id": "session:a", "window_id": "w9", "before_window_id": "w2"});
-        assert_eq!(calls[4].1, placed);
+        assert_eq!(calls[5].1, placed);
     }
 
     #[test]
@@ -1010,6 +1120,7 @@ mod tests {
             methods(&calls),
             [
                 "session.view",
+                "session.attach",
                 "session.new_window",
                 "session.move_block",
                 "block.close",
@@ -1018,7 +1129,7 @@ mod tests {
         );
         let asked = json!({"session_id": "session:a", "window_id": "w9",
             "to_session_id": "session:b", "focus": true});
-        assert_eq!(calls.lock().unwrap()[4].1, asked);
+        assert_eq!(calls.lock().unwrap()[5].1, asked);
     }
 
     #[test]

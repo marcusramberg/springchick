@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use sc_rex::proto::Incoming;
 use sc_rex::sessions::{self, Arrange};
-use sc_rex::verbs;
+use sc_rex::verbs::{self, Emptied};
+use sc_rex::view;
 use sc_rex::watch::{self, Effect as Call, Input, Seen};
 use sc_rex::{link, Control, Error};
 use serde_json::Value;
@@ -246,11 +247,12 @@ impl Joined {
             Call::View(id) => {
                 let id = id.as_str();
                 match verbs::view(&mut self.control, id) {
-                    Ok((view, seq)) => self.take(Input::Viewed {
-                        id,
-                        view: &view,
-                        seq,
-                    }),
+                    Ok((view, seq)) => {
+                        let left = verbs::close_left(&mut self.control, id, view::placed(&view));
+                        let view = &view;
+                        self.take(Input::Viewed { id, view, seq });
+                        told(left.map(|_| ()), id)?;
+                    }
                     Err(e) if verbs::gone(&e) => self.take(Input::Gone(id)),
                     Err(Error::Rpc(_)) => {}
                     Err(e) => return Err(e),
@@ -321,6 +323,9 @@ impl Joined {
         } else if let Some(block) = owed.close(&self.sessions) {
             self.pay(owed, &block)?;
         } else if let Some(call) = Call::next(&mut self.calls) {
+            if let Call::View(id) = &call {
+                owed.read_again(id);
+            }
             return self.make(call);
         } else if let Some((session, block)) = self.untold(owed) {
             told(verbs::show(&mut self.control, &session, &block), &block)?;
@@ -329,8 +334,10 @@ impl Joined {
         } else if let Some(block) = owed.block(&self.sessions) {
             self.pay(owed, &block)?;
         } else if let Some(session) = owed.due(Instant::now()) {
-            self.end_empty(&session)?;
-            owed.sessions.remove(&session);
+            match self.end_empty(&session)? {
+                true => owed.sessions.insert(session, None),
+                false => owed.sessions.remove(&session),
+            };
         } else {
             return Ok(false);
         }
@@ -373,13 +380,14 @@ impl Joined {
         Ok(())
     }
 
-    fn end_empty(&mut self, session: &str) -> Result<(), Error> {
-        let done = verbs::end_empty(&mut self.control, session).map(|ended| {
-            if ended {
-                info!(session, "ended a Rex session with no block left");
-            }
-        });
-        told(done, session)
+    /// Whether it is still to end, once a client at work in it is gone.
+    fn end_empty(&mut self, session: &str) -> Result<bool, Error> {
+        let done = verbs::end_empty(&mut self.control, session);
+        if matches!(done, Ok(Emptied::Ended)) {
+            info!(session, "ended a Rex session with no block left");
+        }
+        let held = matches!(done, Ok(Emptied::Held));
+        told(done.map(|_| ()), session).map(|()| held)
     }
 
     /// Tells the sessions when they changed, or were not told since the beat.
@@ -409,8 +417,9 @@ struct Owed {
     /// The blocks to give a label or, without one, to close, as soon as the
     /// server says which session has them.
     blocks: BTreeMap<String, Option<String>>,
-    /// The sessions let go of, and when each is to end if it has no block.
-    sessions: BTreeMap<String, Instant>,
+    /// The sessions let go of, and when each is to end if it has no block:
+    /// `None` until one that a client is at work in is read again.
+    sessions: BTreeMap<String, Option<Instant>>,
     /// The windows here that are blocks, for as long as they are.
     windows: BTreeSet<(String, String)>,
 }
@@ -436,8 +445,14 @@ impl Owed {
 
     fn due(&self, now: Instant) -> Option<String> {
         let mut sessions = self.sessions.iter();
-        let due = sessions.find(|(_, at)| **at <= now);
+        let due = sessions.find(|(_, at)| at.is_some_and(|at| at <= now));
         due.map(|(session, _)| session.clone())
+    }
+
+    fn read_again(&mut self, session: &str) {
+        if let Some(at @ None) = self.sessions.get_mut(session) {
+            *at = Some(Instant::now());
+        }
     }
 }
 
@@ -488,7 +503,7 @@ impl Watcher {
                 continue;
             }
             let server = self.server.as_ref();
-            let due = self.owed.sessions.values().min().copied();
+            let due = self.owed.sessions.values().flatten().min().copied();
             let settles = server.and_then(|joined| joined.sessions.settles());
             let sooner = due.filter(|_| server.is_some()).into_iter().chain(settles);
             let until = sooner.fold(beat, Instant::min);
@@ -648,7 +663,8 @@ impl Watcher {
                 Some(Told::Ended(id, ended.map_err(why)))
             }
             Ask::EndEmpty(id) => {
-                self.owed.sessions.insert(id, Instant::now() + link::BEAT);
+                let at = Instant::now() + link::BEAT;
+                self.owed.sessions.insert(id, Some(at));
                 None
             }
             Ask::Close(block) => {
@@ -1142,6 +1158,15 @@ mod tests {
         let told = std::iter::from_fn(|| seen(&told, |_| true)).take(5);
         let mut places = told.filter_map(|mut seen| seen.places.remove("block:w"));
         assert_eq!(places.next().unwrap().app, "maps");
+    }
+
+    #[test]
+    fn a_session_let_go_of_that_a_client_is_at_work_in_waits_until_it_is_read_again() {
+        let mut owed = Owed::default();
+        owed.sessions.insert("session:a".into(), None);
+        assert!(owed.due(Instant::now()).is_none() && !owed.is_empty());
+        owed.read_again("session:a");
+        assert_eq!(owed.due(Instant::now()).as_deref(), Some("session:a"));
     }
 
     #[test]
