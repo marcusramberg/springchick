@@ -3,6 +3,7 @@
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::{PopupKind, PopupManager};
+use smithay::input::pointer::PointerHandle;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -49,7 +50,7 @@ use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagHandler;
 use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
-use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
+use smithay::wayland::pointer_constraints::{ConstraintRemove, PointerConstraintsHandler};
 
 use tracing::{debug, info, warn};
 
@@ -603,8 +604,27 @@ impl smithay::wayland::shell::wlr_layer::WlrLayerShellHandler for State {
     }
 }
 
-/// Required by `PointerTarget for WlSurface`; no global is advertised.
-impl PointerConstraintsHandler for State {}
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
+        crate::touch::lock_pointer(self);
+    }
+
+    fn remove_constraint(
+        &mut self,
+        _surface: &WlSurface,
+        _pointer: &PointerHandle<Self>,
+        remove: ConstraintRemove,
+    ) {
+        let was_active = match remove {
+            ConstraintRemove::PointerLeave(_) => true,
+            ConstraintRemove::Destroyed(constraint) => constraint.is_active(),
+        };
+        if was_active {
+            info!("pointer unlocked");
+            self.needs_render = true;
+        }
+    }
+}
 
 // Hand-rolled `Dispatch for State` modules (gamma_control, wlr_screencopy,
 // idle_notify) use disjoint interfaces and don't overlap this.

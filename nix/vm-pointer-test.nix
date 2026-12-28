@@ -1,18 +1,42 @@
 # Pointer support: a USB mouse driven through the QEMU monitor. Checks button
 # routing, the cursor overlay appearing, and a touch hiding it.
 #
+# Then pointer lock: a client that asks for relative mouse mode (SDL, as a game
+# does) gets the lock once the pointer is over it, the motion arrives as
+# relative-pointer deltas, the shell's arrow is put away, and leaving the app
+# gives the pointer back.
+#
 # HMP `mouse_move` only injects relative motion (what the J09 ring emits), so
 # the absolute-motion path is only covered by real hardware.
 #
 # Run:  nix build .#checks.aarch64-linux.vm-pointer -L
 { self, pkgs }:
 let
-  inherit (import ./test-support.nix { inherit self pkgs; }) mkTest;
+  inherit (import ./test-support.nix { inherit self pkgs; }) mkTest phone;
+
+  # Black, so the shell's white arrow is the only light thing on screen.
+  grabber = pkgs.writers.writePython3Bin "grabber" { libraries = [ pkgs.python3Packages.pygame-ce ]; } ''
+    import pygame
+
+    pygame.init()
+    pygame.display.set_mode((300, 300))
+    pygame.mouse.set_relative_mode(True)
+    log = open("/tmp/grabber.log", "w")
+    while True:
+        event = pygame.event.wait()
+        if event.type == pygame.QUIT:
+            break
+        if event.type == pygame.MOUSEMOTION:
+            print("rel", *event.rel, file=log, flush=True)
+        pygame.display.get_surface().fill((0, 0, 0))
+        pygame.display.flip()
+  '';
 in
 mkTest {
   name = "springchick-pointer";
 
   extraPythonPackages = p: [ p.pillow ];
+  packages = [ grabber ];
 
   extraMachineConfig = {
     # Motion is logged at trace: per event, too noisy for the shared filter.
@@ -46,6 +70,20 @@ mkTest {
         return machine.succeed(
             f"SPRINGCHICK_IPC_SOCK={IPC_SOCK} springchick ipc {line}"
         ).strip()
+
+
+    def count(pattern):
+        return int(machine.succeed(f"{JOURNAL} | grep -cF '{pattern}' || true").strip())
+
+
+    def rel_count():
+        return int(machine.succeed("grep -c '^rel ' /tmp/grabber.log || true").strip())
+
+
+    def walk(dx, dy, steps):
+        for _ in range(steps):
+            machine.send_monitor_command(f"mouse_move {dx} {dy}")
+            time.sleep(0.05)
 
 
     def light_px(name):
@@ -82,9 +120,7 @@ mkTest {
     with subtest("relative motion reaches the compositor"):
         # Pin it in the top-left corner: with libinput acceleration a corner is the
         # only position a delta can guarantee.
-        for _ in range(10):
-            machine.send_monitor_command("mouse_move -200 -200")
-            time.sleep(0.05)
+        walk(-200, -200, 10)
         journal("pointer motion: dx=")
 
     with subtest("the cursor overlay is drawn"):
@@ -120,6 +156,54 @@ mkTest {
         assert (
             after_touch <= baseline + 20
         ), f"cursor still drawn after a touch: {baseline} -> {after_touch} light px"
+
+    sock = machine.succeed("basename $(ls /run/user/1000/springchick-*.lock) .lock").strip()
+    machine.succeed(
+        "systemd-run --user -M tester@.host --collect --unit=app-grabber "
+        f"--setenv=WAYLAND_DISPLAY={sock} --setenv=SDL_VIDEODRIVER=wayland "
+        "$(command -v grabber)"
+    )
+    with subtest("a window that activates itself with its own token stays in front"):
+        journal("state changed to App \\{ toplevel: 0", timeout=40)
+        ipc("settle 3000")
+        assert "*" in ipc("windows"), ipc("windows")
+
+    with subtest("the pointer locks when it comes over the client"):
+        # Out of the corner it was pinned in, down the diagonal: the lock holds
+        # it wherever it first meets the app.
+        walk(20, 40, 30)
+        journal("pointer locked", timeout=20)
+
+    with subtest("a locked pointer sends deltas and shows no arrow"):
+        before = rel_count()
+        walk(7, 5, 6)
+        machine.wait_until_succeeds(
+            f"[ $(grep -c '^rel ' /tmp/grabber.log) -gt {before} ]", timeout=10
+        )
+        ipc("settle 500")
+        locked = light_px("04-locked")
+        assert locked < 20, f"{locked} light px while locked: the arrow is drawn"
+
+    with subtest("a button's release keeps the lock"):
+        machine.send_monitor_command("mouse_button 1")
+        time.sleep(0.2)
+        machine.send_monitor_command("mouse_button 0")
+        time.sleep(0.5)
+        assert count("pointer unlocked") == 0, "a click released the lock"
+
+    with subtest("leaving the app gives the pointer back"):
+        W, H = ${toString phone.width}, ${toString phone.height}
+        homes = count("state changed to Home")
+        ipc(f"swipe {W // 2} {int(H * 0.985)} {W // 2} {int(H * 0.486)} 400")
+        ipc("settle 3000")
+        machine.wait_until_succeeds(
+            f"[ $({JOURNAL} | grep -cF 'state changed to Home') -gt {homes} ]", timeout=15
+        )
+        walk(7, 5, 6)
+        journal("pointer unlocked", timeout=20)
+        ipc("settle 500")
+        free = light_px("05-home")
+        assert free > locked + 60, f"no arrow at home: {locked} -> {free} light px"
 
     machine.fail(
         "journalctl -b | grep -iE 'panicked at|SIGSEGV|SIGABRT|stack backtrace|segfault'"

@@ -330,11 +330,15 @@ All pointer/touch events are normalized to `Pt` (0..1) and routed on UiState:
   ext-image-copy-capture, wlr-screencopy, wlr-gamma-control,
   wlr-output-power-management, wlr-output-management (trusted clients
   only), ext-background-effect, session-lock,
-  presentation-time, fifo, commit-timing.
+  presentation-time, fifo, commit-timing, relative-pointer,
+  pointer-constraints (a lock activates while the pointer is over its
+  surface; a confinement never does).
 - Not implemented (expect the odd client warning): cursor-shape,
-  pointer-constraints (the handler exists to satisfy a trait bound, but no
-  global is advertised), explicit sync (linux-drm-syncobj), xdg-toplevel-icon.
-  The `xwayland` cargo feature is enabled but no XWayland is wired up yet.
+  explicit sync (linux-drm-syncobj), xdg-toplevel-icon.
+- springchick starts no X server. X11 apps run through xwayland-satellite,
+  started beside it with `DISPLAY` in the session environment, which launched
+  apps inherit. The nested (winit) backend drops `DISPLAY`, since there it is
+  the host's.
 - Client-facing timestamps (frame callbacks, input events, presentation
   feedback) are all CLOCK_MONOTONIC. Clients do arithmetic across them, and a
   process-local epoch breaks that silently.

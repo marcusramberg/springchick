@@ -14,11 +14,12 @@ use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::WindowSurfaceType;
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
-    MotionEvent as PointerMotionEvent,
+    MotionEvent as PointerMotionEvent, RelativeMotionEvent,
 };
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 
 /// The client surface at output px `(x, y)`; `None` goes to the gesture funnel.
 fn surface_under(state: &State, x: f32, y: f32) -> Option<Target> {
@@ -348,6 +349,38 @@ fn aim(state: &mut State, target: Option<Target>, x: f32, y: f32, time: InputTim
             time,
         },
     );
+    lock_pointer(state);
+}
+
+/// A confinement is never activated: a window fills the screen or its column.
+pub(crate) fn lock_pointer(state: &mut State) {
+    let ptr = state.seat.get_pointer().unwrap();
+    let Some(surface) = ptr.current_focus() else {
+        return;
+    };
+    let locked = with_pointer_constraint(&surface, &ptr, |constraint| match constraint {
+        Some(c) if matches!(*c, PointerConstraint::Locked(_)) && !c.is_active() => {
+            c.activate();
+            true
+        }
+        _ => false,
+    });
+    if locked {
+        tracing::info!("pointer locked");
+        state.needs_render = true;
+    }
+}
+
+pub(crate) fn pointer_locked(state: &State) -> bool {
+    let ptr = state.seat.get_pointer().unwrap();
+    let Some(focus) = ptr.current_focus() else {
+        return false;
+    };
+    if !with_pointer_constraint(&focus, &ptr, |c| c.is_some_and(|c| c.is_active())) {
+        return false;
+    }
+    let (x, y) = cursor_pos(state);
+    surface_under(state, x, y).is_some_and(|t| t.surface == focus)
 }
 
 fn send_motion(state: &mut State, target: Option<Target>, x: f32, y: f32, time: InputTime) {
@@ -384,6 +417,9 @@ fn focus_under_cursor(state: &mut State, time: InputTime) -> bool {
 }
 
 pub fn pointer_motion(state: &mut State, x: f32, y: f32, time: InputTime) {
+    if pointer_locked(state) {
+        return;
+    }
     let (x, y) = to_view(state, x, y);
     pointer_motion_view(state, x, y, time);
 }
@@ -551,12 +587,37 @@ pub fn pointer_button(state: &mut State, pressed: bool, button: u32, time: Input
 }
 
 /// Accumulates relative motion (e.g. a Bluetooth mouse ring) into the cursor.
-pub fn pointer_motion_relative(state: &mut State, dx: f64, dy: f64, time: InputTime) {
+pub fn pointer_motion_relative(
+    state: &mut State,
+    delta: Point<f64, Logical>,
+    delta_unaccel: Point<f64, Logical>,
+    time: InputTime,
+) {
+    let ptr = state.seat.get_pointer().unwrap();
+    // smithay returns to this focus when a button's grab ends; `None` would
+    // leave the surface, and with it the lock, on every release.
+    let focus = state
+        .pointer_sent
+        .clone()
+        .map(|(surface, local)| (surface, ptr.current_location() - local));
+    ptr.relative_motion(
+        state,
+        focus,
+        &RelativeMotionEvent {
+            delta,
+            delta_unaccel,
+            time,
+        },
+    );
+    if pointer_locked(state) {
+        ptr.frame(state);
+        return;
+    }
     let (w, h) = state.output_size_f();
     let (mut x, mut y) = cursor_pos(state);
     // Hit-testing is half-open, so clamp to `w - 1`, not `w`.
-    x = (x + dx as f32).clamp(0.0, (w - 1.0).max(0.0));
-    y = (y + dy as f32).clamp(0.0, (h - 1.0).max(0.0));
+    x = (x + delta.x as f32).clamp(0.0, (w - 1.0).max(0.0));
+    y = (y + delta.y as f32).clamp(0.0, (h - 1.0).max(0.0));
     pointer_motion_view(state, x, y, time);
 }
 

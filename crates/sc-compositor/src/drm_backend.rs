@@ -1144,7 +1144,12 @@ impl App {
                 let d =
                     smithay::utils::Point::<f64, smithay::utils::Logical>::from((d.x * k, d.y * k));
                 trace!(target: "springchick::debug", "pointer motion: dx={} dy={}", d.x, d.y);
-                crate::touch::pointer_motion_relative(&mut self.state, d.x, d.y, event.time());
+                crate::touch::pointer_motion_relative(
+                    &mut self.state,
+                    d,
+                    event.delta_unaccel(),
+                    event.time(),
+                );
             }
             InputEvent::PointerAxis { event } => {
                 crate::touch::pointer_axis_event::<LibinputInputBackend, _>(

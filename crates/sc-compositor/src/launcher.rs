@@ -113,7 +113,6 @@ pub fn spawn_command(
             .envs(block.map(|block| ("REX_BLOCK", block)))
             // Needed for zwp_text_input_v3.
             .env_remove("QT_IM_MODULE")
-            .env_remove("DISPLAY")
             .spawn()
     };
 

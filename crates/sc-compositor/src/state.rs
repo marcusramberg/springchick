@@ -714,6 +714,8 @@ impl State {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         // Hold lets clients stop or skip kinetic scrolling when fingers rest.
         smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
+        smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh);
+        smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh);
         let image_capture_source = ImageCaptureSourceState::new();
         let output_capture_source = OutputCaptureSourceState::new::<Self>(&dh);
         let image_copy_capture = ImageCopyCaptureState::new::<Self>(&dh);

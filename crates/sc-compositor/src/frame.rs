@@ -820,7 +820,10 @@ impl State {
             app_popups,
             layer_popups,
             touch_marks,
-            cursor: if self.cursor_overlay && self.cursor_visible {
+            cursor: if self.cursor_overlay
+                && self.cursor_visible
+                && !crate::touch::pointer_locked(self)
+            {
                 self.last_pointer_pos
             } else {
                 None

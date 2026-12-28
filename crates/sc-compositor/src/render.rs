@@ -808,9 +808,12 @@ fn flip_damage(
     if same_surface {
         let turn = ctx.rotation.transform();
         let view = ctx.view(size);
+        // Cut to the framebuffer: a surface a pixel larger than the view (a
+        // viewport's rounded size) damages past it, and the kernel refuses a
+        // flip with a clip outside.
         damage
             .iter()
-            .map(|r| turn.transform_rect_in(*r, &view))
+            .filter_map(|r| turn.transform_rect_in(*r, &view).intersection(full_damage))
             .collect()
     } else {
         vec![full_damage]

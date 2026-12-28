@@ -25,6 +25,8 @@ pub(crate) fn create_display(
 pub(crate) fn publish_wayland_display(socket_name: &str, import_to_systemd: bool) {
     std::env::set_var("WAYLAND_DISPLAY", socket_name);
     if !import_to_systemd {
+        // The host's X server: an X11 app that found it would open out there.
+        std::env::remove_var("DISPLAY");
         return;
     }
     for (program, args) in [

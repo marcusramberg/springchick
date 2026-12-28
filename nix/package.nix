@@ -22,7 +22,6 @@
   expat,
   zlib,
   sqlite,
-  xwayland,
   wireplumber,
   pipewire,
   glib,
@@ -238,7 +237,7 @@ rustPlatform.buildRustPackage {
     # gsettings for `wallpaper_light`.
     wrapProgram $out/bin/springchick \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
-      --prefix PATH : "${lib.makeBinPath [ xwayland glib ]}:$out/bin"
+      --prefix PATH : "${lib.makeBinPath [ glib ]}:$out/bin"
 
     wrapProgram $out/bin/sc-osk \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
