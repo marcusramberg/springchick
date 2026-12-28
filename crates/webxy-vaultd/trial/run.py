@@ -399,10 +399,17 @@ def passkeys(path, agent, site):
     keys("Return")
     signs("and the password opens it", made)
 
+    subprocess.run([CLI, "add", "-q", "-u", "second", "--url", f"http://localhost:{site.server_port}", "-p", path, "Second login"],
+                   input=f"{PASSWORD}\nredden\n", text=True, env=env, capture_output=True, check=True)
     step = "create"
     keys("Return")
+    until("a finger is read", lambda: hand("Touch", "string:verify-retry-scan"))
+    picture("8b-joins")
     touch("verify-match")
     second = said("create")
+    shown = subprocess.run([CLI, "show", "-q", "-s", "-a", "Password", "-a", "KPEX_PASSKEY_CREDENTIAL_ID", path, "Second login"],
+                           input=PASSWORD + "\n", text=True, env=env, capture_output=True)
+    check("a passkey goes into the login of its user", shown.stdout.split() == ["redden", second.get("id")], shown.stdout + shown.stderr)
     step = "any"
     keys("Return")
     picture("9-accounts")

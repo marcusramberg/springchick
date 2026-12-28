@@ -85,6 +85,8 @@ pub enum Told {
         accounts: Vec<Account>,
         chosen: String,
         name: String,
+        /// The login a new passkey goes into.
+        joins: Option<String>,
         verified: bool,
         finger: Finger,
         /// Strange fingers since this was asked.
@@ -103,6 +105,8 @@ pub enum Told {
         name: String,
         /// The vault has another password for this name.
         known: bool,
+        /// It goes into the entry of a passkey.
+        joins: bool,
         locked: bool,
         typing: bool,
     },

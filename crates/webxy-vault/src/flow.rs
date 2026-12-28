@@ -59,13 +59,18 @@ pub enum Answer {
         site: String,
         name: String,
         accounts: Vec<Account>,
+        /// The login a new passkey goes into.
+        joins: Option<String>,
     },
     Response(Value),
     Login {
         name: String,
         password: Secret,
     },
-    New,
+    New {
+        /// It goes into the entry of a passkey.
+        joins: bool,
+    },
     Same,
     Differs(Account),
     Saved,
@@ -249,6 +254,8 @@ struct Request {
     name: String,
     accounts: Vec<Account>,
     chosen: String,
+    login_to_join: Option<String>,
+    joins_passkey: bool,
     read: u32,
     finger: Finger,
     misses: u32,
@@ -474,6 +481,7 @@ impl Request {
                     site: host(&login.origin).to_owned(),
                     name: self.name.clone(),
                     known: !self.chosen.is_empty(),
+                    joins: self.joins_passkey,
                     locked: matches!(self.stage, Stage::Locked),
                     typing: self.typing,
                 }
@@ -496,6 +504,7 @@ impl Request {
                 accounts: self.accounts.clone(),
                 chosen: self.chosen.clone(),
                 name: self.name.clone(),
+                joins: self.login_to_join.clone(),
                 verified: self.verified,
                 finger: self.finger,
                 misses: self.misses,
@@ -807,6 +816,8 @@ impl Flow {
             },
             accounts: Vec::new(),
             chosen: String::new(),
+            login_to_join: None,
+            joins_passkey: false,
             read: 0,
             finger: Finger::Off,
             misses: 0,
@@ -1047,6 +1058,7 @@ impl Flow {
                     site,
                     name,
                     accounts,
+                    joins,
                 },
             ) => {
                 let purpose = request.want.purpose();
@@ -1066,13 +1078,17 @@ impl Flow {
                     _ => String::new(),
                 };
                 (request.site, request.name, request.accounts) = (site, name, accounts);
+                request.login_to_join = joins;
                 if purpose == Some(Purpose::Fill) && request.verified && !request.lacks_account() {
                     return self.finish(now);
                 }
                 self.approve()
             }
-            (Stage::Finding, Answer::New) if request.pressed => self.finish(now),
-            (Stage::Finding, Answer::New) => self.approve(),
+            (Stage::Finding, Answer::New { .. }) if request.pressed => self.finish(now),
+            (Stage::Finding, Answer::New { joins }) => {
+                request.joins_passkey = joins;
+                self.approve()
+            }
             (Stage::Finding, Answer::Differs(account)) => {
                 (request.chosen, request.name) = (account.id.clone(), account.name.clone());
                 request.accounts = vec![account];
@@ -1248,6 +1264,7 @@ mod tests {
             site: "a.test".into(),
             name: "new".into(),
             accounts: ids.iter().map(account).collect(),
+            joins: None,
         })
     }
 
@@ -1430,6 +1447,8 @@ mod tests {
         })
     }
 
+    const NEW: Answer = Answer::New { joins: false };
+
     fn differs() -> Event {
         Event::Core(Answer::Differs(Account {
             id: "old".into(),
@@ -1445,7 +1464,7 @@ mod tests {
             trial.on(Event::Said(ME, Said::Save(login()))),
             [Do::Compare(login())]
         );
-        let out = trial.on(Event::Core(Answer::New));
+        let out = trial.on(Event::Core(NEW));
         assert_eq!((offers(&out), saves(&out)), (Some(false), None));
         assert_eq!(saves(&trial.on(Event::Said(ME, Said::Approve))), Some(None));
         let out = trial.on(Event::Core(Answer::Saved));
@@ -1459,6 +1478,30 @@ mod tests {
     }
 
     #[test]
+    fn what_a_new_one_goes_into_is_said_before_it_is_approved() {
+        let mut trial = Trial::unlocked();
+        trial.ask(Kind::Create);
+        let out = trial.on(Event::Core(Answer::Found {
+            site: "a.test".into(),
+            name: "fox".into(),
+            accounts: Vec::new(),
+            joins: Some("Fox Forge".into()),
+        }));
+        let said = out.iter().any(|d| {
+            matches!(d, Do::Tell(_, Told::Approve { joins: Some(login), .. }) if login == "Fox Forge")
+        });
+        assert!(said && finishes(&out).is_none());
+
+        let mut trial = Trial::unlocked();
+        trial.on(Event::Said(ME, Said::Save(login())));
+        let out = trial.on(Event::Core(Answer::New { joins: true }));
+        assert!(matches!(
+            out[..],
+            [Do::Tell(ME, Told::Offer { joins: true, .. })]
+        ));
+    }
+
+    #[test]
     fn a_login_the_vault_has_is_not_offered() {
         let mut trial = Trial::unlocked();
         trial.on(Event::Said(ME, Said::Save(login())));
@@ -1468,9 +1511,9 @@ mod tests {
 
     #[test]
     fn with_the_vault_shut_save_asks_for_its_password_and_an_update_asks_once_more() {
-        for answer in [Event::Core(Answer::New), differs()] {
+        for answer in [Event::Core(NEW), differs()] {
             let mut trial = Trial::new();
-            let new = answer == Event::Core(Answer::New);
+            let new = answer == Event::Core(NEW);
             let out = trial.on(Event::Said(ME, Said::Save(login())));
             assert_eq!(offers(&out), Some(false));
             assert!(!out.iter().any(|d| matches!(d, Do::OpenDrawer(_))));
@@ -1491,7 +1534,7 @@ mod tests {
         for pressed in [false, true] {
             let mut trial = Trial::unlocked();
             trial.on(Event::Said(2, Said::Save(login())));
-            trial.on(Event::Core(Answer::New));
+            trial.on(Event::Core(NEW));
             if pressed {
                 trial.on(Event::Said(2, Said::Approve));
             }
@@ -1677,7 +1720,7 @@ mod tests {
         trial.now += LIMIT;
         let out = trial.on(Event::Said(ME, Said::Save(login())));
         assert_eq!(offers(&out), None);
-        let out = trial.on(Event::Core(Answer::New));
+        let out = trial.on(Event::Core(NEW));
         assert_eq!((offers(&out), read(&out)), (Some(false), None));
         let out = trial.on(Event::Said(ME, Said::Approve));
         assert_eq!((saves(&out), offers(&out)), (None, None));
@@ -1699,7 +1742,7 @@ mod tests {
             let saving = matches!(want, Said::Save(_));
             trial.on(Event::Said(ME, want));
             if saving {
-                trial.on(Event::Core(Answer::New));
+                trial.on(Event::Core(NEW));
                 trial.on(Event::Said(ME, Said::Approve));
             } else {
                 trial.on(found(&["a"]));

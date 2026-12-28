@@ -95,11 +95,11 @@ def passwords(ask, cli, vault, check):
         return ask("compare", origin=origin, name=name, password=password)
 
     new = {"origin": "https://new.test", "name": "fox", "password": "één-pw"}
-    check("an unheard of login is new", compare("fox", "één-pw") == {"known": "new"})
+    check("an unheard of login is new", compare("fox", "één-pw") == {"known": "new", "joins": False})
     got = ask("save", **new)
     check("it is saved", got == {"saved": True}, got)
     check("and is then the same", compare("fox", "één-pw") == {"known": "same"})
-    check("under another name it is new", compare("hen", "één-pw") == {"known": "new"})
+    check("under another name it is new", compare("hen", "één-pw") == {"known": "new", "joins": False})
     got = compare("fox", "two-pw")
     check("another password differs", (got.get("known"), got.get("name")) == ("differs", "fox"), got)
     unnamed = compare("", "two-pw")
@@ -126,6 +126,72 @@ def passwords(ask, cli, vault, check):
         made = next(a for a in ask("logins", origin=evil)["accounts"] if a["name"] == password)
         got = ask("login", origin=evil, id=made["id"])
         check(f"{password} is a password like any other", got.get("login", {}).get("password") == password, got)
+
+
+def joining(ask, cli, vault, check):
+    """A passkey and a password of one user on one site share an entry."""
+    def add(title, name, url, password="old-pw"):
+        cli("add", "-q", "-u", name, "--url", url, "-p", vault, title, said=f"{PASSWORD}\n{password}\n")
+
+    def titled(title):
+        return [e for e in ask("list")["entries"] if e["title"] == title]
+
+    def find(name, rp, origin):
+        return ask("find", kind="create", origin=origin, publicKey={
+            "challenge": b64(secrets.token_bytes(32)), "rp": {"id": rp, "name": rp}, "excludeCredentials": [],
+            "user": {"id": b64(secrets.token_bytes(16)), "name": name, "displayName": name},
+            "pubKeyCredParams": [{"type": "public-key", "alg": -7}]})
+
+    def make(name, rp, origin):
+        found = find(name, rp, origin)
+        return found.get("joins"), "response" in ask("finish", credential="")
+
+    add("Mine", "Ada@Join.test", "https://accounts.join.test/signin")
+    got = make("ada@join.test", "join.test", "https://my.join.test")
+    check("a passkey names the login of its user that it goes into", got == ("Mine", True), got)
+    one = titled("Mine")[0]
+    kept = (one["name"], one["site"])
+    check("and the login has it, and all it had", "passkey" in one and kept == ("Ada@Join.test", "https://accounts.join.test/signin")
+          and not titled("join.test (Passkey)"), one)
+    got = ask("logins", origin="https://accounts.join.test")["accounts"]
+    got = ask("login", origin="https://accounts.join.test", id=got[0]["id"])
+    check("its password is still filled in", got.get("login", {}).get("password") == "old-pw", got)
+    got = ask("find", kind="get", origin="https://my.join.test", publicKey={"challenge": b64(b"x" * 32), "rpId": "join.test"})
+    check("and the passkey signs in", [a["title"] for a in got["accounts"]] == ["Mine"]
+          and "response" in ask("finish", credential=got["accounts"][0]["id"]), got)
+    got = make("ada@join.test", "join.test", "https://my.join.test")
+    check("a login that has a passkey is not given another user's", got == (None, True) and len(titled("join.test (Passkey)")) == 1, got)
+
+    add("Twice", "ada", "https://twice.test")
+    add("Twice more", "ada", "https://www.twice.test")
+    add("No password", "ada", "https://bare-login.test", "")
+    add("Plain", "ada", "http://scheme.test")
+    add("Suffix", "ada", "https://github.io")
+    add("Other", "ada", "https://eviljoin.test")
+    for why, name, rp in (("of two that fit", "ada", "twice.test"), ("of another user", "eve", "twice.test"), ("with no password", "ada", "bare-login.test"),
+                          ("of a page without https", "ada", "scheme.test"), ("of a whole public suffix", "ada", "fox.github.io"),
+                          ("of a site whose name only ends the same", "ada", "join.test"), ("with no user named", "", "eviljoin.test")):
+        got = find(name, rp, f"https://{rp}")
+        check(f"a passkey goes into no login {why}", "joins" not in got and got.get("site") == rp, got)
+    ask("drop")
+    add("Late", "ada", "https://late.test")
+    named = find("ada", "late.test", "https://late.test").get("joins")
+    cli("edit", "-q", "-u", "eve", vault, "Late")
+    made = "response" in ask("finish", credential="")
+    check("one that was changed meanwhile is left alone", named == "Late" and made and "passkey" not in titled("Late")[0]
+          and "passkey" in titled("late.test (Passkey)")[0], named)
+
+    make("ada", "first.test", "https://my.first.test")
+    login = {"origin": "https://accounts.first.test", "name": "ada", "password": "new-pw"}
+    got = ask("compare", **login)
+    check("a password says that it goes into a passkey's entry", got == {"known": "new", "joins": True}, got)
+    ask("save", **login)
+    got = titled("accounts.first.test")
+    check("and does", len(got) == 1 and "passkey" in got[0] and not titled("first.test (Passkey)"), got)
+    check("where it is filled in", ask("compare", **login) == {"known": "same"})
+    for origin, name in (("https://accounts.first.test.evil.test", "ada"), ("http://accounts.first.test", "ada"), (login["origin"], "eve")):
+        got = ask("compare", origin=origin, name=name, password="x")
+        check(f"but not one of {name} on {origin}", got == {"known": "new", "joins": False}, got)
 
 
 def entries(ask, cli, vault, check):
@@ -186,7 +252,7 @@ def entries(ask, cli, vault, check):
           and "error" in ask("change", id=one["id"], fields={"name": "x"}) and "error" in ask("remove", id=one["id"]))
     check("it is in the vault's recycle bin", "Havn Forge" in cli("ls", "-q", vault, "Recycle Bin").stdout)
 
-    keyed = next(e for e in ask("list")["entries"] if "passkey" in e)
+    keyed = next(e for e in ask("list")["entries"] if e["title"] == f"{RP} (Passkey)")
     held = "/".join(("Recycle Bin", keyed["title"]))
     credential = shown(keyed["title"], "KPEX_PASSKEY_CREDENTIAL_ID")
     def signs_in():
@@ -345,6 +411,7 @@ def trial(alg):
 
         if alg == "ES256":
             passwords(ask, cli, vault, check)
+            joining(ask, cli, vault, check)
             xml = entries(ask, cli, vault, check)
             other = os.path.join(home, "coded.kdbx")
             got = cli("import", "-q", "-p", xml, other, said=f"{PASSWORD}\n{PASSWORD}\n")

@@ -98,6 +98,7 @@ pub fn read(line: &str) -> Answer {
                     title: text(a, "title"),
                 })
                 .collect(),
+            joins: said["joins"].as_str().map(str::to_owned),
         };
     }
     let login = &said["login"];
@@ -108,7 +109,11 @@ pub fn read(line: &str) -> Answer {
         };
     }
     match said["known"].as_str() {
-        Some("new") => return Answer::New,
+        Some("new") => {
+            return Answer::New {
+                joins: said["joins"] == true,
+            }
+        }
         Some("same") => return Answer::Same,
         Some("differs") => {
             return Answer::Differs(Account {

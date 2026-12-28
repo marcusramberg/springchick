@@ -78,7 +78,7 @@ pub struct Drawer {
     section: Option<&'static str>,
     fields: Vec<(&'static str, String)>,
     rows: Vec<Row>,
-    note: Option<&'static str>,
+    note: Option<String>,
     prompt: Option<Prompt>,
     acts: Vec<Act>,
     /// Nobody asked for it: it leaves the keyboard where it is.
@@ -178,6 +178,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             accounts,
             chosen,
             name,
+            joins,
             verified,
             finger,
             misses,
@@ -200,6 +201,10 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 title: String::new(),
             };
             let titled = account.and_then(|a| entry(&a.title, site));
+            let joins = joins.as_ref().map(|login| match entry(login, site) {
+                Some(login) => format!("it goes into “{login}”"),
+                None => "it goes into your login here".into(),
+            });
             let (title, section, sub, asks, yes) = match (what, account) {
                 (Purpose::Passkey(Kind::Get), _) => (
                     format!("Sign in to {short}?"),
@@ -212,7 +217,9 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                     "Make a passkey?".into(),
                     None,
                     Some(short),
-                    "it is kept in your vault".into(),
+                    joins
+                        .clone()
+                        .unwrap_or_else(|| "it is kept in your vault".into()),
                     "make it",
                 ),
                 (Purpose::Passkey(Kind::Create), Some(_)) => (
@@ -276,6 +283,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 title,
                 section,
                 rows: vec![row(account.unwrap_or(&new), sub)],
+                note: joins.filter(|_| *verified),
                 prompt,
                 acts: vec![first, cancel("cancel")],
                 ..Drawer::default()
@@ -288,6 +296,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
             site,
             name,
             known,
+            joins,
             locked,
             typing,
         } => {
@@ -310,7 +319,7 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                     title: UPDATE.into(),
                     rows: vec![row(&account, Some(short_host(site, HOST)))],
                     note: Some(
-                        "It differs from the saved one. The old one is kept in its history.",
+                        "It differs from the saved one. The old one is kept in its history.".into(),
                     ),
                     acts: yes("update"),
                     offer: true,
@@ -327,9 +336,9 @@ pub fn drawer(told: &Told) -> Option<Drawer> {
                 title: SAVE.into(),
                 fields,
                 note: match (locked, typing) {
-                    (_, true) => Some("Type the vault password in the Vault drawer."),
-                    (true, false) => Some("It needs the vault password."),
-                    _ => None,
+                    (_, true) => Some("Type the vault password in the Vault drawer.".into()),
+                    (true, false) => Some("It needs the vault password.".into()),
+                    _ => joins.then(|| "It goes into the entry of your passkey.".into()),
                 },
                 acts: yes("save"),
                 offer: true,
@@ -689,7 +698,7 @@ impl Panel {
             });
             body.append(&button);
         }
-        if let Some(note) = now.note {
+        if let Some(note) = &now.note {
             body.append(&label(note, "webxy-note"));
         }
         if let Some(prompt) = &now.prompt {
@@ -826,6 +835,7 @@ mod tests {
             accounts: accounts.collect(),
             chosen: chosen.into(),
             name: "new".into(),
+            joins: None,
             verified: false,
             finger,
             misses: 4,
@@ -903,6 +913,7 @@ mod tests {
                 }],
                 chosen: "fox".into(),
                 name: String::new(),
+                joins: None,
                 verified: false,
                 finger,
                 misses: 0,
@@ -1003,6 +1014,7 @@ mod tests {
                 site: "a.test".into(),
                 name: name.into(),
                 known,
+                joins: false,
                 locked,
                 typing: false,
             };
@@ -1020,6 +1032,43 @@ mod tests {
         let shut = offer("", false, true);
         assert_eq!(shut.fields.len(), 2);
         assert_eq!(does(&shut, Key::Enter), Some(Does::Say(Said::UsePassword)));
+    }
+
+    #[test]
+    fn the_entry_a_passkey_or_a_password_goes_into_is_named() {
+        let made = |login: &str, verified| {
+            let told = Told::Approve {
+                what: Purpose::Passkey(Kind::Create),
+                site: "a.test".into(),
+                accounts: Vec::new(),
+                chosen: String::new(),
+                name: "fox".into(),
+                joins: Some(login.into()),
+                verified,
+                finger: Finger::Reading,
+                misses: 0,
+                pin: false,
+                typing: false,
+            };
+            let shown = drawer(&told).unwrap();
+            shown.prompt.map(|p| p.asks).or(shown.note).unwrap()
+        };
+        for verified in [true, false] {
+            assert_eq!(made("Fox Forge", verified), "it goes into “Fox Forge”");
+            assert_eq!(made("a.test", verified), "it goes into your login here");
+        }
+        let told = Told::Offer {
+            site: "a.test".into(),
+            name: "fox".into(),
+            known: false,
+            joins: true,
+            locked: false,
+            typing: false,
+        };
+        assert_eq!(
+            drawer(&told).unwrap().note.unwrap(),
+            "It goes into the entry of your passkey."
+        );
     }
 
     #[test]

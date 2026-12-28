@@ -138,6 +138,7 @@ namespace
             QString origin;
             QJsonObject options;
             QUuid looked;
+            QUuid joins;
         };
 
         QSharedPointer<Database> open(const QSharedPointer<CompositeKey>& key, QString* why) const
@@ -302,15 +303,26 @@ namespace
             QJsonObject found{{"site", rpId}, {"accounts", accounts}};
             if (next.create) {
                 found["name"] = user["name"].toString();
+                const auto* login = accounts.isEmpty() ? loginToJoin(next, rpId, user["name"].toString()) : nullptr;
+                if (login) {
+                    m_pending.joins = login->uuid();
+                    found["joins"] = login->title();
+                }
             }
             return found;
         }
 
-        // An address with no scheme is an https one. A login for a whole
-        // public suffix (github.io) is for none of the sites under it.
+        // One with no scheme is an https one.
+        static QUrl addressed(const QString& address)
+        {
+            return QUrl(address.contains("://") ? address : "https://" + address);
+        }
+
+        // A login for a whole public suffix (github.io) is for none of the
+        // sites under it.
         static bool covers(const QString& address, const QUrl& page)
         {
-            const QUrl at(address.contains("://") ? address : "https://" + address);
+            const auto at = addressed(address);
             const auto port = [](const QUrl& url) { return url.port(url.scheme() == "https" ? 443 : 80); };
             const auto host = at.host();
             if (host.isEmpty() || at.scheme() != page.scheme() || port(at) != port(page)) {
@@ -361,6 +373,56 @@ namespace
             return web && !url.host().isEmpty() ? url : QUrl();
         }
 
+        // KeePassXC's own setting, "Hide this entry from the browser extension".
+        static bool hidden(const Entry* entry)
+        {
+            return entry->customData()->value("BrowserHideEntry") == "true";
+        }
+
+        static bool within(const QString& host, const QString& rpId)
+        {
+            return host == rpId || host.endsWith("." + rpId);
+        }
+
+        // The one entry of that user that fits, and none where several do.
+        template <typename Fits> static Entry* only(const Database& db, const QString& name, Fits fits)
+        {
+            Entry* found = nullptr;
+            for (auto* entry : kept(db)) {
+                const bool named = filled(entry, entry->username()).compare(name, Qt::CaseInsensitive) == 0;
+                if (name.isEmpty() || !named || hidden(entry) || !fits(entry)) {
+                    continue;
+                }
+                if (found) {
+                    return nullptr;
+                }
+                found = entry;
+            }
+            return found;
+        }
+
+        static Entry* loginToJoin(const Pending& asked, const QString& rpId, const QString& name)
+        {
+            const auto site = page(asked.origin);
+            return only(*asked.db, name, [&](const Entry* entry) {
+                const auto urls = entry->getAllUrls();
+                return !entry->hasPasskey() && !entry->password().isEmpty()
+                       && std::any_of(urls.begin(), urls.end(), [&](const QString& address) {
+                              const auto at = addressed(address);
+                              return covers(address, site) || (at.scheme() == site.scheme() && within(at.host(), rpId));
+                          });
+            });
+        }
+
+        static Entry* passkeyToJoin(const Database& db, const QUrl& site, const QString& name)
+        {
+            return only(db, name, [&](const Entry* entry) {
+                return entry->hasPasskey() && entry->password().isEmpty()
+                       && addressed(entry->url()).scheme() == site.scheme()
+                       && within(site.host(), entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY));
+            });
+        }
+
         // Those for the very host first.
         static QList<Entry*> loginsFor(const Database& db, const QUrl& page)
         {
@@ -369,16 +431,14 @@ namespace
                 return exact;
             }
             for (auto* entry : db.rootGroup()->entriesRecursive()) {
-                // KeePassXC's own setting, "Hide this entry from the browser extension".
-                const bool hidden = entry->customData()->value("BrowserHideEntry") == "true";
-                if (hidden || entry->isRecycled() || entry->password().isEmpty()) {
+                if (hidden(entry) || entry->isRecycled() || entry->password().isEmpty()) {
                     continue;
                 }
                 bool covered = false, same = false;
                 for (const auto& address : entry->getAllUrls()) {
                     if (covers(address, page)) {
                         covered = true;
-                        same |= QUrl(address.contains("://") ? address : "https://" + address).host() == page.host();
+                        same |= addressed(address).host() == page.host();
                     }
                 }
                 if (covered) {
@@ -451,7 +511,7 @@ namespace
             }
             // With no name typed, one of several cannot be told from the rest.
             if (named.isEmpty() || (name.isEmpty() && named.size() > 1)) {
-                return {{"known", "new"}};
+                return {{"known", "new"}, {"joins", passkeyToJoin(*db, page(asked["origin"].toString()), name) != nullptr}};
             }
             const auto* entry = named.first();
             return {{"known", "differs"}, {"id", entry->uuidToHex()}, {"name", filled(entry, entry->username())}};
@@ -476,8 +536,17 @@ namespace
                 return error(why);
             }
             const auto id = asked["id"].toString();
-            Entry* entry = nullptr;
-            if (id.isEmpty()) {
+            auto* entry = id.isEmpty() ? passkeyToJoin(*db, site, asked["name"].toString()) : nullptr;
+            if (entry) {
+                entry->beginUpdate();
+                if (entry->title() == entry->attributes()->value(Attr::KPEX_PASSKEY_RELYING_PARTY) + " (Passkey)") {
+                    entry->setTitle(site.host());
+                }
+                const auto urls = entry->getAllUrls();
+                if (std::none_of(urls.begin(), urls.end(), [&](const QString& one) { return covers(one, site); })) {
+                    entry->setUrl(asked["origin"].toString());
+                }
+            } else if (id.isEmpty()) {
                 entry = new Entry();
                 entry->setUuid(QUuid::createUuid());
                 entry->setGroup(db->rootGroup());
@@ -768,7 +837,11 @@ namespace
             }
             const auto user = m_pending.options["user"].toObject();
             const auto rpId = m_pending.options["rp"].toObject()["id"].toString();
-            auto* entry = replaced.isEmpty() ? nullptr : pick(replaced);
+            auto* entry = replaced.isEmpty() ? loginToJoin(m_pending, rpId, user["name"].toString()) : pick(replaced);
+            // Only into the login that was named to whoever approved it.
+            if (entry && replaced.isEmpty() && entry->uuid() != m_pending.joins) {
+                entry = nullptr;
+            }
             if (!entry) {
                 entry = new Entry();
                 entry->setUuid(QUuid::createUuid());
