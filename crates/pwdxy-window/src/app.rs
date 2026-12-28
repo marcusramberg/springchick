@@ -33,6 +33,7 @@ pub enum Act {
     Generate,
     Save,
     Leave,
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -496,7 +497,9 @@ impl App {
             (View::Delete, Key::Enter) => Act::Delete,
             (View::Delete, Key::Escape) => Act::Leave,
             (View::Delete, _) => return Vec::new(),
-            (View::Gone(_) | View::Locked(_), Key::Escape) => return vec![Do::Close],
+            (View::Gone(_) | View::Locked(_), Key::Escape | Key::Char('q')) => {
+                return vec![Do::Close]
+            }
             (View::Gone(_) | View::Locked(_), _) => return Vec::new(),
             (View::Logins, key) => match self.logins(key) {
                 Some(act) => act,
@@ -514,6 +517,7 @@ impl App {
                     Key::Char('j') | Key::Down => *at = (*at + 1).min(last),
                     Key::Char('k') | Key::Up => *at = at.saturating_sub(1),
                     Key::Escape => return self.act(Act::Leave),
+                    Key::Char('q') => return vec![Do::Close],
                     Key::Enter => return vec![Do::CopyLine(line(CHOICES[*at]).into())],
                     _ => return Vec::new(),
                 }
@@ -540,6 +544,7 @@ impl App {
                     Key::Char('d') => Act::Remove,
                     Key::Char(',') => Act::Settings,
                     Key::Char('l') => Act::Lock,
+                    Key::Char('q') => Act::Close,
                     _ => return None,
                 });
             }
@@ -551,6 +556,7 @@ impl App {
         let selected = self.list.selected();
         let id = selected.map(|e| e.id.clone());
         match (act, &mut self.view) {
+            (Act::Close, _) => return vec![Do::Close],
             (Act::Unlock, View::Gone(_)) => return vec![Do::Restart],
             (Act::Unlock, View::Locked(locked)) => {
                 if locked.typing {
@@ -746,6 +752,21 @@ pub mod tests {
         let mut app = opened();
         assert_eq!(press(&mut app, "l"), [Do::Say(Said::Lock)]);
         assert!(is_locked(&app) && app.list.is_empty());
+    }
+
+    #[test]
+    fn q_closes_the_window_wherever_no_text_is_typed_and_nothing_is_to_be_deleted() {
+        let close = [Do::Close];
+        assert_eq!(press(&mut opened(), "q"), close);
+        assert_eq!(press(&mut opened(), ",q"), close);
+        let mut app = opened();
+        told(&mut app, Told::Shut);
+        assert_eq!(press(&mut app, "q"), close);
+        app.on(Event::Gone("away".into()), 0);
+        assert_eq!(press(&mut app, "q"), close);
+        for typed in ["/q", "nq", "dq"] {
+            assert!(!press(&mut opened(), typed).contains(&Do::Close), "{typed}");
+        }
     }
 
     #[test]

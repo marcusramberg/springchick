@@ -1105,6 +1105,11 @@ def window(path):
         time.sleep(0.5)
         picture("64-wide-edit")
         keys("Escape")
+    keys("slash", "q")
+    time.sleep(0.5)
+    check("a q in the search is a letter", len(shown()) == 1)
+    keys("Escape", "q")
+    until("and else it closes the window", lambda: not shown(), 5)
     quiet(now, made[-1])
 
 
@@ -1132,6 +1137,14 @@ def window_locks(path):
     touch("verify-match")
     time.sleep(1)
     picture("65-open-again")
+
+    keepassxc("add", "-u", "fox", "-p", path, "Zebra", more="striped\n")
+    time.sleep(3)
+    keys("slash")
+    typed("zebra")
+    picture("65-saved-elsewhere")
+    keys("Escape", "u")
+    until("a login that another program saved is in the open window", lambda: paste() == "fox", 5)
 
     stranger = home / "elsewhere"
     stranger.mkdir()

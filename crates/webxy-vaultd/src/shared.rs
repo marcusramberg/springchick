@@ -25,7 +25,18 @@ pub struct Shared {
     files: Files,
     jobs: Sender<Job>,
     sync: Sync,
+}
+
+/// The vault's file, whoever saves it: KeePassXC does too.
+pub struct Watched {
+    vault: PathBuf,
     stat: Option<Option<Stat>>,
+}
+
+pub struct Look {
+    pub is_first: bool,
+    /// Empty with no vault there.
+    pub print: String,
 }
 
 fn print(vault: &Path) -> io::Result<String> {
@@ -89,6 +100,26 @@ fn place(files: &Files, vault: &Path, server: &str, kept: Option<Side>) -> Resul
     })
 }
 
+impl Watched {
+    pub fn new(vault: PathBuf) -> Self {
+        Self { vault, stat: None }
+    }
+
+    /// Nothing while the file is as it was the last time.
+    pub fn look(&mut self) -> Option<Look> {
+        let seen = stat(&self.vault).ok()?;
+        if self.stat == Some(seen) {
+            return None;
+        }
+        let print = match seen {
+            Some(_) => print(&self.vault).ok()?,
+            None => String::new(),
+        };
+        let is_first = self.stat.replace(seen).is_none();
+        Some(Look { is_first, print })
+    }
+}
+
 impl Shared {
     pub fn new(server: String, vault: PathBuf, files: Files, jobs: Sender<Job>) -> Self {
         let memory = fs::read_to_string(files.memory()).unwrap_or_default();
@@ -98,7 +129,6 @@ impl Shared {
             files,
             jobs,
             sync: Sync::new(Memory::read(&memory)),
-            stat: None,
         }
     }
 
@@ -117,33 +147,18 @@ impl Shared {
         fs::rename(new, to)
     }
 
-    /// Whoever saved it: KeePassXC does too.
-    fn looked(&mut self) -> Option<Event> {
-        let seen = stat(&self.vault).ok()?;
-        if self.stat == Some(seen) {
-            return None;
-        }
-        let print = match seen {
-            Some(_) => print(&self.vault).ok()?,
-            None => String::new(),
-        };
-        self.stat = Some(seen);
-        Some(Event::Print(print))
-    }
-
     /// Answers what the rest of the agent is to hear.
     pub fn on(
         &mut self,
+        look: Option<Look>,
         event: Option<Event>,
         sees: Sees,
         now: Now,
         core: &Sender<Op>,
     ) -> Vec<flow::Event> {
-        let first = self.stat.is_none();
-        let looked = self.looked();
-        let changed = looked.is_some() && !first;
-        let mut news = Vec::from_iter(changed.then_some(flow::Event::Changed));
+        let mut news = Vec::new();
         // What the core answers is about the file as it was before that.
+        let looked = look.map(|look| Event::Print(look.print));
         let mut events: Vec<Event> = looked.into_iter().chain(event).collect();
         loop {
             let mut todo = Vec::new();
@@ -257,6 +272,20 @@ mod tests {
         fs::write(&trial.vault, file("ours")).unwrap();
         assert!(trial.place(None).is_err());
         assert_eq!(trial.has(), [("passwords.kdbx".into(), file("ours"))]);
+    }
+
+    #[test]
+    fn each_save_of_the_vault_is_seen_once() {
+        let trial = Trial::new("watched");
+        let mut watched = Watched::new(trial.vault.clone());
+        let mut look = || watched.look().map(|look| (look.is_first, look.print));
+        assert_eq!(look(), Some((true, String::new())));
+        assert_eq!(look(), None);
+        for of in ["ours", "ours, saved again"] {
+            fs::write(&trial.vault, file(of)).unwrap();
+            assert_eq!(look(), Some((false, webxy_way::hash(&file(of)))));
+            assert_eq!(look(), None);
+        }
     }
 
     #[test]

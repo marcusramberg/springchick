@@ -821,16 +821,19 @@ impl<'a> Column<'a> {
         let keys: &[(&str, &str, Option<Act>)] = match &app.view {
             View::Gone(_) => &[
                 ("↵", "try again", Some(Act::Unlock)),
-                ("esc", "close", None),
+                ("q", "close", Some(Act::Close)),
             ],
             View::Locked(locked) if locked.takes_a_finger() => &[
                 match locked.pin {
                     true => ("p", "use the PIN", Some(Act::Unlock)),
                     false => ("p", "use the password", Some(Act::Unlock)),
                 },
-                ("esc", "close", None),
+                ("q", "close", Some(Act::Close)),
             ],
-            View::Locked(_) => &[("↵", "unlock", Some(Act::Unlock)), ("esc", "close", None)],
+            View::Locked(_) => &[
+                ("↵", "unlock", Some(Act::Unlock)),
+                ("q", "close", Some(Act::Close)),
+            ],
             View::Logins => &[
                 ("j/k", "move", None),
                 ("↵", "copy password", Some(Act::Copy(Field::Password))),
@@ -840,6 +843,7 @@ impl<'a> Column<'a> {
                 ("d", "delete", Some(Act::Remove)),
                 (",", "settings", Some(Act::Settings)),
                 ("l", "lock", Some(Act::Lock)),
+                ("q", "close", Some(Act::Close)),
             ],
             View::Form(_) => &[
                 ("tab", "next", None),

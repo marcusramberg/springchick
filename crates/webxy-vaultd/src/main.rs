@@ -23,7 +23,7 @@ use rustix::time::{clock_gettime, ClockId};
 use sc_fingerprint::verify;
 use screen::Heard;
 use serde::Serialize;
-use shared::Shared;
+use shared::{Shared, Watched};
 use webxy_vault::flow::{copied, Client, Do, Event, Flow, Now, Peer, Screen, Sensor};
 use webxy_vault::{pwdxy, sync, wire};
 
@@ -208,6 +208,7 @@ fn serve(
             Some(Shared::new(server, vault.clone(), files, jobs))
         }
     };
+    let mut watched = Watched::new(vault.clone());
     let mut front = drawer::Front::default();
 
     let (heard, hears) = mpsc::channel();
@@ -354,8 +355,12 @@ fn serve(
             }
         }
         let sees = flow.sees(now);
+        let look = watched.look();
+        if look.as_ref().is_some_and(|look| !look.is_first) {
+            todo.extend(flow.on(Event::Changed, now));
+        }
         if let Some(shared) = &mut shared {
-            for event in shared.on(synced, sees, now, &ask) {
+            for event in shared.on(look, synced, sees, now, &ask) {
                 todo.extend(flow.on(event, now));
             }
         }
