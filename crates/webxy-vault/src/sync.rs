@@ -15,12 +15,12 @@ pub const NONE: &str = "none";
 /// What is kept while the agent is not running.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Memory {
-    /// The server's copy that all of is in the vault here.
+    /// A copy of the server's, and the file here that has all of it. No other
+    /// file is known to: somebody may have put an old one back.
     pub mark: String,
-    /// The vault's file as it was when all of it was in that copy.
     pub print: String,
-    /// Which vault it is.
-    pub vault: String,
+    /// The copy has all of the file, too.
+    pub sent: bool,
     pub waiting: u32,
 }
 
@@ -29,7 +29,7 @@ impl Default for Memory {
         Self {
             mark: NONE.into(),
             print: String::new(),
-            vault: String::new(),
+            sent: false,
             waiting: 0,
         }
     }
@@ -40,10 +40,10 @@ impl Memory {
         let Self {
             mark,
             print,
-            vault,
+            sent,
             waiting,
         } = self;
-        format!("mark={mark}\nprint={print}\nvault={vault}\nwaiting={waiting}\n")
+        format!("mark={mark}\nprint={print}\nsent={sent}\nwaiting={waiting}\n")
     }
 
     /// Nothing known is where every device begins, so nothing is lost by it.
@@ -57,7 +57,7 @@ impl Memory {
             Some(Self {
                 mark: of("mark")?,
                 print: of("print")?,
-                vault: of("vault")?,
+                sent: of("sent")?.parse().ok()?,
                 waiting: of("waiting")?.parse().ok()?,
             })
         };
@@ -85,15 +85,11 @@ pub enum Event {
     /// Which file the vault is now. Empty when there is none.
     Print(String),
     /// The file it is a copy of.
-    Copied {
-        print: String,
-        vault: String,
-    },
+    Copied(String),
     /// The vault's file after it, and whether the server's copy lacks
     /// something of it.
     Merged {
         print: String,
-        vault: String,
         more: bool,
     },
     OtherKey,
@@ -140,7 +136,10 @@ pub enum Do {
 enum Step {
     Copying,
     Sending,
-    Fetching,
+    /// `whole` when what is asked for is any copy there is.
+    Fetching {
+        whole: bool,
+    },
     /// Until no one waits for the core.
     ToMerge,
     Merging {
@@ -185,7 +184,6 @@ pub struct Sync {
     step: Option<Step>,
     /// The mark of the copy that was fetched last.
     fetched: String,
-    sending: (String, String),
     fetch_at: Now,
     retry_at: Now,
     tries: u32,
@@ -214,8 +212,12 @@ impl Sync {
         self.print.as_deref().is_some_and(|print| !print.is_empty())
     }
 
+    fn is_known(&self) -> bool {
+        self.print.as_ref() == Some(&self.memory.print)
+    }
+
     fn unsent(&self) -> bool {
-        self.print.as_ref() != Some(&self.memory.print)
+        !(self.memory.sent && self.is_known())
     }
 
     fn remember(&mut self, now: Memory) -> Vec<Do> {
@@ -238,14 +240,15 @@ impl Sync {
         self.fetch_at = self.retry_at;
     }
 
-    /// The vault here has all of the copy `mark`; the file `print` has no
-    /// more than it.
-    fn level(&mut self, mark: String, print: String, vault: String) -> Vec<Do> {
-        let waiting = u32::from(self.print.as_ref() != Some(&print));
+    fn knows(&mut self, mark: String, print: String, sent: bool) -> Vec<Do> {
+        let waiting = match sent {
+            true => u32::from(self.print.as_ref() != Some(&print)),
+            false => self.memory.waiting,
+        };
         self.remember(Memory {
             mark,
             print,
-            vault,
+            sent,
             waiting,
         })
     }
@@ -272,17 +275,11 @@ impl Sync {
             return Vec::new();
         };
         match (step, event) {
-            (Step::Copying, Event::Copied { print, vault }) => {
-                let known = &self.memory.vault;
-                if !known.is_empty() && *known != vault {
-                    // Another vault is in its place. The server's copy is not
-                    // to be written over, but fetched and looked at.
-                    self.memory.mark = NONE.into();
-                    self.memory.vault.clear();
-                    self.fetch_at = now;
-                    return vec![Do::Remember(self.memory.clone())];
+            (Step::Copying, Event::Copied(print)) => {
+                // It was saved again since: whatever that is gets merged first.
+                if print != self.memory.print {
+                    return Vec::new();
                 }
-                self.sending = (print, vault);
                 self.step = Some(Step::Sending);
                 vec![Do::Send {
                     base: self.memory.mark.clone(),
@@ -291,14 +288,14 @@ impl Sync {
             (Step::Sending, Event::Sent(mark)) => {
                 self.answered();
                 self.fetch_at = now + EVERY;
-                let (print, vault) = std::mem::take(&mut self.sending);
-                self.level(mark, print, vault)
+                let print = self.memory.print.clone();
+                self.knows(mark, print, true)
             }
             (Step::Sending, Event::Stale) => {
                 self.answered();
-                self.fetch()
+                self.fetch(NONE.into())
             }
-            (Step::Fetching, Event::Got(mark)) => {
+            (Step::Fetching { .. }, Event::Got(mark)) => {
                 self.answered();
                 self.fetched = mark;
                 self.fetch_at = now + EVERY;
@@ -309,35 +306,26 @@ impl Sync {
                 self.step = Some(Step::Placing(None));
                 vec![Do::Install]
             }
-            (Step::Fetching, Event::Same) => {
+            (Step::Fetching { whole }, Event::Same) => {
                 self.answered();
                 self.fetch_at = now + EVERY;
-                Vec::new()
+                match whole {
+                    true => self.alone(),
+                    false => Vec::new(),
+                }
             }
-            (Step::Fetching, Event::Empty) => {
+            (Step::Fetching { .. }, Event::Empty) => {
                 self.answered();
                 self.stuck = None;
                 self.fetch_at = now + EVERY;
-                self.remember(Memory {
-                    mark: NONE.into(),
-                    print: String::new(),
-                    ..self.memory.clone()
-                })
+                self.alone()
             }
-            (Step::Merging { .. }, Event::Merged { print, vault, more }) => {
+            (Step::Merging { .. }, Event::Merged { print, more }) => {
                 self.stuck = None;
                 self.trouble = None;
                 self.print = Some(print.clone());
                 let mark = std::mem::take(&mut self.fetched);
-                if !more {
-                    return self.level(mark, print, vault);
-                }
-                self.remember(Memory {
-                    mark,
-                    print: String::new(),
-                    vault,
-                    waiting: self.memory.waiting,
-                })
+                self.knows(mark, print, !more)
             }
             (Step::Merging { typed }, Event::OtherKey) => {
                 let before = match self.stuck {
@@ -359,16 +347,9 @@ impl Sync {
                 self.stuck = None;
                 self.trouble = None;
                 let mark = std::mem::take(&mut self.fetched);
-                if side == Some(Side::Here) {
-                    return self.remember(Memory {
-                        mark,
-                        ..Memory::default()
-                    });
-                }
                 self.print = Some(print.clone());
-                // Merged once it opens, which says which vault it is.
-                let mut out = self.level(NONE.into(), print, String::new());
-                if side.is_some() {
+                let mut out = self.knows(mark, print, side != Some(Side::Here));
+                if side == Some(Side::There) {
                     out.push(Do::Shut);
                 }
                 out
@@ -417,7 +398,7 @@ impl Sync {
             self.fetch_at = now;
         }
         let counted = first && self.memory.waiting > 0;
-        if !self.unsent() || counted || (first && self.memory.print.is_empty()) {
+        if self.is_known() || counted || (first && self.memory.print.is_empty()) {
             return Vec::new();
         }
         self.remember(Memory {
@@ -426,12 +407,16 @@ impl Sync {
         })
     }
 
-    fn fetch(&mut self) -> Vec<Do> {
-        self.step = Some(Step::Fetching);
-        let have = match self.stuck {
-            Some(_) => self.fetched.clone(),
-            None => self.memory.mark.clone(),
-        };
+    /// The server has no copy, and any file has all of that.
+    fn alone(&mut self) -> Vec<Do> {
+        let print = self.print.clone().unwrap_or_default();
+        self.knows(NONE.into(), print, false)
+    }
+
+    fn fetch(&mut self, have: String) -> Vec<Do> {
+        self.step = Some(Step::Fetching {
+            whole: have == NONE,
+        });
         vec![Do::Fetch { have }]
     }
 
@@ -469,10 +454,8 @@ impl Sync {
             return Vec::new();
         }
         let sends = self.has_vault() && self.unsent() && self.stuck.is_none();
-        // The first word of a server is what it has.
-        if sends && self.memory.vault.is_empty() && self.memory.mark == NONE && now >= self.fetch_at
-        {
-            return self.fetch();
+        if sends && !self.is_known() {
+            return self.fetch(NONE.into());
         }
         if sends {
             if !sees.idle {
@@ -482,7 +465,12 @@ impl Sync {
             return vec![Do::Copy];
         }
         if now >= self.fetch_at {
-            return self.fetch();
+            let have = match (&self.stuck, self.has_vault()) {
+                (Some(_), _) if !self.fetched.is_empty() => self.fetched.clone(),
+                (None, true) => self.memory.mark.clone(),
+                _ => NONE.into(),
+            };
+            return self.fetch(have);
         }
         Vec::new()
     }
@@ -518,7 +506,7 @@ impl Sync {
         match self.step {
             Some(Step::ToMerge | Step::Merging { .. } | Step::Placing(_)) => View::Merging,
             Some(Step::Copying | Step::Sending) => View::Sending,
-            Some(Step::Fetching) | None => View::Fine,
+            Some(Step::Fetching { .. }) | None => View::Fine,
         }
     }
 }
@@ -532,7 +520,6 @@ mod tests {
         screen: true,
         idle: true,
     };
-    const VAULT: &str = "the vault";
 
     /// A device, with its vault as the numbers of what was saved in it.
     struct Device {
@@ -547,16 +534,12 @@ mod tests {
     }
 
     fn copied(text: &str) -> Event {
-        Event::Copied {
-            print: text.into(),
-            vault: VAULT.into(),
-        }
+        Event::Copied(text.into())
     }
 
     fn merged(text: &str, more: bool) -> Event {
         Event::Merged {
             print: text.into(),
-            vault: VAULT.into(),
             more,
         }
     }
@@ -590,13 +573,20 @@ mod tests {
             let memory = Memory {
                 mark: "m1".into(),
                 print: "a".into(),
-                vault: VAULT.into(),
+                sent: true,
                 waiting: 0,
             };
             let mut one = Self::new(memory, "a");
             assert_eq!(one.next(), [fetch("m1")]);
             assert_eq!(one.on(Event::Same), []);
             one
+        }
+
+        /// Somebody saved it, and all the server had is in it.
+        fn saves(&mut self, text: &str, mark: &str) {
+            assert_eq!(self.on(print(text)), [fetch(NONE)]);
+            assert_eq!(self.on(got(mark)), [Do::Merge(None)]);
+            assert_eq!(self.on(merged(text, true)), [Do::Copy]);
         }
 
         /// What it does but remember.
@@ -637,21 +627,35 @@ mod tests {
     #[test]
     fn a_saved_vault_is_sent_on_the_copy_it_holds_all_of() {
         let mut one = Device::level();
-        assert_eq!(one.on(print("b")), [Do::Copy]);
+        one.saves("b", "m1");
         assert_eq!((one.sync.waiting(), one.view()), (1, View::Sending));
         assert_eq!(one.on(copied("b")), [send("m1")]);
         assert_eq!(one.on(Event::Sent("m2".into())), []);
         assert_eq!((one.sync.waiting(), one.view()), (0, View::Fine));
-        assert_eq!(one.on(print("c")), [Do::Copy]);
+        one.saves("c", "m2");
         assert_eq!(one.on(copied("c")), [send("m2")]);
+    }
+
+    #[test]
+    fn an_old_vault_put_back_gets_what_it_lacks_before_it_is_sent() {
+        let mut one = Device::level();
+        assert_eq!(one.on(print("old")), [fetch(NONE)]);
+        assert_eq!(one.on(got("m1")), [Do::Merge(None)]);
+        assert_eq!(one.on(merged("b", false)), []);
+        assert_eq!(one.on(print("b")), []);
+        assert_eq!((one.sync.waiting(), one.view()), (0, View::Fine));
+
+        one.saves("c", "m1");
+        one.on(print("old"));
+        assert_eq!(one.on(copied("old")), [fetch(NONE)]);
     }
 
     #[test]
     fn a_refused_copy_is_fetched_merged_and_sent_on_the_newer_one() {
         let mut one = Device::level();
-        one.on(print("b"));
+        one.saves("b", "m1");
         one.on(copied("b"));
-        assert_eq!(one.on(Event::Stale), [fetch("m1")]);
+        assert_eq!(one.on(Event::Stale), [fetch(NONE)]);
         assert_eq!(one.on(got("m2")), [Do::Merge(None)]);
         assert_eq!(one.on(merged("c", true)), [Do::Copy]);
         assert_eq!(one.sync.waiting(), 1);
@@ -694,7 +698,12 @@ mod tests {
     fn the_core_is_left_alone_while_a_site_waits_for_it() {
         let mut one = Device::level();
         one.sees.idle = false;
-        assert_eq!(one.on(print("b")), []);
+        assert_eq!(one.on(print("b")), [fetch(NONE)]);
+        assert_eq!(one.on(got("m1")), []);
+        one.sees.idle = true;
+        assert_eq!(one.next(), [Do::Merge(None)]);
+        one.sees.idle = false;
+        assert_eq!(one.on(merged("b", true)), []);
         one.sees.idle = true;
         assert_eq!(one.next(), [Do::Copy]);
         one.on(copied("b"));
@@ -708,12 +717,11 @@ mod tests {
     #[test]
     fn changes_wait_while_the_server_is_away_and_go_out_when_it_is_back() {
         let mut one = Device::level();
-        one.on(print("b"));
+        one.saves("b", "m1");
         one.on(copied("b"));
         assert_eq!(one.on(Event::Away("no route".into())), []);
         assert_eq!(one.after(Duration::from_secs(29)), []);
-        assert_eq!(one.on(print("c")), [Do::Copy]);
-        one.on(copied("c"));
+        assert_eq!(one.on(print("c")), [fetch(NONE)]);
         one.on(Event::Away("no route".into()));
         one.now += Duration::from_secs(60);
         let away = |minutes| View::Away {
@@ -723,16 +731,17 @@ mod tests {
         assert_eq!((one.sync.waiting(), one.view()), (2, away(1)));
         let mut tries = 0;
         for _ in 0..60 {
-            if one.after(Duration::from_secs(60)) == [Do::Copy] {
+            if one.after(Duration::from_secs(60)) == [fetch(NONE)] {
                 tries += 1;
-                one.on(copied("c"));
                 one.on(Event::Away("no route".into()));
             }
         }
         assert!((12..=16).contains(&tries), "{tries}");
-        assert_eq!(one.after(EVERY), [Do::Copy]);
-        one.on(copied("c"));
-        one.on(Event::Sent("m2".into()));
+        assert_eq!(one.after(EVERY), [fetch(NONE)]);
+        one.on(got("m2"));
+        one.on(merged("d", true));
+        one.on(copied("d"));
+        one.on(Event::Sent("m3".into()));
         assert_eq!((one.sync.waiting(), one.view()), (0, View::Fine));
     }
 
@@ -747,15 +756,15 @@ mod tests {
         let memory = Memory::read(&memory.text());
         let mut again = Device::new(memory, "b");
         assert_eq!(again.sync.waiting(), 1);
-        assert_eq!(again.next(), [Do::Copy]);
+        assert_eq!(again.next(), [fetch(NONE)]);
         let mut changed_by_keepassxc = Device::new(Device::level().sync.memory, "x");
         assert_eq!(changed_by_keepassxc.sync.waiting(), 1);
-        assert_eq!(changed_by_keepassxc.next(), [Do::Copy]);
+        assert_eq!(changed_by_keepassxc.next(), [fetch(NONE)]);
     }
 
     #[test]
     fn a_memory_that_cannot_be_read_is_none() {
-        for text in ["", "mark=m1", "mark=m\nprint=a\nvault=v\nwaiting=x"] {
+        for text in ["", "mark=m1", "mark=m\nprint=a\nsent=true\nwaiting=x"] {
             assert_eq!(Memory::read(text), Memory::default());
         }
     }
@@ -783,10 +792,7 @@ mod tests {
         assert_eq!(one.on(Event::Placed("a".into())), []);
         assert_eq!(one.view(), View::Locked);
         one.sees.open = true;
-        assert_eq!(one.next(), [fetch(NONE)]);
-        assert_eq!(one.on(got("m1")), [Do::Merge(None)]);
-        assert_eq!(one.on(merged("a", false)), []);
-        assert_eq!(one.sync.memory.vault, VAULT);
+        assert_eq!(one.next(), [fetch("m1")]);
     }
 
     #[test]
@@ -800,26 +806,22 @@ mod tests {
     #[test]
     fn another_vault_in_the_files_place_is_not_written_over_the_servers() {
         let mut one = Device::level();
-        one.on(print("x"));
-        let other = Event::Copied {
-            print: "x".into(),
-            vault: "another".into(),
-        };
-        assert_eq!(one.on(other), [fetch(NONE)]);
+        assert_eq!(one.on(print("x")), [fetch(NONE)]);
         assert_eq!(one.on(got("m1")), [Do::Merge(None)]);
         assert_eq!(one.on(Event::Unrelated), []);
         assert_eq!(one.view(), View::Unrelated);
+        assert_eq!(one.after(EVERY), [fetch("m1")]);
     }
 
     #[test]
     fn of_two_vaults_that_are_not_the_same_a_person_says_which_to_keep() {
         for _ in 0..2 {
             let mut one = Device::stuck(Event::Unrelated);
-            assert_eq!(one.on(print("b")), [fetch("")]);
+            assert_eq!(one.on(print("b")), [fetch(NONE)]);
             assert_eq!(one.on(got("m2")), [Do::Merge(None)]);
             assert_eq!(one.on(Event::Unrelated), []);
             assert_eq!(one.on(Event::Keep(Side::Here)), [Do::Keep(Side::Here)]);
-            assert_eq!(one.on(Event::Placed(String::new())), [Do::Copy]);
+            assert_eq!(one.on(Event::Placed("b".into())), [Do::Copy]);
             assert_eq!(one.on(copied("b")), [send("m2")]);
         }
         let mut one = Device::stuck(Event::Unrelated);
@@ -868,17 +870,18 @@ mod tests {
     fn a_vault_whose_own_password_was_changed_is_shut() {
         let mut one = Device::level();
         one.on(print("b"));
+        one.on(got("m1"));
         assert_eq!(one.sync.on(Event::Shut, one.now), [Do::Shut]);
         one.sees.open = false;
         assert_eq!((one.next(), one.view()), (vec![], View::Locked));
         one.sees.open = true;
-        assert_eq!(one.next(), [Do::Copy]);
+        assert_eq!(one.next(), [fetch(NONE)]);
     }
 
     #[test]
     fn what_went_wrong_is_said_until_it_goes_well_and_is_not_tried_at_once() {
         let mut one = Device::level();
-        one.on(print("b"));
+        one.saves("b", "m1");
         one.on(copied("b"));
         assert_eq!(one.on(Event::Refused("too large".into())), []);
         assert_eq!(one.view(), View::Trouble("too large".into()));
@@ -892,10 +895,10 @@ mod tests {
     #[test]
     fn a_vault_saved_again_while_it_is_sent_is_sent_again() {
         let mut one = Device::level();
-        one.on(print("b"));
+        one.saves("b", "m1");
         one.on(copied("b"));
         assert_eq!(one.on(print("c")), []);
-        assert_eq!(one.on(Event::Sent("m2".into())), [Do::Copy]);
+        assert_eq!(one.on(Event::Sent("m2".into())), [fetch(NONE)]);
         assert_eq!(one.sync.waiting(), 1);
     }
 }

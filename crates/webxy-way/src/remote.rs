@@ -134,6 +134,9 @@ fn parse(raw: &[u8]) -> Result<Answer, &'static str> {
     let rest = &raw[end + 4..];
     let body = if named("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
         unchunk(rest).ok_or(CUT)?
+    } else if status == 204 && rest.is_empty() {
+        // RFC 9110, 8.6: such an answer says no length.
+        Vec::new()
     } else {
         let length: usize = named("content-length")
             .ok_or("the answer does not say how long it is")?
@@ -188,6 +191,13 @@ mod tests {
 
         assert!(parse(b"SSH-2.0-OpenSSH").is_err());
         assert!(parse(b"SSH-2.0-OpenSSH\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn an_answer_with_nothing_in_it_needs_no_length() {
+        let nothing = parse(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        assert_eq!((nothing.status, nothing.body), (204, Vec::new()));
+        assert!(parse(b"HTTP/1.1 204 No Content\r\n\r\nabc").is_err());
     }
 
     #[test]

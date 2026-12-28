@@ -81,13 +81,11 @@ impl Op {
 fn read_sync(line: &str) -> Event {
     let said: Value = serde_json::from_str(line).unwrap_or_default();
     let text = |name: &str| said[name].as_str().map(str::to_owned);
-    if let (Some(print), Some(vault)) = (text("copied"), text("vault")) {
-        return Event::Copied { print, vault };
+    if let Some(print) = text("copied") {
+        return Event::Copied(print);
     }
-    if let (Some(print), Some(vault), Some(more)) =
-        (text("merged"), text("vault"), said["more"].as_bool())
-    {
-        return Event::Merged { print, vault, more };
+    if let (Some(print), Some(more)) = (text("merged"), said["more"].as_bool()) {
+        return Event::Merged { print, more };
     }
     for (name, event) in [
         ("other_key", Event::OtherKey),
@@ -226,20 +224,12 @@ mod tests {
 
     #[test]
     fn what_the_core_says_of_a_copy_is_read_whole_or_it_failed() {
-        let vault = || "v".to_owned();
         for (said, event) in [
+            (r#"{"copied":"p"}"#, Event::Copied("p".into())),
             (
-                r#"{"copied":"p","vault":"v"}"#,
-                Event::Copied {
-                    print: "p".into(),
-                    vault: vault(),
-                },
-            ),
-            (
-                r#"{"merged":"p","vault":"v","more":true}"#,
+                r#"{"merged":"p","more":true}"#,
                 Event::Merged {
                     print: "p".into(),
-                    vault: vault(),
                     more: true,
                 },
             ),
@@ -250,12 +240,7 @@ mod tests {
         ] {
             assert_eq!(read_sync(said), event);
         }
-        for odd in [
-            "",
-            "{}",
-            r#"{"copied":"p"}"#,
-            r#"{"merged":"p","vault":"v"}"#,
-        ] {
+        for odd in ["", "{}", r#"{"copied":1}"#, r#"{"merged":"p"}"#] {
             assert!(matches!(read_sync(odd), Event::Failed(_)), "{odd}");
         }
     }

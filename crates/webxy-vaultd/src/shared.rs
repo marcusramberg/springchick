@@ -162,7 +162,13 @@ impl Shared {
                         let _ = self.jobs.send(Job::Send { base });
                     }
                     Do::Install => events.push(self.placed(None)),
-                    Do::Keep(side) => events.push(self.placed(Some(side))),
+                    Do::Keep(side) => {
+                        let placed = self.placed(Some(side));
+                        if matches!((side, &placed), (Side::There, Event::Placed(_))) {
+                            let _ = core.send(Op::Forget);
+                        }
+                        events.push(placed);
+                    }
                     Do::Shut => shuts = true,
                     Do::Remember(memory) => {
                         if let Err(why) = self.remember(&memory) {

@@ -72,12 +72,12 @@ fn changes(waiting: u32) -> Option<String> {
     }
 }
 
-fn since(minutes: u64) -> String {
+fn lasting(minutes: u64) -> String {
     match minutes {
-        0..2 => "just now".into(),
-        2..120 => format!("{minutes} minutes ago"),
-        120..2880 => format!("{} hours ago", minutes / 60),
-        _ => format!("{} days ago", minutes / 1440),
+        0..2 => String::new(),
+        2..120 => format!(" for {minutes} minutes"),
+        120..2880 => format!(" for {} hours", minutes / 60),
+        _ => format!(" for {} days", minutes / 1440),
     }
 }
 
@@ -95,10 +95,10 @@ pub fn server(shown: &Shown) -> Model<()> {
         View::Sending => ("sending…".into(), Some(Tone::Progress)),
         View::Merging => ("merging…".into(), Some(Tone::Progress)),
         View::Away { minutes, why } => (
-            format!("no answer, tried since {}: {}", since(*minutes), plain(why)),
+            format!("no answer{}: {}", lasting(*minutes), plain(why)),
             Some(Tone::Attention),
         ),
-        View::Trouble(why) => (plain(why), Some(Tone::Failed)),
+        View::Trouble(why) => (why.clone(), Some(Tone::Failed)),
         View::OtherKey { .. } => (
             "The vault there has another password.".into(),
             Some(Tone::Attention),
@@ -112,7 +112,7 @@ pub fn server(shown: &Shown) -> Model<()> {
     };
     let says = match changes(*waiting) {
         Some(changes) if *view == View::Fine => changes,
-        Some(changes) => format!("{changes}. {says}"),
+        Some(changes) => format!("{changes}: {says}"),
         None => says,
     };
     let prompt = match view {
@@ -334,11 +334,11 @@ mod tests {
         for (view, waiting, says) in [
             (View::Fine, 0, "up to date"),
             (View::Fine, 1, "1 change waits"),
-            (away(), 0, "no answer, tried since 25 minutes ago: no route"),
+            (away(), 0, "no answer for 25 minutes: no route"),
             (
                 away(),
                 3,
-                "3 changes wait. no answer, tried since 25 minutes ago: no route",
+                "3 changes wait: no answer for 25 minutes: no route",
             ),
             (View::Locked, 0, "not asked until the vault is open"),
         ] {

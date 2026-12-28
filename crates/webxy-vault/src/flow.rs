@@ -527,14 +527,12 @@ impl Flow {
     /// Its key opens the vault no more.
     pub fn shut(&mut self) -> Vec<Do> {
         self.offer = None;
-        let mut out = self.end(Some((
+        self.open = false;
+        self.end(Some((
             NOT_ALLOWED,
             "The vault has another password now.",
             true,
-        )));
-        self.open = false;
-        out.push(Do::Forget);
-        out
+        )))
     }
 
     /// The screen was asked to lock and nothing said that it did, so nothing

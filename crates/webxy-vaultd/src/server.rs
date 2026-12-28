@@ -18,6 +18,8 @@ use webxy_way::{device, private, Pin};
 
 /// Where the proxy keeps its state, from the home there.
 const STATE: &str = ".local/state/webxy";
+/// The label of a session made for this, which ends once it is empty.
+const OURS: &str = "webxy-vaultd";
 const STARTS: Duration = Duration::from_secs(20);
 const ENDS: Duration = Duration::from_secs(3);
 /// A save is often followed by another.
@@ -60,6 +62,7 @@ impl Files {
     }
 }
 
+#[derive(Clone)]
 struct Rex {
     program: String,
     server: String,
@@ -76,10 +79,11 @@ fn why(stderr: &[u8]) -> String {
 }
 
 /// A session that is there, for the forward to be in.
-fn session(listed: &str) -> Option<String> {
+fn session(listed: &str) -> Option<(String, bool)> {
     let all: Value = serde_json::from_str(listed).ok()?;
     let all = all.as_array().or_else(|| all["sessions"].as_array())?;
-    all.iter().find_map(named)
+    all.iter()
+        .find_map(|one| Some((named(one)?, one["label"] == OURS)))
 }
 
 fn named(session: &Value) -> Option<String> {
@@ -113,26 +117,54 @@ impl Rex {
         Ok(String::from_utf8_lossy(&did.stdout).into_owned())
     }
 
-    fn session(&self) -> Result<String, String> {
-        if let Some(id) = session(&self.ask(&["ls", "--json"])?) {
-            return Ok(id);
+    /// Rex copies and forwards by way of a session only.
+    fn session(&self) -> Result<Place, String> {
+        let place = |id, ours| Place {
+            rex: self.clone(),
+            id,
+            ours,
+        };
+        if let Some((id, ours)) = session(&self.ask(&["ls", "--json"])?) {
+            return Ok(place(id, ours));
         }
-        let label = json!({ "label": "vault" }).to_string();
+        let label = json!({ "label": OURS }).to_string();
         let made = self.ask(&["api", "call", "session.create", &label])?;
         let made: Value = serde_json::from_str(&made).unwrap_or_default();
         named(&made)
             .or_else(|| named(&made["session"]))
+            .map(|id| place(id, true))
             .ok_or_else(|| "rex did not say which session it made".to_owned())
+    }
+}
+
+struct Place {
+    rex: Rex,
+    id: String,
+    ours: bool,
+}
+
+/// Somebody may have opened something in it since.
+fn is_empty(blocks: &str) -> bool {
+    let all: Value = serde_json::from_str(blocks).unwrap_or_default();
+    let all = all.as_array().or_else(|| all["blocks"].as_array());
+    all.is_some_and(Vec::is_empty)
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let blocks = || self.rex.ask(&["block", "ls", "--json", "-s", &self.id]);
+        if self.ours && blocks().is_ok_and(|blocks| is_empty(&blocks)) {
+            let _ = self.rex.ask(&["kill", &self.id]);
+        }
     }
 }
 
 struct Forward(Child);
 
 impl Forward {
-    fn open(rex: &Rex, port: u16) -> Result<(Self, String), String> {
-        let session = rex.session()?;
+    fn open(rex: &Rex, session: &str, port: u16) -> Result<(Self, String), String> {
         let to = format!("127.0.0.1:{port}");
-        let words = ["forward", "open", "--url-only", "--session", &session, &to];
+        let words = ["forward", "open", "--url-only", "--session", session, &to];
         let child = rex.command(&words).stdout(Stdio::piped()).spawn();
         let mut forward = Self(child.map_err(|e| format!("{}: {e}", rex.program))?);
         let (said, hears) = mpsc::channel();
@@ -172,7 +204,9 @@ impl Drop for Forward {
 
 struct Way {
     proxy: Proxy,
+    // Dropped in this order: the session is left empty first.
     forward: Option<Forward>,
+    _place: Option<Place>,
 }
 
 struct Server {
@@ -215,6 +249,7 @@ impl Server {
             return Ok(Way {
                 proxy: proxy(address, pin, token),
                 forward: None,
+                _place: None,
             });
         }
         let kept = self.files.pin();
@@ -224,6 +259,7 @@ impl Server {
                 .ok_or("a path that is not text")
         };
         let _ = fs::remove_file(&kept);
+        let place = self.rex.session()?;
         self.rex.ask(&[
             "cp",
             &format!(":{STATE}/{}", webxy_state::PIN),
@@ -234,10 +270,11 @@ impl Server {
             let words = ["cp", &path(from)?, &format!(":{to}")];
             self.rex.ask(&words).map(drop)
         })?;
-        let (forward, address) = Forward::open(&self.rex, self.port)?;
+        let (forward, address) = Forward::open(&self.rex, &place.id, self.port)?;
         Ok(Way {
             proxy: proxy(address, pin, token),
             forward: Some(forward),
+            _place: Some(place),
         })
     }
 
@@ -254,7 +291,11 @@ impl Server {
             self.way = None;
         }
         let way = self.reach()?;
-        let answer = way.proxy.ask(method, &path, body, PATIENCE)?;
+        let answer = way.proxy.ask(method, &path, body, PATIENCE);
+        let answer = answer.map_err(|why| {
+            eprintln!("webxy-vaultd: {}: {why}", self.rex.server);
+            "its webxy-proxy does not answer".to_owned()
+        })?;
         self.way = Some(way);
         Ok(answer)
     }
@@ -263,9 +304,11 @@ impl Server {
         let server = &self.rex.server;
         match answer.status {
             407 => {
-                let pin = self.way.as_ref().map(|way| way.proxy.pin);
-                let shut = pin.map(|pin| device::shut_out(&self.here, &pin));
-                Event::Refused(format!("{server}: {}", shut.unwrap_or_default()))
+                if let Some(way) = &self.way {
+                    let shut = device::shut_out(&self.here, &way.proxy.pin);
+                    eprintln!("webxy-vaultd: {server}: {shut}");
+                }
+                Event::Refused(format!("{server} removed this device."))
             }
             404 => Event::Refused(format!(
                 "The webxy-proxy on {server} is too old to keep a vault. Update it."
@@ -357,9 +400,19 @@ mod tests {
     fn a_session_that_is_there_is_used() {
         let id = "session:7c9e6679-7425-40de-944b-e07fc1f90ae7";
         let listed = format!(r#"{{"sessions":[{{"session_id":"{id}","label":"fox"}}]}}"#);
-        assert_eq!(session(&listed).as_deref(), Some(id));
+        assert_eq!(session(&listed), Some((id.to_owned(), false)));
+        let ours = listed.replace("fox", OURS);
+        assert_eq!(session(&ours), Some((id.to_owned(), true)));
         for none in ["", "[]", "{}", r#"{"sessions":[{"session_id":"block:1"}]}"#] {
             assert_eq!(session(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_session_is_ended_only_when_nothing_is_known_to_be_in_it() {
+        assert!(is_empty("[]") && is_empty(r#"{"blocks":[]}"#));
+        for held in ["", "{}", r#"[{"block_id":"block:1"}]"#] {
+            assert!(!is_empty(held), "{held}");
         }
     }
 

@@ -321,7 +321,7 @@ def rekeyed(folder):
     two.add("Shop", "s")
     rekey(one, "second")
     check("the core notices that its vault has another password", one.ask("copy", to=shared) == {"shut": True})
-    check("and says so of a merge too", one.merge(shared) == {"shut": True})
+    check("and lets the one it had go", one.merge(shared) == {"error": "the vault is locked"})
     one.ask("unlock", password="second")
     one.send(shared)
     before = two.now()
@@ -335,6 +335,13 @@ def rekeyed(folder):
     check("and the core has it from then on", not one.merge(shared)["more"] and set(one.passwords()) == {"Bank", "Shop"})
 
     rekey(two, "third")
+    two.ask("unlock", password="third")
+    apart = two.vault + ".apart"
+    shutil.copy(two.vault, apart)
+    got = two.merge(shared)
+    check("whoever changed the password is not asked for the one before", "merged" in got and got["more"], got)
+    shutil.copy(apart, two.vault)
+    two.ask("forget")
     two.ask("unlock", password="third")
     got = two.merge(shared)
     check("a copy with the older password asks as well", got == {"other_key": True}, got)

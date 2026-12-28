@@ -38,11 +38,6 @@ namespace
     }
 
     // Of the file `db` was read from or saved to, even if it was replaced since.
-    QString idOf(const Database& db)
-    {
-        return QString::fromLatin1(db.rootGroup()->uuid().toRfc4122().toHex());
-    }
-
     QString printOf(const Database& db, const QString& vault)
     {
         const auto now = start(vault);
@@ -373,7 +368,7 @@ QJsonObject Shared::copy(const QString& vault, const QSharedPointer<CompositeKey
     if (!db.saveAs(to, Database::Atomic, QString(), &why)) {
         return failed("the copy to send was not made: " + why);
     }
-    return {{"copied", from}, {"vault", idOf(db)}};
+    return {{"copied", from}};
 }
 
 QJsonObject Shared::merge(const QString& vault,
@@ -426,6 +421,5 @@ QJsonObject Shared::merge(const QString& vault,
     if (rekey) {
         key = other;
     }
-    const bool more = (other && !rekey) || lacks(shared, db);
-    return {{"merged", printOf(db, vault)}, {"vault", idOf(db)}, {"more", more}};
+    return {{"merged", printOf(db, vault)}, {"more", (other && !rekey) || lacks(shared, db)}};
 }
