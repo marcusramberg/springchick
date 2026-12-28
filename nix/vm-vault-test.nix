@@ -53,12 +53,14 @@ mkTest {
         machine.fail(tester(f"head -c1 /proc/{pid}/environ"))
 
     machine.succeed("test -e /run/current-system/sw/share/applications/pwdxy-window.desktop")
-    said = machine.fail(tester("pwdxy show nothing 2>&1"))
-    assert "turned away" not in said, said
+    # A locked vault is asked for in the drawer, where nobody answers.
+    machine.fail(tester("timeout 3 pwdxy show nothing"))
+    journal = machine.succeed("journalctl -b _SYSTEMD_USER_UNIT=webxy-vaultd.service")
+    assert journal.count("turned away") == 2, journal
 
     # The window is the agent's child, and outlives it.
     machine.succeed(f"{IPC} open pwdxy-window")
-    WINDOW = "pgrep -f '[p]wdxy-window-wrapped --connected'"
+    WINDOW = "pgrep -f 'pwdxy-windo[w] --connected'"
     machine.wait_until_succeeds(WINDOW, timeout=30)
     machine.wait_until_succeeds(f"{IPC} windows | grep -q Passwords", timeout=30)
     pid = machine.succeed(WINDOW).strip()
