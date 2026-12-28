@@ -2,12 +2,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use sc_controls_model::{
-    ExposeSecret, Model, Prompt, PromptKind, Row, SecretString, Section, Status, Tone,
+    ExposeSecret, Model, Prompt, PromptKind, Row, Scope, SecretString, Section, Status, Tone, Verb,
 };
 use sc_controls_server::{Publisher, Server, Tool};
 use webxy_vault::flow::{About, Asks, Event, Purpose, Question, Trouble};
 use webxy_vault::names::{plain, short_host};
 use webxy_vault::secret::Secret;
+use webxy_vault::sync::{self, Side, View};
 use webxy_vault::wire::Kind;
 
 use crate::{door, Input};
@@ -50,6 +51,113 @@ fn asks_about(about: &About) -> (Row, &'static str) {
         ..Row::default()
     };
     (row, enter)
+}
+
+const SERVER: &str = "server";
+const MINE: &str = "keep-mine";
+const THEIRS: &str = "keep-theirs";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub server: String,
+    pub view: View,
+    pub waiting: u32,
+}
+
+fn changes(waiting: u32) -> Option<String> {
+    match waiting {
+        0 => None,
+        1 => Some("1 change waits".into()),
+        many => Some(format!("{many} changes wait")),
+    }
+}
+
+fn since(minutes: u64) -> String {
+    match minutes {
+        0..2 => "just now".into(),
+        2..120 => format!("{minutes} minutes ago"),
+        120..2880 => format!("{} hours ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
+/// The vault and the server's copy of it.
+pub fn server(shown: &Shown) -> Model<()> {
+    let Shown {
+        server,
+        view,
+        waiting,
+    } = shown;
+    let (says, tone) = match view {
+        View::Fine => ("up to date".into(), None),
+        View::Locked => ("not asked until the vault is open".into(), None),
+        View::NoVault => ("no vault here or there yet".into(), Some(Tone::Attention)),
+        View::Sending => ("sending…".into(), Some(Tone::Progress)),
+        View::Merging => ("merging…".into(), Some(Tone::Progress)),
+        View::Away { minutes, why } => (
+            format!("no answer, tried since {}: {}", since(*minutes), plain(why)),
+            Some(Tone::Attention),
+        ),
+        View::Trouble(why) => (plain(why), Some(Tone::Failed)),
+        View::OtherKey { .. } => (
+            "The vault there has another password.".into(),
+            Some(Tone::Attention),
+        ),
+        View::Unrelated => (
+            "The vault there is not this one. Keep one of them: the other stays as a file \
+             beside it."
+                .into(),
+            Some(Tone::Attention),
+        ),
+    };
+    let says = match changes(*waiting) {
+        Some(changes) if *view == View::Fine => changes,
+        Some(changes) => format!("{changes}. {says}"),
+        None => says,
+    };
+    let prompt = match view {
+        View::OtherKey {
+            checking: false,
+            wrongs,
+            barred,
+        } => Some(Prompt {
+            row: SERVER.into(),
+            label: format!("Vault password on {server}"),
+            secret: true,
+            enter: Some("merge".into()),
+            error: match (barred, wrongs) {
+                (true, _) => Some("Five wrong passwords. Wait a minute.".into()),
+                (false, 0) => None,
+                (false, _) => Some("That password is wrong.".into()),
+            },
+            ..Prompt::default()
+        }),
+        _ => None,
+    };
+    let verbs = match view {
+        View::Unrelated => vec![
+            Verb::new(MINE, "m", "keep this one", Scope::Row),
+            Verb::new(THEIRS, "t", &format!("keep {server}'s"), Scope::Row),
+        ],
+        _ => Vec::new(),
+    };
+    Model {
+        title: TITLE.into(),
+        sections: vec![Section {
+            rows: vec![Row {
+                id: SERVER.into(),
+                name: server.clone(),
+                sub: Some(says),
+                tone,
+                verbs: verbs.iter().map(|verb| verb.id.clone()).collect(),
+                ..Row::default()
+            }],
+            ..Section::default()
+        }],
+        verbs,
+        prompt,
+        ..Model::default()
+    }
 }
 
 /// springchick closes a drawer whose tool has nothing to show.
@@ -123,9 +231,21 @@ impl Drawer {
 }
 
 impl Tool for Drawer {
-    fn act(&self, _: Option<&str>, _: &str) {}
+    fn act(&self, _: Option<&str>, verb: &str) {
+        let side = match verb {
+            MINE => Side::Here,
+            THEIRS => Side::There,
+            _ => return,
+        };
+        let _ = self.0.send(Input::Sync(sync::Event::Keep(side)));
+    }
 
     fn answer(&self, row: &str, text: SecretString) {
+        if row == SERVER {
+            let password = Secret::new(text.expose_secret());
+            let _ = self.0.send(Input::Sync(sync::Event::Typed(password)));
+            return;
+        }
         self.send(row, |id| {
             Event::Typed(id, Secret::new(text.expose_secret()))
         });
@@ -194,6 +314,77 @@ mod tests {
             let prompt = shown.prompt.unwrap();
             assert_eq!((prompt.kind, prompt.label.as_str()), (kind, label));
             assert!(prompt.secret && prompt.row == "7" && prompt.error.is_none());
+        }
+    }
+
+    fn shown(view: View, waiting: u32) -> Model<()> {
+        server(&Shown {
+            server: "fox".into(),
+            view,
+            waiting,
+        })
+    }
+
+    #[test]
+    fn the_drawer_says_how_many_changes_wait_and_since_when_the_server_is_away() {
+        let away = || View::Away {
+            minutes: 25,
+            why: "no route".into(),
+        };
+        for (view, waiting, says) in [
+            (View::Fine, 0, "up to date"),
+            (View::Fine, 1, "1 change waits"),
+            (away(), 0, "no answer, tried since 25 minutes ago: no route"),
+            (
+                away(),
+                3,
+                "3 changes wait. no answer, tried since 25 minutes ago: no route",
+            ),
+            (View::Locked, 0, "not asked until the vault is open"),
+        ] {
+            let model = shown(view, waiting);
+            let row = model.rows().next().unwrap();
+            assert_eq!((row.name.as_str(), row.sub.as_deref()), ("fox", Some(says)));
+            assert!(model.prompt.is_none() && model.verbs.is_empty() && model.absent.is_none());
+        }
+    }
+
+    #[test]
+    fn the_servers_password_is_asked_for_in_dots_and_never_while_one_is_tried() {
+        let asks = |checking, wrongs, barred| {
+            let view = View::OtherKey {
+                checking,
+                wrongs,
+                barred,
+            };
+            shown(view, 0).prompt
+        };
+        let first = asks(false, 0, false).unwrap();
+        assert!(first.secret && first.error.is_none() && first.label.contains("fox"));
+        assert!(asks(true, 0, false).is_none());
+        assert_eq!(
+            asks(false, 1, false).unwrap().error.as_deref(),
+            Some("That password is wrong.")
+        );
+        assert_eq!(
+            asks(false, 5, true).unwrap().error.as_deref(),
+            Some("Five wrong passwords. Wait a minute.")
+        );
+    }
+
+    #[test]
+    fn of_two_vaults_the_drawer_says_which_is_kept_by_what_is_pressed() {
+        let model = shown(View::Unrelated, 0);
+        let verbs: Vec<_> = model.verbs.iter().map(|v| (&*v.id, &*v.label)).collect();
+        assert_eq!(verbs, [(MINE, "keep this one"), (THEIRS, "keep fox's")]);
+        assert_eq!(model.rows().next().unwrap().verbs, [MINE, THEIRS]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (verb, side) in [(MINE, Side::Here), (THEIRS, Side::There)] {
+            Drawer(tx.clone()).act(Some(SERVER), verb);
+            let Ok(Input::Sync(sync::Event::Keep(kept))) = rx.try_recv() else {
+                panic!("{verb} did nothing");
+            };
+            assert_eq!(kept, side);
         }
     }
 

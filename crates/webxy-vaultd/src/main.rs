@@ -4,12 +4,14 @@ mod core;
 mod door;
 mod drawer;
 mod screen;
+mod server;
+mod shared;
 mod touch;
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
@@ -19,15 +21,19 @@ use rustix::process::{set_dumpable_behavior, DumpableBehavior};
 use rustix::time::{clock_gettime, ClockId};
 use sc_fingerprint::verify;
 use screen::Heard;
+use shared::Shared;
 use webxy_vault::flow::{Client, Do, Event, Flow, Now, Screen, Sensor};
-use webxy_vault::wire;
+use webxy_vault::{sync, wire};
 
 const USAGE: &str = "\
 webxy-vaultd: keeps a KeePassXC vault for webxy's passkeys
 
-  webxy-vaultd --vault FILE.kdbx [--core PROGRAM] [--pin]
+  webxy-vaultd --vault FILE.kdbx [--server HOST] [--core PROGRAM] [--pin]
 
   --vault    the vault to use
+  --server   the machine whose webxy-proxy keeps a copy that your other devices
+             share, as Rex knows it. With no vault here, this one starts as
+             that copy
   --core     the program that opens it (default: webxy-vault-core beside this one)
   --pin      offer to set a PIN without a touchscreen too
 
@@ -44,22 +50,25 @@ enum Input {
     Came(UnixStream),
     Flow(Event),
     Screen(Heard),
+    Sync(sync::Event),
     CoreEnded,
 }
 
 struct Args {
     vault: PathBuf,
+    server: Option<String>,
     core: Option<PathBuf>,
     pin: bool,
 }
 
 fn args() -> Result<Args, String> {
-    let (mut vault, mut core, mut pin) = (None, None, false);
+    let (mut vault, mut core, mut server, mut pin) = (None, None, None, false);
     let mut given = std::env::args_os().skip(1);
     while let Some(name) = given.next() {
         let slot = match name.to_str() {
             Some("--vault") => &mut vault,
             Some("--core") => &mut core,
+            Some("--server") => &mut server,
             Some("--pin") => {
                 pin = true;
                 continue;
@@ -70,8 +79,13 @@ fn args() -> Result<Args, String> {
         let value = given.next().ok_or("an option is missing its value")?;
         *slot = Some(PathBuf::from(value));
     }
+    let named = |server: PathBuf| match server.into_os_string().into_string() {
+        Ok(name) if !name.is_empty() && !name.starts_with('-') => Ok(name),
+        _ => Err("--server is not the name of a machine"),
+    };
     Ok(Args {
         vault: vault.ok_or("--vault is missing")?,
+        server: server.map(named).transpose()?,
         core,
         pin,
     })
@@ -115,12 +129,31 @@ fn now() -> Now {
     Now::new(now.tv_sec as u64, now.tv_nsec as u32)
 }
 
-fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
+/// With a server the vault may be yet to come from it.
+fn placed(vault: &Path, may_lack: bool) -> Result<PathBuf, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", vault.display());
+    match vault.canonicalize() {
+        Err(why) if may_lack && why.kind() == std::io::ErrorKind::NotFound => {}
+        found => return found.map_err(fail),
+    }
+    let name = vault.file_name().ok_or("--vault is not a file")?;
+    let dir = vault.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let dir = dir.unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    Ok(dir.canonicalize().map_err(fail)?.join(name))
+}
+
+fn serve(
+    Args {
+        vault,
+        server,
+        core,
+        pin,
+    }: Args,
+) -> Result<(), String> {
     let agent = std::env::current_exe().map_err(|e| format!("/proc/self/exe: {e}"))?;
     let core = core.unwrap_or_else(|| agent.with_file_name("webxy-vault-core"));
-    let vault = vault
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", vault.display()))?;
+    let vault = placed(&vault, server.is_some())?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("$XDG_RUNTIME_DIR is not set")?;
     let door = door::listen(&PathBuf::from(runtime))?;
 
@@ -128,15 +161,29 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
     let back = tx.clone();
     let ask = core::start(&core, &vault, move |answer| {
         let _ = back.send(match answer {
-            Some(answer) => Input::Flow(Event::Core(answer)),
-            None => Input::CoreEnded,
+            core::Said::Flow(answer) => Input::Flow(Event::Core(answer)),
+            core::Said::Sync(event) => Input::Sync(event),
+            core::Said::Ended => Input::CoreEnded,
         });
     })
     .map_err(|e| format!("{}: {e}", core.display()))?;
 
     let publisher = drawer::serve(agent.clone(), tx.clone())
         .map_err(|e| format!("the drawer's socket: {e}"))?;
+    let mut shared = match server {
+        None => None,
+        Some(server) => {
+            let here = webxy_state::dir();
+            let files = server::Files::at(&here)?;
+            let back = tx.clone();
+            let jobs = server::start(server.clone(), here, files.clone(), move |event| {
+                let _ = back.send(Input::Sync(event));
+            });
+            Some(Shared::new(server, vault, files, jobs))
+        }
+    };
     let mut asked = None;
+    let mut showed = None;
 
     let (heard, hears) = mpsc::channel();
     screen::watch(heard);
@@ -167,6 +214,7 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
         };
         let now = now();
         let mut todo = Vec::new();
+        let mut synced = None;
         if doubt.is_some_and(|until| now >= until) {
             doubt = None;
             todo.extend(flow.distrust_screen());
@@ -174,6 +222,7 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
         }
         match input {
             None => todo.extend(flow.on(Event::Tick, now)),
+            Some(Input::Sync(event)) => synced = Some(event),
             Some(Input::CoreEnded) => {
                 return Err(format!("{} ended", core.display()));
             }
@@ -227,11 +276,25 @@ fn serve(Args { vault, core, pin }: Args) -> Result<(), String> {
                 todo.extend(flow.on(event, now));
             }
         }
+        let sees = flow.sees(now);
+        if let Some(shared) = &mut shared {
+            if shared.on(synced, sees, now, &ask) {
+                todo.extend(flow.shut());
+            }
+        }
         // Before the drawer opens on it.
         let question = flow.question();
         if question != asked {
             publisher.publish(Some(&drawer::model(question.as_ref())));
             asked = question;
+            showed = None;
+        }
+        if let (Some(shared), None) = (&shared, &asked) {
+            let shown = shared.shown(flow.sees(now), now);
+            if showed.as_ref() != Some(&shown) {
+                publisher.publish(Some(&drawer::server(&shown)));
+                showed = Some(shown);
+            }
         }
         for one in todo {
             let op = match one {

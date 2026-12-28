@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """check_merge.py WEBXY_VAULT_CORE KEEPASSXC_CLI [SEED]: one vault on several devices, by way of a server."""
-import json, os, random, shutil, subprocess, sys, tempfile, time
+import base64, hashlib, json, os, random, shutil, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 CORE, CLI = sys.argv[1:3]
 SEED = int(sys.argv[3]) if len(sys.argv) > 3 else 7
@@ -57,6 +58,10 @@ class Device:
     def rm(self, name):
         self.cli("rm", self.vault, name)
 
+    def print(self):
+        with open(self.vault, "rb") as file:
+            return hashlib.sha256(file.read(1024)).hexdigest()
+
     def merge(self, shared, **more):
         return self.ask("merge", **{"from": shared}, **more)
 
@@ -88,19 +93,26 @@ class Device:
             return file.read()
 
 
+def when(text):
+    """Seconds, however this kdbx version writes them."""
+    if text.endswith("Z"):
+        return int(datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+    return int.from_bytes(base64.b64decode(text), "little") - 62135596800
+
+
 class Read:
     def __init__(self, text):
         self.text, root = text, ET.fromstring(text)
         self.meta, top = root.find("Meta"), root.find("Root")
         self.bin = self.meta.findtext("RecycleBinUUID")
-        self.gone = {d.findtext("UUID"): d.findtext("DeletionTime") for d in top.iter("DeletedObject")}
-        self.entries, self.groups = {}, {}
+        self.gone = {d.findtext("UUID"): when(d.findtext("DeletionTime")) for d in top.iter("DeletedObject")}
+        self.entries, self.groups, self.moved = {}, {}, {}
         self.walk(top.find("Group"), None)
 
     @staticmethod
     def one(entry):
         strings = {s.findtext("Key"): s.findtext("Value") or "" for s in entry.findall("String")}
-        return entry.findtext("Times/LastModificationTime"), tuple(sorted(strings.items()))
+        return when(entry.findtext("Times/LastModificationTime")), tuple(sorted(strings.items()))
 
     def walk(self, group, above):
         at = group.findtext("UUID")
@@ -108,17 +120,18 @@ class Read:
             self.groups[at] = (above, group.findtext("Name"))
         for entry in group.findall("Entry"):
             history = tuple(sorted(self.one(old) for old in entry.findall("History/Entry")))
+            self.moved[entry.findtext("UUID")] = when(entry.findtext("Times/LocationChanged"))
             self.entries[entry.findtext("UUID")] = (at, self.one(entry), history)
         for child in group.findall("Group"):
             self.walk(child, at)
 
     def same(self):
-        return self.entries, self.groups, self.gone, self.bin
+        return self.entries, self.groups, self.gone, self.moved, self.bin
 
     def but(self, other):
         """What is not the same in `other`."""
         apart = []
-        for name, mine, theirs in zip(("entry", "group", "gone"), self.same(), other.same()):
+        for name, mine, theirs in zip(("entry", "group", "gone", "moved"), self.same(), other.same()):
             for one in mine.keys() | theirs.keys():
                 if mine.get(one) != theirs.get(one):
                     apart.append((name, one, mine.get(one), theirs.get(one)))
@@ -155,7 +168,7 @@ def added(folder):
     got = [one.merge(shared), two.merge(shared)]
     check("a merge with nothing new writes nothing and has nothing to send",
           before == [one.now(), two.now()] and not any(g["more"] for g in got), got)
-    prints = [d.ask("print")["print"] for d in (one, two)]
+    prints = [d.print() for d in (one, two)]
     check("a merge says which file it left", prints == [g["merged"] for g in got], (prints, got))
 
 
@@ -264,9 +277,9 @@ def pins(folder):
     one, _, shared = pair(folder)
     if "error" in one.ask("set_pin", pin="246810"):
         return print("no /etc/machine-id here, so the PIN is not tried")
-    before = one.ask("print")
+    before = one.print()
     got = one.send(shared)
-    check("the copy says which file it is of", got["copied"] == before["print"], got)
+    check("the copy says which file it is of", got["copied"] == before, got)
     check("a copy to send has no PIN", "webxy-vault pin" in one.read().text and "webxy-vault pin" not in one.read(shared).text)
     two = Device(folder, "three", shared)
     two.add("Shop", "s")
@@ -363,8 +376,15 @@ def strolls(folder):
         elif groups:
             device.cli("rmdir", device.vault, rng.choice(groups), ok=False)
 
+    # KeePassXC takes two versions of one second for one, so no device saves
+    # twice in a second. Two devices do.
+    acted = {}
     for _ in range(26):
-        act(rng.choice(devices))
+        device = rng.choice(devices)
+        while int(time.time()) <= acted.get(device.name, 0):
+            time.sleep(0.05)
+        act(device)
+        acted[device.name] = int(time.time())
         if rng.random() < 0.3:
             rng.choice(devices).sync(shared)
     for _ in range(2):

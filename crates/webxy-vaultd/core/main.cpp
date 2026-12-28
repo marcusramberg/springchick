@@ -100,9 +100,6 @@ namespace
             if (op == "save") {
                 return save(asked);
             }
-            if (op == "print") {
-                return {{"print", Shared::print(m_vault)}};
-            }
             if (op == "copy") {
                 return m_key ? Shared::copy(m_vault, m_key, asked["to"].toString()) : error("the vault is locked");
             }

@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 webxy-vault = { path = "../webxy-vault" }
+webxy-state = { path = "../webxy-state" }
+webxy-way = { path = "../webxy-way" }
 sc-controls-model = { path = "../sc-controls-model" }
 sc-controls-server = { path = "../sc-controls-server" }
 sc-ipc = { path = "../sc-ipc" }

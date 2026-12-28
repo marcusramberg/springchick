@@ -12,9 +12,6 @@ namespace Shared
     // Each device's PIN is in its own copy, under a name that begins so.
     extern const QString PIN;
 
-    // Which file it is, without opening it. Empty when there is none.
-    QString print(const QString& vault);
-
     // The vault without its PINs, at `to`, to be sent.
     QJsonObject copy(const QString& vault, const QSharedPointer<CompositeKey>& key, const QString& to);
 

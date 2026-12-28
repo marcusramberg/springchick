@@ -5442,7 +5442,9 @@ dependencies = [
  "sc-fingerprint",
  "sc-ipc",
  "serde_json",
+ "webxy-state",
  "webxy-vault",
+ "webxy-way",
 ]
 
 [[package]]

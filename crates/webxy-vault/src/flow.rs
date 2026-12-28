@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::names::host;
 use crate::refusal::{dom_name, NOT_ALLOWED};
 use crate::secret::Secret;
+use crate::sync::Sees;
 pub use crate::wire::Purpose;
 use crate::wire::{Account, Ask, Finger, Kind, Login, Said, Told};
 
@@ -513,6 +514,27 @@ impl Flow {
             trouble: request.trouble,
             checking: request.waits_for_core(),
         })
+    }
+
+    pub fn sees(&self, now: Now) -> Sees {
+        Sees {
+            open: self.open && !self.locked(now),
+            screen: self.screen == Screen::Open,
+            idle: self.request.is_none() && self.offer.is_none() && self.owed.is_empty(),
+        }
+    }
+
+    /// Its key opens the vault no more.
+    pub fn shut(&mut self) -> Vec<Do> {
+        self.offer = None;
+        let mut out = self.end(Some((
+            NOT_ALLOWED,
+            "The vault has another password now.",
+            true,
+        )));
+        self.open = false;
+        out.push(Do::Forget);
+        out
     }
 
     /// The screen was asked to lock and nothing said that it did, so nothing

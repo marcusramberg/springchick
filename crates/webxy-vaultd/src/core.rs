@@ -1,5 +1,5 @@
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::thread;
 use serde_json::{json, Value};
 use webxy_vault::flow::Answer;
 use webxy_vault::secret::Secret;
+use webxy_vault::sync::Event;
 use webxy_vault::wire::{Account, Ask, Login};
 
 pub enum Op {
@@ -17,11 +18,25 @@ pub enum Op {
     Find(Ask),
     Finish(String),
     Logins(String),
-    Login { origin: String, id: String },
+    Login {
+        origin: String,
+        id: String,
+    },
     Compare(Login),
     Save(Login, Option<String>),
     Drop,
     Forget,
+    /// The vault as it is sent, to a file.
+    Copy(PathBuf),
+    /// Of a file into the vault, with its password where that is another.
+    Merge(PathBuf, Option<Secret>),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Said {
+    Flow(Answer),
+    Sync(Event),
+    Ended,
 }
 
 impl Op {
@@ -45,13 +60,45 @@ impl Op {
             }),
             Op::Drop => json!({"op": "drop"}),
             Op::Forget => json!({"op": "forget"}),
+            Op::Copy(to) => json!({"op": "copy", "to": to}),
+            Op::Merge(from, password) => json!({
+                "op": "merge", "from": from,
+                "password": password.as_ref().map(Secret::expose).unwrap_or_default(),
+            }),
         };
         format!("{said}\n")
     }
 
-    fn is_answered(&self) -> bool {
-        !matches!(self, Op::Drop | Op::Forget)
+    fn answer(&self, line: &str) -> Option<Said> {
+        match self {
+            Op::Drop | Op::Forget => None,
+            Op::Copy(_) | Op::Merge(..) => Some(Said::Sync(read_sync(line))),
+            _ => Some(Said::Flow(read(line))),
+        }
     }
+}
+
+fn read_sync(line: &str) -> Event {
+    let said: Value = serde_json::from_str(line).unwrap_or_default();
+    let text = |name: &str| said[name].as_str().map(str::to_owned);
+    if let (Some(print), Some(vault)) = (text("copied"), text("vault")) {
+        return Event::Copied { print, vault };
+    }
+    if let (Some(print), Some(vault), Some(more)) =
+        (text("merged"), text("vault"), said["more"].as_bool())
+    {
+        return Event::Merged { print, vault, more };
+    }
+    for (name, event) in [
+        ("other_key", Event::OtherKey),
+        ("unrelated", Event::Unrelated),
+        ("shut", Event::Shut),
+    ] {
+        if said[name] == true {
+            return event;
+        }
+    }
+    Event::Failed(text("error").unwrap_or_else(|| "something unexpected".into()))
 }
 
 pub fn read(line: &str) -> Answer {
@@ -122,11 +169,11 @@ pub fn read(line: &str) -> Answer {
     Answer::Error("something unexpected".into())
 }
 
-/// Answers come in the order of what was asked; `None` is the core's end.
+/// Answers come in the order of what was asked.
 pub fn start(
     program: &Path,
     vault: &Path,
-    send: impl Fn(Option<Answer>) + Send + Sync + 'static,
+    send: impl Fn(Said) + Send + Sync + 'static,
 ) -> io::Result<Sender<Op>> {
     let mut child = Command::new(program)
         .arg(vault)
@@ -150,14 +197,14 @@ pub fn start(
             if !matches!(said, Ok(1..)) {
                 break;
             }
-            if op.is_answered() {
-                send(Some(read(&line)));
+            if let Some(said) = op.answer(&line) {
+                send(said);
             }
         }
     });
     thread::spawn(move || {
         let _ = child.wait();
-        ended(None);
+        ended(Said::Ended);
     });
     Ok(tx)
 }
@@ -173,8 +220,44 @@ mod tests {
         let ask = start(Path::new("true"), Path::new("/"), move |answer| {
             let _ = tx.send(answer);
         });
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Said::Ended));
         drop(ask);
+    }
+
+    #[test]
+    fn what_the_core_says_of_a_copy_is_read_whole_or_it_failed() {
+        let vault = || "v".to_owned();
+        for (said, event) in [
+            (
+                r#"{"copied":"p","vault":"v"}"#,
+                Event::Copied {
+                    print: "p".into(),
+                    vault: vault(),
+                },
+            ),
+            (
+                r#"{"merged":"p","vault":"v","more":true}"#,
+                Event::Merged {
+                    print: "p".into(),
+                    vault: vault(),
+                    more: true,
+                },
+            ),
+            (r#"{"other_key":true}"#, Event::OtherKey),
+            (r#"{"unrelated":true}"#, Event::Unrelated),
+            (r#"{"shut":true}"#, Event::Shut),
+            (r#"{"error":"full"}"#, Event::Failed("full".into())),
+        ] {
+            assert_eq!(read_sync(said), event);
+        }
+        for odd in [
+            "",
+            "{}",
+            r#"{"copied":"p"}"#,
+            r#"{"merged":"p","vault":"v"}"#,
+        ] {
+            assert!(matches!(read_sync(odd), Event::Failed(_)), "{odd}");
+        }
     }
 
     #[test]

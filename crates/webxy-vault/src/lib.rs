@@ -4,6 +4,7 @@ pub mod flow;
 pub mod names;
 pub mod refusal;
 pub mod secret;
+pub mod sync;
 pub mod wire;
 
 use std::path::{Path, PathBuf};
