@@ -2,13 +2,15 @@
 
 use std::collections::VecDeque;
 
-use pwdxy::form::{Form, Key, Pressed, NAMES, PASSWORD};
+use pwdxy::form::{Edit, Form, Key, Pressed, Text, NAMES, PASSWORD};
 use pwdxy::list::{List, Took};
 use sc_config::VaultLock;
-use webxy_vault::names::site_host;
+use webxy_vault::names::{site_host, visible};
 use webxy_vault::pwdxy::{Deed, Entry, Field, Said, Told, Want, CLEARS, TAKEN_BACK};
 use webxy_vault::secret::Secret;
 use webxy_vault::wire::Finger;
+
+use crate::layout::in_halves;
 
 /// Seconds since 1970.
 pub type Now = u64;
@@ -36,6 +38,26 @@ pub enum Act {
     Close,
 }
 
+/// A text that can be selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    Search,
+    Field(usize),
+    Password,
+    Username,
+    Code,
+    Site,
+}
+
+/// What the mouse does to a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Point {
+    Press,
+    Twice,
+    /// It is dragged, or pressed with Shift held.
+    Extend,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Act(Act),
@@ -51,9 +73,16 @@ pub enum Event {
     Gone(String),
     Key(Key),
     Press(Target),
+    /// Where nothing is.
+    PressNothing,
+    /// After so many of the characters that are shown.
+    Point(On, usize, Point),
     Focus(bool),
     Lock(VaultLock),
     LineCopied(Result<(), String>),
+    /// And whether the clipboard is cleared of it.
+    Copied(Result<(), String>, bool),
+    Pasted(Result<Secret, String>),
     /// About to be drawn.
     Seen,
 }
@@ -62,6 +91,9 @@ pub enum Event {
 pub enum Do {
     Say(Said),
     CopyLine(String),
+    /// And whether the clipboard is to be cleared of it.
+    Copy(Secret, bool),
+    Paste,
     Browse(String),
     /// From the start, as another process: this one shut its memory, so
     /// another agent could not see which program it is.
@@ -137,6 +169,15 @@ struct Code {
     until: Now,
 }
 
+/// What is selected of a login that is shown.
+struct Picked {
+    on: On,
+    of: Secret,
+    /// In characters, from where it was pressed to where the mouse went.
+    from: usize,
+    to: usize,
+}
+
 pub struct App {
     pub vault: String,
     pub view: View,
@@ -144,6 +185,7 @@ pub struct App {
     pub lock: VaultLock,
     shown: Option<Secret>,
     code: Option<Code>,
+    picked: Option<Picked>,
     /// And until when it is worth saying.
     status: Option<(String, Now)>,
     asks: VecDeque<Ask>,
@@ -196,6 +238,7 @@ impl App {
             lock,
             shown: None,
             code: None,
+            picked: None,
             status: None,
             asks: VecDeque::new(),
             focused: false,
@@ -210,6 +253,135 @@ impl App {
         let code = self.code.as_ref().filter(|code| code.until > now)?;
         let of = self.list.selected().is_some_and(|e| e.id == code.of);
         of.then(|| (code.text.expose(), code.until - now))
+    }
+
+    /// What the selected login shows, where that can be selected.
+    pub fn says(&self, on: On, now: Now) -> Option<String> {
+        let entry = self.list.selected()?;
+        let says = match on {
+            On::Search | On::Field(_) => return None,
+            On::Password => visible(self.password()?),
+            On::Username => visible(&entry.name),
+            On::Code => in_halves(self.code(now)?.0),
+            On::Site => visible(site_host(&entry.site).unwrap_or(&entry.site)),
+        };
+        Some(says).filter(|says| !says.is_empty())
+    }
+
+    /// From and to which of its characters.
+    pub fn picked(&self, on: On) -> Option<(usize, usize)> {
+        let picked = self.picked.as_ref().filter(|picked| picked.on == on)?;
+        let (from, to) = (picked.from.min(picked.to), picked.from.max(picked.to));
+        (from < to).then_some((from, to))
+    }
+
+    fn point(&mut self, on: On, at: usize, how: Point, now: Now) {
+        let put = |text: &mut Text| match how {
+            Point::Twice => text.select_all(),
+            _ => text.place(at, how == Point::Extend),
+        };
+        match (on, &mut self.view) {
+            (On::Search, View::Logins) => {
+                self.list.start_searching();
+                self.edit(put);
+            }
+            (On::Field(field), View::Form(form)) => {
+                form.at = field.min(NAMES.len() - 1);
+                self.edit(put);
+            }
+            (_, View::Logins) => {
+                let Some(of) = self.says(on, now) else {
+                    return;
+                };
+                let began = self.picked.as_ref().filter(|picked| picked.on == on);
+                let (from, to) = match how {
+                    Point::Press => (at, at),
+                    Point::Twice => (0, of.chars().count()),
+                    Point::Extend => (began.map_or(at, |picked| picked.from), at),
+                };
+                let of = Secret::new(&of);
+                self.picked = Some(Picked { on, of, from, to });
+            }
+            _ => {}
+        }
+    }
+
+    /// The text that the keys go into.
+    fn edit(&mut self, edit: impl FnOnce(&mut Text)) {
+        match &mut self.view {
+            View::Logins => {
+                if self.list.edit(edit) == Took::Moved {
+                    self.moved();
+                }
+            }
+            View::Form(form) => {
+                if let Some(text) = form.text() {
+                    edit(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys for a selection, wherever it is.
+    fn selects(&mut self, key: Key) -> Option<Vec<Do>> {
+        let searching = matches!(self.view, View::Logins) && self.list.is_searching();
+        let types = searching || matches!(self.view, View::Form(_));
+        match key {
+            Key::Ctrl('c') => return Some(self.copy_picked()),
+            Key::Ctrl('x') if types => {
+                let out = self.copy_picked();
+                self.edit(|text| _ = text.take_out());
+                return Some(out);
+            }
+            Key::Ctrl('v') if types => return Some(vec![Do::Paste]),
+            Key::Ctrl('a') if types => self.edit(Text::select_all),
+            Key::Select(edit) if searching => self.edit(|text| text.select(edit)),
+            Key::Left if searching => self.edit(|text| text.edit(Edit::Left)),
+            Key::Right if searching => self.edit(|text| text.edit(Edit::Right)),
+            Key::Home if searching => self.edit(|text| text.edit(Edit::Home)),
+            Key::End if searching => self.edit(|text| text.edit(Edit::End)),
+            Key::Delete if searching => self.edit(|text| text.edit(Edit::Delete)),
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
+    fn copy_picked(&mut self) -> Vec<Do> {
+        if let View::Form(form) = &self.view {
+            let text = form.texts[form.at].selected().map(Secret::new);
+            let copy = text.map(|text| Do::Copy(text, form.at == PASSWORD));
+            return Vec::from_iter(copy);
+        }
+        let search = self.list.search();
+        if let (true, Some(text)) = (self.list.is_searching(), search.selected()) {
+            return vec![Do::Copy(Secret::new(text), false)];
+        }
+        let Some((on, of)) = self.picked.as_ref().map(|p| (p.on, p.of.clone())) else {
+            return Vec::new();
+        };
+        let Some((from, to)) = self.picked(on) else {
+            return Vec::new();
+        };
+        // The agent's copy has what cannot be shown too, and outlives the window.
+        let whole = (from, to) == (0, of.expose().chars().count());
+        match on {
+            On::Password if whole => return self.act(Act::Copy(Field::Password)),
+            On::Code if whole => return self.act(Act::Copy(Field::Code)),
+            _ => {}
+        }
+        let text = of.expose().chars().skip(from).take(to - from);
+        let text: String = text.filter(|c| on != On::Code || *c != ' ').collect();
+        let clears = matches!(on, On::Password | On::Code);
+        vec![Do::Copy(Secret::new(&text), clears)]
+    }
+
+    fn pasted(&mut self, text: Result<Secret, String>) {
+        match (text, &mut self.view) {
+            (Err(why), _) => self.say(why),
+            (Ok(text), View::Form(form)) => form.paste(text.expose()),
+            (Ok(text), _) => self.edit(|to| to.paste(text.expose())),
+        }
     }
 
     /// Something on it changes by itself with the next second.
@@ -265,6 +437,18 @@ impl App {
 
     pub fn on(&mut self, event: Event, now: Now) -> Vec<Do> {
         self.status.take_if(|(_, until)| *until <= now);
+        let out = self.heard(event, now);
+        let is_old = |picked: &Picked| {
+            let says = self.says(picked.on, now);
+            !matches!(self.view, View::Logins) || says.as_deref() != Some(picked.of.expose())
+        };
+        if self.picked.as_ref().is_some_and(is_old) {
+            self.picked = None;
+        }
+        out
+    }
+
+    fn heard(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Told(told) => self.told(told, now),
             Event::Gone(why) => {
@@ -274,7 +458,34 @@ impl App {
                 Vec::new()
             }
             Event::Key(key) => self.key(key),
-            Event::Press(target) => self.press(target),
+            Event::Press(target) => {
+                self.picked = None;
+                self.press(target)
+            }
+            Event::PressNothing => {
+                self.picked = None;
+                Vec::new()
+            }
+            Event::Point(on, at, how) => {
+                self.point(on, at, how, now);
+                Vec::new()
+            }
+            Event::Pasted(text) => {
+                self.pasted(text);
+                Vec::new()
+            }
+            Event::Copied(done, clears) => {
+                self.status = Some(match (done, clears) {
+                    (Err(why), _) => (why, Now::MAX),
+                    (Ok(()), false) => ("copied".into(), Now::MAX),
+                    (Ok(()), true) => {
+                        let clears = CLEARS.as_secs();
+                        let says = format!("copied · the clipboard clears in {clears} s");
+                        (says, now + clears)
+                    }
+                });
+                Vec::new()
+            }
             Event::Focus(focused) => {
                 self.focused = focused;
                 self.mind_the_sensor()
@@ -492,6 +703,9 @@ impl App {
     }
 
     fn key(&mut self, key: Key) -> Vec<Do> {
+        if let Some(out) = self.selects(key) {
+            return out;
+        }
         let act = match (&mut self.view, key) {
             (View::Gone(_) | View::Locked(_), Key::Enter) => Act::Unlock,
             (View::Locked(_), Key::Char('p')) => Act::Unlock,
@@ -787,6 +1001,97 @@ pub mod tests {
         );
     }
 
+    fn copies(text: &str, clears: bool) -> [Do; 1] {
+        [Do::Copy(Secret::new(text), clears)]
+    }
+
+    fn drag(app: &mut App, on: On, from: usize, to: usize) {
+        app.on(Event::Point(on, from, Point::Press), 0);
+        app.on(Event::Point(on, to, Point::Extend), 0);
+    }
+
+    const COPY: Event = Event::Key(Key::Ctrl('c'));
+
+    #[test]
+    fn what_a_login_shows_is_selected_with_the_mouse_and_copied() {
+        let mut app = opened();
+        assert_eq!(app.on(COPY, 0), []);
+        drag(&mut app, On::Username, 3, 1);
+        assert_eq!(app.picked(On::Username), Some((1, 3)));
+        assert_eq!(app.on(COPY, 0), copies("da", false));
+        app.on(Event::Point(On::Site, 4, Point::Twice), 0);
+        assert_eq!(app.picked(On::Username), None, "one at a time");
+        assert_eq!(app.on(COPY, 0), copies("fjellbanken.example", false));
+        app.on(Event::PressNothing, 0);
+        assert_eq!(app.on(COPY, 0), []);
+        drag(&mut app, On::Username, 0, 1);
+        app.on(Event::Press(Target::Row("router".into())), 0);
+        assert_eq!(app.on(COPY, 0), []);
+    }
+
+    #[test]
+    fn a_selected_password_is_a_password_on_the_clipboard_and_goes_when_it_is_hidden() {
+        let mut app = opened();
+        drag(&mut app, On::Password, 0, 3);
+        assert_eq!(app.on(COPY, 0), [], "it is not shown");
+        press(&mut app, "s");
+        told(&mut app, given("redden", None));
+        drag(&mut app, On::Password, 0, 3);
+        assert_eq!(app.on(COPY, 0), copies("red", true));
+        let all = want("fjellbanken", Deed::Copy(Field::Password));
+        app.on(Event::Point(On::Password, 0, Point::Twice), 0);
+        assert_eq!(app.on(COPY, 0), [all]);
+        press(&mut app, "s");
+        assert_eq!(app.picked(On::Password), None);
+        assert_eq!(app.on(COPY, 0), []);
+    }
+
+    #[test]
+    fn half_a_code_is_copied_without_its_gap_and_the_next_code_is_not_selected() {
+        let mut app = opened();
+        press(&mut app, "j");
+        let code = |app: &mut App, text| {
+            app.on(Event::Seen, 0);
+            told(app, given(text, Some(30)));
+        };
+        code(&mut app, "105746");
+        drag(&mut app, On::Code, 1, 5);
+        assert_eq!(app.on(COPY, 0), copies("057", true));
+        app.on(Event::Seen, 30);
+        assert_eq!(app.picked(On::Code), None);
+    }
+
+    #[test]
+    fn a_form_and_the_search_take_what_is_pasted_in_place_of_what_is_selected() {
+        let mut app = opened();
+        press(&mut app, "e");
+        told(&mut app, given("redden", None));
+        let ctrl = |app: &mut App, c| app.on(Event::Key(Key::Ctrl(c)), 0);
+        ctrl(&mut app, 'a');
+        assert_eq!(ctrl(&mut app, 'x'), copies("redden", true));
+        assert_eq!(ctrl(&mut app, 'v'), [Do::Paste]);
+        app.on(Event::Pasted(Ok(Secret::new("newden\n"))), 0);
+        app.on(Event::Point(On::Field(1), 0, Point::Press), 0);
+        app.on(Event::Point(On::Field(1), 2, Point::Extend), 0);
+        assert_eq!(ctrl(&mut app, 'c'), copies("ad", false));
+        app.on(Event::Pasted(Ok(Secret::new("lin"))), 0);
+        let changed = Deed::Change(Fields {
+            name: Some("lina".into()),
+            password: Some(Secret::new("newden")),
+            ..Fields::default()
+        });
+        assert_eq!(ctrl(&mut app, 's'), [want("fjellbanken", changed)]);
+
+        let mut app = opened();
+        assert_eq!(ctrl(&mut app, 'v'), [], "nothing is typed into");
+        press(&mut app, "/x");
+        ctrl(&mut app, 'a');
+        app.on(Event::Pasted(Ok(Secret::new("router"))), 0);
+        assert_eq!(app.list.selected().unwrap().title, "Router");
+        app.on(Event::Pasted(Err("no".into())), 0);
+        assert_eq!(app.status(), "no");
+    }
+
     #[test]
     fn q_closes_the_window_wherever_no_text_is_typed_and_nothing_is_to_be_deleted() {
         let close = [Do::Close];
@@ -949,7 +1254,10 @@ pub mod tests {
     fn letters_typed_into_a_search_do_nothing_else() {
         let mut app = opened();
         assert_eq!(press(&mut app, "/slock"), []);
-        assert_eq!((app.list.search(), app.types()), ("slock", Some(false)));
+        assert_eq!(
+            (app.list.search().text(), app.types()),
+            ("slock", Some(false))
+        );
         app.on(Event::Key(Key::Escape), 0);
         assert_eq!(app.types(), None);
     }

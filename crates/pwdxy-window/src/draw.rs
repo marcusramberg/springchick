@@ -31,6 +31,7 @@ pub fn draw(canvas: &Canvas, picture: &Picture, fonts: &Fonts, theme: &Theme, sc
             Ink::Blue => rgba(theme.blue, 1.0),
             Ink::Hairline => rgba(theme.fg, wash::HAIRLINE),
             Ink::Off => rgba(theme.fg, wash::OFF),
+            Ink::Picked => rgba(theme.primary, wash::IDLE),
         }
     };
     let selected = Theme {
@@ -76,9 +77,22 @@ pub fn draw(canvas: &Canvas, picture: &Picture, fonts: &Fonts, theme: &Theme, sc
                 rect,
                 says,
                 before,
+                picked,
                 kept,
             } => {
-                parts::field(canvas, *rect, says, before.as_deref(), *kept, fonts, theme);
+                let picked = picked
+                    .as_ref()
+                    .map(|ends| ends.each_ref().map(String::as_str));
+                parts::field(
+                    canvas,
+                    *rect,
+                    says,
+                    before.as_deref(),
+                    picked,
+                    *kept,
+                    fonts,
+                    theme,
+                );
             }
             Piece::Key(key, rect) => {
                 parts::key_box(canvas, key, *rect, theme.fg, fonts, theme);

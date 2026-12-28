@@ -3,10 +3,12 @@
 use sc_controls_shell::Key;
 use webxy_vault::pwdxy::Entry;
 
+use crate::form::{Edit, Text};
+
 #[derive(Default)]
 pub struct List {
     entries: Vec<Entry>,
-    search: String,
+    search: Text,
     searching: bool,
     selected: Option<String>,
     index: usize,
@@ -33,11 +35,27 @@ impl List {
     }
 
     pub fn found(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.iter().filter(|e| e.matches(&self.search))
+        self.entries
+            .iter()
+            .filter(|e| e.matches(self.search.text()))
     }
 
-    pub fn search(&self) -> &str {
+    pub fn search(&self) -> &Text {
         &self.search
+    }
+
+    /// Where the keys go while searching.
+    pub fn edit(&mut self, edit: impl FnOnce(&mut Text)) -> Took {
+        if !self.searching {
+            return Took::No;
+        }
+        let before = self.search.text().to_owned();
+        edit(&mut self.search);
+        // The best match is the first, not the one that was selected.
+        match before != self.search.text() && self.go(0) {
+            true => Took::Moved,
+            false => Took::Yes,
+        }
     }
 
     pub fn is_searching(&self) -> bool {
@@ -85,18 +103,16 @@ impl List {
         let moved = match key {
             Key::Down => self.step(1),
             Key::Up => self.step(-1),
-            Key::Escape if self.searching || !self.search.is_empty() => {
+            Key::Escape if self.searching || !self.search.text().is_empty() => {
                 self.searching = false;
-                self.search.clear();
+                self.search = Text::default();
                 self.settle()
             }
             Key::Char(c) if self.searching && !c.is_control() => {
-                self.search.push(c);
-                // The best match is the first, not the one that was selected.
-                self.go(0)
+                return self.edit(|text| text.edit(Edit::Insert(c)));
             }
             Key::Backspace if self.searching => {
-                self.search.pop();
+                self.search.edit(Edit::Backspace);
                 self.settle()
             }
             Key::Char('/') => {
@@ -150,12 +166,12 @@ mod tests {
         assert_eq!(list.key(Key::Char('o')), Took::Moved);
         assert_eq!(at(&list), Some("Router"));
         list.key(Key::Char('j'));
-        assert_eq!((at(&list), list.search()), (None, "roj"));
+        assert_eq!((at(&list), list.search().text()), (None, "roj"));
         list.key(Key::Backspace);
         assert_eq!(at(&list), Some("Router"));
         assert_eq!(list.key(Key::Enter), Took::No);
         list.key(Key::Escape);
-        assert_eq!((list.search(), list.is_searching()), ("", false));
+        assert_eq!((list.search().text(), list.is_searching()), ("", false));
         assert_eq!(at(&list), Some("Router"));
         assert_eq!(list.key(Key::Escape), Took::No);
     }

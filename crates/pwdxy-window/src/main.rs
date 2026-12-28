@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pwdxy::agent::{self, Agent};
 use sc_controls_skia::{Fonts, Theme};
 use sc_window::{Attributes, Gfx};
-use webxy_vault::pwdxy::{Opens, Told, NO_CODE};
+use webxy_vault::pwdxy::{Opens, Told, CLEARS, NO_CODE};
 use webxy_vault::secret::Secret;
 use winit::application::ApplicationHandler;
 use winit::event::{
@@ -26,11 +26,11 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as Pressed, ModifiersState, NamedKey};
-use winit::window::{ImePurpose, WindowId};
+use winit::window::{CursorIcon, ImePurpose, WindowId};
 
-use app::{App, Do, Event, Target};
+use app::{App, Do, Event, On, Point, Target};
 use layout::{Picture, Scroll, Sheet};
-use pwdxy::form::Key;
+use pwdxy::form::{Edit, Key};
 
 const USAGE: &str = "\
 usage: pwdxy-window [--touch]
@@ -45,6 +45,8 @@ const CONNECTED: &str = "--connected";
 const WINDOW: (u32, u32) = (480, 640);
 /// A finger moves this far before it scrolls, in logical px.
 const SLOP: f32 = 8.0;
+/// A second press within this selects all of a text.
+const TWICE: Duration = Duration::from_millis(400);
 /// What a wheel's notch scrolls.
 const NOTCH: f32 = 43.0;
 
@@ -70,9 +72,12 @@ struct Window {
     modifiers: ModifiersState,
     cursor: (f32, f32),
     finger: Option<Finger>,
+    /// The text the mouse was pressed on, and when; and whether it is held.
+    pressed: Option<(On, Instant)>,
+    drags: bool,
     /// Whether an input method is asked for, and for a password.
     types: Option<bool>,
-    line: Option<sc_clipboard::Held>,
+    copied: Option<sc_clipboard::Held>,
     browsers: Vec<Child>,
 }
 
@@ -133,6 +138,16 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Vec<Key> {
             return text.chars().map(Key::Char).collect();
         }
     };
+    let moves = match named {
+        NamedKey::ArrowLeft => Some(Edit::Left),
+        NamedKey::ArrowRight => Some(Edit::Right),
+        NamedKey::Home => Some(Edit::Home),
+        NamedKey::End => Some(Edit::End),
+        _ => None,
+    };
+    if let Some(edit) = moves.filter(|_| modifiers.shift_key()) {
+        return vec![Key::Select(edit)];
+    }
     vec![match named {
         NamedKey::Enter => Key::Enter,
         NamedKey::Escape => Key::Escape,
@@ -153,6 +168,8 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Vec<Key> {
 
 impl Window {
     fn on(&mut self, el: &ActiveEventLoop, event: Event) {
+        // The text under the mouse stays under it.
+        self.scroll.follow |= !matches!(event, Event::Point(..));
         let mut todo = self.app.on(event, now());
         while !todo.is_empty() {
             for one in std::mem::take(&mut todo) {
@@ -164,8 +181,17 @@ impl Window {
                     }
                     Do::CopyLine(line) => {
                         let copied = sc_clipboard::copy(Secret::new(&line), None);
-                        let done = copied.map(|held| self.line = Some(held));
+                        let done = copied.map(|held| self.copied = Some(held));
                         todo.extend(self.app.on(Event::LineCopied(done), now()));
+                    }
+                    Do::Copy(text, secret) => {
+                        let copied = sc_clipboard::copy(text, secret.then_some(CLEARS));
+                        let done = copied.map(|held| self.copied = Some(held));
+                        todo.extend(self.app.on(Event::Copied(done, secret), now()));
+                    }
+                    Do::Paste => {
+                        let text = sc_clipboard::paste();
+                        todo.extend(self.app.on(Event::Pasted(text), now()));
                     }
                     Do::Browse(page) => self.browse(&page),
                     Do::Restart => {
@@ -180,7 +206,6 @@ impl Window {
                 }
             }
         }
-        self.scroll.follow = true;
         self.redraw();
     }
 
@@ -249,8 +274,35 @@ impl Window {
     }
 
     fn press(&mut self, el: &ActiveEventLoop, (x, y): (f32, f32)) {
-        if let Some(target) = self.picture.hit(x, y).cloned() {
-            self.on(el, Event::Press(target));
+        if let Some(words) = self.picture.words(x, y) {
+            let (on, at) = (words.on, words.nearest(&self.fonts, x, y));
+            let before = self.pressed.replace((on, Instant::now()));
+            let how = match before {
+                _ if self.modifiers.shift_key() => Point::Extend,
+                Some((last, when)) if last == on && when.elapsed() < TWICE => Point::Twice,
+                _ => Point::Press,
+            };
+            self.drags = how != Point::Twice;
+            return self.on(el, Event::Point(on, at, how));
+        }
+        self.pressed = None;
+        let target = self.picture.hit(x, y).cloned();
+        self.on(el, target.map_or(Event::PressNothing, Event::Press));
+    }
+
+    fn moved(&mut self, el: &ActiveEventLoop) {
+        let (x, y) = self.cursor;
+        if let (Some((on, _)), true) = (self.pressed, self.drags) {
+            if let Some(words) = self.picture.words_on(on) {
+                let at = words.nearest(&self.fonts, x, y);
+                self.on(el, Event::Point(on, at, Point::Extend));
+            }
+        }
+        if let Some(gfx) = &self.gfx {
+            gfx.window.set_cursor(match self.picture.words(x, y) {
+                Some(_) => CursorIcon::Text,
+                None => CursorIcon::Default,
+            });
         }
     }
 
@@ -369,7 +421,13 @@ impl ApplicationHandler<Option<Told>> for Window {
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = self.scale();
                 self.cursor = (position.x as f32 / scale, position.y as f32 / scale);
+                self.moved(el);
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => self.drags = false,
             WindowEvent::MouseWheel { delta, .. } => {
                 self.scroll.at -= match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * NOTCH,
@@ -438,8 +496,10 @@ fn main() -> ExitCode {
         modifiers: ModifiersState::default(),
         cursor: (0.0, 0.0),
         finger: None,
+        pressed: None,
+        drags: false,
         types: None,
-        line: None,
+        copied: None,
         browsers: Vec::new(),
     };
     match el.run_app(&mut window) {

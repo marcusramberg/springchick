@@ -713,7 +713,7 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
     }
     if let Some(field) = prompt.field {
         let dots = "•".repeat(prompt.typed);
-        self::field(canvas, field, &dots, Some(&dots), 0.0, fonts, theme);
+        self::field(canvas, field, &dots, Some(&dots), None, 0.0, fonts, theme);
         y = field.bottom();
     } else if let Some(code) = &prompt.code {
         draw_code(canvas, code, fonts, theme);
@@ -812,17 +812,29 @@ fn draw_pad_key(canvas: &Canvas, key: &PadKey, foot: Rect, fonts: &Fonts, theme:
     );
 }
 
+/// Where a field's text starts. Typed past the field's end, the caret stays in
+/// sight. `run`: how wide what is left of the caret is.
+pub fn field_start(field: sc_controls_shell::Rect, run: f32, kept: f32) -> f32 {
+    let room = field.w - 2.0 * (1.0 + FIELD_PAD_X) - kept;
+    field.x + 1.0 + FIELD_PAD_X - (run + CARET - room).max(0.0)
+}
+
 /// `before`: what is left of the caret, in the field that has the keys.
+/// `picked`: what is left of the selection, and what is left of its end.
 /// `kept`: free of text at its right end.
+#[allow(clippy::too_many_arguments)]
 pub fn field(
     canvas: &Canvas,
     field: sc_controls_shell::Rect,
     says: &str,
     before: Option<&str>,
+    picked: Option<[&str; 2]>,
     kept: f32,
     fonts: &Fonts,
     theme: &Theme,
 ) {
+    let run = before.map_or(0.0, |before| width(&fonts.mono, TEXT, before));
+    let x = field_start(field, run, kept);
     let field = skia(field);
     canvas.draw_rrect(rounded(field, FIELD_RADIUS), &fill(rgba(theme.bg, 1.0)));
     let edge = match before {
@@ -832,13 +844,13 @@ pub fn field(
     canvas.draw_rrect(rounded(field, FIELD_RADIUS), &edge);
     let mut inside = field.with_inset((1.0 + FIELD_PAD_X, 1.0));
     inside.right -= kept;
-    let room = inside.width();
-    let run = before.map_or(0.0, |before| width(&fonts.mono, TEXT, before));
     canvas.save();
     canvas.clip_rect(inside, None, true);
-    // Typed past the field's end, the caret stays in sight.
-    let x = field.left() + 1.0 + FIELD_PAD_X - (run + CARET - room).max(0.0);
     let top = field.top() + (field.height() - LINE) / 2.0;
+    if let Some([from, to]) = picked.map(|ends| ends.map(|end| width(&fonts.mono, TEXT, end))) {
+        let picked = Rect::from_xywh(x + from, top, to - from, LINE);
+        canvas.draw_rect(picked, &fill(rgba(theme.primary, wash::IDLE)));
+    }
     let fg = rgba(theme.fg, 1.0);
     text(
         canvas,
