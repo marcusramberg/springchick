@@ -577,6 +577,7 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
             | DebugCmd::Layout(_)
             | DebugCmd::Keyboard(_)
             | DebugCmd::Launch { .. }
+            | DebugCmd::Page(_)
             | DebugCmd::Token(_)
     )
 }
@@ -662,7 +663,6 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
                 | DebugCmd::HostAdd(_)
                 | DebugCmd::HostForget(_)
                 | DebugCmd::Web(Some(_))
-                | DebugCmd::Page(_)
                 | DebugCmd::Omnibar(_)
         )
     {

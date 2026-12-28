@@ -547,13 +547,6 @@ impl State {
         Some((session, endpoint, title.unwrap_or(label)))
     }
 
-    pub(crate) fn rex_blocks(&self) -> impl Iterator<Item = (&Attached, &str)> {
-        self.rex.attached.iter().flat_map(|(_, about)| {
-            let blocks = about.blocks.iter();
-            blocks.map(move |b| (about, b.id.as_str()))
-        })
-    }
-
     fn rex_window_of(&self, endpoint: &str, block: &str) -> Option<ToplevelId> {
         self.rex_windows.iter().find_map(|(id, (s, b))| {
             let about = self.rex.attached.get(s)?;

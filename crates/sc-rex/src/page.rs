@@ -5,6 +5,9 @@ use crate::Error;
 
 pub const PROGRAM: &str = "webxy";
 
+/// Has it open a window that is no page of a session.
+pub const WINDOW: &str = "--window";
+
 pub fn is_browser(app: &str) -> bool {
     app == PROGRAM
 }
@@ -28,8 +31,8 @@ pub fn server<'a>(endpoint: &'a str, default: Option<&str>) -> Option<&'a str> {
     (Some(at(endpoint)) != default).then_some(endpoint)
 }
 
-pub fn command(program: &str, session: &str, block: &str, server: Option<&str>) -> Vec<String> {
-    let mut argv = vec![program, "--block", block, "--session", session];
+pub fn command(program: &str, block: &str, server: Option<&str>) -> Vec<String> {
+    let mut argv = vec![program, "--block", block];
     if let Some(server) = server {
         argv.extend(["--server", server]);
     }
@@ -37,7 +40,7 @@ pub fn command(program: &str, session: &str, block: &str, server: Option<&str>) 
 }
 
 /// Longer than `webxy` waits itself for its profile's host.
-pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
+pub const PATIENCE: std::time::Duration = sc_env::TOKEN_LIFE;
 
 pub fn over(page: bool, age: std::time::Duration, running: bool) -> Option<bool> {
     page.then_some(!running || age >= PATIENCE)
@@ -104,23 +107,15 @@ mod tests {
     }
 
     #[test]
-    fn the_command_names_the_block_its_session_and_a_server_that_is_not_the_default() {
+    fn the_command_names_the_block_and_a_server_that_is_not_the_default() {
         assert_eq!(
-            command("webxy", "session:s", "block:b", None),
-            ["webxy", "--block", "block:b", "--session", "session:s"]
+            command("webxy", "block:b", None),
+            ["webxy", "--block", "block:b"]
         );
         let fox = "https://fox.example.ts.net:7297";
         assert_eq!(
-            command("/opt/sc/webxy", "session:s", "block:b", Some(fox)),
-            [
-                "/opt/sc/webxy",
-                "--block",
-                "block:b",
-                "--session",
-                "session:s",
-                "--server",
-                fox
-            ]
+            command("/opt/sc/webxy", "block:b", Some(fox)),
+            ["/opt/sc/webxy", "--block", "block:b", "--server", fox]
         );
     }
 

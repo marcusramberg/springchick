@@ -5377,6 +5377,8 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "sc-config",
+ "sc-env",
+ "sc-ipc",
  "sc-omnibar",
  "serde",
  "serde_json",

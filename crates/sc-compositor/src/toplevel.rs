@@ -200,7 +200,8 @@ impl State {
             self.say("browser", crate::notices::Said::News(said));
             return;
         };
-        if page && sc_rex::page::is_browser(&entry.id) {
+        let webxy = sc_rex::page::is_browser(&entry.id);
+        if page && webxy {
             let url = url.to_owned();
             let asker = crate::rex_page::Asker::Address { url, side };
             if self.rex_page(asker).is_ok() {
@@ -208,7 +209,10 @@ impl State {
             }
         }
         self.thaw_instances(&entry.id);
-        let command = sc_catalog::open_url_command(&entry, url);
+        let mut command = sc_catalog::open_url_command(&entry, url);
+        if let Some(webxy) = command.as_mut().filter(|_| webxy) {
+            webxy.argv.push(sc_rex::page::WINDOW.to_owned());
+        }
         self.launch_with(&entry, command, &entry.id, side);
     }
 
