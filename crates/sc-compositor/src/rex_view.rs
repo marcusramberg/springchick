@@ -1,4 +1,5 @@
-//! What is drawn of a workspace's Rex session.
+//! What is drawn of the Rex sessions: a workspace's mark on the rail, its
+//! heading, and the screens of a machine that is not answering.
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,6 @@ use crate::ui_state::{self, ToplevelId};
 
 /// How long a block that refused a key shakes, and how far, logical px.
 const SHAKE: Duration = Duration::from_millis(260);
-
 const SHAKE_REACH: f32 = 3.0;
 
 /// One breath of a dot that is in progress.
@@ -50,31 +50,35 @@ fn breath(since: Duration) -> f32 {
 
 impl State {
     pub(crate) fn rex_state(&self, id: &str, session: &Attached, now: Instant) -> link::State {
-        let attaching = self.rex.term.coming.iter().any(|c| c.block.0 == id)
-            || self.rex.pages.coming.iter().any(|c| c.block.0 == id);
+        let attaching = self.rex_coming().any(|(s, _)| s == id);
         self.rex.attached.state(session, attaching, now)
     }
 
-    /// Each workspace's mark on the rail, for the ones that are sessions. A
-    /// session whose first block is still on its way marks the empty
-    /// workspace it will land on.
+    /// The session workspace `row` is, while it is attached.
+    pub(crate) fn rex_at(&self, row: usize) -> Option<(&str, &Attached)> {
+        let id = self.workspaces.session_at(row)?;
+        Some((id, self.rex.attached.get(id)?))
+    }
+
+    /// The session behind a window whose screen is its server's.
+    fn rex_behind(&self, id: ToplevelId) -> Option<(&str, &Attached)> {
+        let shown = self.rex_windows.get(&id).filter(|s| s.kind.portable())?;
+        Some((&shown.session, self.rex.attached.get(&shown.session)?))
+    }
+
+    /// Each workspace's mark on the rail, for the ones that are sessions.
     pub(crate) fn rex_marks(&self, now: Instant) -> Vec<Option<Mark>> {
-        let (rows, _) = self.workspaces.layout();
-        let mut marks = vec![None; rows.len()];
-        if self.rex.attached.is_empty() {
-            return marks;
-        }
-        let places = self.rex_rows();
-        for (id, session) in &self.rex.attached {
+        let mark = |row| {
+            let (id, session) = self.rex_at(row)?;
             let state = self.rex_state(id, session, now);
-            let row = places.get(id.as_str()).copied().unwrap_or(rows.len() - 1);
-            marks[row] = Some(Mark {
+            Some(Mark {
                 remote: session.host != HERE,
                 cut: state.cut(),
                 tone: state.tone(),
-            });
-        }
-        marks
+            })
+        };
+        let rows = 0..self.workspaces.layout().0.len();
+        rows.map(mark).collect()
     }
 
     /// What a phone's recents say of workspace `row` when it is a session's:
@@ -84,17 +88,11 @@ impl State {
         row: usize,
         now: Instant,
     ) -> Option<(String, String, Option<link::Tone>)> {
-        let places = self.rex_rows();
-        let at = |id: &String| places.get(id.as_str()) == Some(&row);
-        let (id, session) = self.rex.attached.iter().find(|(id, _)| at(id))?;
+        let (id, session) = self.rex_at(row)?;
         let state = self.rex_state(id, session, now);
         let remote = session.host != HERE;
-        let host = if remote {
-            session.host.as_str()
-        } else {
-            "here"
-        };
-        let says = state.says(remote, self.rex_heard(session));
+        let host = if remote { &session.host } else { "here" };
+        let says = state.says(remote, self.rex.attached.heard(session));
         let meta: Vec<&str> = ["rex", host, &says]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -104,14 +102,12 @@ impl State {
 
     /// The machine of each workspace that is a remote session.
     pub(crate) fn rex_remote_hosts(&self) -> Vec<Option<String>> {
-        let (rows, _) = self.workspaces.layout();
-        let mut hosts = vec![None; rows.len()];
-        let places = self.rex_rows();
-        for (id, session) in self.rex.attached.iter().filter(|(_, s)| s.host != HERE) {
-            let row = places.get(id.as_str()).copied().unwrap_or(rows.len() - 1);
-            hosts[row] = Some(session.host.clone());
-        }
-        hosts
+        let host = |row| {
+            let (_, session) = self.rex_at(row)?;
+            (session.host != HERE).then(|| session.host.clone())
+        };
+        let rows = 0..self.workspaces.layout().0.len();
+        rows.map(host).collect()
     }
 
     /// How opaque a breathing dot is now.
@@ -129,8 +125,14 @@ impl State {
             || self.rex.marked.iter().flatten().any(Mark::breathes)
     }
 
-    /// How far right of its place a block that refused a key is drawn,
-    /// physical px.
+    /// Has window `id` say no.
+    pub(crate) fn shake(&mut self, id: ToplevelId) {
+        self.rex.shake = Some((id, Instant::now()));
+        self.needs_render = true;
+    }
+
+    /// How far right of its place a window that says no is drawn, physical
+    /// px.
     pub(crate) fn rex_shake(&self, id: ToplevelId, now: Instant) -> f32 {
         let since = |(_, at): &(ToplevelId, Instant)| now.saturating_duration_since(*at);
         let shaking = self.rex.shake.as_ref().filter(|(t, _)| *t == id);
@@ -143,18 +145,17 @@ impl State {
     /// answering, and a key sent late lands on a screen nobody saw. The
     /// block shakes instead.
     pub(crate) fn rex_refuses_key(&mut self) -> bool {
-        let now = Instant::now();
         let elsewhere = self.session_lock.is_locked() || self.layers.keyboard_focus().is_some();
         let front = ui_state::keyboard_focus(&self.ui).filter(|_| !elsewhere);
         let Some(id) = front else {
             return false;
         };
+        let now = Instant::now();
         let cut = self
-            .rex_session(id)
+            .rex_behind(id)
             .is_some_and(|(session, about)| self.rex_state(session, about, now).cut());
         if cut {
-            self.rex.shake = Some((id, now));
-            self.needs_render = true;
+            self.shake(id);
         }
         cut
     }
@@ -170,20 +171,18 @@ impl State {
             area: self.columns_area(self.layers.usable(self.dpi)),
         };
         for &(id, rect) in &self.columns {
-            let Some((session, about)) = self.rex_session(id) else {
+            let Some((session, about)) = self.rex_behind(id) else {
                 continue;
             };
             let state = self.rex_state(session, about, now);
             if state.cut() {
                 view.stale.push(rect);
+                let host = about.host.clone();
                 view.notice = Some(match state {
-                    link::State::Reconnecting { secs } => Notice::Reconnecting {
-                        host: about.host.clone(),
-                        secs,
-                    },
+                    link::State::Reconnecting { secs } => Notice::Reconnecting { host, secs },
                     _ => Notice::Offline {
-                        host: about.host.clone(),
-                        since: self.rex_heard(about).to_owned(),
+                        host,
+                        since: self.rex.attached.heard(about).to_owned(),
                     },
                 });
             }

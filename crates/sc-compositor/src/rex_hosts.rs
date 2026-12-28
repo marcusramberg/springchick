@@ -1,5 +1,6 @@
-//! Which Rex servers there are, asked side by side on a thread ([`search`]),
-//! and the hosts in this machine's server's list.
+//! The Rex servers there are: this machine's, the hosts in its server's
+//! list, and the tailnet's. They are asked side by side on a thread
+//! ([`search`]); the compositor only reads the last answer.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -12,45 +13,47 @@ use sc_rex::hosts::{self, Listed};
 use sc_rex::probe::{self, Answer, Memory, Server};
 use sc_rex::proto::Incoming;
 use sc_rex::sessions::HERE;
-use sc_rex::verbs::{self};
-use sc_rex::Control;
+use sc_rex::view::Block;
+use sc_rex::{verbs, Control};
 use serde_json::Value;
 use tracing::{debug, warn};
 
 use crate::notices::Said;
-use crate::rex::*;
+use crate::rex::RexNews;
 use crate::state::State;
 
-/// For each call to a server, on the search thread.
+/// For each call to a server.
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long a search waits for the servers it asked. One that answers later
 /// is still kept as a server for the next.
-pub(crate) const ANSWER: Duration = Duration::from_secs(5);
+const ANSWER: Duration = Duration::from_secs(5);
 
 /// A search out this long has hung somewhere no timeout reaches, and the
 /// next one stops waiting for it.
 const GIVE_UP: Duration = Duration::from_secs(60);
 
-/// How long before this machine's server is asked for its hosts again.
-const HOSTS_RETRY: Duration = Duration::from_secs(5);
+/// How long before this machine's server is dialled again, at first and at
+/// most: on start it may come up right after the compositor.
+const REDIAL: Duration = Duration::from_millis(500);
+const REDIAL_MAX: Duration = Duration::from_secs(5);
 
 /// A session some server reported, and what attaching it takes.
 #[derive(Clone)]
 pub(crate) struct Found {
-    pub(crate) session: Session,
+    pub session: Session,
     /// For [`sc_rex::connect`].
-    pub(crate) endpoint: String,
-    pub(crate) blocks: Vec<sc_rex::view::Block>,
+    pub endpoint: String,
+    pub blocks: Vec<Block>,
 }
 
 /// A server a search asks every time, and how springchick knows it.
 #[derive(Clone)]
-pub(crate) struct Named {
-    pub(crate) server: Server,
+struct Named {
+    server: Server,
     source: HostSource,
     /// What it is known by: its id in the host list, or this machine's socket.
-    pub(crate) key: String,
+    key: String,
 }
 
 /// What the threads asking this machine's server about its hosts tell.
@@ -65,19 +68,63 @@ pub(crate) enum HostsTold {
 /// A server as the last search left it, and where it answered.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Reached {
-    pub(crate) host: Host,
-    pub(crate) endpoint: Option<String>,
+    host: Host,
+    endpoint: Option<String>,
 }
 
 /// What a search found: the sessions, and the servers to start one on.
 #[derive(Default)]
 pub(crate) struct Answers {
-    pub(crate) sessions: Vec<Found>,
-    pub(crate) hosts: Vec<Reached>,
+    sessions: Vec<Found>,
+    hosts: Vec<Reached>,
+}
+
+/// The servers known, and the sessions they last answered with.
+#[derive(Default)]
+pub(crate) struct Servers {
+    pub found: Vec<Found>,
+    /// The servers the last search reached, or knew of.
+    reached: Vec<Reached>,
+    /// The search in flight, and when it went out.
+    search: Option<(u64, Instant)>,
+    /// A host was added while a search was out: another goes when it ends.
+    search_again: bool,
+    /// This machine's server's host list, asked on every search.
+    hosts: Vec<Named>,
+    /// That list is followed, from the first turn on.
+    followed: bool,
+    /// The host just added, for an open omnibar to go to.
+    added: Option<String>,
+    /// What each server answered; only search threads lock it.
+    memory: Arc<Mutex<Memory>>,
+}
+
+impl Servers {
+    /// Takes the server's list: a host no longer in it is not known any more,
+    /// nor is a tailnet machine that is now a listed host.
+    fn set_listed(&mut self, listed: &[Listed]) {
+        let named = listed.iter().map(|host| Named {
+            server: host.server(),
+            source: HostSource::Listed(host.source.clone()),
+            key: host.id.clone(),
+        });
+        self.hosts = named.collect();
+        let listed = |r: &Reached| self.hosts.iter().any(|n| n.key == r.host.key);
+        let at = |r: &Reached| {
+            self.hosts
+                .iter()
+                .any(|n| names(&n.server).any(|name| r.host.names.contains(&name)))
+        };
+        self.reached.retain(|r| match r.host.source {
+            HostSource::Here => true,
+            HostSource::Tailnet => !at(r),
+            HostSource::Listed(_) => listed(r),
+        });
+    }
 }
 
 /// The machine names a server answers at.
-pub(crate) fn names(server: &Server) -> impl Iterator<Item = String> + '_ {
+fn names(server: &Server) -> impl Iterator<Item = String> + '_ {
     let endpoints = server.endpoints.iter();
     endpoints.filter_map(|e| sc_rex::remote(e).map(|(name, _)| name))
 }
@@ -98,7 +145,7 @@ fn forgettable<'a>(hosts: &'a [Host], entry: &str) -> Result<&'a Host, String> {
     }
 }
 
-pub(crate) fn dial(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
+fn dial(endpoint: &str) -> Result<Control<sc_rex::Link>, sc_rex::Error> {
     let link = sc_rex::connect(endpoint).map_err(sc_rex::Error::Io)?;
     link.set_timeout(Some(TIMEOUT)).map_err(sc_rex::Error::Io)?;
     Control::open(link, "springchick", None)
@@ -111,47 +158,46 @@ pub(crate) fn reader(endpoint: &str) -> Result<(Control<sc_rex::Link>, Value), s
     Ok((control, all))
 }
 
-/// Session `id` as its `view` shows it; `None` when nothing could be shown.
-pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Option<Found> {
+/// How many of the blocks open a window wherever their session is attached.
+fn opening(blocks: &[Block]) -> usize {
+    blocks.iter().filter(|b| b.kind.portable()).count()
+}
+
+/// Session `id` as its `view` shows it.
+pub(crate) fn found(host: &str, endpoint: &str, id: &str, view: &Value) -> Found {
     let blocks = sc_rex::view::blocks(view);
-    if blocks.is_empty() {
-        return None;
-    }
-    Some(Found {
+    Found {
         session: Session {
             id: id.to_owned(),
             name: view["label"].as_str().unwrap_or_default().to_owned(),
             host: host.to_owned(),
-            blocks: blocks.len(),
+            blocks: opening(&blocks),
             attached: false,
             workspace: None,
         },
         endpoint: endpoint.to_owned(),
         blocks,
-    })
+    }
 }
 
-pub(crate) fn sessions_on(host: &str, endpoint: &str) -> Result<Vec<Found>, sc_rex::Error> {
+/// Every session on the server at `endpoint`, the one called `host`, when it
+/// gives each answer within `limit`.
+fn sessions_on(
+    host: &str,
+    endpoint: &str,
+    limit: Option<Duration>,
+) -> Result<Vec<Found>, sc_rex::Error> {
     let (mut control, all) = reader(endpoint)?;
+    let link = control.get_ref();
+    link.set_timeout(limit).map_err(sc_rex::Error::Io)?;
     let mut found_here = Vec::new();
-    for session in all["sessions"].as_array().into_iter().flatten() {
-        let Some(id) = session["session_id"].as_str() else {
-            continue;
-        };
-        let view = match verbs::view(&mut control, id) {
-            Ok((view, _)) => view,
+    for (id, _) in verbs::sessions(&all) {
+        match verbs::view(&mut control, id) {
+            Ok((view, _)) => found_here.push(found(host, endpoint, id, &view)),
             // Gone since the server listed it.
-            Err(e @ sc_rex::Error::Rpc(_)) => {
-                debug!(%e, id, "no view of the Rex session");
-                continue;
-            }
-            // The connection failed: what it gave so far still stands.
-            Err(e) => {
-                debug!(%e, host, "the Rex server stopped answering");
-                break;
-            }
-        };
-        found_here.extend(found(host, endpoint, id, &view));
+            Err(e @ sc_rex::Error::Rpc(_)) => debug!(%e, id, "no view of the Rex session"),
+            Err(e) => return Err(e),
+        }
     }
     control.close();
     Ok(found_here)
@@ -181,21 +227,21 @@ fn tailnet_status() -> Option<Value> {
     serde_json::from_slice(&out).ok()
 }
 
-pub(crate) fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
+fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
     memory.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The sessions on `server`, from the first of `endpoints` that answers as a
 /// Rex server, and that endpoint; else what the last one answered. What
 /// each answered goes into `memory`.
-pub(crate) fn ask(
+fn ask(
     label: &str,
     endpoints: &[String],
     memory: &Mutex<Memory>,
 ) -> (Vec<Found>, Result<String, Answer>) {
     let mut last = Answer::Silent;
     for endpoint in endpoints {
-        let sessions = sessions_on(label, endpoint);
+        let sessions = sessions_on(label, endpoint, Some(TIMEOUT));
         let answer = sessions
             .as_ref()
             .map_or_else(Answer::of, |_| Answer::Server);
@@ -217,18 +263,18 @@ pub(crate) fn ask(
 }
 
 /// A server a search asks, and what it has answered so far.
-pub(crate) struct Asked {
+struct Asked {
     named: Named,
     /// It answered as a Rex server lately.
-    pub(crate) known: bool,
-    pub(crate) reach: Reach,
-    pub(crate) endpoint: Option<String>,
+    known: bool,
+    reach: Reach,
+    endpoint: Option<String>,
 }
 
 impl Asked {
     /// As the omnibar lists it: a machine on the tailnet only once it has
     /// answered as a Rex server.
-    pub(crate) fn reached(&self) -> Option<Reached> {
+    fn reached(&self) -> Option<Reached> {
         let answered = matches!(self.reach, Reach::Answering | Reach::Refused(_));
         if self.named.source == HostSource::Tailnet && !self.known && !answered {
             return None;
@@ -256,13 +302,14 @@ fn reach_of(answer: Result<String, Answer>) -> (Reach, Option<String>) {
     }
 }
 
-/// The sessions the servers answered with, in the order asked, each once.
+/// The sessions the servers answered with, in the order asked, each once,
+/// and none that would open nothing when attached.
 fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
     let mut answers: Vec<&(usize, Vec<Found>)> = answers.iter().collect();
     answers.sort_by_key(|(i, _)| *i);
     let mut found: Vec<Found> = Vec::new();
     for s in answers.into_iter().flat_map(|(_, sessions)| sessions) {
-        if !found.iter().any(|f| f.session.id == s.session.id) {
+        if s.session.blocks > 0 && !found.iter().any(|f| f.session.id == s.session.id) {
             found.push(s.clone());
         }
     }
@@ -273,7 +320,7 @@ fn merge(answers: &[(usize, Vec<Found>)]) -> Vec<Found> {
 /// they answered: as soon as this machine's has, again as each server known
 /// to be there does, and once more at the end. This machine's comes first,
 /// so a session it also serves over the tailnet is listed once, as `here`.
-pub(crate) fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn Fn(Answers)) {
+fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn Fn(Answers)) {
     let start = Instant::now();
     let mut always = Vec::new();
     let local = sc_rex::local_socket();
@@ -388,19 +435,25 @@ pub(crate) fn search(hosts: Vec<Named>, memory: &Arc<Mutex<Memory>>, out: &dyn F
     send(&answers, &asked);
 }
 
-/// Tells the host list of the server at `endpoint`, and again each time the
-/// server says it changed, until the connection fails.
+/// Tells the sessions of this machine's server at `endpoint`, however slow it
+/// is, unless they were `told`, then its host list, and that again each time
+/// the server says it changed, until the connection fails.
 fn follow_hosts(
     endpoint: &str,
-    told: &calloop::channel::Sender<RexNews>,
+    told: &mut bool,
+    news: &calloop::channel::Sender<RexNews>,
 ) -> Result<(), sc_rex::Error> {
     let mut control = dial(endpoint)?;
+    if !*told {
+        let _ = news.send(RexNews::Restored(sessions_on(HERE, endpoint, None)?));
+        *told = true;
+    }
     let mut hash = None;
     loop {
         if hash.is_none() {
             let (listed, new) = hosts::list(&mut control)?;
             hash = Some(new);
-            let _ = told.send(RexNews::Hosts(HostsTold::Listed(listed)));
+            let _ = news.send(RexNews::Hosts(HostsTold::Listed(listed)));
             control
                 .get_ref()
                 .set_timeout(None)
@@ -416,77 +469,76 @@ fn follow_hosts(
     }
 }
 
-impl Rex {
-    /// Takes the server's list: a host no longer in it is not known any more,
-    /// nor is a tailnet machine that is now a listed host.
-    fn set_listed(&mut self, listed: &[Listed]) {
-        let named = listed.iter().map(|host| Named {
-            server: host.server(),
-            source: HostSource::Listed(host.source.clone()),
-            key: host.id.clone(),
-        });
-        self.hosts = named.collect();
-        let listed = |r: &Reached| self.hosts.iter().any(|n| n.key == r.host.key);
-        let at = |r: &Reached| {
-            self.hosts
-                .iter()
-                .any(|n| names(&n.server).any(|name| r.host.names.contains(&name)))
-        };
-        self.reached.retain(|r| match r.host.source {
-            HostSource::Here => true,
-            HostSource::Tailnet => !at(r),
-            HostSource::Listed(_) => listed(r),
-        });
-    }
-}
-
 impl State {
     /// Asks every server again, unless a search is already out.
     pub(crate) fn rex_search(&mut self) {
+        let (id, tell) = (self.rex.number(), self.rex.teller());
+        let servers = &mut self.rex.servers;
         let out = |(_, since): &(_, Instant)| since.elapsed() < GIVE_UP;
-        if self.rex.search.as_ref().is_some_and(out) {
+        if servers.search.as_ref().is_some_and(out) {
             return;
         }
-        self.rex.search_again = false;
-        let (id, tx) = (self.rex.number(), self.rex.news.tell.clone());
-        let (hosts, memory) = (self.rex.hosts.clone(), self.rex.memory.clone());
+        servers.search_again = false;
+        let (hosts, memory) = (servers.hosts.clone(), servers.memory.clone());
         let spawned = std::thread::Builder::new()
             .name("rex-search".into())
             .spawn(move || {
-                let tell = |answers| {
-                    drop(tx.send(RexNews::Answers {
+                let heard = |answers| {
+                    drop(tell.send(RexNews::Answers {
                         search: id,
                         answers,
                     }))
                 };
-                search(hosts, &memory, &tell);
-                let _ = tx.send(RexNews::Searched(id));
+                search(hosts, &memory, &heard);
+                let _ = tell.send(RexNews::Searched(id));
             });
         match spawned {
-            Ok(_) => self.rex.search = Some((id, Instant::now())),
+            Ok(_) => servers.search = Some((id, Instant::now())),
             Err(e) => warn!(%e, "cannot start the Rex search"),
         }
     }
 
-    /// Follows this machine's server's hosts, from the first turn on.
+    /// Takes what search `search` has heard so far, unless it was given up on.
+    pub(crate) fn rex_answers(&mut self, search: u64, answers: Answers) {
+        let servers = &mut self.rex.servers;
+        if servers.search.is_some_and(|(out, _)| out == search) {
+            servers.found = answers.sessions;
+            servers.reached = answers.hosts;
+        }
+    }
+
+    pub(crate) fn rex_searched(&mut self, search: u64) {
+        let servers = &mut self.rex.servers;
+        if servers.search.take_if(|(out, _)| *out == search).is_some() && servers.search_again {
+            self.rex_search();
+        }
+    }
+
+    /// Follows this machine's server, from the first turn on: its sessions as
+    /// it is first reached, and its hosts.
     pub(crate) fn rex_follow_hosts(&mut self) {
-        if std::mem::replace(&mut self.rex.hosts_followed, true) {
+        if std::mem::replace(&mut self.rex.servers.followed, true) {
             return;
         }
-        let tell = self.rex.news.tell.clone();
-        if let Some(socket) = sc_rex::local_socket() {
-            let endpoint = socket.to_string_lossy().into_owned();
-            let follow = move || loop {
-                let e = follow_hosts(&endpoint, &tell);
+        let Some(socket) = sc_rex::local_socket() else {
+            return;
+        };
+        let news = self.rex.teller();
+        let follow = move || {
+            let endpoint = socket.to_string_lossy();
+            let (mut told, mut wait) = (false, REDIAL);
+            loop {
+                let e = follow_hosts(&endpoint, &mut told, &news);
                 debug!(?e, "no host list from this machine's Rex server");
-                std::thread::sleep(HOSTS_RETRY);
-            };
-            if let Err(e) = std::thread::Builder::new()
-                .name("rex-hosts".into())
-                .spawn(follow)
-            {
-                warn!(%e, "cannot follow the Rex hosts");
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(REDIAL_MAX);
             }
+        };
+        let spawned = std::thread::Builder::new()
+            .name("rex-hosts".into())
+            .spawn(follow);
+        if let Err(e) = spawned {
+            warn!(%e, "cannot follow the Rex hosts");
         }
     }
 
@@ -494,23 +546,21 @@ impl State {
     pub(crate) fn rex_hosts_told(&mut self, told: HostsTold) {
         match told {
             HostsTold::Listed(listed) => {
-                self.rex.set_listed(&listed);
-                if self.omnibar.open || self.rex.search.is_some() {
-                    self.rex.search_again = true;
+                self.rex.servers.set_listed(&listed);
+                if self.omnibar.open || self.rex.servers.search.is_some() {
+                    self.rex.servers.search_again = true;
                     self.rex_search();
                 }
             }
-            HostsTold::Added(id) => self.rex.added = Some(id),
+            HostsTold::Added(id) => self.rex.servers.added = Some(id),
             HostsTold::Failed(why) => {
                 warn!(why, "this machine's Rex server did not change its hosts");
                 self.say("rex", Said::News(why));
             }
         }
         let hosts = self.rex_hosts();
-        let added = self
-            .rex
-            .added
-            .take_if(|id| hosts.iter().any(|h| h.key == *id));
+        let added = &mut self.rex.servers.added;
+        let added = added.take_if(|id| hosts.iter().any(|h| h.key == *id));
         if let Some(id) = added.filter(|_| self.omnibar.open) {
             self.omnibar.model.set_hosts(hosts);
             self.omnibar.model.added(&id);
@@ -528,11 +578,11 @@ impl State {
             + 'static,
     ) -> Result<(), String> {
         let none = "no Rex server on this machine keeps hosts";
-        if !self.rex.hosts_followed {
+        if !self.rex.servers.followed {
             return Err(none.into());
         }
         let endpoint = sc_rex::local_socket().ok_or(none)?;
-        let tell = self.rex.news.tell.clone();
+        let tell = self.rex.teller();
         let asked = move || {
             let told = dial(&endpoint.to_string_lossy()).and_then(|mut control| {
                 let told = ask(&mut control);
@@ -554,26 +604,25 @@ impl State {
     /// whatever it found: a machine that went away since is still in the
     /// stack. Each attached one with its workspace.
     pub(crate) fn rex_sessions(&self) -> Vec<Session> {
-        let places = self.rex_rows();
-        let found = self.rex.found.iter().map(|f| f.session.clone());
-        let unfound = self.rex.attached.iter().filter(|(id, _)| {
-            let known = |f: &Found| f.session.id == **id;
-            !self.rex.found.iter().any(known)
+        let found = &self.rex.servers.found;
+        let unfound = self.rex.attached.iter().filter_map(|(id, about)| {
+            let opens = opening(&about.blocks);
+            let known = found.iter().any(|f| f.session.id == *id);
+            (opens > 0 && !known).then(|| Session {
+                id: id.clone(),
+                name: about.name.clone(),
+                host: about.host.clone(),
+                blocks: opens,
+                attached: true,
+                workspace: None,
+            })
         });
-        let unfound = unfound.map(|(id, session)| Session {
-            id: id.clone(),
-            name: session.name.clone(),
-            host: session.host.clone(),
-            blocks: session.blocks.len(),
-            attached: true,
-            workspace: None,
-        });
+        let found = found.iter().map(|f| f.session.clone());
         let mut sessions: Vec<Session> = found.chain(unfound).collect();
         for s in &mut sessions {
-            s.attached = self.rex_open().any(|(session, _)| *session == s.id);
-            if self.rex.attached.contains_key(&s.id) {
-                s.workspace = places.get(s.id.as_str()).copied();
-            }
+            let about = self.rex.attached.get(&s.id);
+            s.attached = about.is_some_and(|about| about.ended.is_none());
+            s.workspace = self.workspaces.row_of_session(&s.id);
         }
         sessions
     }
@@ -581,8 +630,9 @@ impl State {
     /// The Rex servers to start a session on: those the last search reached
     /// or knew of, and the listed ones it has not asked yet.
     pub(crate) fn rex_hosts(&self) -> Vec<Host> {
-        let mut hosts: Vec<Host> = self.rex.reached.iter().map(|r| r.host.clone()).collect();
-        for named in &self.rex.hosts {
+        let servers = &self.rex.servers;
+        let mut hosts: Vec<Host> = servers.reached.iter().map(|r| r.host.clone()).collect();
+        for named in &servers.hosts {
             if hosts.iter().any(|h| h.key == named.key) {
                 continue;
             }
@@ -595,6 +645,14 @@ impl State {
             });
         }
         hosts
+    }
+
+    /// What the server the omnibar knows as `key` ([`Host::key`]) is called,
+    /// and where it answered.
+    pub(crate) fn rex_host(&self, key: &str) -> Option<(String, Option<String>)> {
+        let of = |r: &&Reached| r.host.key == key;
+        let reached = self.rex.servers.reached.iter().find(of)?;
+        Some((reached.host.label.clone(), reached.endpoint.clone()))
     }
 
     /// Adds the server `entry` names to this machine's server's host list.
@@ -625,14 +683,51 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::os::unix::net::UnixListener;
+
     use sc_rex::view::Kind;
     use serde_json::json;
 
+    use super::*;
+
     #[test]
-    fn a_session_s_view_is_found_only_with_a_terminal() {
-        let view = json!({"label": "work", "windows": []});
-        assert!(found(HERE, "/run/rex.sock", "session:a", &view).is_none());
+    fn a_list_of_sessions_that_breaks_off_is_no_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rex.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for last in ["session:b", "session:c"] {
+                sc_rex::fake::serve(server.accept().unwrap().0, |msg| {
+                    let listed = |id| json!({"session_id": id, "label": "x"});
+                    let all = ["session:a", "session:b"].map(listed);
+                    let there = msg["payload"]["session_id"] != last;
+                    there.then(|| json!({"payload": {"sessions": all}}))
+                });
+            }
+        });
+        let list = || sessions_on(HERE, socket.to_str().unwrap(), None);
+        assert!(list().is_err());
+        assert_eq!(list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_search_finds_only_sessions_with_a_block_that_opens_anywhere() {
+        let of = |id: &str, blocks: Value| {
+            let layer = json!({"blocks": blocks});
+            let view = json!({"label": "work", "windows": [{"layers": [layer]}]});
+            found(HERE, "/run/rex.sock", id, &view)
+        };
+        let window = json!({"block_id": "block:w", "creator_name": "org.fjordxy.wayland"});
+        let shell = json!({"block_id": "block:t", "creator_name": "com.superlogical.terminal"});
+        let answered = vec![
+            of("session:empty", json!([])),
+            of("session:app", json!([window])),
+            of("session:both", json!([window, shell])),
+        ];
+        let found = merge(&[(0, answered)]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].session.id, "session:both");
+        assert_eq!((found[0].session.blocks, found[0].blocks.len()), (1, 2));
     }
 
     #[test]
@@ -642,7 +737,7 @@ mod tests {
         let files = json!({"block_id": "block:f", "creator_name": "com.superlogical.fs"});
         let layer = json!({"layout": {"block_id": "block:p"}, "blocks": [page, files]});
         let view = json!({"label": "read", "windows": [{"layers": [layer]}]});
-        let found = found(HERE, "/run/rex.sock", "session:a", &view).unwrap();
+        let found = found(HERE, "/run/rex.sock", "session:a", &view);
         assert_eq!(found.session.blocks, 1);
         assert_eq!(found.blocks[0].kind, Kind::Web);
     }
@@ -690,7 +785,7 @@ mod tests {
         );
     }
 
-    pub(crate) fn host(label: &str, source: HostSource) -> Reached {
+    fn host(label: &str, source: HostSource) -> Reached {
         let name = format!("{label}.x.ts.net");
         Reached {
             host: Host {
@@ -712,7 +807,7 @@ mod tests {
             endpoints: vec![format!("{label}.x.ts.net")],
             source: source.map(str::to_owned),
         };
-        let mut rex = Rex {
+        let mut servers = Servers {
             reached: vec![
                 host("here", HostSource::Here),
                 host("fox", HostSource::Listed(None)),
@@ -722,18 +817,19 @@ mod tests {
             ],
             ..Default::default()
         };
-        rex.set_listed(&[listed("fox", None), listed("mtop", Some("init.lua:4"))]);
-        let keys: Vec<&str> = rex.hosts.iter().map(|n| n.key.as_str()).collect();
+        servers.set_listed(&[listed("fox", None), listed("mtop", Some("init.lua:4"))]);
+        let keys: Vec<&str> = servers.hosts.iter().map(|n| n.key.as_str()).collect();
         assert_eq!(keys, ["host:fox", "host:mtop"]);
         assert_eq!(
-            rex.hosts[1].source,
+            servers.hosts[1].source,
             HostSource::Listed(Some("init.lua:4".into()))
         );
         assert_eq!(
-            rex.hosts[1].server.endpoints,
+            servers.hosts[1].server.endpoints,
             ["https://mtop.x.ts.net", "https://mtop.x.ts.net:7297"]
         );
-        let left: Vec<&str> = rex.reached.iter().map(|r| r.host.label.as_str()).collect();
+        let reached = servers.reached.iter();
+        let left: Vec<&str> = reached.map(|r| r.host.label.as_str()).collect();
         assert_eq!(left, ["here", "fox", "box"]);
     }
 

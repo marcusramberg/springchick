@@ -40,6 +40,7 @@ mod mirror;
 mod notices;
 mod omnibar;
 mod omnibar_draw;
+mod opening;
 mod osd;
 mod output_management;
 mod output_power;

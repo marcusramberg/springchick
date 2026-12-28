@@ -17,6 +17,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use sc_rex::place::Shown;
 use sc_rex::term_sock::{Block, Call, Event};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
@@ -25,6 +26,7 @@ use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagSurfaceData;
 use tracing::{info, warn};
 
 use crate::notices::Said;
+use crate::opening::{Asked, Opening};
 use crate::state::State;
 use crate::ui_state::ToplevelId;
 
@@ -43,16 +45,16 @@ const LATE: Duration = Duration::from_secs(10);
 pub(crate) struct Coming {
     /// Session and block.
     pub block: (String, String),
-    pub beside: bool,
+    pub opening: Opening,
     /// When it was asked for, or termxy last connected to.
     since: Instant,
 }
 
 impl Coming {
-    pub(crate) fn new(block: (String, String), beside: bool) -> Coming {
+    pub(crate) fn new(block: (String, String), opening: Opening) -> Coming {
         Coming {
             block,
-            beside,
+            opening,
             since: Instant::now(),
         }
     }
@@ -130,7 +132,7 @@ impl TermLink {
         self.stream.is_some() && (self.shown || self.wait.is_zero() || self.coming.is_empty())
     }
 
-    fn came(&mut self, id: ToplevelId) {
+    pub(crate) fn came(&mut self, id: ToplevelId) {
         self.windows.insert(id);
         (self.shown, self.away, self.wait) = (true, None, Duration::ZERO);
     }
@@ -140,7 +142,7 @@ impl TermLink {
     fn poll<'a>(
         &mut self,
         now: Instant,
-        shown: &HashMap<ToplevelId, (String, String)>,
+        shown: &HashMap<ToplevelId, Shown>,
         endpoint: impl Fn(&str) -> Option<&'a str>,
     ) -> Vec<String> {
         self.read();
@@ -229,43 +231,43 @@ impl TermLink {
         }
     }
 
-    /// Window `id`, which showed `block`, closed. The block when termxy
-    /// didn't say so: it is on its way again, on a new connection, which
-    /// is sent the list whatever the last one was sent.
-    fn went(
-        &mut self,
-        id: ToplevelId,
-        block: Option<(String, String)>,
-    ) -> Option<(String, String)> {
+    /// Window `id`, which showed `block`, closed. When termxy didn't say so
+    /// it is on its way again, to come `front` if it was, on a new
+    /// connection, which is sent the list whatever the last one was sent.
+    pub(crate) fn went(&mut self, id: ToplevelId, block: Option<Shown>, front: bool) {
         if !self.windows.remove(&id) {
-            return None;
+            return;
         }
-        let block = block?;
+        let Some(Shown { session, block, .. }) = block else {
+            return;
+        };
         self.read();
-        if self.closed.remove(&block.1) {
-            return None;
+        if self.closed.remove(&block) {
+            return;
         }
-        info!(
-            block = block.1,
-            "a termxy window went unasked, asking for it again"
-        );
+        info!(block, "a termxy window went unasked, asking for it again");
         self.hang_up();
-        self.coming.push(Coming::new(block.clone(), false));
-        Some(block)
+        let again = Asked {
+            there: front,
+            ..Asked::default()
+        };
+        let coming = Coming::new((session, block), Opening::Asked(again));
+        self.coming.push(coming);
     }
 
     // Every block is sent as visible: a window that isn't drawn gets no
     // frame callbacks, and termxy draws nothing without them.
     fn list<'a>(
         &self,
-        shown: &HashMap<ToplevelId, (String, String)>,
+        shown: &HashMap<ToplevelId, Shown>,
         endpoint: impl Fn(&str) -> Option<&'a str>,
     ) -> Vec<Block> {
         let mut windows: Vec<&ToplevelId> = self.windows.iter().collect();
         windows.sort();
         let open = windows.into_iter().filter_map(|w| shown.get(w));
-        let open = open.filter(|(_, block)| !self.closed.contains(block));
-        let coming = self.coming.iter().map(|c| &c.block);
+        let open = open.filter(|s| !self.closed.contains(&s.block));
+        let open = open.map(|s| (&s.session, &s.block));
+        let coming = self.coming.iter().map(|c| (&c.block.0, &c.block.1));
         open.chain(coming)
             .filter_map(|(session, block)| {
                 Some(Block {
@@ -332,28 +334,9 @@ impl State {
         Some(coming)
     }
 
-    pub(crate) fn term_window_came(&mut self, id: ToplevelId) {
-        self.rex.term.came(id);
-    }
-
     /// Whether termxy takes another block ([`TermLink::there`]).
     pub(crate) fn term_there(&mut self) -> bool {
         self.rex.term.there(Instant::now())
-    }
-
-    /// A window closed, still in its row. One of termxy's that it didn't
-    /// report comes back, without moving the screen unless it was in front.
-    pub(crate) fn term_window_went(
-        &mut self,
-        id: ToplevelId,
-        block: Option<(String, String)>,
-        in_front: bool,
-    ) {
-        if let Some(block) = self.rex.term.went(id, block) {
-            if !in_front {
-                self.rex_hush(block);
-            }
-        }
     }
 
     /// Tells termxy what to show when that has changed.
@@ -369,6 +352,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use sc_rex::view::Kind;
+
     use super::*;
 
     fn link() -> (TermLink, UnixStream) {
@@ -381,12 +366,36 @@ mod tests {
         (term, theirs)
     }
 
-    fn block(id: &str) -> (String, String) {
-        ("session:1".to_owned(), id.to_owned())
+    /// A child that another test starts holds the socket too, for a moment.
+    fn hang_up(theirs: UnixStream) {
+        theirs.shutdown(std::net::Shutdown::Both).unwrap();
     }
 
-    fn coming(id: &str, beside: bool) -> Coming {
-        Coming::new(block(id), beside)
+    fn shows(id: &str) -> Shown {
+        Shown {
+            session: "session:1".to_owned(),
+            block: id.to_owned(),
+            kind: Kind::Terminal,
+        }
+    }
+
+    fn coming(id: &str) -> Coming {
+        let block = ("session:1".to_owned(), id.to_owned());
+        Coming::new(block, Opening::WithSession)
+    }
+
+    /// The blocks on their way, and how each is to open.
+    fn on_their_way(term: &TermLink) -> Vec<(&str, Opening)> {
+        let coming = term.coming.iter();
+        let coming = coming.map(|c| (c.block.1.as_str(), c.opening.clone()));
+        coming.collect()
+    }
+
+    fn again(there: bool) -> Opening {
+        Opening::Asked(Asked {
+            there,
+            ..Asked::default()
+        })
     }
 
     fn listed(id: &str) -> Block {
@@ -401,7 +410,7 @@ mod tests {
     #[test]
     fn it_says_who_it_is_and_what_it_closed() {
         let (mut term, mut theirs) = link();
-        term.coming.push(coming("block:1", false));
+        term.coming.push(coming("block:1"));
         theirs
             .write_all(b"{\"event\":\"hello\",\"pid\":42}\n{\"event\":\"closed\",\"block\":\"block:1\",\"why\":\"gone\"}\n{\"event\":\"fai")
             .unwrap();
@@ -413,7 +422,7 @@ mod tests {
             .unwrap();
         term.read();
         assert!(term.closed.contains("block:2"));
-        drop(theirs);
+        hang_up(theirs);
         term.read();
         assert!(term.stream.is_none() && term.pid.is_none());
     }
@@ -439,8 +448,8 @@ mod tests {
     #[test]
     fn a_block_it_cannot_show_is_no_longer_on_its_way() {
         let (mut term, mut theirs) = link();
-        term.coming.push(coming("block:1", false));
-        term.coming.push(coming("block:2", false));
+        term.coming.push(coming("block:1"));
+        term.coming.push(coming("block:2"));
         theirs
             .write_all(b"{\"event\":\"failed\",\"block\":\"block:1\",\"why\":\"snapshot\"}\n")
             .unwrap();
@@ -459,24 +468,30 @@ mod tests {
                 b"{\"event\":\"closed\",\"block\":\"block:1\",\"why\":\"exited\",\"code\":0}\n",
             )
             .unwrap();
-        assert_eq!(term.went(3, Some(block("block:1"))), None);
+        term.went(3, Some(shows("block:1")), true);
         assert!(term.coming.is_empty() && term.closed.is_empty());
         assert!(term.stream.is_some());
-        assert_eq!(term.went(3, Some(block("block:1"))), None);
+        term.went(3, Some(shows("block:1")), true);
+        assert!(term.coming.is_empty(), "it was no window of its by then");
     }
 
     #[test]
     fn windows_that_went_with_a_crash_are_asked_for_again_on_a_new_connection() {
         let (mut term, theirs) = link();
-        let shown = HashMap::from([(3, block("block:1")), (5, block("block:2"))]);
+        let shown = HashMap::from([(3, shows("block:1")), (5, shows("block:2"))]);
         term.windows.extend([3, 5]);
         let both = vec![listed("block:1"), listed("block:2")];
         assert_eq!(term.list(&shown, |_| Some("/s")), both);
         term.send(both.clone());
 
-        drop(theirs);
-        assert_eq!(term.went(5, Some(block("block:2"))), Some(block("block:2")));
-        assert_eq!(term.went(3, Some(block("block:1"))), Some(block("block:1")));
+        hang_up(theirs);
+        term.went(5, Some(shows("block:2")), true);
+        term.went(3, Some(shows("block:1")), false);
+        assert_eq!(
+            on_their_way(&term),
+            [("block:2", again(true)), ("block:1", again(false))],
+            "only the one that was in front comes back there"
+        );
         assert!(term.stream.is_none() && term.pid.is_none());
         let shown = HashMap::new();
         let list = term.list(&shown, |_| Some("/s"));
@@ -505,14 +520,15 @@ mod tests {
         let (mut term, _theirs) = link();
         term.windows.insert(3);
         term.send(vec![listed("block:1")]);
-        assert_eq!(term.went(3, Some(block("block:1"))), Some(block("block:1")));
+        term.went(3, Some(shows("block:1")), false);
+        assert_eq!(term.coming.len(), 1);
         assert!(term.stream.is_none() && term.sent.is_none());
     }
 
     #[test]
     fn a_block_of_a_session_no_longer_attached_is_no_longer_on_its_way() {
         let (mut term, _theirs) = link();
-        term.coming.push(coming("block:1", false));
+        term.coming.push(coming("block:1"));
         let shown = HashMap::new();
         term.poll(Instant::now(), &shown, |_| None);
         assert!(term.coming.is_empty() && term.stream.is_some());
@@ -542,7 +558,7 @@ mod tests {
         for wait in [RETRY, RETRY * 2, RETRY * 4] {
             let (ours, theirs) = UnixStream::pair().unwrap();
             term.take(ours, Instant::now()).unwrap();
-            drop(theirs);
+            hang_up(theirs);
             term.read();
             assert!(term.stream.is_none() && term.away.is_some());
             assert_eq!(term.wait, wait);
@@ -556,7 +572,7 @@ mod tests {
         term.take(ours, Instant::now()).unwrap();
         term.came(3);
         assert_eq!((term.away, term.wait), (None, Duration::ZERO));
-        drop(theirs);
+        hang_up(theirs);
         term.read();
         assert!(term.stream.is_none() && term.away.is_none());
     }
@@ -566,7 +582,7 @@ mod tests {
         let (mut term, _theirs) = link();
         let now = Instant::now();
         assert!(term.there(now));
-        term.coming.push(coming("block:1", false));
+        term.coming.push(coming("block:1"));
         assert!(term.there(now));
 
         term.fail(now, "gone");
@@ -582,7 +598,7 @@ mod tests {
     fn a_window_that_does_not_come_in_time_counts_as_termxy_not_being_there() {
         let (mut term, _theirs) = link();
         let start = Instant::now();
-        term.coming.push(coming("block:1", false));
+        term.coming.push(coming("block:1"));
         let shown = HashMap::new();
         assert!(term.poll(start + LATE, &shown, |_| Some("/s")).is_empty());
         assert!(term.stream.is_some());
@@ -601,11 +617,15 @@ mod tests {
     }
 
     #[test]
-    fn a_block_taken_off_the_way_keeps_its_place_beside() {
+    fn a_block_taken_off_the_way_opens_as_it_was_to() {
         let mut term = TermLink::default();
-        term.coming.push(coming("block:1", false));
-        term.coming.push(coming("block:2", true));
-        assert!(term.take_coming("block:2").is_some_and(|c| c.beside));
+        let behind = Coming {
+            opening: again(true),
+            ..coming("block:2")
+        };
+        term.coming.extend([coming("block:1"), behind]);
+        let taken = term.take_coming("block:2").map(|c| c.opening);
+        assert_eq!(taken, Some(again(true)));
         assert!(term.take_coming("block:2").is_none());
         assert_eq!(term.coming.len(), 1);
     }
@@ -613,7 +633,7 @@ mod tests {
     #[test]
     fn a_window_for_a_block_that_is_not_on_its_way_is_a_stray() {
         let mut term = TermLink::default();
-        term.coming.push(coming("block:1", false));
+        term.coming.push(coming("block:1"));
         assert!(!term.stray("rex:block:1"));
         assert!(term.stray("rex:block:2"));
         assert!(!term.stray("main"));

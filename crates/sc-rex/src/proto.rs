@@ -36,6 +36,7 @@ pub mod terminal {
     /// A terminal block's `creator_name`.
     pub const CREATOR: &str = "com.superlogical.terminal";
     pub const RESIZE: &str = "com.superlogical.terminal.resize";
+    pub const PROGRAM_STATUS: &str = "com.superlogical.terminal.program_status";
     pub const TITLE: &str = "com.superlogical.terminal.title";
     pub const WRITE: &str = "com.superlogical.terminal.write";
 }

@@ -7,9 +7,8 @@
 
 #![forbid(unsafe_code)]
 
-pub mod empty;
-#[cfg(test)]
-mod fake;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 pub mod hosts;
 mod io;
 pub mod link;
@@ -18,6 +17,7 @@ pub mod page;
 pub mod place;
 pub mod ports;
 pub mod probe;
+pub mod program;
 pub mod proto;
 pub mod sessions;
 pub mod tailnet;

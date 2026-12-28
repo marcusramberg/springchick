@@ -114,9 +114,10 @@ pub fn mod_mask(mods: &ModifiersState) -> ModMask {
     }
 }
 
-pub fn spawn_command(command: &str, children: &mut Vec<Child>) {
+pub fn spawn_command(command: &str, token: Option<&str>, children: &mut Vec<Child>) {
     info!(command, "running keybinding command");
-    match Command::new("sh").arg("-c").arg(command).spawn() {
+    let token = token.map(|token| ("XDG_ACTIVATION_TOKEN", token));
+    match Command::new("sh").args(["-c", command]).envs(token).spawn() {
         Ok(child) => children.push(child),
         Err(e) => warn!(%e, command, "failed to spawn keybinding command"),
     }
@@ -541,9 +542,8 @@ pub fn run_action(state: &mut State, action: Action) {
             if sc_catalog::is_bare_terminal(&cmd) && state.rex_terminal(&cmd) {
                 return;
             }
-            let mut children = std::mem::take(&mut state.keys.children);
-            spawn_command(&cmd, &mut children);
-            state.keys.children = children;
+            let token = state.token_for(state.opening_here());
+            spawn_command(&cmd, Some(&token), &mut state.keys.children);
         }
         Action::CloseApp => state.close_front_app(),
         Action::Home => state.handle_return_home(),
@@ -739,12 +739,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("fired");
         let mut children = Vec::new();
-        spawn_command(&format!("touch {}", marker.display()), &mut children);
+        spawn_command(&format!("touch {}", marker.display()), None, &mut children);
         assert_eq!(children.len(), 1);
         children[0].wait().unwrap();
         assert!(marker.exists());
         reap(&mut children);
         assert!(children.is_empty());
+    }
+
+    #[test]
+    fn a_command_has_the_token_of_the_press_that_ran_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let has = dir.path().join("has");
+        let mut children = Vec::new();
+        let command = format!("printenv XDG_ACTIVATION_TOKEN > {}", has.display());
+        spawn_command(&command, Some("t0k3n"), &mut children);
+        children[0].wait().unwrap();
+        assert_eq!(std::fs::read_to_string(has).unwrap(), "t0k3n\n");
     }
 
     #[test]
@@ -754,6 +765,7 @@ mod tests {
         let mut children = Vec::new();
         spawn_command(
             &format!("echo hi | tee {} > /dev/null", marker.display()),
+            None,
             &mut children,
         );
         children[0].wait().unwrap();

@@ -482,7 +482,9 @@ impl Block {
             }
             Some("theme") => theme(terminal, msg)?,
             Some("child_exited") => {
-                self.closed(Why::Exited(msg["exit_code"].as_i64().unwrap_or(0)));
+                let block = self.id.clone();
+                let code = msg["exit_code"].as_i64().unwrap_or(0);
+                let _ = self.requests.send(Request::Exited { block, code });
             }
             _ => {}
         }

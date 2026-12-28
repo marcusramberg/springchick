@@ -6,7 +6,7 @@
 
 ## Any surface
 
-- First class Rex support. Any terminal workspace is a rex block, remote
+- First class Rex support. All windows are rex blocks, remote
   sessions attaches as full workspaces.
 - **Hardware bindings.** Full support for long/short/chorded keyboard/hardware button mappings.
 - **Wide protocol support.** Screencopy, screenshots, clipboard, idle inhibitor,

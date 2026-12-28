@@ -10,21 +10,21 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
 use smithay::wayland::text_input::TextInputSeat;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
-use smithay::wayland::xdg_activation::{XdgActivationToken, XdgActivationTokenData};
 
-use sc_layout::Side;
 use sc_shell_model::persist;
 
+use sc_rex::page;
+use sc_rex::place::Shown;
+use sc_rex::view::Kind;
 use tracing::{info, warn};
 
 use crate::launcher::spawn_command;
+use crate::opening::{Asked, Opening};
+use crate::provenance::Origin;
 use crate::state::{AppToplevel, Launching, State};
 use crate::ui_state::{self, transition, ToplevelId, UiEvent, UiState, ZoomOrigin};
 use crate::workspaces::RowId;
 use crate::{content_type, keybinds, provenance, rotation};
-
-/// How long a token from [`State::origin_token`] waits for a window.
-const ORIGIN_TOKEN_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl State {
     pub(crate) fn handle_return_home(&mut self) {
@@ -152,18 +152,23 @@ impl State {
             return;
         }
 
-        self.spawn_instance(app_id, origin, Side::Right);
+        self.spawn_instance(app_id, origin, self.opening_here());
+    }
+
+    /// Whether a window of the app is open.
+    pub(crate) fn is_open(&self, app_id: &str) -> bool {
+        !self.instances(app_id).is_empty() || self.rex_app_window(app_id).is_some()
     }
 
     /// Tracked in `launching` for the pulse and for attribution. Several may be
-    /// in flight. Its window opens on `side` of the one focused now.
-    pub(crate) fn spawn_instance(&mut self, app_id: &str, origin: ZoomOrigin, side: Side) {
+    /// in flight.
+    pub(crate) fn spawn_instance(&mut self, app_id: &str, origin: ZoomOrigin, opening: Opening) {
         self.last_origin = origin;
         let Some(entry) = self.app_catalog.get(app_id).cloned() else {
             return;
         };
         self.thaw_instances(app_id);
-        self.launch(&entry, app_id, side);
+        self.launch(&entry, app_id, opening);
     }
 
     /// A single-instance app D-Bus-activates the running one, which must
@@ -179,47 +184,56 @@ impl State {
         }
     }
 
-    /// In a new window of the browser that opens such links, on `side` of
-    /// the one focused now. When that browser is webxy and the workspace in
-    /// view holds a Rex session, the address is a page of the session: a
-    /// block, which the session keeps. The browser opens it after all when
-    /// no page comes of it ([`crate::rex_page`]).
-    pub(crate) fn open_url(&mut self, url: &str, side: Side) {
-        self.open_url_as(url, side, true);
+    /// Opens an address. When the browser for such links is webxy it is a
+    /// page of the workspace's session: a block, which the session keeps.
+    /// The browser opens it after all when no page comes of it.
+    pub(crate) fn open_url(&mut self, url: &str, opening: Opening) {
+        let browser = self.browser_for(url);
+        let page = browser.is_some_and(|entry| page::is_browser(&entry.id));
+        if !page || self.rex_page(url, None, opening.clone()).is_err() {
+            self.browse(url, opening);
+        }
     }
 
-    pub(crate) fn open_url_as(&mut self, url: &str, side: Side, page: bool) {
+    fn browser_for(&self, url: &str) -> Option<sc_catalog::AppEntry> {
         let scheme = url.split_once("://").map_or("https", |(s, _)| s);
         let mime = |scheme: &str| format!("x-scheme-handler/{}", scheme.to_ascii_lowercase());
-        let browser = sc_catalog::defaults_for(&mime(scheme), std::env::var_os)
+        sc_catalog::defaults_for(&mime(scheme), std::env::var_os)
             .into_iter()
             .chain(sc_catalog::defaults_for(&mime("https"), std::env::var_os))
-            .find_map(|id| self.app_catalog.get(&id).cloned());
-        let Some(entry) = browser else {
+            .find_map(|id| self.app_catalog.get(&id).cloned())
+    }
+
+    /// Opens an address in a new window of the browser for such links.
+    pub(crate) fn browse(&mut self, url: &str, opening: Opening) {
+        let Some(entry) = self.browser_for(url) else {
+            let scheme = url.split_once("://").map_or("https", |(s, _)| s);
             let said = format!("No browser opens {scheme} links: {url}");
             self.say("browser", crate::notices::Said::News(said));
             return;
         };
-        let webxy = sc_rex::page::is_browser(&entry.id);
-        if page && webxy {
-            let url = url.to_owned();
-            let asker = crate::rex_page::Asker::Address { url, side };
-            if self.rex_page(asker).is_ok() {
-                return;
-            }
-        }
         self.thaw_instances(&entry.id);
         let mut command = sc_catalog::open_url_command(&entry, url);
-        if let Some(webxy) = command.as_mut().filter(|_| webxy) {
-            webxy.argv.push(sc_rex::page::WINDOW.to_owned());
+        if let Some(webxy) = command.as_mut().filter(|_| page::is_browser(&entry.id)) {
+            webxy.argv.push(page::WINDOW.to_owned());
         }
-        self.launch_with(&entry, command, &entry.id, side);
+        self.launch_with(&entry, command, &entry.id, opening);
+    }
+
+    pub(crate) fn xdg_open(&mut self, what: &str) {
+        let token = self.token_for(self.opening_here());
+        let mut open = std::process::Command::new("xdg-open");
+        match open.arg(what).env("XDG_ACTIVATION_TOKEN", token).spawn() {
+            Ok(child) => self.keys.children.push(child),
+            // Not of what: a login link is a secret until used.
+            Err(e) => warn!(%e, "xdg-open failed"),
+        }
     }
 
     /// Spawns `entry` as a launch of `app_id`, which its window will be
     /// attributed to. A terminal app opens in a Rex block when it can
     /// ([`Self::rex_app`]).
-    pub(crate) fn launch(&mut self, entry: &sc_catalog::AppEntry, app_id: &str, side: Side) {
+    fn launch(&mut self, entry: &sc_catalog::AppEntry, app_id: &str, opening: Opening) {
         if entry.terminal {
             if let Some(mut command) = sc_catalog::terminal_app_command(entry) {
                 // The block starts it with no shell to search a PATH.
@@ -231,25 +245,20 @@ impl State {
                     argv: command.argv,
                     cwd: command.cwd,
                 };
-                if self.rex_app(app) {
+                if self.rex_app(app, opening.clone()) {
                     return;
                 }
             }
         }
-        self.launch_with(entry, sc_catalog::launch_command(entry), app_id, side);
+        self.launch_with(entry, sc_catalog::launch_command(entry), app_id, opening);
     }
 
-    /// A terminal app whose Rex session didn't come, in a plain terminal.
-    pub(crate) fn launch_outside_rex(&mut self, app_id: &str) {
-        let Some(entry) = self.app_catalog.get(app_id).cloned() else {
-            return;
-        };
-        self.launch_with(
-            &entry,
-            sc_catalog::launch_command(&entry),
-            app_id,
-            Side::Right,
-        );
+    /// A terminal app no Rex block came of, in a plain terminal.
+    pub(crate) fn launch_outside_rex(&mut self, app_id: &str, opening: Opening) {
+        if let Some(entry) = self.app_catalog.get(app_id).cloned() {
+            let command = sc_catalog::launch_command(&entry);
+            self.launch_with(&entry, command, app_id, opening);
+        }
     }
 
     pub(crate) fn launch_with(
@@ -257,41 +266,34 @@ impl State {
         entry: &sc_catalog::AppEntry,
         command: Option<sc_catalog::LaunchCommand>,
         app_id: &str,
-        side: Side,
+        opening: Opening,
     ) -> bool {
-        let token = self.mint_activation_token(app_id);
+        let block = match &opening {
+            Opening::Asked(Asked {
+                by: Origin::Block(block),
+                ..
+            }) => Some(block.clone()),
+            _ => None,
+        };
+        let token = self.token_for(opening);
         let scope = crate::launcher::next_scope(app_id);
-        let socket = &self.wayland_socket;
-        if let Some(child) = spawn_command(entry, command, socket, &token, scope.as_deref()) {
+        let (socket, scope, block) = (&self.wayland_socket, scope.as_deref(), block.as_deref());
+        if let Some(child) = spawn_command(entry, command, socket, &token, block, scope) {
             self.launching.push(Launching {
                 app_id: app_id.to_string(),
                 pid: child.id(),
                 child,
                 token,
                 started: std::time::Instant::now(),
-                left_of: match side {
-                    Side::Left => self.workspaces.focused(),
-                    Side::Right => None,
-                },
+                block: None,
             });
             return true;
         }
         false
     }
 
-    /// Tagged with our catalog id, which is what attribution needs back.
-    fn mint_activation_token(&mut self, app_id: &str) -> String {
-        let data = XdgActivationTokenData {
-            app_id: Some(app_id.to_string()),
-            ..Default::default()
-        };
-        let (token, _) = self.xdg_activation_state.create_external_token(data);
-        token.as_str().to_string()
-    }
-
     /// Activation token for this surface first, then process ancestry (which
-    /// survives wrappers that drop the token), then a launch handed off to
-    /// the running app the window's client is. Removing the entry stops the
+    /// survives wrappers that drop the token). Removing the entry stops the
     /// pulse and prevents a second window claiming it.
     ///
     /// A window of the process that draws every web page is its token's
@@ -300,26 +302,19 @@ impl State {
     fn claim_launch(&mut self, surface: &WlSurface) -> Option<Launching> {
         let claim = self.launch_claim(surface, true);
         self.pending_activation.remove(surface);
-        if let provenance::Claim::Launch(i) = claim {
-            return Some(self.launching.remove(i));
+        match claim {
+            provenance::Claim::Launch(i) => Some(self.launching.remove(i)),
+            _ => None,
         }
-        let app_id = &self
-            .toplevels
-            .get(self.origin_of(surface)?)?
-            .as_ref()?
-            .app_id;
-        let i = self.launching.iter_mut().position(|l| {
-            &l.app_id == app_id
-                && provenance::Child::of(&mut l.child) == provenance::Child::HandedOff
-        })?;
-        Some(self.launching.remove(i))
     }
 
-    /// Reaps failed launches and gives up on those [`provenance::over`] says
-    /// are over. Mapped windows are handled in `register_toplevel`.
+    /// Gives up on the launches that are [`provenance::over`]. Mapped windows
+    /// are handled in `register_toplevel`.
     pub(crate) fn poll_launching(&mut self) {
         // Every launch outcome funnels through here, so reap here.
         keybinds::reap(&mut self.children);
+        self.xdg_activation_state
+            .retain_tokens(|_, data| data.timestamp.elapsed() < sc_env::TOKEN_LIFE);
 
         if !self.uninstalling.is_empty() {
             let before = self.uninstalling.len();
@@ -330,76 +325,41 @@ impl State {
             }
         }
 
-        let mut done = Vec::new();
-        for (i, l) in self.launching.iter_mut().enumerate() {
+        // Back to front so earlier indices stay valid.
+        for i in (0..self.launching.len()).rev() {
+            let l = &mut self.launching[i];
             let child = provenance::Child::of(&mut l.child);
-            let web = sc_web::browser::block_of(&l.app_id).is_some();
-            let page = sc_rex::page::block_of(&l.app_id).is_some();
-            let running = child == provenance::Child::Running;
-            if sc_web::browser::over(web, l.started.elapsed(), child == provenance::Child::Failed)
-                .or_else(|| sc_rex::page::over(page, l.started.elapsed(), running))
-                .unwrap_or_else(|| provenance::over(l.started.elapsed(), child))
-            {
-                done.push(i);
+            let page = l.block.is_some() || page::is_browser(&l.app_id);
+            if provenance::over(l.started.elapsed(), child, page) {
+                self.end_launch(i);
             }
         }
-        // Back to front so earlier indices stay valid.
-        for i in done.into_iter().rev() {
-            self.give_up_launch(i);
+    }
+
+    /// Its token stays good: a program that failed may have passed it on.
+    pub(crate) fn end_launch(&mut self, i: usize) {
+        let l = self.launching.remove(i);
+        self.children.push(l.child);
+        self.web_unopened(&l.app_id);
+        if let Some((_, block)) = &l.block {
+            warn!(block, "a page's window did not come");
+            self.say_no_page_window();
         }
     }
 
-    /// Forgets the token too, so the pool doesn't grow all session.
-    fn give_up_launch(&mut self, i: usize) {
-        let l = self.launching.remove(i);
-        self.forget_token(&l.token);
-        self.children.push(l.child);
-        self.web_unopened(&l.app_id);
-        self.page_unopened(&l.app_id);
+    /// Where a client's new window came from.
+    fn origin_of(&self, surface: &WlSurface) -> Origin {
+        let client = surface.client();
+        let pid = client.and_then(|c| c.get_credentials(&self.dh).ok());
+        self.origin_of_pid(pid.and_then(|c| u32::try_from(c.pid).ok()))
     }
 
-    /// The window whose surface the token presented for `surface` was made
-    /// for. Read before [`Self::claim_launch`] takes the token.
-    fn token_origin(&self, surface: &WlSurface) -> Option<ToplevelId> {
-        let token = self.pending_activation.get(surface)?;
-        let data = self
-            .xdg_activation_state
-            .data_for_token(&XdgActivationToken::from(token.clone()))?;
-        self.toplevel_id(data.surface.as_ref()?)
-    }
-
-    /// The window a client's new window came from ([`provenance::origin`]).
-    fn origin_of(&self, surface: &WlSurface) -> Option<ToplevelId> {
-        let pid = surface.client()?.get_credentials(&self.dh).ok()?.pid;
-        self.origin_of_pid(u32::try_from(pid).ok()?)
-    }
-
-    /// A token for `XDG_ACTIVATION_TOKEN` whose origin is the window process
-    /// `pid` runs in. Tokens no window took are dropped after a while.
-    pub(crate) fn origin_token(&mut self, pid: u32) -> Option<String> {
-        let origin = self.origin_of_pid(pid)?;
-        let surface = self
-            .toplevels
-            .get(origin)?
-            .as_ref()?
-            .surface
-            .wl_surface()
-            .clone();
-        let stale = |d: &XdgActivationTokenData| {
-            d.surface.is_some() && d.timestamp.elapsed() > ORIGIN_TOKEN_LIFE
+    /// Where a window process `pid` opens comes from ([`provenance::origin`]);
+    /// of a client's several, the one the user was in last.
+    pub(crate) fn origin_of_pid(&self, pid: Option<u32>) -> Origin {
+        let Some(pid) = pid else {
+            return Origin::Unknown;
         };
-        self.xdg_activation_state.retain_tokens(|_, d| !stale(d));
-        let data = XdgActivationTokenData {
-            surface: Some(surface),
-            ..Default::default()
-        };
-        let (token, _) = self.xdg_activation_state.create_external_token(data);
-        Some(token.as_str().to_string())
-    }
-
-    /// The window process `pid` came from ([`provenance::origin`]); of a
-    /// client's several, the one the user was in last.
-    fn origin_of_pid(&self, pid: u32) -> Option<ToplevelId> {
         let recent = self.workspaces.recent();
         let rest = (0..self.toplevels.len()).filter(|t| !recent.contains(t));
         let windows: Vec<(ToplevelId, u32)> = recent
@@ -413,38 +373,11 @@ impl State {
                 Some((t, u32::try_from(pid).ok()?))
             })
             .collect();
-        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-        let block = provenance::rex_block(&environ).and_then(|block| {
-            let of = |(_, b): &(String, String)| b == block;
-            self.rex_windows
-                .iter()
-                .find(|(_, sb)| of(sb))
-                .map(|(t, _)| *t)
-        });
-        provenance::origin(&provenance::ancestry(pid), &windows, block)
-    }
-
-    /// Whether a window coming from `origin` comes forward: only while the
-    /// user is in that window, or presses its picture-in-picture panel.
-    pub(crate) fn comes_forward_from(&self, origin: ToplevelId) -> bool {
-        self.in_front() == Some(origin) || self.pip(origin)
-    }
-
-    /// The window the user is in, if any.
-    pub(crate) fn in_front(&self) -> Option<ToplevelId> {
-        match self.ui {
-            UiState::App { toplevel, .. } => Some(toplevel),
-            _ => None,
-        }
-    }
-
-    fn forget_token(&mut self, token: &str) {
-        self.xdg_activation_state
-            .remove_token(&XdgActivationToken::from(token.to_string()));
+        let (chain, block) = provenance::inside(provenance::ancestry(pid), provenance::block_of);
+        provenance::origin(&chain, &windows, block)
     }
 
     pub(crate) fn register_toplevel(&mut self, surface: ToplevelSurface) -> ToplevelId {
-        self.close_omnibar();
         let wl_app_id = smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
             states
                 .data_map
@@ -457,75 +390,67 @@ impl State {
         // `provenance`). Unclaimed windows get `unknown_N` unless the client id
         // matches the catalog; `resolve_app_id` may still fix them.
         let coming = self.claim_coming(surface.wl_surface());
-        let from_term = coming.is_some();
-        let token_origin = self.token_origin(surface.wl_surface());
-        let claimed = (!from_term)
-            .then(|| self.claim_launch(surface.wl_surface()))
-            .flatten();
-        let asked = self.launching.iter().any(Launching::pulsing);
-        let after = (!from_term && claimed.is_none() && !asked)
-            .then(|| token_origin.or_else(|| self.origin_of(surface.wl_surface())))
-            .flatten()
-            .filter(|&origin| !self.comes_forward_from(origin));
-        let left_of = claimed.as_ref().and_then(|l| l.left_of);
-        let page = claimed.as_ref().and_then(|l| self.claim_page(&l.app_id));
-        let beside =
-            coming.as_ref().is_some_and(|c| c.beside) || page.as_ref().is_some_and(|p| p.beside);
-        let claimed_app_id = claimed
-            .map(|l| {
-                info!(
-                    toplevel = self.toplevels.len(),
-                    app_id = %l.app_id, wl_app_id = %wl_app_id,
-                    "toplevel attributed to launch"
-                );
-                self.forget_token(&l.token);
-                self.children.push(l.child);
-                if page.is_some() {
-                    return crate::rex::REX_APP_ID.to_owned();
-                }
-                l.app_id
-            })
-            .or_else(|| from_term.then(|| crate::rex::REX_APP_ID.to_owned()));
-        if let Some(page) = &page {
-            self.page_window_came(self.toplevels.len(), page, &surface);
-        }
-        let rex = coming.map(|c| c.block).or(page.map(|p| p.block));
+        // Read before a launch takes the token.
+        let presented = self.pending_activation.get(surface.wl_surface()).cloned();
+        let claimed = match coming {
+            Some(_) => None,
+            None => self.claim_launch(surface.wl_surface()),
+        };
+        let token = claimed.as_ref().map(|l| l.token.clone()).or(presented);
+        let opening = match &coming {
+            Some(coming) => Some(coming.opening.clone()),
+            None => token.and_then(|token| self.spend(&token)),
+        };
+        let opening = opening.unwrap_or_else(|| {
+            let origin = self.origin_of(surface.wl_surface());
+            self.opening_by(origin, false)
+        });
+        let id = self.toplevels.len();
+        let kept = match (&coming, &claimed) {
+            (Some(coming), _) => Some((coming.block.clone(), Kind::Terminal)),
+            (_, Some(launch)) => launch.block.clone().map(|block| (block, Kind::Web)),
+            _ => None,
+        };
+        let claimed_app_id = claimed.map(|l| {
+            info!(
+                toplevel = id,
+                app_id = %l.app_id, wl_app_id = %wl_app_id,
+                "toplevel attributed to launch"
+            );
+            self.children.push(l.child);
+            l.app_id
+        });
+        let claimed_app_id = match kept {
+            Some((_, Kind::Web)) => Some(page::PROGRAM.to_owned()),
+            Some(_) => Some(crate::rex::REX_APP_ID.to_owned()),
+            None => claimed_app_id,
+        };
         let id_from_launch = claimed_app_id.is_some();
         let app_id = if let Some(id) = claimed_app_id {
             id
         } else if !wl_app_id.is_empty() && self.app_catalog.contains_key(&wl_app_id) {
             wl_app_id.clone()
         } else {
-            format!("unknown_{}", self.toplevels.len())
+            format!("unknown_{id}")
         };
 
         // Otherwise frecency waits for the real app_id in `app_id_changed`.
         // A Rex block is not an app to rank; an app in one is counted when
         // its block is made.
         let web = id_from_launch && sc_web::browser::block_of(&app_id).is_some();
-        if id_from_launch && rex.is_none() && !web {
+        if id_from_launch && kept.is_none() && !web {
             self.record_launch(&app_id);
         }
 
         // So the client learns the scale and renders HiDPI.
         self.output.enter(surface.wl_surface());
 
-        let id = self.toplevels.len();
         if web {
             self.web_window_came(id, &app_id);
         }
-        if let Some(block) = rex {
-            self.rex_windows.insert(id, block);
-            if from_term {
-                self.term_window_came(id);
-            }
-            if beside {
-                self.open_beside(id);
-            }
-        }
         self.toplevels.push(Some(AppToplevel {
             surface,
-            app_id: app_id.clone(),
+            app_id,
             id_from_launch,
             wl_app_id,
             logged_size: None,
@@ -533,47 +458,28 @@ impl State {
             dialog: false,
             oversize: false,
             shown_at: None,
-            left_of,
-            after,
+            opening,
             opened_at: std::time::Instant::now(),
+            came_forward: false,
         }));
+        if let Some(((session, block), kind)) = kept {
+            match kind {
+                Kind::Web => self.page_window_came(id, &session, &block),
+                _ => self.rex.term.came(id),
+            }
+            let shown = Shown {
+                session,
+                block,
+                kind,
+            };
+            self.rex_windows.insert(id, shown);
+        }
 
         if self.columns_mode() {
             self.awaiting_buffer.push(id);
-            return id;
+        } else {
+            self.place(id);
         }
-        if after.is_some_and(|origin| self.workspaces.open_after(id, origin)) {
-            info!(toplevel = id, origin = ?after, "opened beside its origin, behind");
-            self.needs_render = true;
-            return id;
-        }
-        let (rows, current) = self.workspaces.layout();
-        let was = rows[current].to_vec();
-        let was_row = self.workspaces.current_id();
-        let quiet = self.rex_quiet(id);
-        let aside = self.rex_aside(id).then(|| self.workspaces.focused());
-        self.go_to_opening(id);
-        self.workspaces.open(id, left_of);
-        self.place_block(id);
-        if let Some(before) = aside {
-            self.settle_aside(before, &was);
-            return id;
-        }
-        if quiet {
-            self.settle_quiet(id, &was, was_row);
-            return id;
-        }
-        self.before_map = Some((id, self.ui.clone(), was_row));
-        transition(
-            &mut self.ui,
-            UiEvent::AppMapped {
-                toplevel: id,
-                app_id,
-                origin: self.last_origin,
-                open_mode: ui_state::OpenMode::Zoom,
-            },
-        );
-
         id
     }
 
@@ -591,127 +497,7 @@ impl State {
         };
         self.awaiting_buffer.swap_remove(i);
         self.column_motion.arrive(id);
-        let after = self.toplevels[id].as_ref().and_then(|tl| tl.after);
-        if after.is_some_and(|origin| self.workspaces.open_after(id, origin)) {
-            self.needs_render = true;
-            return;
-        }
-        let left_of = self.toplevels[id].as_ref().and_then(|tl| tl.left_of);
-        let (rows, current) = self.workspaces.layout();
-        let was = rows[current].to_vec();
-        let was_row = self.workspaces.current_id();
-        let quiet = self.rex_quiet(id);
-        let aside = self.rex_aside(id).then(|| self.workspaces.focused());
-        self.go_to_opening(id);
-        self.workspaces.open(id, left_of);
-        if let Some(before) = aside {
-            self.place_block(id);
-            self.settle_aside(before, &was);
-            return;
-        }
-        if quiet {
-            self.place_block(id);
-            self.settle_quiet(id, &was, was_row);
-            return;
-        }
-        self.raise_toplevel_centered(id, false);
-        self.place_block(id);
-        self.needs_render = true;
-    }
-
-    /// A window that just opened beside a guess at its origin, its client's
-    /// own window, and then presented a token from another (a browser already
-    /// running opening a link): it goes beside that one instead, in front if
-    /// the user is in it. Whether it moved.
-    pub(crate) fn rehome(&mut self, id: ToplevelId, origin: ToplevelId) -> bool {
-        let forward = self.comes_forward_from(origin);
-        let Some(tl) = self.toplevels.get_mut(id).and_then(Option::as_mut) else {
-            return false;
-        };
-        let Some(after) = provenance::rehome(tl.after, origin, tl.opened_at.elapsed(), forward)
-        else {
-            return false;
-        };
-        tl.after = after;
-        info!(
-            toplevel = id,
-            origin, forward, "moved beside the origin its token names"
-        );
-        if self.awaiting_buffer.contains(&id) {
-            return true;
-        }
-        self.workspaces.remove(id);
-        self.workspaces.open_after(id, origin);
-        if forward {
-            self.raise_toplevel_activated(id);
-        }
-        self.needs_render = true;
-        true
-    }
-
-    /// A window that opened in front, and then presented a token from a window
-    /// the user isn't in (foot activates after its first commit): while it
-    /// is still opening, it goes right of `origin`, and what was in front
-    /// comes back.
-    pub(crate) fn send_behind(&mut self, id: ToplevelId, origin: ToplevelId) {
-        let opening = self.ui_opening(id);
-        let Some(tl) = self.toplevels.get_mut(id).and_then(Option::as_mut) else {
-            return;
-        };
-        if crate::layer_shell::is_mapped(tl.surface.wl_surface()) && !opening {
-            return;
-        }
-        tl.after = Some(origin);
-        if self.awaiting_buffer.contains(&id) {
-            return;
-        }
-        let Some((_, ui, was)) = self.before_map.take_if(|(t, ..)| *t == id) else {
-            return;
-        };
-        self.ui = ui;
-        self.workspaces.remove(id);
-        self.workspaces.open_after(id, origin);
-        match self.in_front() {
-            Some(front) => self.workspaces.focus(front),
-            None => {
-                self.workspaces.go_to_id(was);
-            }
-        }
-        info!(toplevel = id, origin, "sent behind its origin");
-        self.needs_render = true;
-    }
-
-    fn ui_opening(&self, id: ToplevelId) -> bool {
-        matches!(self.ui, UiState::AppOpening { toplevel, .. } if toplevel == id)
-    }
-
-    /// Back to the window that was focused before a block made elsewhere was
-    /// placed, or the workspace that was in view.
-    fn settle_aside(&mut self, before: Option<ToplevelId>, was: &[ToplevelId]) {
-        self.needs_render = true;
-        match before {
-            Some(w) => self.workspaces.focus(w),
-            None => {
-                if let Some(row) = self.workspaces.row_of_any(was) {
-                    self.workspaces.go_to(row);
-                }
-            }
-        }
-    }
-
-    /// Where the screen lands after a block that came back on start is placed.
-    fn settle_quiet(&mut self, id: ToplevelId, was: &[ToplevelId], was_row: RowId) {
-        self.needs_render = true;
-        let session = self.rex_windows.get(&id).map(|(s, _)| s);
-        let same = |w: &ToplevelId| self.rex_windows.get(w).map(|(s, _)| s) == session;
-        if !was.iter().all(same) {
-            self.workspaces.go_to_id(was_row);
-            return;
-        }
-        let (rows, current) = self.workspaces.layout();
-        if let Some(&land) = rows[current].first() {
-            self.raise_toplevel_centered(land, true);
-        }
+        self.place(id);
     }
 
     /// A backgrounded app's commits can't change the frame. waydroid keeps
@@ -748,12 +534,10 @@ impl State {
             }
         }
         if let Some(id) = closed {
-            self.term_window_went(id, block, in_front);
+            self.rex.term.went(id, block, in_front);
             // It may name the closed window.
             self.before_map = None;
             self.forget_pip(id);
-            self.forget_beside(id);
-            self.page_window_went(id);
             self.web_closed(id);
             self.close_toplevel(id);
         }
@@ -781,6 +565,11 @@ impl State {
     /// now would destroy the resource before `close` is flushed.
     pub(crate) fn detach_toplevel(&mut self, id: ToplevelId) {
         self.rex_closing(id);
+        self.ask_to_close(id);
+        self.unplace_toplevel(id);
+    }
+
+    pub(crate) fn ask_to_close(&mut self, id: ToplevelId) {
         // A frozen app can't act on the close.
         if let Some(unit) = self.toplevel_unit(id) {
             self.freezer.thaw(&unit.unit, &self.resources);
@@ -788,7 +577,6 @@ impl State {
         if let Some(Some(tl)) = self.toplevels.get(id) {
             tl.surface.send_close();
         }
-        self.unplace_toplevel(id);
     }
 
     /// Out of its column, its workspace and the switcher; the window lives.
@@ -893,8 +681,8 @@ impl State {
     /// below takes over, as when its last window closes.
     pub(crate) fn toggle_workspace_lock(&mut self) {
         self.pull_switcher_view();
-        let row = self.workspaces.current_id();
         let (_, current) = self.workspaces.layout();
+        let was = (self.workspaces.current_id(), current);
         let label = match self.workspaces.names().swap_remove(current) {
             name if name.is_empty() => format!("workspace {}", current + 1),
             name => name,
@@ -905,25 +693,32 @@ impl State {
             "workspaces",
             crate::notices::Said::Done(format!("{said} {label}")),
         );
-        if self.workspaces.index_of(row).is_none() {
-            self.sync_switcher();
-            if matches!(self.ui, UiState::App { .. } | UiState::Home { .. }) {
-                self.show_workspace_toward(true, 1);
-            }
-        }
+        self.rows_went(was);
         self.save_workspace_locks();
         self.refresh_omnibar(false);
         self.needs_render = true;
     }
 
+    /// Empty workspaces may have gone, with the view on `was`, a workspace and
+    /// its number. The one below takes over from that; when it only has
+    /// another number, nothing slides.
+    pub(crate) fn rows_went(&mut self, (was, number): (RowId, usize)) {
+        self.sync_switcher();
+        if self.workspaces.index_of(was).is_some() {
+            if self.column_row == number {
+                self.column_row = self.workspaces.marks().1 .0;
+            }
+        } else if matches!(self.ui, UiState::App { .. } | UiState::Home { .. }) {
+            self.show_workspace_toward(true, 1);
+        }
+    }
+
     /// Keeps the locked workspaces for the next start, once they changed.
     pub(crate) fn save_workspace_locks(&mut self) {
-        if !self.workspaces.take_locks_changed() {
-            return;
-        }
-        let names = self.workspaces.locked_names();
-        if names != self.model.locked_workspaces {
-            self.model.locked_workspaces = names;
+        let (names, sessions) = self.workspaces.locked();
+        let model = &mut self.model;
+        if names != model.locked_workspaces || sessions != model.locked_sessions {
+            (model.locked_workspaces, model.locked_sessions) = (names, sessions);
             self.save_model();
         }
     }
@@ -1037,26 +832,12 @@ impl State {
             .collect()
     }
 
-    /// xdg-activation of a running app (e.g. a browser handed a URL).
-    pub(crate) fn raise_activated_surface(&mut self, surface: &WlSurface) -> bool {
-        let Some(tid) = self.toplevels.iter().position(|s| {
-            s.as_ref()
-                .is_some_and(|t| t.surface.wl_surface() == surface)
-        }) else {
-            return false;
-        };
-        // A picture-in-picture panel is already over everything.
-        if !self.is_pip(surface) {
-            self.raise_toplevel_activated(tid);
-        }
-        true
-    }
-
     /// With another app fullscreen, slide in like a quick-switch; otherwise
     /// zoom from centre.
     pub(crate) fn raise_toplevel_activated(&mut self, tid: ToplevelId) {
-        // It comes forward with its first buffer, where its launch put it.
-        if self.awaiting_buffer.contains(&tid) {
+        // It is on its way: with its first buffer, or zooming open.
+        let opening = matches!(self.ui, UiState::AppOpening { toplevel, .. } if toplevel == tid);
+        if opening || self.awaiting_buffer.contains(&tid) {
             return;
         }
         let (current, current_app) = match &self.ui {
@@ -1133,15 +914,46 @@ impl State {
         {
             return;
         }
-        if new_id.is_empty() || !self.app_catalog.contains_key(&new_id) {
+        let says = self.app_catalog.contains_key(&new_id).then_some(new_id);
+        let launch = self.launch_by_app(id, says.as_deref());
+        let launched = launch.map(|i| self.launching[i].app_id.clone());
+        let Some(app_id) = launched.or(says) else {
             return;
-        }
+        };
         if let Some(tl) = self.toplevels[id].as_mut() {
-            tl.app_id = new_id.clone();
+            tl.app_id = app_id.clone();
         }
-        info!(toplevel = id, app_id = %new_id, "toplevel app_id resolved");
-        self.record_launch(&new_id);
-        self.ui.retag_app(id, &new_id);
+        info!(toplevel = id, %app_id, "toplevel app_id resolved");
+        self.record_launch(&app_id);
+        self.ui.retag_app(id, &app_id);
+        if let Some(i) = launch {
+            let token = self.launching[i].token.clone();
+            let opening = self.spend(&token);
+            self.end_launch(i);
+            if let Some(Opening::Asked(asked)) = opening {
+                self.reopen(id, asked);
+            }
+        }
+    }
+
+    /// The launch that window `id` is for by its app ([`provenance::app_of`]).
+    fn launch_by_app(&self, id: ToplevelId, says: Option<&str>) -> Option<usize> {
+        let shown = |id: ToplevelId| self.toplevels.get(id)?.as_ref();
+        let client = |tl: &AppToplevel| tl.surface.wl_surface().client();
+        let tl = shown(id)?;
+        let Opening::Asked(Asked { by, .. }) = &tl.opening else {
+            return None;
+        };
+        let from = match by {
+            Origin::Unknown => None,
+            Origin::Window(by) => {
+                shown(*by).map(|by| (by.app_id.as_str(), client(by) == client(tl)))
+            }
+            Origin::Block(_) => Some(("", false)),
+        };
+        let app = provenance::app_of(says, from)?;
+        let is = |l: &Launching| l.app_id == app && l.pulsing();
+        self.launching.iter().position(is)
     }
 
     pub(crate) fn record_launch(&mut self, app_id: &str) {
@@ -1814,6 +1626,9 @@ impl State {
         let Some(id) = self.toplevel_id(surface.wl_surface()) else {
             return;
         };
+        if !crate::layer_shell::is_mapped(surface.wl_surface()) {
+            self.place_dialog(id);
+        }
         if let Some(parent) = self.dialog_parent(id) {
             let parent_app = self.toplevels[parent].as_ref().map(|p| p.app_id.clone());
             if let (Some(tl), Some(app_id)) = (self.toplevels[id].as_mut(), parent_app) {
@@ -1851,10 +1666,10 @@ impl State {
         self.toplevels[id].as_mut()
     }
 
-    /// The xdg parent, else the window it opened after (portal dialogs have
-    /// no in-process parent).
+    /// A dialog's xdg parent, else the window it opened after (portal dialogs
+    /// have no in-process parent).
     pub(crate) fn dialog_parent(&self, id: ToplevelId) -> Option<ToplevelId> {
-        let tl = self.toplevels.get(id)?.as_ref()?;
+        let tl = self.toplevels.get(id)?.as_ref().filter(|tl| tl.dialog)?;
         tl.surface
             .parent()
             .and_then(|p| self.toplevel_id(&p))

@@ -53,6 +53,8 @@ use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
 
 use tracing::{debug, info, warn};
 
+use crate::opening::{heard, Opening};
+use crate::provenance::Origin;
 use crate::state::{ClientState, State};
 
 impl CompositorHandler for State {
@@ -401,11 +403,9 @@ impl XdgActivationHandler for State {
         &mut self.xdg_activation_state
     }
 
-    /// Only the app the user is in may raise a window, or the one whose
-    /// picture-in-picture panel was just pressed (its "back to tab"). An app
-    /// in the background asking for itself (a new message) stays where it
-    /// is. Not judged by the token's serial: GTK sends none for a touch
-    /// already lifted.
+    /// Not judged by the token's serial: GTK sends none for a touch already
+    /// lifted. A picture-in-picture panel never has the focus, so a press on
+    /// it (its "back to tab") counts instead.
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         let focused = self
             .seat
@@ -418,8 +418,15 @@ impl XdgActivationHandler for State {
             .as_ref()
             .filter(|(_, at)| at.elapsed() < PIP_PRESS_GRANTS)
             .map(|(c, _)| c.clone());
-        let ok = data.client_id.is_some()
+        let in_use = data.client_id.is_some()
             && (focused == data.client_id || pip_pressed == data.client_id);
+        let made_in = data.surface.as_ref().and_then(|s| self.toplevel_id(s));
+        if let Some(id) = made_in {
+            // A serial says the person pressed there for it, not a program.
+            let opening = self.opening_by(Origin::Window(id), data.serial.is_some());
+            data.user_data.insert_if_missing_threadsafe(|| opening);
+        }
+        let ok = heard(made_in.filter(|id| !self.pip(*id)), in_use);
         if !ok {
             debug!(target: "springchick::debug", "activation token refused: not the focused app");
         }
@@ -429,36 +436,34 @@ impl XdgActivationHandler for State {
     fn request_activation(
         &mut self,
         token: XdgActivationToken,
-        token_data: XdgActivationTokenData,
+        _: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        // A mapped window is raised, unless the window the token was made in
-        // is no longer the one the user is in. Otherwise the token is
-        // identity: it names the launch or the origin. The surface may not be
-        // registered yet, so park it for `register_toplevel`.
         if self.page_token_came(&surface, token.as_str()) {
             return;
         }
-        let origin = token_data
-            .surface
-            .as_ref()
-            .and_then(|s| self.toplevel_id(s));
-        if let (Some(origin), Some(id)) = (origin, self.toplevel_id(&surface)) {
-            if self.rehome(id, origin) {
+        // The surface may not be registered yet, which is when the token
+        // says where it opens.
+        let Some(id) = self.toplevel_id(&surface) else {
+            let token = token.as_str().to_string();
+            self.pending_activation.insert(surface, token);
+            return;
+        };
+        let opening = self.spend(token.as_str());
+        let mut launches = self.launching.iter();
+        if let Some(i) = launches.position(|l| l.token == token.as_str()) {
+            self.end_launch(i);
+        }
+        if let Some(Opening::Asked(asked)) = opening {
+            let (_, forward) = self.judged(&asked);
+            if self.reopen(id, asked) || !forward {
                 return;
             }
         }
-        let behind = origin.is_some_and(|o| !self.comes_forward_from(o));
-        if let (true, Some(origin), Some(id)) = (behind, origin, self.toplevel_id(&surface)) {
-            debug!(target: "springchick::debug", "activation left behind: its origin isn't in front");
-            self.send_behind(id, origin);
-            return;
+        // A picture-in-picture panel is already over everything.
+        if !self.is_pip(&surface) {
+            self.raise_toplevel_activated(id);
         }
-        if self.raise_activated_surface(&surface) {
-            return;
-        }
-        self.pending_activation
-            .insert(surface, token.as_str().to_string());
     }
 }
 

@@ -43,6 +43,7 @@ use sc_shell_model::{persist, ShellModel};
 use tracing::{debug, info, trace, warn};
 
 use crate::arrange::ArrangeState;
+use crate::opening::Opening;
 use crate::ui_state::{ToplevelId, UiState, ZoomOrigin};
 use crate::workspaces::Workspaces;
 use crate::{
@@ -74,17 +75,16 @@ pub(crate) struct AppToplevel {
     pub oversize: bool,
     /// First frame it floated; the fade-in counts from here.
     pub shown_at: Option<std::time::Instant>,
-    /// From its launch ([`Launching::left_of`]), for when it joins a row.
-    pub left_of: Option<usize>,
-    /// The window it came from while that wasn't in front: it joins right
-    /// of it without taking the focus.
-    pub after: Option<usize>,
-    /// When it was registered, for [`State::rehome`].
+    /// For when it is placed ([`State::place`]).
+    pub opening: Opening,
+    /// When it was placed.
     pub opened_at: std::time::Instant,
+    /// Whether it came forward then.
+    pub came_forward: bool,
 }
 
-/// Spawned but not yet mapped; its icon pulses. Several can overlap ("new
-/// window"), so attribution must pick the right one.
+/// Spawned but not yet mapped; its icon pulses at first. Several can overlap
+/// ("new window"), so attribution must pick the right one.
 pub(crate) struct Launching {
     pub app_id: String,
     pub child: Child,
@@ -93,13 +93,11 @@ pub(crate) struct Launching {
     /// Handed to the child's env; a client presenting it names its launch.
     pub token: String,
     pub started: std::time::Instant,
-    /// Shift+Enter in the omnibar: the window that was focused then, which
-    /// this one opens left of.
-    pub left_of: Option<usize>,
+    /// The session and block of a page, which it opens the window of.
+    pub block: Option<(String, String)>,
 }
 
 impl Launching {
-    /// Whether its icon still pulses ([`crate::provenance::over`]).
     pub(crate) fn pulsing(&self) -> bool {
         self.started.elapsed() < crate::provenance::PULSE
     }
@@ -553,8 +551,8 @@ pub(crate) struct State {
         crate::ui_state::UiState,
         crate::workspaces::RowId,
     )>,
-    /// The Rex session and block behind a window; see [`crate::rex`].
-    pub rex_windows: HashMap<usize, (String, String)>,
+    /// The Rex block each window is; see [`crate::rex_blocks`].
+    pub rex_windows: HashMap<usize, sc_rex::place::Shown>,
     pub rex: crate::rex::Rex,
     pub web: crate::web::Web,
     /// While fingers swipe the columns or between workspaces.
@@ -657,7 +655,7 @@ impl State {
         // They inherit `WAYLAND_DISPLAY` from our env.
         let mut children = Vec::new();
         for command in &config.startup {
-            crate::keybinds::spawn_command(command, &mut children);
+            crate::keybinds::spawn_command(command, None, &mut children);
         }
 
         // v6: wvkbd binds wl_compositor@6.
@@ -786,7 +784,7 @@ impl State {
         let first_run = model.frecency.apps.is_empty();
         reconcile_catalog(&mut model, &app_catalog, first_run);
         let folders = build_folders(&entries, &model);
-        let workspaces = Workspaces::with_locked(&model.locked_workspaces);
+        let workspaces = Workspaces::with_locked(&model.locked_workspaces, &model.locked_sessions);
 
         // +1 for the library page.
         let page_count = model.pages.len().max(1) + 1;

@@ -51,15 +51,23 @@ Under the verbs its rows show.
 
 | Verb | Does |
 |---|---|
-| `open APP_ID [--new]` (`ipc launch APP_ID [new]`) | As an icon tap (raise, else launch); `--new` forces another window. `err unknown app` |
+| `open APP_ID [--new]` (`ipc launch APP_ID [new]`) | As an icon tap (raise, else launch); `--new` forces another window. From an agent's terminal the focus stays: a new window opens beside it, and one that is open is not raised. `err unknown app` |
+| `page URL` | A web page as a new Rex block, right of the window it is asked from: `ok BLOCK`. From an agent's terminal the focus stays. `err` with the reason when no block came of it |
 | `focus WINDOW` | Brings a window to the front, by its id from `windows`. `err unknown window` |
 | `go WORKSPACE` | A workspace by its name, else by its number from 1. `err unknown workspace` |
 | `run ACTION` (`ipc action NAME`) | A built-in binding action; `springchick run --help` and completion list them (`sc_config::ACTIONS`) |
 | `rename [NAME…]` | Names the current workspace; no name takes it away |
 | `omnibar [launch\|overview\|rename\|notices\|close]` | Shows the sheet in that mode whatever it showed, or closes it. Type into it with `key` |
 | `windows` | One line per window, as the omnibar lists them: `ID WORKSPACE APP_ID TITLE`, the workspace by number, `*` on the focused one |
-| `token` | An activation token whose origin is the window the caller runs in. A window opened with it as `XDG_ACTIVATION_TOKEN` opens beside that window, and comes forward only while the user is in it. `err no window of yours` |
+| `token` | `ok TOKEN`: an activation token for one window, opened within two minutes. It opens beside the window the caller runs in, and comes forward only while the user is still in that one and no agent runs there. From a caller with no window and no Rex block it counts as asked for by the user |
 | `workspaces` | `ok LEVEL ROWS`: `home`, `app`, `switcher`, `overview` or `moving`, then each workspace's toplevel ids left to right, ` / ` between workspaces, `*` on the current one and `[]` round each focused window: `ok app 0 [1] / *[2] / ` |
+
+An app that opens its windows elsewhere, as one that runs already may, opens
+beside yours when it is started with a token:
+
+```bash
+XDG_ACTIVATION_TOKEN=$(springchick token | cut -d' ' -f2) APP
+```
 
 ## Input verbs
 

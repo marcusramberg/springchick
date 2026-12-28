@@ -105,8 +105,8 @@ pub enum DebugCmd {
     /// The omnibar as drawn: see [`sheet_dump`].
     Sheet,
     /// An activation token whose origin is the window the asking process
-    /// runs in, by its pid, which the socket fills in.
-    Token(Option<u32>),
+    /// runs in.
+    Token,
     /// The Rex servers the omnibar offers: see [`hosts_dump`].
     Hosts,
     /// Asks a Rex server on every search, as the omnibar's add does.
@@ -169,7 +169,7 @@ pub fn parse_line(line: &str, w: f32, h: f32) -> Result<DebugCmd, String> {
             "quit" => DebugCmd::Quit,
             "windows" => DebugCmd::Windows,
             "sheet" => DebugCmd::Sheet,
-            "token" => DebugCmd::Token(None),
+            "token" => DebugCmd::Token,
             "hosts" => DebugCmd::Hosts,
             "foot" => DebugCmd::Foot,
             _ => return None,
@@ -435,7 +435,12 @@ use crate::State;
 /// Newline-terminated.
 type Reply = String;
 
-type Job = (DebugCmd, SyncSender<Reply>);
+struct Job {
+    cmd: DebugCmd,
+    /// The process that asked.
+    from: Option<u32>,
+    reply: SyncSender<Reply>,
+}
 
 pub type RecordRequest = (Option<(String, f64)>, SyncSender<Reply>);
 
@@ -536,22 +541,19 @@ fn serve_connection(
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
+    let from = peer_pid(&stream);
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         let reply = match parse_line(&line, w, h) {
             Err(e) => format!("err {e}\n"),
             Ok(cmd) => {
-                let cmd = match cmd {
-                    DebugCmd::Token(_) => DebugCmd::Token(peer_pid(&writer)),
-                    cmd => cmd,
-                };
-                let (rtx, rrx) = std::sync::mpsc::sync_channel::<Reply>(1);
+                let (reply, rrx) = std::sync::mpsc::sync_channel::<Reply>(1);
                 let sender = if immediate_command(&cmd) {
                     &immediate
                 } else {
                     &tx
                 };
-                if sender.send((cmd, rtx)).is_err() {
+                if sender.send(Job { cmd, from, reply }).is_err() {
                     break;
                 }
                 rrx.recv().unwrap_or_else(|_| "err loop-gone\n".into())
@@ -578,7 +580,7 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
             | DebugCmd::Keyboard(_)
             | DebugCmd::Launch { .. }
             | DebugCmd::Page(_)
-            | DebugCmd::Token(_)
+            | DebugCmd::Token
     )
 }
 
@@ -586,8 +588,8 @@ fn immediate_command(cmd: &DebugCmd) -> bool {
 /// the slot; otherwise one command is popped.
 pub fn drain(state: &mut State, chan: &DebugChannel) {
     tell_keyboard(state);
-    if let Ok((cmd, reply)) = chan.immediate.try_recv() {
-        dispatch(state, cmd, reply);
+    if let Ok(job) = chan.immediate.try_recv() {
+        dispatch(state, job);
     }
     if state.active_gesture.is_some() {
         advance_gesture(state);
@@ -609,12 +611,12 @@ pub fn drain(state: &mut State, chan: &DebugChannel) {
         check_shot(state);
         return;
     }
-    if let Ok((cmd, reply)) = chan.rx.try_recv() {
-        dispatch(state, cmd, reply);
+    if let Ok(job) = chan.rx.try_recv() {
+        dispatch(state, job);
     }
 }
 
-fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
+fn dispatch(state: &mut State, Job { cmd, from, reply }: Job) {
     // Injected input resets idle like real input; queries and control verbs
     // don't.
     if !matches!(
@@ -632,7 +634,7 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             | DebugCmd::Sheet
             | DebugCmd::Foot
             | DebugCmd::Keyboard(_)
-            | DebugCmd::Token(_)
+            | DebugCmd::Token
             | DebugCmd::Hosts
             | DebugCmd::HostAdd(_)
             | DebugCmd::HostForget(_)
@@ -914,9 +916,10 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             // No icon to zoom from; use the centre.
             let (w, h) = state.output_size_f();
             let origin = crate::ui_state::ZoomOrigin::icon((w / 2.0, h / 2.0));
-            if new_window {
-                state.spawn_instance(&app_id, origin, sc_layout::Side::Right);
-            } else {
+            let opening = state.opening_for(from);
+            if new_window || !state.is_open(&app_id) {
+                state.spawn_instance(&app_id, origin, opening);
+            } else if state.comes_forward(&opening) {
                 state.launch_or_raise(&app_id, origin);
             }
             state.needs_render = true;
@@ -966,12 +969,9 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
         DebugCmd::Sheet => {
             let _ = reply.send(format!("ok {}\n", sheet_dump(state.sheet_rows())));
         }
-        DebugCmd::Token(pid) => {
-            let token = pid.and_then(|pid| state.origin_token(pid));
-            let _ = reply.send(match token {
-                Some(token) => format!("ok {token}\n"),
-                None => "err no window of yours\n".to_string(),
-            });
+        DebugCmd::Token => {
+            let token = state.token_for(state.opening_for(from));
+            let _ = reply.send(format!("ok {token}\n"));
         }
         DebugCmd::Hosts => {
             let _ = reply.send(format!("ok {}\n", hosts_dump(&state.rex_hosts())));
@@ -992,17 +992,15 @@ fn dispatch(state: &mut State, cmd: DebugCmd, reply: SyncSender<Reply>) {
             let _ = reply.send(format!("ok {}\n", state.web_dump()));
         }
         DebugCmd::Web(Some((block, port))) => {
-            let _ = match state.open_web(&block, port) {
+            let opening = state.opening_for(from);
+            let _ = match state.open_web(&block, port, opening) {
                 Ok(()) => reply.send("ok\n".into()),
                 Err(why) => reply.send(format!("err {why}\n")),
             };
         }
         DebugCmd::Page(url) => {
-            let asker = crate::rex_page::Asker::Socket {
-                url,
-                reply: reply.clone(),
-            };
-            if let Err(why) = state.rex_page(asker) {
+            let opening = state.opening_of_page(from);
+            if let Err(why) = state.rex_page(&url, Some(reply.clone()), opening) {
                 let _ = reply.send(format!("err {why}\n"));
             }
         }
@@ -1325,7 +1323,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         writeln!(client, "busy").unwrap();
-        let (cmd, reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let Job { cmd, reply, .. } = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(cmd, DebugCmd::Busy);
         reply.send("ok idle\n".into()).unwrap();
         let mut line = String::new();
@@ -1347,11 +1345,11 @@ mod tests {
         std::thread::spawn(move || reader_loop(listener, tx, immediate, W, H));
         let mut slow = UnixStream::connect(&path).unwrap();
         writeln!(slow, "settle 10000").unwrap();
-        let (_cmd, _pending_reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _pending = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let mut fast = UnixStream::connect(&path).unwrap();
         fast.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         writeln!(fast, "layout").unwrap();
-        let (cmd, reply) = fast_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let Job { cmd, reply, .. } = fast_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(cmd, DebugCmd::Layout(None));
         reply.send("ok 0 us\n".into()).unwrap();
         let mut line = String::new();

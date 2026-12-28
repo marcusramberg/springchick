@@ -584,10 +584,10 @@ impl State {
                 if raises {
                     self.launch_or_raise(&id, origin);
                 } else {
-                    self.spawn_instance(&id, origin, side);
+                    self.spawn_instance(&id, origin, self.opening_on(side));
                 }
             }
-            Target::Url(url) => self.open_url(&url, side),
+            Target::Url(url) => self.open_url(&url, self.opening_on(side)),
             Target::Window(id) => self.raise_toplevel_centered(id as usize, true),
             Target::Workspace(row) => self.workspace_go(row),
             Target::Mode(m) => self.toggle_omnibar_in(m),

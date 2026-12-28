@@ -361,25 +361,11 @@ impl State {
     fn unpip(&mut self, id: ToplevelId, surface: &ToplevelSurface) {
         info!(toplevel = id, "no longer picture-in-picture");
         self.forget_pip(id);
-        let Some(Some(tl)) = self.toplevels.get(id) else {
-            return;
-        };
-        let (app_id, left_of) = (tl.app_id.clone(), tl.left_of);
         if self.columns_mode() {
             // Joins with its next buffer, at the size it is about to get.
             self.awaiting_buffer.push(id);
         } else {
-            self.go_to_opening(id);
-            self.workspaces.open(id, left_of);
-            transition(
-                &mut self.ui,
-                UiEvent::AppMapped {
-                    toplevel: id,
-                    app_id,
-                    origin: self.last_origin,
-                    open_mode: crate::ui_state::OpenMode::Zoom,
-                },
-            );
+            self.place(id);
         }
         self.configure_maximized(surface);
         self.needs_render = true;

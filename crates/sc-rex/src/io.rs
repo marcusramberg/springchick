@@ -57,8 +57,12 @@ impl Error {
 
 impl From<tungstenite::Error> for Error {
     fn from(e: tungstenite::Error) -> Self {
+        use tungstenite::error::ProtocolError::ResetWithoutClosingHandshake;
         match e {
             tungstenite::Error::Io(e) => Error::Io(e),
+            tungstenite::Error::Protocol(ResetWithoutClosingHandshake) => {
+                Error::Io(std::io::ErrorKind::ConnectionReset.into())
+            }
             e => Error::Protocol(e.to_string()),
         }
     }

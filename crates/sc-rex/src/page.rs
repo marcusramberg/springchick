@@ -1,7 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::proto::web::{CREATOR, PAGE};
-use crate::Error;
+use crate::proto::web::PAGE;
 
 pub const PROGRAM: &str = "webxy";
 
@@ -39,29 +38,8 @@ pub fn command(program: &str, block: &str, server: Option<&str>) -> Vec<String> 
     argv.into_iter().map(str::to_owned).collect()
 }
 
-/// Longer than `webxy` waits itself for its profile's host.
-pub const PATIENCE: std::time::Duration = sc_env::TOKEN_LIFE;
-
-pub fn over(page: bool, age: std::time::Duration, running: bool) -> Option<bool> {
-    page.then_some(!running || age >= PATIENCE)
-}
-
 pub fn block(url: &str) -> Value {
     json!({"flavor": PAGE, "label": LABEL, "options": {"url": url}})
-}
-
-/// A server with no creator for the flavor answers `not_found`.
-pub fn refused(e: &Error) -> String {
-    match e {
-        Error::Rpc(e) if e.code == "not_found" => {
-            format!("the Rex server has no {CREATOR} creator: its web plugin is not declared")
-        }
-        Error::Rpc(e) if e.code == "session_not_found" => {
-            "the Rex server no longer holds the session".to_owned()
-        }
-        Error::Rpc(e) => e.message.clone(),
-        _ => "the Rex server is not answering".to_owned(),
-    }
 }
 
 #[cfg(test)]
@@ -74,7 +52,6 @@ mod tests {
         assert!(!is_browser("librewolf"));
         assert!(!is_browser("org.gnome.Epiphany"));
     }
-    use crate::proto::RpcError;
 
     const SOCK: &str = "/run/user/1000/rex/server.sock";
 
@@ -85,15 +62,6 @@ mod tests {
         assert_eq!(block_of("rex-page:"), None);
         assert_eq!(block_of("org.gnome.Epiphany"), None);
         assert_eq!(block_of("web:block:01a2"), None);
-    }
-
-    #[test]
-    fn a_page_s_launch_is_waited_for_while_its_program_runs() {
-        let second = std::time::Duration::from_secs(1);
-        assert_eq!(over(true, 30 * second, true), Some(false));
-        assert_eq!(over(true, PATIENCE, true), Some(true));
-        assert_eq!(over(true, second, false), Some(true));
-        assert_eq!(over(false, second, true), None);
     }
 
     #[test]
@@ -126,24 +94,5 @@ mod tests {
             json!({"flavor": "org.fjordxy.web.page", "label": "web",
                 "options": {"url": "https://example.org/"}})
         );
-    }
-
-    #[test]
-    fn a_server_without_the_creator_is_said_plainly() {
-        let rpc = |code: &str| {
-            Error::Rpc(RpcError {
-                code: code.into(),
-                message: "the server's own words".into(),
-                status: 404,
-            })
-        };
-        assert_eq!(
-            refused(&rpc("not_found")),
-            "the Rex server has no org.fjordxy.web creator: its web plugin is not declared"
-        );
-        assert_eq!(refused(&rpc("conflict")), "the server's own words");
-        assert!(refused(&rpc("session_not_found")).contains("session"));
-        let io = Error::Io(std::io::ErrorKind::TimedOut.into());
-        assert_eq!(refused(&io), "the Rex server is not answering");
     }
 }

@@ -133,10 +133,10 @@ termxy says who it is when springchick connects, and reports what springchick ca
 | `asked` | Springchick asked the window to close | Drops the block |
 | `snapshot` | The saved screen can't be read | Drops the block and tells the user |
 
-**Closing a window by hand** stays springchick's decision. It asks the window to close
-and drops the block from the list, or ends the session if it was the last block of a
-local one, as today. Every window closed on purpose is reported before it goes, so one
-that goes without a report means that termxy crashed, and springchick asks for it again.
+**Closing a window by hand** stays springchick's decision. It asks the window and the
+block to close, and drops the block from the list. Every window closed on purpose is
+reported before it goes, so one that goes without a report means that termxy crashed,
+and springchick asks for it again.
 
 **Which window is which.** Before its first commit, each window gets the tag
 `rex:<block id>` through `xdg_toplevel_tag_v1`, and the app ID `rex`. Springchick
