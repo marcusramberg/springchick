@@ -79,6 +79,7 @@
           vm-dialog = import ./nix/vm-dialog-test.nix { inherit self pkgs; };
           vm-activation = import ./nix/vm-activation-test.nix { inherit self pkgs; };
           vm-rotation = import ./nix/vm-rotation-test.nix { inherit self pkgs; };
+          vm-hybrid = import ./nix/vm-hybrid-test.nix { inherit self pkgs; };
           vm-arrange = import ./nix/vm-arrange-test.nix { inherit self pkgs; };
           vm-icon-menu = import ./nix/vm-icon-menu-test.nix { inherit self pkgs; };
           vm-library = import ./nix/vm-library-test.nix { inherit self pkgs; };

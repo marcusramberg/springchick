@@ -1553,11 +1553,14 @@ impl State {
         // `advance_frame` re-seed them snapped, not fly across the screen.
         self.grid_anim.clear();
         let (_, vh) = self.output_size();
+        // With the turn, or the anchor is configured for the old rail and
+        // the fade waits on a size that is replaced a frame later.
+        let rail = self.set_rail_bar();
         // False for a LeftUp->RightUp swap: same height, so the layer map and
         // every window size are already right.
-        if self.layers.set_view_height(vh as f32, self.dpi) {
+        if self.layers.set_view_height(vh as f32, self.dpi) || rail {
             // Not for one fullscreen app's turn, nor the lock's turn back.
-            let all = self.rotate_ui && !self.session_lock.is_locked();
+            let all = rail || self.rotate_ui && !self.session_lock.is_locked();
             self.reconfigure_toplevels(self.layers.settled_usable(), all);
             self.reconstrain_popups();
         }

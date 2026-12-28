@@ -72,6 +72,9 @@ vm-dialog:
 vm-rotation:
 	nix build .#checks.{{NIX_SYSTEM}}.vm-rotation -L
 
+vm-hybrid:
+	nix build .#checks.{{NIX_SYSTEM}}.vm-hybrid -L
+
 vm-arrange:
 	nix build .#checks.{{NIX_SYSTEM}}.vm-arrange -L
 

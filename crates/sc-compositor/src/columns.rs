@@ -427,7 +427,14 @@ pub fn column_rects(cols: &[Tile], scroll: f32, area: Rect, gap: f32) -> Vec<(To
 
 impl State {
     pub(crate) fn columns_mode(&self) -> bool {
-        let (w, h) = self.panel_size;
+        // `rotation`, not the view's: a lock's turn back resizes no window.
+        // Without `rotate_ui` only a fullscreen app turns, and the shell
+        // stays as mounted.
+        let (w, h) = if self.layout.turns() && self.rotate_ui {
+            self.rotation.app_size(self.panel_size)
+        } else {
+            self.panel_size
+        };
         self.layout.columns(w as f32, h as f32)
     }
 
@@ -494,14 +501,19 @@ impl State {
     /// Keeps the bar's strip clear of windows, and gives it back on a wide
     /// output, whose rail is beside them.
     pub(crate) fn sync_rail_bar(&mut self) {
+        if self.set_rail_bar() {
+            self.reconfigure_toplevels(self.layers.settled_usable(), true);
+            self.reconstrain_popups();
+        }
+    }
+
+    /// Returns true if it changed; the caller must reconfigure toplevels.
+    pub(crate) fn set_rail_bar(&mut self) -> bool {
         let bar = match self.rail_form() {
             RailForm::Column => 0,
             RailForm::Bar => sc_config::style::RAIL_BAR as i32,
         };
-        if self.layers.set_rail_bar(bar, self.dpi) {
-            self.reconfigure_toplevels(self.layers.settled_usable(), true);
-            self.reconstrain_popups();
-        }
+        self.layers.set_rail_bar(bar, self.dpi)
     }
 
     /// Where a press is the rail's: anywhere on it, or on the dots when a

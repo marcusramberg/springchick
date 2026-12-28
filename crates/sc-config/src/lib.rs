@@ -488,6 +488,8 @@ pub enum Layout {
     Auto,
     Deck,
     Columns,
+    /// As `Auto`, of the panel as held: the shell turns with it.
+    Hybrid,
 }
 
 impl Layout {
@@ -500,13 +502,19 @@ impl Layout {
     }
 
     /// Whether a panel of this size (any unit) tiles columns. The panel as
-    /// mounted, not as held: a phone on its side is still a phone.
+    /// mounted, not as held: a phone on its side is still a phone. Only
+    /// `Hybrid` takes it as held ([`Layout::turns`]).
     pub fn columns(self, width: f32, height: f32) -> bool {
         match self {
-            Layout::Auto => Self::wide(width, height),
+            Layout::Auto | Layout::Hybrid => Self::wide(width, height),
             Layout::Deck => false,
             Layout::Columns => true,
         }
+    }
+
+    /// Whether turning the shell can change [`Layout::columns`].
+    pub fn turns(self) -> bool {
+        self == Layout::Hybrid
     }
 }
 
@@ -1389,10 +1397,11 @@ impl Config {
             None | Some("auto") => Layout::Auto,
             Some("deck") => Layout::Deck,
             Some("columns") => Layout::Columns,
+            Some("hybrid") => Layout::Hybrid,
             Some(other) => {
                 warn!(
                     layout = other,
-                    "layout must be \"auto\", \"deck\" or \"columns\", using auto"
+                    "layout must be \"auto\", \"deck\", \"columns\" or \"hybrid\", using auto"
                 );
                 Layout::Auto
             }
@@ -1407,7 +1416,9 @@ impl Config {
             .rotation_settle_ms
             .unwrap_or(DEFAULT_ROTATION_SETTLE_MS);
         let rotation_fade_ms = main.rotation_fade_ms.unwrap_or(DEFAULT_ROTATION_FADE_MS);
-        let rotate_ui = main.rotate_ui.unwrap_or(DEFAULT_ROTATE_UI);
+        let rotate_ui = main
+            .rotate_ui
+            .unwrap_or(DEFAULT_ROTATE_UI || layout.turns());
         let startup = main.startup;
         let resources = parse_resources(file.resources);
         let xkb = file.xkb.map_or_else(Xkb::default, |x| Xkb {
@@ -1898,6 +1909,21 @@ mod tests {
         );
         assert!(Config::parse("[main]\ncenter_focused_column = true").center_focused_column);
         assert!(Config::parse("").minimap_names);
+    }
+
+    #[test]
+    fn hybrid_is_columns_while_held_wide_and_turns_the_shell() {
+        let hybrid = Config::parse("[main]\nlayout = \"hybrid\"");
+        assert!(hybrid.layout.turns());
+        assert!(hybrid.layout.columns(1440.0, 720.0));
+        assert!(!hybrid.layout.columns(720.0, 1440.0));
+        assert!(hybrid.rotate_ui);
+        assert!(!Config::parse("[main]\nlayout = \"hybrid\"\nrotate_ui = false").rotate_ui);
+        for fixed in ["auto", "deck", "columns"] {
+            let config = Config::parse(&format!("[main]\nlayout = \"{fixed}\""));
+            assert!(!config.layout.turns(), "{fixed}");
+            assert!(!config.rotate_ui, "{fixed}");
+        }
         assert!(!Config::parse("[main]\nminimap_names = false").minimap_names);
     }
 
