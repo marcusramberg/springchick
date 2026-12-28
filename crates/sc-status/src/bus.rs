@@ -12,7 +12,7 @@ use dbus::arg::{prop_cast, PropMap};
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::{Connection, Proxy};
 use dbus::message::MatchRule;
-use dbus::Path;
+use dbus::{Message, Path};
 
 use crate::{Cellular, Status, Wifi};
 
@@ -40,6 +40,17 @@ type Objects = HashMap<Path<'static>, HashMap<String, PropMap>>;
 
 fn proxy<'a>(bus: &'a Connection, service: &'a str, path: &'a str) -> Proxy<'a, &'a Connection> {
     bus.with_proxy(service, path, TIMEOUT)
+}
+
+/// Whether the service called `name` sent this. A rule with that name as its
+/// sender keeps out what others send to everyone, and lets in what they send
+/// to this connection alone.
+pub fn is_from(bus: &Connection, said: &Message, name: &str) -> bool {
+    const BUS: &str = "org.freedesktop.DBus";
+    let owner: Result<(String,), _> =
+        proxy(bus, BUS, "/org/freedesktop/DBus").method_call(BUS, "GetNameOwner", (name,));
+    let by = said.sender();
+    owner.is_ok_and(|(owner,)| by.is_some_and(|by| *by == *owner))
 }
 
 /// What the rail shows from the system bus `bus`.

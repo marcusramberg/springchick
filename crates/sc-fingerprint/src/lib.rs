@@ -12,6 +12,7 @@ use std::time::Duration;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
 use dbus::Path;
+use sc_status::bus::is_from;
 
 const FPRINT: &str = "net.reactivated.Fprint";
 const DEVICE: &str = "net.reactivated.Fprint.Device";
@@ -31,11 +32,10 @@ fn sensor(
         )
         .method_call("net.reactivated.Fprint.Manager", "GetDefaultDevice", ())?;
     let rule = MatchRule::new_signal(DEVICE, member)
-        // Anyone on the bus may send a signal: only fprintd's count.
         .with_sender(FPRINT)
         .with_path(device.clone());
-    bus.add_match(rule, move |(result, done): (String, bool), _, _| {
-        status(result, done)
+    bus.add_match(rule, move |(result, done): (String, bool), bus, said| {
+        !is_from(bus, said, FPRINT) || status(result, done)
     })?;
     Ok(device)
 }

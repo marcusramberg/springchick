@@ -2,7 +2,7 @@
 //! between [`Cmd::Start`] and [`Cmd::Stop`]: while the lock screen shows on a
 //! lit panel, with no PIN pad over the sensor.
 
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -14,6 +14,11 @@ use crate::{DEVICE, FPRINT};
 /// Wrong fingers before the sensor is left alone: from there it is the
 /// password, however often the reading is started again.
 const MAX_MISSES: u32 = 5;
+
+/// Another program may be letting go of the sensor just now: the vault's agent
+/// does when the screen locks.
+const TURNS: u32 = 30;
+const TURN: Duration = Duration::from_millis(100);
 
 pub enum Cmd {
     /// Read fingers; the number comes back with what the read says.
@@ -58,6 +63,10 @@ fn step(result: &str, done: bool, misses: u32) -> Step {
     }
 }
 
+fn waits_its_turn(error: Option<&str>, turns: u32) -> bool {
+    error == Some("net.reactivated.Fprint.Error.AlreadyInUse") && turns < TURNS
+}
+
 /// The thread lets go of the sensor and ends once the sender is dropped.
 pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
@@ -70,6 +79,8 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
         // The read in progress.
         let mut on: Option<u32> = None;
         let mut misses = 0;
+        // Came while another program held the sensor.
+        let mut next: Option<Cmd> = None;
         let call = |device: &Path<'static>, method: &str| {
             bus.with_proxy(FPRINT, device, Duration::from_secs(5))
                 .method_call::<(), _, _, _>(DEVICE, method, ())
@@ -79,6 +90,11 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
             if claim {
                 // "": the caller's own fingers.
                 proxy.method_call::<(), _, _, _>(DEVICE, "Claim", ("",))?;
+                // What came before the claim was about another program's read,
+                // whose finger approves nothing here.
+                // The bus holds signals back while a call waits for its answer.
+                while bus.process(Duration::ZERO)? {}
+                while status.try_recv().is_ok() {}
             }
             proxy
                 .method_call::<(), _, _, _>(DEVICE, "VerifyStart", ("any",))
@@ -92,7 +108,9 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
         };
         loop {
             // Idle, it sleeps on the channel; reading, it looks every 100 ms.
-            let cmd = if on.is_some() {
+            let cmd = if next.is_some() {
+                next.take()
+            } else if on.is_some() {
                 let _ = bus.process(Duration::from_millis(100));
                 match rx.try_recv() {
                     Ok(cmd) => Some(cmd),
@@ -118,10 +136,21 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> (mpsc::Sender<Cmd>, JoinH
                     })
                     .ok();
                 }
-                // Answers to an earlier read are not this one's.
-                while status.try_recv().is_ok() {}
-                let began =
-                    misses < MAX_MISSES && device.as_ref().is_some_and(|d| begin(d, true).is_ok());
+                let mut turns = 0;
+                let began = misses < MAX_MISSES
+                    && device.as_ref().is_some_and(|device| loop {
+                        match begin(device, true) {
+                            Ok(()) => break true,
+                            Err(e) if waits_its_turn(e.name(), turns) => turns += 1,
+                            Err(_) => break false,
+                        }
+                        next = match rx.recv_timeout(TURN) {
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Ok(cmd) => Some(cmd),
+                            Err(RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
+                        };
+                        break false;
+                    });
                 on = began.then_some(read);
                 send(if began {
                     Event::Ready(read)
@@ -176,6 +205,15 @@ mod tests {
             Step::Retry { restart: true }
         );
         assert_eq!(step("verify-no-match", true, MAX_MISSES - 1), Step::GiveUp);
+    }
+
+    #[test]
+    fn a_sensor_in_use_is_waited_for_and_a_missing_one_is_not() {
+        let used = Some("net.reactivated.Fprint.Error.AlreadyInUse");
+        assert!(waits_its_turn(used, 0));
+        assert!(!waits_its_turn(used, TURNS));
+        let none = Some("net.reactivated.Fprint.Error.NoEnrolledPrints");
+        assert!(!waits_its_turn(none, 0) && !waits_its_turn(None, 0));
     }
 
     #[test]
