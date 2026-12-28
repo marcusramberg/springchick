@@ -277,6 +277,9 @@ namespace
 
             const auto rpId = next.create ? next.options["rp"].toObject()["id"].toString() : next.options["rpId"].toString();
             const auto user = next.options["user"].toObject();
+            if (next.create && fillsIn(user["name"].toString())) {
+                return notTaken();
+            }
             const auto allowed = next.options["allowCredentials"].toArray();
             const auto excluded = next.options["excludeCredentials"].toArray();
             QJsonArray accounts;
@@ -319,6 +322,31 @@ namespace
             // Of the page's host: asked of "github.io" itself, KeePassXC says "io".
             const auto suffix = urlTools()->getTopLevelDomainFromUrl(page.host());
             return host.endsWith("." + suffix) && page.host().endsWith("." + host);
+        }
+
+        // KeePassXC fills in {REF:P@T:Bank} with the password of "Bank", in any
+        // braces it is within, and 2.7.12 takes one from a site.
+        static bool fillsIn(const QString& text)
+        {
+            using Type = Entry::PlaceholderType;
+            QList<int> opened;
+            for (int at = 0; at < text.size(); ++at) {
+                if (text[at] == '{') {
+                    opened.append(at);
+                } else if (text[at] == '}' && !opened.isEmpty()) {
+                    const auto from = opened.takeLast();
+                    const auto type = Entry().placeholderType(text.mid(from, at - from + 1));
+                    if (type != Type::NotPlaceholder && type != Type::Unknown) {
+                        return true;
+                    }
+                }
+            }
+            return EntryAttributes::matchReference(text).hasMatch();
+        }
+
+        static QJsonObject notTaken()
+        {
+            return error("the site gave a KeePassXC placeholder, such as {REF:...}, which is not saved");
         }
 
         static QString filled(const Entry* entry, const QString& text)
@@ -408,6 +436,9 @@ namespace
                 return error(why);
             }
             const auto name = asked["name"].toString();
+            if (fillsIn(name) || fillsIn(asked["password"].toString())) {
+                return notTaken();
+            }
             QList<Entry*> named;
             for (auto* entry : loginsFor(*db, page(asked["origin"].toString()))) {
                 if (!name.isEmpty() && filled(entry, entry->username()) != name) {
@@ -435,6 +466,9 @@ namespace
             }
             if (site.isEmpty() || password.isEmpty()) {
                 return error("there is nothing to save");
+            }
+            if (fillsIn(asked["name"].toString()) || fillsIn(password)) {
+                return notTaken();
             }
             QString why;
             const auto db = open(m_key, &why);

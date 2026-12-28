@@ -113,6 +113,20 @@ def passwords(ask, cli, vault, check):
     check("nothing is saved with no password", "error" in ask("save", origin="https://new.test", name="a", password=""))
     check("nor for no site", "error" in ask("save", origin="file:///etc", name="a", password="b"))
 
+    evil = "https://evil.test"
+    for text in ("{REF:P@T:Exact}", "{ref:p@t:Exact}", "a{REF:P@T:{TITLE}}b", "{x{REF:P@T:Exact}}", "{x{y{REF:P@T:Exact}}}", "{x{REF:P@T:Exact}",
+                 "{T-REPLACE-RX:/{XEF:P@T:Exact}/X/R/}", "{x{T-REPLACE-RX:/{XEF:P@T:Exact}/X/R/}}", "{t-conv:/{USERNAME}/Upper/}",
+                 "{S:other}", "{x{Password}}", "{DB_DIR}"):
+        for name, password in (("a", text), (text, "b")):
+            asked = {"origin": evil, "name": name, "password": password}
+            got = [ask("compare", **asked), ask("save", **asked)]
+            check(f"a site's {'password' if password == text else 'name'} {text} is not saved", all("error" in g for g in got) and names(evil) == [], got)
+    for password in ("a{b}c", "{", "}{", "{REF", "{}", "{{x}}", "\\{x"):
+        ask("save", origin=evil, name=password, password=password)
+        made = next(a for a in ask("logins", origin=evil)["accounts"] if a["name"] == password)
+        got = ask("login", origin=evil, id=made["id"])
+        check(f"{password} is a password like any other", got.get("login", {}).get("password") == password, got)
+
 
 def entries(ask, cli, vault, check):
     """What pwdxy asks for."""
@@ -317,6 +331,8 @@ def trial(alg):
         shown = cli("show", "-q", "-a", "KPEX_PASSKEY_RELYING_PARTY", "-a", "KPEX_PASSKEY_CREDENTIAL_ID",
                     vault, f"{RP} (Passkey)")
         check("stock KeePassXC reads the passkey back", shown.stdout.split() == [RP, made["id"]], shown.stderr)
+        got = find("create", {**creation, "user": {**creation["user"], "name": "{REF:P@T:Exact}"}})
+        check("a passkey's name is no placeholder either", "error" in got, got)
         got = find("create", {**creation, "excludeCredentials": [{"type": "public-key", "id": made["id"]}]})
         check("a site that excludes the passkey makes no second one", "refused" in got, got)
         got = find("create", creation)
