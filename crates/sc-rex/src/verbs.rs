@@ -194,6 +194,22 @@ pub fn make_block<S: Transport>(
     id.ok_or_else(|| protocol("the server made no block"))
 }
 
+/// [`make_block`] in the session of the block `beside`, for a connection that
+/// may act on none yet.
+pub fn make_block_beside<S: Transport>(
+    control: &mut Control<S>,
+    beside: &str,
+    block: &Value,
+) -> Result<String, Error> {
+    let ask = json!({"queries": [beside], "kinds": ["session"]});
+    let (found, _) = control.call("target.resolve", ask)?;
+    let session = found["results"][0]["target"]["session_id"].as_str();
+    let session = session.ok_or_else(|| protocol(&format!("it has no {beside}")))?;
+    control.call("session.attach", at(session))?;
+    let key = control.welcome["client"]["id"].to_string();
+    make_block(control, &key, session, block)
+}
+
 /// Names the session; empty gives back the server's own label.
 pub fn set_label<S: Transport>(
     control: &mut Control<S>,
@@ -416,6 +432,27 @@ mod tests {
         });
         assert_eq!(block_ids(&made), ["block:b1", "block:b2"]);
         assert!(block_ids(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_block_beside_another_is_made_in_the_session_that_has_it() {
+        let (mut control, calls) = server(|method, ask| match method {
+            "target.resolve" if ask["queries"] == json!(["block:1"]) => {
+                ok(json!({"results": [{"target": {"session_id": "session:a"}}]}))
+            }
+            "target.resolve" => ok(json!({"results": [{"status": "not_found"}]})),
+            "session.new_window" => ok(json!({"block_ids": ["block:9"]})),
+            _ => ok(json!({})),
+        });
+        let page = json!({"flavor": "page"});
+        let made = make_block_beside(&mut control, "block:1", &page).unwrap();
+        assert_eq!(made, "block:9");
+        let asked = calls.lock().unwrap().clone();
+        assert_eq!(asked[1], ("session.attach".into(), at("session:a")));
+        assert_eq!(asked[2].1["session_id"], "session:a");
+        assert_eq!(asked[2].1["layout"], json!({ "block": page }));
+        let none = make_block_beside(&mut control, "block:2", &page).unwrap_err();
+        assert_eq!(none.to_string(), "rex protocol: it has no block:2");
     }
 
     #[test]

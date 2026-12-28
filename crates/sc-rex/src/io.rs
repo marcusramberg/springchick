@@ -130,8 +130,19 @@ impl<S: Transport> Control<S> {
     /// `reconnect_token` continues the client of an earlier connection that
     /// dropped; `welcome["client"]["resumed"]` says whether the server agreed.
     pub fn open(stream: S, name: &str, reconnect_token: Option<&str>) -> Result<Self, Error> {
+        let version = env!("CARGO_PKG_VERSION");
+        Self::greet(stream, proto::hello(name, version, reconnect_token, None))
+    }
+
+    /// As a program in the terminal `block`: a [`crate::watch`] of the server
+    /// takes what this connection makes as made there.
+    pub fn open_from(stream: S, name: &str, block: &str) -> Result<Self, Error> {
+        let version = env!("CARGO_PKG_VERSION");
+        Self::greet(stream, proto::hello(name, version, None, Some(block)))
+    }
+
+    fn greet(stream: S, hello: String) -> Result<Self, Error> {
         let mut ws = websocket(stream, "/api/control", proto::CONTROL)?;
-        let hello = proto::hello(name, env!("CARGO_PKG_VERSION"), reconnect_token);
         ws.send(Message::text(hello))?;
         let mut control = Control {
             ws,

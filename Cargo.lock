@@ -5381,6 +5381,7 @@ dependencies = [
  "sc-env",
  "sc-ipc",
  "sc-omnibar",
+ "sc-rex",
  "serde",
  "serde_json",
  "tar",

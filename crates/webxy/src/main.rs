@@ -34,6 +34,8 @@ use webkit::prelude::*;
 
 use notes::note;
 use remote::Proxy;
+use sc_rex::page;
+use sc_rex::verbs::{self, Unmade};
 use webxy_way::{Pin, Relay};
 
 use webxy_state::{HEX64, NO_CERTIFICATE};
@@ -45,7 +47,8 @@ usage: webxy [--window] [--proxy HOST:PORT] [--token TOKEN] [--pin PIN]
 
 A browser window whose cookies and site storage are kept by a webxy-proxy.
 One machine at a time has what sites store. On springchick it is a page of
-the workspace's Rex session, which is back after a restart.
+the workspace's Rex session, which is back after a restart. Where none runs,
+it is a page of the session of the Rex terminal it is typed in.
 
   --window   open a window that no session keeps. --proxy, --token, --pin,
              --take and $WEBXY_PROXY do so too, as does webxy where no page
@@ -91,6 +94,7 @@ const GTK_RENDERER: &str = "GSK_RENDERER";
 /// Past this the engine ends a page's process, and the page with it.
 const PAGE_MEMORY_MIB: u32 = 4096;
 
+const REX_ANSWERS: Duration = Duration::from_secs(5);
 const HOST_IDLE: Duration = Duration::from_secs(10);
 const LAST_WORDS: Duration = Duration::from_secs(1);
 const LAST_REPORTS: Duration = Duration::from_secs(10);
@@ -1440,23 +1444,45 @@ fn token(environ: &[u8], springchick: impl FnOnce() -> Option<String>) -> String
         .unwrap_or_default()
 }
 
-/// Whether springchick opens `typed` as a page of a Rex session.
-fn is_page(typed: Option<&str>, ask: impl FnOnce(&str) -> Result<String, String>) -> bool {
+/// Whether `typed` opens as a page of a Rex session. springchick is asked
+/// for it, and where none answers, `beside` makes it.
+fn is_page(
+    typed: Option<&str>,
+    ask: impl FnOnce(&str) -> Result<String, String>,
+    beside: impl FnOnce(&str) -> Option<Result<String, Unmade>>,
+) -> bool {
     let url = destination(typed.unwrap_or_default());
-    let asked = format!("page {}", url.as_deref().unwrap_or(HOME));
-    let Ok(answer) = ask(&asked) else {
-        return false;
+    let url = url.as_deref().unwrap_or(HOME);
+    let why = match ask(&format!("page {url}")) {
+        Ok(answer) if block::opened(&answer).is_ok() => return true,
+        Ok(answer) => no_page("springchick", &answer),
+        Err(_) => match beside(url) {
+            None => return false,
+            Some(Ok(_)) => return true,
+            Some(Err(why)) => no_page("the Rex server", &why.to_string()),
+        },
     };
-    let made = block::opened(&answer).is_ok();
-    if !made {
-        note!("{}", no_page(&answer));
-    }
-    made
+    note!("{why}");
+    false
 }
 
-fn no_page(answer: &str) -> String {
+fn no_page(asked: &str, answer: &str) -> String {
     let why = answer.strip_prefix("err ").unwrap_or(answer).trim();
-    format!("webxy: springchick made no page, so a restart loses this window: {why}")
+    format!("webxy: {asked} made no page, so a restart loses this window: {why}")
+}
+
+/// Makes the page in the session of the Rex terminal this runs in, if it does.
+fn beside_terminal(url: &str) -> Option<Result<String, Unmade>> {
+    let terminal = block::id(&std::env::var("REX_BLOCK").ok()?)?;
+    let server = sc_rex::local_socket()?;
+    let made = || {
+        let link = sc_rex::connect(&server.to_string_lossy()).map_err(sc_rex::Error::Io)?;
+        link.set_timeout(Some(REX_ANSWERS))
+            .map_err(sc_rex::Error::Io)?;
+        let mut rex = sc_rex::Control::open_from(link, page::PROGRAM, &terminal)?;
+        verbs::make_block_beside(&mut rex, &terminal, &page::block(url))
+    };
+    Some(made().map_err(Unmade::from))
 }
 
 fn springchick_answers() -> bool {
@@ -1506,7 +1532,7 @@ fn run(args: &Args) -> ExitCode {
     // is loaded.
     let environ = std::fs::read("/proc/self/environ").unwrap_or_default();
     let page = args.page && on_springchick(&environ);
-    if page && is_page(args.address.as_deref(), sc_ipc::send) {
+    if page && is_page(args.address.as_deref(), sc_ipc::send, beside_terminal) {
         return ExitCode::SUCCESS;
     }
     let until = Instant::now() + host::WAITS;
@@ -2441,10 +2467,11 @@ mod tests {
     fn a_page_is_asked_for_at_the_address_a_window_would_go_to() {
         let asked = |typed: Option<&str>| {
             let mut line = String::new();
-            let made = is_page(typed, |asks| {
+            let ask = |asks: &str| {
                 asks.clone_into(&mut line);
                 Ok(format!("ok {BLOCK}"))
-            });
+            };
+            let made = is_page(typed, ask, |_| panic!("springchick answered"));
             (made, line)
         };
         let page = |url: &str| (true, format!("page {url}"));
@@ -2459,15 +2486,37 @@ mod tests {
     }
 
     #[test]
+    fn where_no_springchick_answers_the_page_is_made_beside_the_terminal() {
+        let none = |_: &str| Err("cannot connect".to_owned());
+        let mut made = String::new();
+        let beside = |url: &str| {
+            url.clone_into(&mut made);
+            Some(Ok(BLOCK.to_owned()))
+        };
+        assert!(is_page(Some("example.com"), none, beside));
+        assert_eq!(made, "https://example.com");
+        assert!(!is_page(None, none, |_| None), "in no terminal");
+        assert!(!is_page(None, none, |_| Some(Err(Unmade::NoCreator))));
+    }
+
+    #[test]
     fn without_a_page_there_is_a_window() {
+        let answered = |_: &str| -> Option<_> { panic!("springchick answered") };
         for answer in ["err no Rex session on this workspace", "ok locked", ""] {
-            assert!(!is_page(None, |_| Ok(answer.to_owned())), "{answer}");
+            assert!(
+                !is_page(None, |_| Ok(answer.to_owned()), answered),
+                "{answer}"
+            );
         }
-        assert!(!is_page(None, |_| Err("cannot connect".to_owned())));
         assert_eq!(
-            no_page("err no Rex session on this workspace\n"),
+            no_page("springchick", "err no Rex session on this workspace\n"),
             "webxy: springchick made no page, so a restart loses this window: \
              no Rex session on this workspace"
+        );
+        assert_eq!(
+            no_page("the Rex server", &Unmade::NoCreator.to_string()),
+            "webxy: the Rex server made no page, so a restart loses this window: \
+             the Rex server's init.lua declares no plugin for it"
         );
     }
 
