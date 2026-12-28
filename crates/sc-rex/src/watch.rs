@@ -418,6 +418,15 @@ impl Server {
                 Some(id) => self.session_event(id, seq, &fields["event"], now),
                 None => Vec::new(),
             },
+            "client_joined" => {
+                let client = &fields["client"];
+                let label = client["info"]["label"].as_str();
+                let from = label.filter(|label| label.starts_with("block:"));
+                if let (Some(id), Some(block)) = (client["client_id"].as_str(), from) {
+                    self.clients.insert(id.to_owned(), block.to_owned());
+                }
+                Vec::new()
+            }
             "client_left" => {
                 self.clients
                     .remove(fields["client_id"].as_str().unwrap_or_default());
@@ -1275,5 +1284,24 @@ mod tests {
             json!({"block_id": "block:8"}),
         ));
         assert!(watch.server.seen().makers.is_empty());
+    }
+
+    #[test]
+    fn a_block_s_maker_is_the_terminal_its_client_says_it_is_from() {
+        let mut watch = watching();
+        let mut made = |label: &str, client: &str, block: &str| {
+            // As a 1.1.0 server tells a client's label.
+            let info = json!({"kind": "app", "name": "webxy", "label": label});
+            let client = json!({"client_id": client, "info": info});
+            watch.event(json!({"type": "client_joined", "payload": {"client": client}}));
+            watch.event(in_session(A, "block_created", json!({"block_id": block})));
+            let owner = &client["client_id"];
+            let owned = json!({"block_id": block, "owner": owner, "reason": "create"});
+            watch.event(in_session(A, "block_owner_changed", owned));
+            watch.server.seen().makers.get(block).cloned()
+        };
+        let maker = made("block:1", "client:1", "block:8");
+        assert_eq!(maker.as_deref(), Some("block:1"));
+        assert_eq!(made("my phone", "client:2", "block:9"), None);
     }
 }

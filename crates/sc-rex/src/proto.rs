@@ -10,7 +10,13 @@ pub const CONTROL: &str = "rex.control.v1";
 pub const TERMINAL: &str = "rex.data.terminal.v1";
 
 /// The first message on a control connection. Must stay under 512 bytes.
-pub fn hello(name: &str, version: &str, reconnect_token: Option<&str>) -> String {
+/// The server tells its other clients the `label`, of 64 bytes at most.
+pub fn hello(
+    name: &str,
+    version: &str,
+    reconnect_token: Option<&str>,
+    label: Option<&str>,
+) -> String {
     let mut msg = json!({
         "type": "hello",
         "api_revision": API_REVISION,
@@ -18,6 +24,9 @@ pub fn hello(name: &str, version: &str, reconnect_token: Option<&str>) -> String
     });
     if let Some(token) = reconnect_token {
         msg["reconnect_token"] = token.into();
+    }
+    if let Some(label) = label {
+        msg["client"]["label"] = label.into();
     }
     msg.to_string()
 }
@@ -155,12 +164,22 @@ mod tests {
 
     #[test]
     fn hello_carries_the_token_only_when_reconnecting() {
-        let fresh: Value = serde_json::from_str(&hello("sc", "1", None)).unwrap();
+        let fresh: Value = serde_json::from_str(&hello("sc", "1", None, None)).unwrap();
         assert_eq!(fresh["type"], "hello");
         assert_eq!(fresh["api_revision"], 31);
         assert!(fresh.get("reconnect_token").is_none());
-        let again: Value = serde_json::from_str(&hello("sc", "1", Some("t"))).unwrap();
+        let again: Value = serde_json::from_str(&hello("sc", "1", Some("t"), None)).unwrap();
         assert_eq!(again["reconnect_token"], "t");
+    }
+
+    #[test]
+    fn a_hello_from_a_terminal_names_its_block_and_fits() {
+        let block = "block:01a2ba4e-cf51-7b0c-992d-a9843335c63a";
+        let from = hello("webxy", "10.20.30", None, Some(block));
+        assert!(block.len() <= 64 && from.len() < 512);
+        let from: Value = serde_json::from_str(&from).unwrap();
+        assert_eq!(from["client"]["label"], block);
+        assert_eq!(from["client"]["name"], "webxy");
     }
 
     #[test]

@@ -502,7 +502,10 @@ that is said and the address opens in a plain window of webxy.
 
 What another program opens is a page too: `webxy [ADDRESS]`, which links go
 to and the browser's icon runs, asks springchick for one as `page` does and
-ends. It opens a plain window when there can be no page, and with `--window`,
+ends. Where no springchick runs, as on a server you are on from another
+machine, it has the server of the Rex terminal it runs in (`REX_BLOCK`) make
+the page, and the springchick that shows the session opens it beside that
+terminal. It opens a plain window when there can be no page, and with `--window`,
 `--proxy`, `--token`, `--pin`, `--take` or `$WEBXY_PROXY`. `webxy` itself goes
 nowhere with a path or an address of another scheme (`file:`, `mailto:`): it
 is not searched for.

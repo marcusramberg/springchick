@@ -57,7 +57,7 @@ forward if you are still where you were, and never if an agent asked.
 |---|---|---|
 | by you, in the omnibar, at Home or with a key | the window you are in (left of it with Shift+Enter) | if you are still in it |
 | by you, with a link in an app or an agent's terminal, pressed or approved | that window | if you are still in it |
-| by a program, such as a command you typed, or `rex run` on this machine's server | the window it runs in | if you are in it |
+| by a program, such as a command you typed, `rex run` on this machine's server, or `webxy` on any | the window it runs in | if you are in it |
 | by an agent | its terminal | no |
 | on a server, by nobody known | the agent at work in the session, else where the session has it | no |
 | otherwise by nobody known: a service, an app that dropped its token | the window you are in | yes |
