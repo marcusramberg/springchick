@@ -50,6 +50,8 @@ mkSessionsTest {
   extraPythonPackages = p: [ p.pillow ];
 
   extraMachineConfig = {
+    programs.springchick.vault.enable = true;
+    environment.systemPackages = [ pkgs.keepassxc ];
     systemd.services.video-site = {
       wantedBy = [ "multi-user.target" ];
       serviceConfig.ExecStart = "${pkgs.darkhttpd}/bin/darkhttpd ${site} --port 8001 --addr 127.0.0.1";
@@ -60,7 +62,7 @@ mkSessionsTest {
     ];
   };
 
-  testScript = ''
+  testScript = builtins.readFile ./vault.py + ''
     from PIL import Image
 
 
@@ -130,6 +132,9 @@ mkSessionsTest {
 
 
     machine.wait_for_open_port(8001)
+    new_vault(machine, VAULT)
+    machine.succeed(AGENT.format("start"))
+    machine.wait_until_succeeds(f"test -S {RUN}/webxy/vault.sock", timeout=20)
     desktop("page http://127.0.0.1:8001/video.html")
     wait("the page is there", lambda: "stopped home sits" in title(), 60)
     tap(400, 700)
@@ -143,6 +148,16 @@ mkSessionsTest {
         is_now("1280x800")
         desktop("key g")
         is_now(inside)
+
+    with subtest("webxy asks about a password only where its address bar shows"):
+        desktop("key f")
+        is_now("1280x800")
+        chord("Control_L", "Shift_L", "l")
+        time.sleep(3)
+        machine.screenshot("asked")
+        is_now(inside)
+        desktop("key Escape")
+        tap(400, 700)
 
     with subtest("Alt+P floats the video over the desktop, and it is no window of a workspace"):
         chord("Alt_L", "p")

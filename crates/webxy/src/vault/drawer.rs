@@ -693,11 +693,37 @@ impl Panel {
             state.shown = Some(now);
             keyboard
         };
+        self.with_bar(|| ());
         self.all.set_visible(true);
         if keyboard {
             self.take_keyboard();
         }
         self.render();
+    }
+
+    /// Runs `then` when the address bar shows. A page that has the whole screen
+    /// loses it: it could draw a bar of its own, and springchick opens no drawer
+    /// over it.
+    pub fn with_bar(&self, then: impl FnOnce() + 'static) {
+        let window = self.over.root().and_downcast::<gtk::Window>();
+        let (Some(bar), Some(window)) = (self.key.parent(), window) else {
+            return then();
+        };
+        if bar.is_mapped() || !window.is_fullscreen() {
+            return then();
+        }
+        let then = Cell::new(Some(then));
+        let on = Rc::new(Cell::new(None));
+        let once = on.clone();
+        on.set(Some(bar.connect_map(move |bar| {
+            if let Some(on) = once.take() {
+                bar.disconnect(on);
+            }
+            if let Some(then) = then.take() {
+                glib::idle_add_local_once(then);
+            }
+        })));
+        window.unfullscreen();
     }
 
     fn render(&self) {

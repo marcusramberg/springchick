@@ -274,18 +274,34 @@ fn heard_form(window: Window, said: &str) {
     }
 }
 
+fn not_asked(back: Back) {
+    if let Back::Page {
+        reply: to, context, ..
+    } = back
+    {
+        reply(&to, &context, &refused(NOT_ALLOWED));
+    }
+}
+
+fn site(window: Window) -> Option<String> {
+    origin(&panel(window)?.view.upgrade()?.uri()?)
+}
+
 fn ask(window: Window, said: &Said, back: Back) {
-    let not_asked = |back: Back| {
-        if let Back::Page {
-            reply: to, context, ..
-        } = back
-        {
-            reply(&to, &context, &refused(NOT_ALLOWED));
-        }
-    };
-    let Some(line) = asks(said) else {
+    let (Some(line), Some(panel)) = (asks(said), panel(window)) else {
         return not_asked(back);
     };
+    let asked_on = site(window);
+    panel.with_bar(move || {
+        if site(window) == asked_on {
+            send(window, &line, back);
+        } else {
+            not_asked(back);
+        }
+    });
+}
+
+fn send(window: Window, line: &str, back: Back) {
     let stream = socket().and_then(|path| UnixStream::connect(path).ok());
     let Some((mut stream, hears)) = stream.and_then(|s| Some((s.try_clone().ok()?, s))) else {
         if !matches!(back, Back::Offer) {
