@@ -49,9 +49,9 @@ def check(what, ok, detail=""):
     print("ok  " if ok else "FAIL", what, "" if ok else f"[{detail}]", flush=True)
 
 
-def start(name, *args):
+def start(name, *args, **more):
     log = open(OUT / f"{name}.log", "w")
-    child = subprocess.Popen([str(a) for a in args], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+    child = subprocess.Popen([str(a) for a in args], env=env | more, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
     started.append(child)
     return child
 
@@ -237,7 +237,9 @@ def desk():
     (home / "sway").write_text(f"output HEADLESS-1 resolution {SIZE}\ndefault_border none\nxwayland disable\n")
     start("sway", TOOLS / "bin/sway", "-c", home / "sway")
     env["WAYLAND_DISPLAY"] = until("sway", lambda: next((p.name for p in run_dir.glob("wayland-?")), None))
-    start("springchick", BIN / "springchick")
+    # It reads a window's block off the parents of its process, this one's too,
+    # and passes over the one it was started in.
+    start("springchick", BIN / "springchick", REX_BLOCK=os.environ.get("REX_BLOCK", ""))
     until("springchick", (run_dir / "springchick-ipc.sock").exists, 30)
     env["WAYLAND_DISPLAY"] = until("its display", lambda: next((p.name for p in run_dir.glob("springchick-?")), None))
 
