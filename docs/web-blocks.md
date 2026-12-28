@@ -212,8 +212,8 @@ ready. The host opens it in the same drawing process, so no `webxy` is run
 for it and none stays for it: it is one of the host's windows like the
 others, the host does not end while it is open, and closing the window it
 was asked from leaves it. No shell launched it, so it shows with no launch's
-token. The other keys are Ctrl+L (the address field), Ctrl+R (reload) and
-Alt+Left and Alt+Right (back and forward).
+token. The other keys are Ctrl+L (the address field), Ctrl+R (reload),
+Alt+Left and Alt+Right (back and forward) and Alt+P (picture-in-picture).
 
 So one machine has the storage at a time, however many windows it has open.
 A host on a second machine says who has it and runs without: what sites
@@ -455,6 +455,30 @@ in frames, logins in frames or in a page's shadow trees, a list of sites never
 to offer for, and making up a password in a page. The window does not paste into
 a field, and no interface changes or removes the PIN.
 
+### Video
+
+A page that asks for the whole screen gets it without the address field and
+the notices.
+
+Alt+P, or the button beside the address field once a video has started,
+floats the page's video in a panel over every workspace, and the same again
+brings it back. A site's own button does it too: `webxy` gives pages the
+standard API (`requestPictureInPicture`), which the GTK build of the engine
+is compiled without. The panel is a window titled "Picture-in-Picture",
+which springchick floats as it does Firefox's. `pip.js` moves the page's own
+`<video>` into it and leaves a black one of the same size, and `pip.rs` is
+the window. Closing the panel stops the video; the button beside that takes
+it back playing.
+
+GStreamer picks the decoder. With the Nix package that is the GPU's (VA-API,
+`vah264dec` and its like, ranked just above the software ones) for what the
+GPU can decode, and software for the rest. With two GPUs it is the first
+one's, whichever draws. Two variables reach the engine through `webxy`:
+`WEBKIT_WEB_RENDER_DEVICE_FILE` is the GPU that draws (`/dev/dri/renderD129`)
+and `GST_PLUGIN_FEATURE_RANK` changes the decoder
+(`varenderD129h264dec:MAX`). `GST_DEBUG=GST_ELEMENT_FACTORY:4` has the host's
+log name the one in use.
+
 ### What comes from outside, and what was weighed and left
 
 The code's comments do not repeat this document. What its tests cannot
@@ -476,6 +500,10 @@ From outside:
   loses the storage it has out. `webxy` therefore writes to its log only.
 - Other users of a machine can read a process's arguments, so the token,
   the pin and a page's report go by the environment or by standard input.
+- The engine gives a video a new media session in another document. What the
+  person's click allowed is lost with the old one, and a video with sound is
+  then stopped at the next change of its sound track or volume (seen on
+  nrk.no). `play()` during a click allows it again.
 
 Weighed and left:
 
@@ -500,6 +528,8 @@ Weighed and left:
 - The end a script gave its cookie. The proxy cannot see it, and ending
   such a cookie with the session would end a login a script keeps after a
   day off.
+- A picture-in-picture panel known by the name its page gives the window.
+  The engine tells an app an empty name, so it is known by its address.
 - The storage a host left behind, offered back under the engine that
   wrote it. The host does not know that; it names its own engine, which
   differs only if the package changed in between, and the newer name is
@@ -522,6 +552,15 @@ Weighed and left:
   good, bad, libav) on `webxy`'s plugin path. Without a sink for sound
   WebKit's page process aborts on the first media element, so a `webxy` run
   from a build tree needs them on `GST_PLUGIN_SYSTEM_PATH_1_0` too.
+- A panel has no captions that a site draws itself, and a page floats one
+  video at a time. A video in a shadow root does not bring the button up;
+  Alt+P finds it.
+- A `<video>` without `controls` that goes to the whole screen by itself,
+  not with a player around it, is black there. It is the engine's, with
+  `webxy` changed or not.
+- Protected video (Netflix and its like) does not play: the engine is built
+  without encrypted media.
+- Two GPUs were not tried.
 - Only the Nix package has `webxy`, `webxy-proxy` and `webxy-block`;
   `packaging/nfpm.yaml` does not, since the trust needs nixpkgs' GnuTLS.
 - The proxy fetches from any host and port the server can reach, its

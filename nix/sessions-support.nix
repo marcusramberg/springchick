@@ -123,12 +123,18 @@ in
       name,
       testScript,
       serverFlags ? "",
+      extraPythonPackages ? (_: [ ]),
       extraMachineConfig ? { },
       desktops ? [ "machine" ],
       otherNodes ? { },
     }:
     mkTest {
-      inherit name desktops otherNodes;
+      inherit
+        name
+        desktops
+        otherNodes
+        extraPythonPackages
+        ;
       # 16:10, so `layout = "auto"` tiles columns.
       resolution = {
         width = 1280;

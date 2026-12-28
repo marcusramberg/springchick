@@ -140,6 +140,7 @@ impl XdgShellHandler for State {
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
         // There is no protocol for picture-in-picture; the title says.
+        self.release_pip(&surface);
         self.sync_pip(&surface);
     }
 

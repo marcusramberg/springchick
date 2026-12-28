@@ -10,6 +10,7 @@ mod host;
 mod kept;
 mod link;
 mod notes;
+mod pip;
 mod vault;
 mod wire;
 
@@ -1654,6 +1655,7 @@ struct Drawn {
     server: String,
     asked: String,
     reporting: Option<Rc<RefCell<block::Reporting>>>,
+    pip: glib::WeakRef<gtk::Window>,
 }
 
 #[derive(Default)]
@@ -1756,6 +1758,9 @@ fn farewell(id: wire::Window) {
     };
     if let Some(reporting) = &drawn.reporting {
         settle(id, &drawn.view, reporting, false);
+    }
+    if let Some(pip) = drawn.pip.upgrade() {
+        pip.destroy();
     }
     say(&wire::Said::End { id });
 }
@@ -1927,32 +1932,7 @@ fn main() -> ExitCode {
     draw(near, data)
 }
 
-fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
-    let set = STAGE.with_borrow(|stage| {
-        let set = stage.set.as_ref()?;
-        Some((
-            set.app.clone(),
-            set.session.clone(),
-            set.context.clone(),
-            set.near.clone(),
-        ))
-    });
-    let Some((app, network, context, near)) = set else {
-        return say(&wire::Said::End { id });
-    };
-    let scripts = webkit::UserContentManager::new();
-    let view = webkit::WebView::builder()
-        .user_content_manager(&scripts)
-        .network_session(&network)
-        .web_context(&context)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-    view.connect_web_process_terminated(|view, why| {
-        let over = why == webkit::WebProcessTerminationReason::ExceededMemoryLimit;
-        let at = view.uri().unwrap_or_default();
-        view.load_alternate_html(&ended_page(over), &at, None);
-    });
+fn show_proxy_who_asks(view: &webkit::WebView, near: Near) {
     view.connect_authenticate(move |_, request| {
         let host = request.host().unwrap_or_default();
         if !proxy_asks(request.is_for_proxy(), &host, request.port(), &near.address) {
@@ -1970,6 +1950,68 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         )));
         true
     });
+}
+
+fn close_pip(id: wire::Window) -> bool {
+    let pip = STAGE.with_borrow(|stage| stage.windows.get(&id)?.pip.upgrade());
+    pip.map(|pip| pip.close()).is_some()
+}
+
+/// A page has one video out at a time.
+fn open_pip(id: wire::Window, opener: &webkit::WebView) -> Option<webkit::WebView> {
+    close_pip(id);
+    let (app, near) = STAGE.with_borrow(|stage| {
+        let set = stage.set.as_ref()?;
+        Some((set.app.clone(), set.near.clone()))
+    })?;
+    let (window, view) = pip::window(&app, opener, move || {
+        let page = STAGE.with_borrow(|stage| stage.windows.get(&id).map(|w| w.window.clone()));
+        if let Some(page) = page {
+            page.present();
+        }
+    });
+    show_proxy_who_asks(&view, near);
+    STAGE.with_borrow(|stage| {
+        if let Some(drawn) = stage.windows.get(&id) {
+            drawn.pip.set(Some(&window));
+        }
+    });
+    Some(view)
+}
+
+fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
+    let set = STAGE.with_borrow(|stage| {
+        let set = stage.set.as_ref()?;
+        Some((
+            set.app.clone(),
+            set.session.clone(),
+            set.context.clone(),
+            set.near.clone(),
+        ))
+    });
+    let Some((app, network, context, near)) = set else {
+        return say(&wire::Said::End { id });
+    };
+    let float = chrome::button(chrome::Icon::Float, "Picture-in-picture (Alt+P)");
+    float.set_visible(false);
+    let content = pip::content(glib::clone!(
+        #[weak]
+        float,
+        move || float.set_visible(true)
+    ));
+    let view = webkit::WebView::builder()
+        .network_session(&network)
+        .web_context(&context)
+        .user_content_manager(&content)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    view.connect_web_process_terminated(|view, why| {
+        let over = why == webkit::WebProcessTerminationReason::ExceededMemoryLimit;
+        let at = view.uri().unwrap_or_default();
+        view.load_alternate_html(&ended_page(over), &at, None);
+    });
+    show_proxy_who_asks(&view, near);
 
     let theme = sc_config::load().theme;
     view.set_background_color(&chrome::rgba(chrome::page_ground(HOME, &theme)));
@@ -1991,16 +2033,19 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     bar.append(&forward);
     bar.append(&reload);
     bar.append(&field);
+    bar.append(&float);
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    column.append(&bar);
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    head.append(&bar);
     let label = gtk::Label::builder().wrap(true).xalign(0.0).build();
     label.add_css_class("webxy-notice");
-    column.append(&label);
+    head.append(&label);
+    column.append(&head);
     let vault = vault::Panel::new(id, &column);
     bar.append(vault.key());
     let whole = vault.widget().clone();
-    vault::install(id, &scripts, &view, vault);
+    vault::install(id, &content, &view, vault);
     let storage = STAGE.with_borrow(|stage| stage.storage.clone());
     show_notice(&label, &storage);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2008,6 +2053,33 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
     page.set_overflow(gtk::Overflow::Hidden);
     page.append(&view);
     column.append(&page);
+
+    view.connect_enter_fullscreen(glib::clone!(
+        #[weak]
+        head,
+        #[weak]
+        page,
+        #[upgrade_or]
+        false,
+        move |_| {
+            head.set_visible(false);
+            page.add_css_class("fullscreen");
+            false
+        }
+    ));
+    view.connect_leave_fullscreen(glib::clone!(
+        #[weak]
+        head,
+        #[weak]
+        page,
+        #[upgrade_or]
+        false,
+        move |_| {
+            head.set_visible(true);
+            page.remove_css_class("fullscreen");
+            false
+        }
+    ));
 
     let window = gtk::ApplicationWindow::builder()
         .application(&app)
@@ -2073,11 +2145,16 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         back,
         #[weak]
         forward,
+        #[weak]
+        float,
         move |view, event| {
             back.set_sensitive(view.can_go_back());
             forward.set_sensitive(view.can_go_forward());
             if event == webkit::LoadEvent::Started {
                 show_asked(id, "");
+            }
+            if event == webkit::LoadEvent::Committed {
+                float.set_visible(false);
             }
         }
     ));
@@ -2095,6 +2172,11 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             .get(1)
             .and_then(|action| action.get::<webkit::NavigationAction>().ok())
             .and_then(|mut action| action.request()?.uri());
+        if asked.as_deref().is_some_and(pip::asked) {
+            let opener = values.first().and_then(|v| v.get::<webkit::WebView>().ok());
+            let view = opener.and_then(|opener| open_pip(id, &opener));
+            return Some(view.map(|view| view.upcast::<gtk::Widget>()).to_value());
+        }
         if let Some(url) = asked.and_then(|url| block::page_url(&url)) {
             say(&wire::Said::New { id, url: Some(url) });
         }
@@ -2143,6 +2225,21 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             move |view| settle(id, view, &reporting, false)
         ));
     }
+
+    let turn = glib::clone!(
+        #[weak]
+        view,
+        move || {
+            if !close_pip(id) {
+                pip::ask(&view);
+            }
+        }
+    );
+    float.connect_clicked(glib::clone!(
+        #[strong]
+        turn,
+        move |_| turn()
+    ));
 
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Global);
@@ -2198,6 +2295,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             say(&wire::Said::New { id, url: None });
         }),
     );
+    key("<Alt>p", Box::new(turn));
     window.add_controller(keys);
     window.connect_close_request(move |_| {
         vault::closed(id);
@@ -2232,6 +2330,7 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
             server: String::new(),
             asked: String::new(),
             reporting,
+            pip: glib::WeakRef::new(),
         };
         stage.windows.insert(id, drawn);
     });
