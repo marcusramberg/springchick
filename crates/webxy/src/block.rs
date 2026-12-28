@@ -11,8 +11,8 @@ pub const REX_ENV: &str = "WEBXY_REX";
 pub const REX: &str = "rex";
 pub const SERVER_ENV: &str = "REX_SERVER";
 
-pub const CREATOR: &str = "com.fjordxy.web";
-pub const FLAVOR: &str = "com.fjordxy.web.page";
+pub const CREATOR: &str = "org.fjordxy.web";
+pub const FLAVOR: &str = "org.fjordxy.web.page";
 const ASKED: &str = "navigate_asked";
 pub const BLANK: &str = "about:blank";
 pub const SESSION_MOST: usize = 1024 * 1024;
@@ -538,7 +538,7 @@ mod tests {
     fn a_new_page_is_asked_of_the_session_as_a_window_of_its_own() {
         let server = "unix:///run/user/1000/rex/server.sock";
         let args = format!(
-            "{{\"layout\":{{\"block\":{{\"flavor\":\"com.fjordxy.web.page\",\
+            "{{\"layout\":{{\"block\":{{\"flavor\":\"org.fjordxy.web.page\",\
              \"label\":\"web\",\"options\":{{}}}}}},\"session_id\":\"{SESSION}\"}}"
         );
         assert_eq!(

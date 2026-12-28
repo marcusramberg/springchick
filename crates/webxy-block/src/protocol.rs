@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::page::Refusal;
 
-pub const CREATOR: &str = "com.fjordxy.web";
+pub const CREATOR: &str = "org.fjordxy.web";
 pub const FLAVOR: &str = "page";
 pub const API_REVISION: u64 = 47;
 
@@ -286,20 +286,20 @@ mod tests {
     #[test]
     fn a_block_is_made_restored_snapshot_and_closed_by_id() {
         let create = format!(
-            r#"{{"type":"block.create","id":1,"timeout_ms":30000,"session_id":"session:01a29ee5-4438-761b-82ae-910f8950bb4f","block_id":"{BLOCK}","creator":"com.fjordxy.web","flavor":"page","options":{{"url":"https://example.org/"}},{CALLER}}}"#
+            r#"{{"type":"block.create","id":1,"timeout_ms":30000,"session_id":"session:01a29ee5-4438-761b-82ae-910f8950bb4f","block_id":"{BLOCK}","creator":"org.fjordxy.web","flavor":"page","options":{{"url":"https://example.org/"}},{CALLER}}}"#
         );
         assert_eq!(
             parse(&create),
             Some(Incoming::Create {
                 id: json!(1),
                 block: BLOCK.into(),
-                creator: "com.fjordxy.web".into(),
+                creator: "org.fjordxy.web".into(),
                 flavor: "page".into(),
                 options: json!({"url": "https://example.org/"}),
             })
         );
         let restore = format!(
-            r#"{{"type":"block.restore","id":1,"timeout_ms":30000,"session_id":"session:01a2","block_id":"{BLOCK}","creator":"com.fjordxy.web","flavor":"page","options":{{"url":"https://example.org/"}},"dir":"/srv/scratch/web/restore-2610578040"}}"#
+            r#"{{"type":"block.restore","id":1,"timeout_ms":30000,"session_id":"session:01a2","block_id":"{BLOCK}","creator":"org.fjordxy.web","flavor":"page","options":{{"url":"https://example.org/"}},"dir":"/srv/scratch/web/restore-2610578040"}}"#
         );
         assert_eq!(
             parse(&restore),
@@ -463,13 +463,13 @@ mod tests {
         let creators = welcome["creators"].as_array().unwrap();
         assert_eq!(creators.len(), 1);
         let creator = &creators[0];
-        assert_eq!(creator["name"], "com.fjordxy.web");
+        assert_eq!(creator["name"], "org.fjordxy.web");
         assert_eq!(creator["title"], "Web");
         let flavors = creator["flavors"].as_array().unwrap();
         assert_eq!(flavors.len(), 1);
         assert_eq!(flavors[0]["name"], "page");
         assert_eq!(flavors[0]["title"], "Web page");
-        assert_eq!(flavors[0]["ui"], json!(["com.fjordxy.web"]));
+        assert_eq!(flavors[0]["ui"], json!(["org.fjordxy.web"]));
         assert_eq!(
             flavors[0]["options_schema"]["properties"]["url"]["type"],
             "string"

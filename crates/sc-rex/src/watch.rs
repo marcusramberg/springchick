@@ -899,8 +899,8 @@ mod tests {
             .collect();
         assert_eq!(kinds, [("block:1", Kind::Terminal), ("block:p", Kind::Web)]);
         assert_eq!(seen.homes["block:p"], A);
-        let fields = json!({"block_id": "block:p", "creator_name": "com.fjordxy.web",
-            "flavor": "com.fjordxy.web.page", "label": "page", "reason": "request"});
+        let fields = json!({"block_id": "block:p", "creator_name": "org.fjordxy.web",
+            "flavor": "org.fjordxy.web.page", "label": "page", "reason": "request"});
         let effects = watch.event(in_session(A, "block_closed", fields));
         assert_eq!(effects, [Effect::View(A.into())]);
         assert!(!watch.server.seen().homes.contains_key("block:p"));

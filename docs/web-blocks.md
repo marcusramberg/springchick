@@ -317,7 +317,7 @@ a session it has attached and puts it in a column.
 ### The plugin
 
 `webxy-block` is a Rex block plugin (`crates/webxy-block`), creator
-`com.fjordxy.web`, flavor `com.fjordxy.web.page`. It runs on the Rex
+`org.fjordxy.web`, flavor `org.fjordxy.web.page`. It runs on the Rex
 server's machine. It draws nothing: it keeps each block's page (address,
 title, the window's back/forward list and a revision that counts its
 changes) and tells a window how to reach the proxy that holds the profile.
@@ -340,9 +340,9 @@ name it does not know) makes it refuse to start, and `rex server status`
 shows its words.
 
 ```bash
-rex block types                                   # com.fjordxy.web.page, available
-rex block new -s SESSION --json com.fjordxy.web.page '{"url":"https://example.org/"}'
-rex block new -s SESSION com.fjordxy.web.page     # about:blank
+rex block types                                   # org.fjordxy.web.page, available
+rex block new -s SESSION --json org.fjordxy.web.page '{"url":"https://example.org/"}'
+rex block new -s SESSION org.fjordxy.web.page     # about:blank
 rex block call -s SESSION -b BLOCK state
 rex block call -s SESSION -b BLOCK navigate '{"url":"https://example.org/a"}'
 rex block call -s SESSION -b BLOCK report '{"url":"https://example.org/a","title":"A","session":"…"}'
@@ -428,7 +428,7 @@ it.
   asked to go meanwhile.
 - Ctrl+N asks the session for a page in a window of its own, where a new
   shell would go, so the new window is a block too and is kept with the
-  session: `rex api call session.new_window` with a `com.fjordxy.web.page`
+  session: `rex api call session.new_window` with a `org.fjordxy.web.page`
   block and no address. Under springchick that is all, since springchick
   starts the window of every page of the session. The `webxy` that was run
   tells the host whether a springchick answers on its socket
@@ -447,7 +447,7 @@ springchick shows a page block of an attached session as a column of the
 session's workspace, as it shows a terminal block: in the session's reading
 order, stacked under the block a vertical split puts it under, and a session
 that holds only pages is listed and attached like any other. A block is a
-page by its `creator_name`, `com.fjordxy.web`; other creators' blocks are
+page by its `creator_name`, `org.fjordxy.web`; other creators' blocks are
 still passed over.
 
 Its window is `webxy --block BLOCK --session SESSION [--server ENDPOINT]`,
@@ -470,14 +470,14 @@ springchick page example.com    # ok block:…  a new page in the session in vie
 holding one page block (`session.new_window`, where a new shell goes too),
 which opens beside the focused window. It answers `err` with the reason when
 the workspace in view is no session's, the address is none, the session's
-machine is not answering, or the server has no `com.fjordxy.web` creator.
+machine is not answering, or the server has no `org.fjordxy.web` creator.
 
 The omnibar has one row for a typed address, which opens it in the browser
 that opens links (`x-scheme-handler/https` in `mimeapps.list`). When that
 browser is webxy (`webxy.desktop`, which the package installs for `http`
 and `https` links and nothing else) and the workspace in view is a
 session's, the address opens as a page of the session, on the side asked
-for. When the server makes no page (it has no `com.fjordxy.web` creator, or
+for. When the server makes no page (it has no `org.fjordxy.web` creator, or
 does not answer in five seconds), that is said and the address opens in a
 window of webxy that is no block. So it does on any other workspace, and
 from a link another program opens. `webxy` itself goes nowhere with a path
@@ -593,7 +593,7 @@ Limits, plainly:
 - `WEBXY_BLOCK_LOG=FILE` in the plugin's `env` logs every line read and
   sent, cut at 2000 bytes, without the answers that hold the token.
 - Run against rex 1.0.2 (API revision 47) and 1.1.0-preview.1. 1.0.2 drops
-  the flavor's `ui` (`["com.fjordxy.web"]`); 1.1.0 passes it to clients.
+  the flavor's `ui` (`["org.fjordxy.web"]`); 1.1.0 passes it to clients.
 - The plugin protocol has no public description; this follows what the two
   servers were seen to do.
 

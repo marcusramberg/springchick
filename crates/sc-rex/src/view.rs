@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn a_page_is_known_by_its_creator_with_or_without_a_ui() {
         let mut view = beside();
-        view["windows"][0]["layers"][0]["blocks"][1]["ui"] = json!(["com.fjordxy.web"]);
+        view["windows"][0]["layers"][0]["blocks"][1]["ui"] = json!(["org.fjordxy.web"]);
         assert_eq!(seen(&view)[1].1, Kind::Web);
         let other = &mut view["windows"][0]["layers"][0]["blocks"][1];
         other["creator_name"] = "com.example.web".into();

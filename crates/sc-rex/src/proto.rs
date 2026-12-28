@@ -41,8 +41,8 @@ pub mod terminal {
 }
 
 pub mod web {
-    pub const CREATOR: &str = "com.fjordxy.web";
-    pub const PAGE: &str = "com.fjordxy.web.page";
+    pub const CREATOR: &str = "org.fjordxy.web";
+    pub const PAGE: &str = "org.fjordxy.web.page";
 }
 
 /// A failed call. Branch on `code`; `message` is for people and its wording

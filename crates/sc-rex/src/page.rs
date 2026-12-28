@@ -128,7 +128,7 @@ mod tests {
     fn a_new_page_is_a_block_of_the_page_flavor_on_its_address() {
         assert_eq!(
             block("https://example.org/"),
-            json!({"flavor": "com.fjordxy.web.page", "label": "web",
+            json!({"flavor": "org.fjordxy.web.page", "label": "web",
                 "options": {"url": "https://example.org/"}})
         );
     }
@@ -144,7 +144,7 @@ mod tests {
         };
         assert_eq!(
             refused(&rpc("not_found")),
-            "the Rex server has no com.fjordxy.web creator: its web plugin is not declared"
+            "the Rex server has no org.fjordxy.web creator: its web plugin is not declared"
         );
         assert_eq!(refused(&rpc("conflict")), "the server's own words");
         assert!(refused(&rpc("session_not_found")).contains("session"));
