@@ -3,11 +3,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::store::{private_dir, profile_ok, write_private, NOT_A_PROFILE};
+use crate::copies::Copies;
+use crate::store::write_private;
 
 pub const LAPSE: Duration = Duration::from_secs(90);
-
-pub const KEPT: usize = 3;
 
 /// An older engine may not read what a newer one wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,20 +43,14 @@ struct Held {
 }
 
 pub struct Shelf {
-    dir: PathBuf,
+    copies: Copies,
     held: Option<Held>,
 }
 
 impl Shelf {
     pub fn open(state: &Path, profile: &str) -> io::Result<Self> {
-        if !profile_ok(profile) {
-            return Err(io::Error::other(NOT_A_PROFILE));
-        }
-        let all = state.join("storage");
-        private_dir(&all)?;
-        let dir = all.join(profile);
-        private_dir(&dir)?;
-        Ok(Self { dir, held: None })
+        let copies = Copies::open(state, "storage", profile, "tar")?;
+        Ok(Self { copies, held: None })
     }
 
     fn other(&self, holder: &str, now: Instant) -> Option<&str> {
@@ -75,30 +68,11 @@ impl Shelf {
     }
 
     pub fn version(&self) -> u64 {
-        self.versions().first().copied().unwrap_or(0)
-    }
-
-    fn versions(&self) -> Vec<u64> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut all: Vec<u64> = entries
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name();
-                name.to_str()?.strip_suffix(".tar")?.parse().ok()
-            })
-            .collect();
-        all.sort_unstable_by(|a, b| b.cmp(a));
-        all
-    }
-
-    fn path(&self, version: u64) -> PathBuf {
-        self.dir.join(format!("{version}.tar"))
+        self.copies.newest().unwrap_or(0)
     }
 
     fn engine_path(&self, version: u64) -> PathBuf {
-        self.dir.join(format!("{version}.engine"))
+        self.copies.dir.join(format!("{version}.engine"))
     }
 
     pub fn take(
@@ -112,12 +86,8 @@ impl Shelf {
                 return Ok(Err(Refused::Held(other.to_owned())));
             }
         }
-        let version = self.version();
-        let bytes = if version == 0 {
-            Vec::new()
-        } else {
-            fs::read(self.path(version))?
-        };
+        let version = self.copies.newest()?;
+        let bytes = self.copies.read()?;
         self.grant(holder, now);
         let engine = fs::read_to_string(self.engine_path(version)).ok();
         Ok(Ok(Copy {
@@ -149,13 +119,11 @@ impl Shelf {
         if let Some(other) = self.other(holder, now) {
             return Ok(Err(Refused::Held(other.to_owned())));
         }
-        let current = self.version();
+        let current = self.copies.newest()?;
         if base != current {
             return Ok(Err(Refused::Stale));
         }
         let next = current + 1;
-        let partial = self.dir.join("incoming");
-        write_private(&partial, bytes)?;
         match engine {
             Some(engine) => write_private(&self.engine_path(next), engine.as_str().as_bytes())?,
             None => match fs::remove_file(self.engine_path(next)) {
@@ -163,10 +131,7 @@ impl Shelf {
                 _ => {}
             },
         }
-        fs::rename(&partial, self.path(next))?;
-        fs::File::open(&self.dir)?.sync_all()?;
-        for old in self.versions().into_iter().skip(KEPT) {
-            let _ = fs::remove_file(self.path(old));
+        for old in self.copies.add(bytes)? {
             let _ = fs::remove_file(self.engine_path(old));
         }
         self.grant(holder, now);
