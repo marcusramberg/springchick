@@ -26,7 +26,9 @@ let
       cores ? 2,
       # Merged over the base machine config.
       extraMachineConfig ? { },
-      # NixOS configs by name, beside `machine`.
+      # The nodes that are such a desktop.
+      desktops ? [ "machine" ],
+      # NixOS configs by name, of other nodes or merged over a desktop's.
       otherNodes ? { },
       # Home pages as lists of .desktop ids. A fresh install's home is empty, so any
       # test that presses a grid icon must seed it.
@@ -74,7 +76,8 @@ let
         ;
       testScript = seedPrelude + testScript;
 
-      nodes.machine =
+      nodes = pkgs.lib.genAttrs desktops (
+        _:
         {
           config,
           lib,
@@ -144,7 +147,8 @@ let
 
           virtualisation.memorySize = memorySize;
           virtualisation.cores = cores;
-        };
+        }
+      );
     };
 in
 {

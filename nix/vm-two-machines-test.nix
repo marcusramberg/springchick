@@ -9,17 +9,7 @@
 }:
 
 let
-  inherit (import ./sessions-support.nix { inherit self pkgs rex; }) mkSessionsTest server;
-
-  # A name and an authority of our own, for a server that is on no tailnet.
-  certificates = pkgs.runCommand "certificates" { nativeBuildInputs = [ pkgs.openssl ]; } ''
-    mkdir $out && cd $out
-    key="-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500"
-    openssl req -x509 $key -keyout ca.key -out ca.pem -subj "/CN=the authority"
-    openssl req -x509 $key -keyout fox.key -out fox.pem -subj "/CN=fox" \
-      -CA ca.pem -CAkey ca.key \
-      -addext subjectAltName=DNS:fox -addext basicConstraints=critical,CA:FALSE
-  '';
+  inherit (import ./sessions-support.nix { inherit self pkgs rex; }) fox mkSessionsTest server;
 
   # As a portal's file picker: a dialog of a process with no other window.
   asks = pkgs.writeShellScriptBin "asks" ''
@@ -30,6 +20,7 @@ mkSessionsTest {
   name = "springchick-two-machines";
 
   extraMachineConfig = {
+    imports = [ fox.here ];
     environment.systemPackages = [
       asks
       (pkgs.makeDesktopItem {
@@ -39,14 +30,13 @@ mkSessionsTest {
         terminal = true;
       })
     ];
-    security.pki.certificateFiles = [ "${certificates}/ca.pem" ];
-    environment.etc."environment.d/authority.conf".text = ''
-      SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-    '';
   };
 
   otherNodes.fox = {
-    imports = [ (server "--extra-listen http://127.0.0.1:7300 --allow-anonymous") ];
+    imports = [
+      (server fox.flags)
+      fox.there
+    ];
     environment = {
       systemPackages = [ pkgs.springchick ];
       pathsToLink = [ "/share/springchick" ];
@@ -56,28 +46,12 @@ mkSessionsTest {
       linger = true;
     };
     systemd.user.services.rex.wantedBy = [ "default.target" ];
-    systemd.services.tls = {
-      wantedBy = [ "multi-user.target" ];
-      serviceConfig.ExecStart = builtins.concatStringsSep "," [
-        "${pkgs.socat}/bin/socat OPENSSL-LISTEN:443"
-        "reuseaddr,fork,verify=0,cert=${certificates}/fox.pem,key=${certificates}/fox.key TCP:127.0.0.1:7300"
-      ];
-    };
-    networking.firewall.allowedTCPPorts = [ 443 ];
   };
 
   testScript = ''
     def far(cmd):
         run = f"export XDG_RUNTIME_DIR=/run/user/1000; rex --autostart=false {cmd}"
         return fox.succeed(f"runuser -l tester -c {shlex.quote(run)}").strip()
-
-    def attach(name):
-        desktop("omnibar")
-        for letter in name:
-            desktop(f"key {letter}")
-        offered = rf"^\*\S+ session {name}$"
-        wait(f"{name} is offered", lambda: re.search(offered, desktop("sheet"), re.M) is not None)
-        desktop("key Return")
 
     def far_page(name):
         """By `webxy` typed in the terminal there."""

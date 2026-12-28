@@ -2,6 +2,8 @@ import json
 import re
 import shlex
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Callable, NamedTuple
 
 SITE = "http://127.0.0.1:8000"
@@ -38,6 +40,17 @@ def rex(cmd: str) -> str:
 
 # How to ask each machine's server.
 servers: list[Callable[[str], str]] = [rex]
+
+
+@contextmanager
+def on(node: BaseMachine) -> Generator[None]:
+    """What is done and looked at is of the desktop there, and of its server."""
+    global machine, servers
+    was = machine, servers
+    machine = node
+    servers = [rex]
+    yield
+    machine, servers = was
 
 
 def on_desktop() -> list[Window]:
@@ -81,6 +94,17 @@ def sessions() -> list[list[str]]:
         return label if block["flavor"] == APP else known
 
     return [[name(block) for block in session] for session in on_server()]
+
+
+def says(name: str) -> list[str]:
+    """What the blocks of the app's windows show where those are not."""
+
+    def show(rex: Callable[[str], str]) -> list[str]:
+        held = [block for session in held_by(rex) for block in session]
+        apps = [b["block_id"] for b in held if (b["flavor"], b["label"]) == (APP, name)]
+        return [" ".join(rex(f"capture -b {id}").split()) for id in apps]
+
+    return [said for rex in servers for said in show(rex)]
 
 
 def front() -> str:
@@ -194,6 +218,16 @@ def app(name: str) -> None:
 
 def page(name: str) -> None:
     opened(name, lambda: desktop(f"page {SITE}/{name}.html"))
+
+
+def attach(name: str) -> None:
+    """The session of that name, by the omnibar."""
+    desktop("omnibar")
+    for letter in name:
+        desktop(f"key {letter}")
+    offered = rf"^\*\S+ session {name}$"
+    wait(f"{name} is offered", lambda: re.search(offered, desktop("sheet"), re.M) is not None)
+    desktop("key Return")
 
 
 def background(command: str) -> None:
