@@ -63,8 +63,8 @@ busy terminal doesn't stall the others.
 
 ## Talking to Rex
 
-`sc-rex` was written for API revision 31 and the server here serves 41. Rex
-translates for older clients, so this works as it is.
+`sc-rex` speaks API revision 69, that of Rex 1.1.0-preview.4. Rex translates
+for older clients, and an older server answers at its own newest revision.
 
 **Attaching.** For each server, call `session.attach` for every session with a
 block on show. For each block:

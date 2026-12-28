@@ -870,8 +870,9 @@ Limits, plainly:
   running.
 - `WEBXY_BLOCK_LOG=FILE` in the plugin's `env` logs every line read and
   sent, cut at 2000 bytes.
-- Run against rex 1.0.2 (API revision 47) and 1.1.0-preview.1. 1.0.2 drops
-  the flavor's `ui` (`["org.fjordxy.web"]`); 1.1.0 passes it to clients.
+- Run against rex 1.0.2 (API revision 47), 1.1.0-preview.1 and
+  1.1.0-preview.4 (69). 1.0.2 drops the flavor's `ui`
+  (`["org.fjordxy.web"]`); 1.1.0 passes it to clients.
   That a block's ID stands for the session that has it was seen in two
   snapshots of 1.0.2 (3275, 3291) and in 1.1.0-preview.1 to preview.4.
 - The plugin protocol has no public description; this follows what the two

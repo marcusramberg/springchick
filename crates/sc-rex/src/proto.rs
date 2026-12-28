@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 /// The revision this crate was written against. No minimum is sent, so an
 /// older server picks its own newest and translates.
-pub const API_REVISION: u32 = 31;
+pub const API_REVISION: u32 = 69;
 pub const CONTROL: &str = "rex.control.v1";
 pub const TERMINAL: &str = "rex.data.terminal.v1";
 
@@ -166,7 +166,7 @@ mod tests {
     fn hello_carries_the_token_only_when_reconnecting() {
         let fresh: Value = serde_json::from_str(&hello("sc", "1", None, None)).unwrap();
         assert_eq!(fresh["type"], "hello");
-        assert_eq!(fresh["api_revision"], 31);
+        assert_eq!(fresh["api_revision"], 69);
         assert!(fresh.get("reconnect_token").is_none());
         let again: Value = serde_json::from_str(&hello("sc", "1", Some("t"), None)).unwrap();
         assert_eq!(again["reconnect_token"], "t");

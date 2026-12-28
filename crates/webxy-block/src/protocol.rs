@@ -6,7 +6,7 @@ use crate::page::Refusal;
 
 pub const CREATOR: &str = "org.fjordxy.web";
 pub const FLAVOR: &str = "page";
-pub const API_REVISION: u64 = 47;
+pub const API_REVISION: u64 = 69;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
@@ -450,8 +450,8 @@ mod tests {
 
     #[test]
     fn the_welcome_answers_with_the_older_of_the_two_revisions() {
-        assert_eq!(welcome(57)["api_revision"], 47);
-        assert_eq!(welcome(47)["api_revision"], 47);
+        assert_eq!(welcome(70)["api_revision"], 69);
+        assert_eq!(welcome(69)["api_revision"], 69);
         assert_eq!(welcome(40)["api_revision"], 40);
         assert_eq!(welcome(47)["type"], "welcome");
         assert_eq!(welcome(47)["version"], env!("CARGO_PKG_VERSION"));

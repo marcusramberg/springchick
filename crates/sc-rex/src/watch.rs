@@ -825,9 +825,14 @@ mod tests {
     #[test]
     fn a_block_made_or_closed_after_the_view_was_read_is_a_read() {
         let mut watch = watching();
-        // As a server at revision 46 sends them to a client at 31.
-        let made = in_session(A, "block_created", json!({"block_id": "block:3"}));
-        let closed = in_session(A, "block_closed", json!({"block_id": "block:3"}));
+        // As a server at revision 69 sends them.
+        let about = json!({"block_id": "block:3", "creator_name": CREATOR,
+            "flavor": "com.superlogical.terminal.shell", "label": "shell"});
+        let (mut made, mut closed) = (about.clone(), about);
+        made["ui"] = json!(["terminal"]);
+        closed["reason"] = "request".into();
+        let made = in_session(A, "block_created", made);
+        let closed = in_session(A, "block_closed", closed);
         assert_eq!(watch.event(made.clone()), view_of(A));
         assert_eq!(watch.event(closed.clone()), view_of(A));
         assert!(watch
