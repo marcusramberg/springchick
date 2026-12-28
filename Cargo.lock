@@ -3076,6 +3076,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwdxy-window"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "pwdxy",
+ "rustix 1.1.4",
+ "sc-clipboard",
+ "sc-config",
+ "sc-controls-shell",
+ "sc-controls-skia",
+ "sc-env",
+ "sc-ipc",
+ "sc-skia",
+ "sc-window",
+ "skia-safe",
+ "webxy-vault",
+ "winit 0.30.13",
+]
+
+[[package]]
 name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

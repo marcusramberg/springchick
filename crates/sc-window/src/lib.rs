@@ -19,6 +19,9 @@ use skia_safe::gpu::{backend_render_targets, direct_contexts, surfaces, DirectCo
 use skia_safe::{Canvas, ColorType, Surface};
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
+use winit::platform::startup_notify::{
+    EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+};
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Fullscreen, Window};
 
@@ -73,6 +76,10 @@ impl Gfx {
         let attrs = match wanted.size {
             Some((w, h)) => attrs.with_inner_size(LogicalSize::new(w, h)),
             None => attrs.with_fullscreen(Some(Fullscreen::Borderless(None))),
+        };
+        let attrs = match el.read_token_from_env() {
+            Some(token) => attrs.with_activation_token(token),
+            None => attrs,
         };
         let template = ConfigTemplateBuilder::new()
             .with_alpha_size(8)

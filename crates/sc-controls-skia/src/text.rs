@@ -64,8 +64,8 @@ pub(crate) fn width(face: &Typeface, size: f32, s: &str) -> f32 {
         .sum()
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Align {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
     Start,
     Centre,
     End,
@@ -80,7 +80,7 @@ pub(crate) fn baseline(face: &Typeface, size: f32, line: f32) -> f32 {
 
 /// Text centred in a line box `line` tall at `top`. Returns its width.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw(
+pub fn draw(
     canvas: &Canvas,
     face: &Typeface,
     size: f32,

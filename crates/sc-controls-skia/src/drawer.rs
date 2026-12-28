@@ -211,7 +211,7 @@ pub fn drawer(
                     );
                 }
             }
-            Item::Row(row) => draw_row(canvas, row, fonts, theme),
+            Item::Row(row) => self::row(canvas, row, fonts, theme),
             Item::Meter(meter) => draw_meter(canvas, meter, fonts, theme),
             Item::Chart(chart) => draw_chart(canvas, chart, fonts, theme),
             Item::Prompt(prompt) => draw_prompt(canvas, prompt, fonts, theme),
@@ -326,7 +326,7 @@ fn draw_switch(canvas: &Canvas, switch: &SwitchRow, fonts: &Fonts, theme: &Theme
     canvas.draw_rrect(rounded(knob_at, KNOB_RADIUS), &fill(knob));
 }
 
-fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
+pub fn row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     let rect = skia(row.rect);
     let wash = match (row.selected, row.hover) {
         (true, _) => Some(wash::OFF),
@@ -409,26 +409,7 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
     // What the row ends in: a done word, its choice, its key or trailing text.
     let y = rect.center_y() - SMALL_LINE / 2.0;
     if let (None, None, Some((key, boxed))) = (row.flash, &row.choice, &row.key) {
-        let boxed = skia(*boxed);
-        let line = stroke(rgba(theme.fg, wash::OFF), 1.0);
-        canvas.draw_rrect(
-            rounded(boxed.with_inset((0.5, 0.5)), KEY_RADIUS - 0.5),
-            &line,
-        );
-        let at = (
-            boxed.center_x() - width(&fonts.mono, KEY_TEXT, key) / 2.0,
-            boxed.top() + 1.0,
-        );
-        text(
-            canvas,
-            &fonts.mono,
-            KEY_TEXT,
-            key,
-            at,
-            KEY_LINE,
-            muted,
-            Align::Start,
-        );
+        key_box(canvas, key, *boxed, theme.fg_muted, fonts, theme);
         return;
     }
     let mut x = rect.right() - ROW_PAD_X;
@@ -490,6 +471,33 @@ fn draw_row(canvas: &Canvas, row: &RowBox, fonts: &Fonts, theme: &Theme) {
         (None, None, Some(trailing)) => end(trailing, muted, 0.0),
         (None, None, None) => {}
     }
+}
+
+/// The name of a key, in its box.
+pub fn key_box(
+    canvas: &Canvas,
+    key: &str,
+    rect: sc_controls_shell::Rect,
+    ink: u32,
+    fonts: &Fonts,
+    theme: &Theme,
+) {
+    let rect = skia(rect);
+    let line = stroke(rgba(theme.fg, wash::OFF), 1.0);
+    canvas.draw_rrect(
+        rounded(rect.with_inset((0.5, 0.5)), KEY_RADIUS - 0.5),
+        &line,
+    );
+    text(
+        canvas,
+        &fonts.mono,
+        KEY_TEXT,
+        key,
+        (rect.center_x(), rect.top() + 1.0),
+        KEY_LINE,
+        rgba(ink, 1.0),
+        Align::Centre,
+    );
 }
 
 fn draw_meter(canvas: &Canvas, meter: &MeterBox, fonts: &Fonts, theme: &Theme) {
@@ -704,12 +712,14 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
         y += SMALL_LINE;
     }
     if let Some(field) = prompt.field {
-        y = draw_field(canvas, skia(field), prompt.typed, fonts, theme);
+        let dots = "•".repeat(prompt.typed);
+        self::field(canvas, field, &dots, Some(&dots), 0.0, fonts, theme);
+        y = field.bottom();
     } else if let Some(code) = &prompt.code {
         draw_code(canvas, code, fonts, theme);
         y = code.y + CODE_LINE;
     } else if let Some((mark, says)) = &prompt.sensor {
-        sensor(canvas, skia(*mark), says, fonts, theme);
+        sensor(canvas, *mark, says, fonts, theme);
         y = mark.bottom();
     }
 
@@ -747,7 +757,14 @@ fn draw_prompt(canvas: &Canvas, prompt: &PromptBox, fonts: &Fonts, theme: &Theme
 }
 
 /// The finger's mark in `rect`, and what to do beside it.
-pub fn sensor(canvas: &Canvas, rect: Rect, says: &str, fonts: &Fonts, theme: &Theme) {
+pub fn sensor(
+    canvas: &Canvas,
+    rect: sc_controls_shell::Rect,
+    says: &str,
+    fonts: &Fonts,
+    theme: &Theme,
+) {
+    let rect = skia(rect);
     let ink = rgba(theme.primary, 1.0);
     let mark = Mark {
         x: rect.center_x(),
@@ -795,19 +812,30 @@ fn draw_pad_key(canvas: &Canvas, key: &PadKey, foot: Rect, fonts: &Fonts, theme:
     );
 }
 
-/// The field with the keys, a dot per character typed. Returns its foot.
-fn draw_field(canvas: &Canvas, field: Rect, typed: usize, fonts: &Fonts, theme: &Theme) -> f32 {
-    // The field has the keys for as long as it is there.
+/// `before`: what is left of the caret, in the field that has the keys.
+/// `kept`: free of text at its right end.
+pub fn field(
+    canvas: &Canvas,
+    field: sc_controls_shell::Rect,
+    says: &str,
+    before: Option<&str>,
+    kept: f32,
+    fonts: &Fonts,
+    theme: &Theme,
+) {
+    let field = skia(field);
     canvas.draw_rrect(rounded(field, FIELD_RADIUS), &fill(rgba(theme.bg, 1.0)));
-    canvas.draw_rrect(
-        rounded(field, FIELD_RADIUS),
-        &stroke(rgba(theme.primary, 1.0), FOCUS),
-    );
-    let dots = "•".repeat(typed);
-    let room = field.width() - 2.0 * (1.0 + FIELD_PAD_X);
-    let run = width(&fonts.mono, TEXT, &dots);
+    let edge = match before {
+        Some(_) => stroke(rgba(theme.primary, 1.0), FOCUS),
+        None => stroke(rgba(theme.fg, wash::HAIRLINE), 1.0),
+    };
+    canvas.draw_rrect(rounded(field, FIELD_RADIUS), &edge);
+    let mut inside = field.with_inset((1.0 + FIELD_PAD_X, 1.0));
+    inside.right -= kept;
+    let room = inside.width();
+    let run = before.map_or(0.0, |before| width(&fonts.mono, TEXT, before));
     canvas.save();
-    canvas.clip_rect(field.with_inset((1.0 + FIELD_PAD_X, 1.0)), None, true);
+    canvas.clip_rect(inside, None, true);
     // Typed past the field's end, the caret stays in sight.
     let x = field.left() + 1.0 + FIELD_PAD_X - (run + CARET - room).max(0.0);
     let top = field.top() + (field.height() - LINE) / 2.0;
@@ -816,16 +844,17 @@ fn draw_field(canvas: &Canvas, field: Rect, typed: usize, fonts: &Fonts, theme: 
         canvas,
         &fonts.mono,
         TEXT,
-        &dots,
+        says,
         (x, top),
         LINE,
         fg,
         Align::Start,
     );
-    let caret = Rect::from_xywh(x + run, field.center_y() - TEXT * 0.6, CARET, TEXT * 1.2);
-    canvas.draw_rect(caret, &fill(fg));
+    if before.is_some() {
+        let caret = Rect::from_xywh(x + run, field.center_y() - TEXT * 0.6, CARET, TEXT * 1.2);
+        canvas.draw_rect(caret, &fill(fg));
+    }
     canvas.restore();
-    field.bottom()
 }
 
 /// A code, large; the digits typed so far on the other device in full ink.
