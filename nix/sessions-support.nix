@@ -115,6 +115,7 @@ in
           extraMachineConfig
           (server serverFlags)
         ];
+        users.users.tester.password = "2580";
         programs.springchick.settings = {
           keybinds.binding = [
             {

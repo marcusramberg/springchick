@@ -9,6 +9,7 @@ SERVER = "unix:///run/user/1000/rex/server.sock"
 APP = "org.fjordxy.wayland.window"
 SHELL = "com.superlogical.terminal.shell"
 PAGE = "org.fjordxy.web.page"
+PASSWORD = "2580"
 
 # A window is known by its title, and the block of a terminal or a page by what
 # it was opened as here. One that nothing here opened is a `?`.
@@ -103,6 +104,8 @@ def wait(what: str, holds: Callable[[], bool], seconds: float = 20) -> None:
     end = time.monotonic() + seconds
     while not holds():
         if time.monotonic() > end:
+            # What follows fails too when a server is not there to ask.
+            machine.log(f"never: {what}")
             said = [f"never: {what}", f"workspaces {workspaces()}", f"sessions {sessions()}"]
             for rex in servers:
                 shells = [b for held in held_by(rex) for b in held if b["flavor"] == SHELL]
@@ -233,6 +236,23 @@ def follows_its_block(name: str, rex: Callable[[str], str] = rex) -> None:
 
 def signal(unit: str, name: str) -> None:
     machine.succeed(f"systemctl --user -M tester@.host kill --signal={name} {unit}.service")
+
+
+def unlocks() -> None:
+    """The desktop locks, and the password typed then opens it."""
+
+    def told(what: str) -> int:
+        journal = "journalctl -b _SYSTEMD_USER_UNIT=springchick.service"
+        return int(machine.succeed(f"{journal} | grep -c 'session {what}' || true"))
+
+    locked, unlocked = told("locked"), told("unlocked")
+    machine.succeed("loginctl lock-sessions")
+    wait("it is locked", lambda: told("locked") > locked)
+    # The lock screen is up a moment later.
+    time.sleep(3)
+    for key in [*PASSWORD, "Return"]:
+        desktop(f"key {key}")
+    wait("the password opens it", lambda: told("unlocked") > unlocked)
 
 
 def desktop_is_up() -> None:

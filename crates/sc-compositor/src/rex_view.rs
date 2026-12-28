@@ -145,7 +145,9 @@ impl State {
     /// answering, and a key sent late lands on a screen nobody saw. The
     /// block shakes instead.
     pub(crate) fn rex_refuses_key(&mut self) -> bool {
-        let Some(id) = ui_state::keyboard_focus(&self.ui) else {
+        let elsewhere = self.session_lock.is_locked() || self.layers.keyboard_focus().is_some();
+        let front = ui_state::keyboard_focus(&self.ui).filter(|_| !elsewhere);
+        let Some(id) = front else {
             return false;
         };
         let now = Instant::now();

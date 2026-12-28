@@ -145,6 +145,15 @@ mkSessionsTest {
         signal("rex", "CONT")
         stays(["shell", "late"])
 
+    with subtest("a password goes to the lock screen, whatever terminal is silent behind it"):
+        focus("shell")
+        signal("rex", "STOP")
+        # Past `link::STALL`, when the terminal takes no key.
+        time.sleep(8)
+        unlocks()
+        signal("rex", "CONT")
+        stays(["shell", "late"])
+
     with subtest("a window carried away and back before the server has answered is where it is here"):
         for name, row in [("shell", ["late", "shell"]), ("late", ["shell", "late"])]:
             signal("pipe", "USR1")
