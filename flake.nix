@@ -105,6 +105,7 @@
           vm-card-mask = import ./nix/vm-card-mask-test.nix { inherit self pkgs; };
           vm-osk-card = import ./nix/vm-osk-card-test.nix { inherit self pkgs; };
           vm-switches = import ./nix/vm-switches-test.nix { inherit self pkgs; };
+          vm-vault = import ./nix/vm-vault-test.nix { inherit self pkgs rex; };
           vault-core = pkgs.webxy-vault-core;
           vm-screenshots = import ./nix/vm-screenshots-test.nix { inherit self pkgs; };
           vm-sessions = import ./nix/vm-sessions-test.nix { inherit self pkgs rex; };
