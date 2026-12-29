@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::block::{self, Event, Ids, Known, Opener, Pace, Page, Report};
+use crate::block::{self, Event, Ids, Known, Move, Opener, Pace, Page, Report};
 use crate::notes::note;
 
 const TRUST: [&str; 2] = ["NIX_SSL_CERT_FILE", "SSL_CERT_FILE"];
@@ -348,7 +348,7 @@ impl Reporter {
 
     pub fn offer(&self, report: Report) {
         let mut mail = held(&self.mail.0);
-        let base = mail.known.0;
+        let base = mail.known.revision();
         mail.pace.offer((report, base));
         self.mail.1.notify_all();
     }
@@ -357,8 +357,21 @@ impl Reporter {
         held(&self.mail.0).known.asked(revision)
     }
 
-    pub fn caught_up(&self, page: &Page) -> Option<String> {
-        held(&self.mail.0).known.caught_up(page)
+    pub fn changed(&self, revision: u64, url: &str) {
+        let known = &mut held(&self.mail.0).known;
+        known.changed(revision, url, Instant::now());
+    }
+
+    pub fn looks(&self) -> bool {
+        let mut mail = held(&self.mail.0);
+        let reporting = mail.pace.reporting();
+        mail.known.looks(reporting, Instant::now())
+    }
+
+    pub fn looked(&self, page: &Page) -> Option<Move> {
+        let mut mail = held(&self.mail.0);
+        let reporting = mail.pace.reporting();
+        mail.known.looked(page, reporting, Instant::now())
     }
 
     pub fn close(&self) {
@@ -723,7 +736,7 @@ pub(crate) mod tests {
     }
 
     fn known(reporter: &Reporter) -> u64 {
-        held(&reporter.mail.0).known.0
+        held(&reporter.mail.0).known.revision()
     }
 
     fn waits(reporter: &Reporter) -> bool {
@@ -739,7 +752,7 @@ pub(crate) mod tests {
     fn a_report_says_which_revision_it_is_based_on() {
         let (rex, dir) = stand_in("base");
         std::fs::write(dir.join("answer"), r#"{"revision":8}"#).unwrap();
-        let reporter = Reporter::start(Arc::new(rex), Known(3), |url| panic!("sent to {url}"));
+        let reporter = Reporter::start(Arc::new(rex), Known::at(3), |url| panic!("sent to {url}"));
         reporter.offer(at("https://a.example/"));
         until("the answer", || known(&reporter) == 8);
         reporter.offer(at("https://b.example/"));
@@ -755,7 +768,7 @@ pub(crate) mod tests {
     fn a_report_made_before_an_event_keeps_the_revision_it_was_based_on() {
         let (rex, dir) = stand_in("before");
         std::fs::write(dir.join("answer"), r#"{"revision":8}"#).unwrap();
-        let reporter = Reporter::start(Arc::new(rex), Known(8), |url| panic!("sent to {url}"));
+        let reporter = Reporter::start(Arc::new(rex), Known::at(8), |url| panic!("sent to {url}"));
         reporter.offer(at("https://a.example/"));
         until("the first", || reported(&dir).len() == 1);
         reporter.offer(at("https://b.example/"));
@@ -772,7 +785,7 @@ pub(crate) mod tests {
         let (rex, dir) = stand_in("again");
         std::fs::write(dir.join("answer"), r#"{"revision":4}"#).unwrap();
         std::fs::write(dir.join("refuse"), "no server").unwrap();
-        let reporter = Reporter::start(Arc::new(rex), Known(3), |url| panic!("sent to {url}"));
+        let reporter = Reporter::start(Arc::new(rex), Known::at(3), |url| panic!("sent to {url}"));
         reporter.offer(at("https://a.example/"));
         until("the refusal", || {
             !reported(&dir).is_empty() && waits(&reporter)
@@ -795,7 +808,7 @@ pub(crate) mod tests {
         let answer = r#"{"revision":6,"stale":true,"url":"https://b.example/"}"#;
         std::fs::write(dir.join("answer"), answer).unwrap();
         let (sent, went) = mpsc::channel();
-        let reporter = Reporter::start(Arc::new(rex), Known(3), move |url| {
+        let reporter = Reporter::start(Arc::new(rex), Known::at(3), move |url| {
             sent.send(url).unwrap();
         });
         reporter.offer(at("https://a.example/"));
@@ -815,7 +828,7 @@ pub(crate) mod tests {
         let (rex, dir) = stand_in("last");
         std::fs::write(dir.join("refuse"), "no server").unwrap();
         let rex = Arc::new(rex);
-        let started = || Reporter::start(rex.clone(), Known(3), |_| {});
+        let started = || Reporter::start(rex.clone(), Known::at(3), |_| {});
         let reporter = started();
         reporter.offer(at("https://a.example/"));
         until("the refusal", || {
@@ -863,7 +876,7 @@ pub(crate) mod tests {
                 assert_eq!((of, revision), (block.clone(), Some(4)));
                 url
             }
-            News::Event(Event::Look(_)) => "look".to_owned(),
+            News::Event(_) => "another event".to_owned(),
             News::Server(text) => text,
         };
         assert_eq!(next(), "https://a.example/");

@@ -668,6 +668,7 @@ struct Blocked {
     token: String,
     reporter: Option<link::Reporter>,
     looks: u64,
+    heard: u64,
     springchick: bool,
     adding: bool,
 }
@@ -774,16 +775,21 @@ impl Desk {
             },
             Msg::Said(wire::Said::Report {
                 id,
+                number,
                 url,
                 title,
                 session,
             }) => {
-                if let Some(reporter) = self.reporter(id) {
-                    reporter.offer(block::Report {
-                        url,
-                        title,
-                        session,
-                    });
+                let block = self.windows.get_mut(&id).and_then(|s| s.block.as_mut());
+                if let Some(block) = block {
+                    block.heard = number;
+                    if let Some(reporter) = &block.reporter {
+                        reporter.offer(block::Report {
+                            url,
+                            title,
+                            session,
+                        });
+                    }
                 }
             }
             Msg::Said(wire::Said::New { id, url }) => self.another(id, url),
@@ -806,7 +812,16 @@ impl Desk {
         }
     }
 
+    fn look_again(&mut self) {
+        let due = |id: &wire::Window| self.reporter(*id).is_some_and(link::Reporter::looks);
+        let due: Vec<_> = self.windows.keys().copied().filter(due).collect();
+        self.look(&due);
+    }
+
     fn look(&mut self, windows: &[wire::Window]) {
+        if windows.is_empty() {
+            return;
+        }
         let mut asks = Vec::new();
         for id in windows {
             if let Some(block) = self.windows.get_mut(id).and_then(|s| s.block.as_mut()) {
@@ -833,8 +848,13 @@ impl Desk {
         };
         match (&block.reporter, page) {
             (Some(reporter), Ok(page)) => {
-                if let Some(url) = reporter.caught_up(&page) {
-                    self.go(id, url);
+                let heard = block.heard;
+                match reporter.looked(&page) {
+                    Some(block::Move::Go(url)) => self.go(id, url),
+                    Some(block::Move::Follow(to)) => {
+                        self.tell(&wire::Told::Follow { id, to, heard });
+                    }
+                    None => {}
                 }
             }
             (Some(_), Err(fail)) if fail.gone => self.tell(&wire::Told::Close { id }),
@@ -870,6 +890,7 @@ impl Desk {
             url: address.unwrap_or_default(),
             session: String::new(),
             block: false,
+            reported: false,
         });
         let answered = asker.say(&wire::Reply::Opened);
         let shown = Shown {
@@ -896,6 +917,7 @@ impl Desk {
             token,
             reporter: None,
             looks: 0,
+            heard: 0,
             springchick,
             adding: false,
         };
@@ -988,7 +1010,7 @@ impl Desk {
         let Some(block) = shown.block.as_mut() else {
             return;
         };
-        let (known, hears) = (block::Known(page.revision), self.hears.clone());
+        let (known, hears) = (block::Known::at(page.revision), self.hears.clone());
         let missed = move |url| drop(hears.send(Msg::Missed(id, url)));
         block.reporter = Some(link::Reporter::start(block.rex.clone(), known, missed));
         shown.open = true;
@@ -1005,6 +1027,7 @@ impl Desk {
         self.tell(&wire::Told::Open {
             id,
             token,
+            reported: page.reported(),
             url: page.url,
             session: page.session,
             block: true,
@@ -1059,6 +1082,20 @@ impl Desk {
                         self.go(id, url.clone());
                     }
                 }
+            }
+            link::News::Event(block::Event::Changed {
+                block,
+                url,
+                revision,
+            }) => {
+                let mut coming = Vec::new();
+                for id in self.windows_of(server, Some(&block)) {
+                    match self.reporter(id) {
+                        Some(reporter) => reporter.changed(revision, &url),
+                        None => coming.push(id),
+                    }
+                }
+                self.look(&coming);
             }
             link::News::Event(block::Event::Look(block)) => {
                 self.look(&self.windows_of(server, block.as_deref()));
@@ -1409,6 +1446,7 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, held: Option<u64>) 
                 while let Ok(msg) = heard.try_recv() {
                     desk.take(msg);
                 }
+                desk.look_again();
                 if desk.way.closed.is_empty() && desk.way.forward_ended() {
                     desk.mend();
                 }
@@ -1667,7 +1705,7 @@ struct Drawn {
     label: gtk::Label,
     server: String,
     asked: String,
-    reporting: Option<Rc<RefCell<block::Reporting>>>,
+    reporting: Option<Reporting>,
     /// Kept as long as a window uses it: a popup may outlive the page that opened it.
     content: webkit::UserContentManager,
     float: gtk::Button,
@@ -1681,6 +1719,8 @@ struct Stage {
     popups: wire::Window,
     windows: HashMap<wire::Window, Drawn>,
 }
+
+type Reporting = Rc<RefCell<block::Reporting>>;
 
 thread_local! {
     static STAGE: RefCell<Stage> = RefCell::new(Stage::default());
@@ -1746,6 +1786,18 @@ fn restore(view: &webkit::WebView, session: &str) -> bool {
     }
 }
 
+/// Goes to `to`, back and forward included where the engine can read them.
+fn enter(view: &webkit::WebView, to: &str, session: &str) {
+    let restored = !session.is_empty() && restore(view, session);
+    let current = restored
+        .then(|| view.back_forward_list()?.current_item())
+        .flatten();
+    match current.filter(|item| item.uri().as_deref() == Some(to)) {
+        Some(item) => view.go_to_back_forward_list_item(&item),
+        None => view.load_uri(to),
+    }
+}
+
 /// `finished` is a load that just ended, whatever the view says of itself.
 fn settle(
     id: wire::Window,
@@ -1759,13 +1811,18 @@ fn settle(
     let uri = view.uri().unwrap_or_default();
     let title = view.title().unwrap_or_default();
     let report = reporting.borrow_mut().settled(&uri, &title, &history(view));
-    if let Some(report) = report {
+    if let Some((number, report)) = report {
         say(&wire::Said::Report {
             id,
+            number,
             url: report.url,
             title: report.title,
             session: report.session,
         });
+    }
+    let waited = reporting.borrow_mut().waited(&uri);
+    if let Some(to) = waited {
+        enter(view, &to.url, &to.session);
     }
 }
 
@@ -1783,6 +1840,13 @@ fn farewell(id: wire::Window) {
     say(&wire::Said::End { id });
 }
 
+fn shown(id: wire::Window) -> Option<(webkit::WebView, Reporting)> {
+    STAGE.with_borrow(|stage| {
+        let drawn = stage.windows.get(&id)?;
+        Some((drawn.view.clone(), drawn.reporting.clone()?))
+    })
+}
+
 /// Nothing of the stage is borrowed while a window is told something:
 /// closing one comes back here.
 fn obey(told: wire::Told) {
@@ -1793,11 +1857,26 @@ fn obey(told: wire::Told) {
             url,
             session,
             block,
-        } => open_window(id, &token, &url, &session, block),
+            reported,
+        } => {
+            let reporting = block.then(|| block::Reporting::new(&url, reported));
+            let reporting = reporting.map(|reporting| Rc::new(RefCell::new(reporting)));
+            open_window(id, &token, &url, &session, reporting);
+        }
         wire::Told::Go { id, url } => {
-            let view = STAGE.with_borrow(|stage| stage.windows.get(&id).map(|w| w.view.clone()));
-            if let Some(view) = view {
+            if let Some((view, reporting)) = shown(id) {
+                reporting.borrow_mut().went(&url);
                 view.load_uri(&url);
+            }
+        }
+        wire::Told::Follow { id, to, heard } => {
+            if let Some((view, reporting)) = shown(id) {
+                let uri = view.uri().unwrap_or_default();
+                let loading = view.is_loading();
+                let to = reporting.borrow_mut().follow(to, heard, &uri, loading);
+                if let Some(to) = to {
+                    enter(&view, &to.url, &to.session);
+                }
             }
         }
         wire::Told::Close { id } => {
@@ -2014,7 +2093,13 @@ fn open_pip(id: wire::Window, opener: &webkit::WebView) -> Option<webkit::WebVie
     Some(view)
 }
 
-fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: bool) {
+fn open_window(
+    id: wire::Window,
+    token: &str,
+    url: &str,
+    session: &str,
+    reporting: Option<Reporting>,
+) {
     let set = STAGE.with_borrow(|stage| {
         let set = stage.set.as_ref()?;
         Some((
@@ -2036,25 +2121,15 @@ fn open_window(id: wire::Window, token: &str, url: &str, session: &str, block: b
         .hexpand(true)
         .build();
     let has_vault = vault::serve(&content);
-    let (window, field) = frame(id, &app, near, &view, content, has_vault, block);
-    let to = if block {
-        block::page_url(url)
-    } else {
-        destination(url)
+    let to = match reporting {
+        Some(_) => block::page_url(url),
+        None => destination(url),
     };
-    let kept = block && !session.is_empty() && restore(&view, session);
-    let current = kept
-        .then(|| view.back_forward_list()?.current_item())
-        .flatten();
-    match (current, to) {
-        (Some(item), Some(to)) if item.uri().as_deref() == Some(to.as_str()) => {
-            view.go_to_back_forward_list_item(&item);
-        }
-        (_, Some(to)) if to != HOME => view.load_uri(&to),
-        _ => {
-            view.load_uri(HOME);
-            field.grab_focus();
-        }
+    let to = to.unwrap_or_else(|| HOME.to_owned());
+    let (window, field) = frame(id, &app, near, &view, content, has_vault, reporting);
+    enter(&view, &to, session);
+    if to == HOME {
+        field.grab_focus();
     }
     if !token.is_empty() {
         window.set_startup_id(token);
@@ -2078,7 +2153,7 @@ fn open_popup(from: wire::Window, opener: &webkit::WebView) -> Option<webkit::We
         .hexpand(true)
         .build();
     let has_vault = vault::serves(from);
-    let (window, _) = frame(id, &app, near, &view, content, has_vault, false);
+    let (window, _) = frame(id, &app, near, &view, content, has_vault, None);
     view.connect_ready_to_show(glib::clone!(
         #[weak]
         window,
@@ -2107,6 +2182,44 @@ fn open_popup(from: wire::Window, opener: &webkit::WebView) -> Option<webkit::We
     Some(view)
 }
 
+fn has_cursor(field: &gtk::Entry) -> bool {
+    // The focus is on the text inside the entry.
+    field.delegate().is_some_and(|text| text.is_focus())
+}
+
+/// Hears of each key, click and touch in a window before the page does, and
+/// leaves it to the page.
+fn uses(view: &webkit::WebView, reporting: &Reporting) -> gtk::EventControllerLegacy {
+    let uses = gtk::EventControllerLegacy::new();
+    uses.set_propagation_phase(gtk::PropagationPhase::Capture);
+    uses.connect_event(glib::clone!(
+        #[weak]
+        view,
+        #[strong]
+        reporting,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, event| {
+            use gtk::gdk::EventType;
+            let used = match event.event_type() {
+                EventType::ButtonPress | EventType::TouchBegin => true,
+                EventType::KeyPress => {
+                    let key = event.downcast_ref::<gtk::gdk::KeyEvent>();
+                    // The one held to leave for another window comes here too.
+                    key.is_some_and(|key| !key.is_modifier())
+                }
+                _ => false,
+            };
+            if used {
+                let uri = view.uri().unwrap_or_default();
+                reporting.borrow_mut().used(&uri);
+            }
+            glib::Propagation::Proceed
+        }
+    ));
+    uses
+}
+
 /// `content` is what the page is served by, which for a popup is not the view's own.
 fn frame(
     id: wire::Window,
@@ -2115,7 +2228,7 @@ fn frame(
     view: &webkit::WebView,
     content: webkit::UserContentManager,
     has_vault: bool,
-    block: bool,
+    reporting: Option<Reporting>,
 ) -> (gtk::ApplicationWindow, gtk::Entry) {
     view.connect_web_process_terminated(|view, why| {
         let over = why == webkit::WebProcessTerminationReason::ExceededMemoryLimit;
@@ -2230,8 +2343,8 @@ fn frame(
         view,
         move |field| {
             if let Some(to) = destination(&field.text()) {
-                view.load_uri(&to);
                 view.grab_focus();
+                view.load_uri(&to);
             }
         }
     ));
@@ -2247,14 +2360,17 @@ fn frame(
         }
     );
     steps(view);
+    let address = Rc::new(RefCell::new(glib::GString::new()));
     view.connect_uri_notify(glib::clone!(
         #[weak]
         field,
         move |view| {
             let uri = view.uri().unwrap_or_default();
             view.set_background_color(&chrome::rgba(chrome::page_ground(&uri, &theme)));
-            if !field.has_focus() {
-                field.set_text(if uri == HOME { "" } else { &uri });
+            let typed = field.text() != *address.borrow();
+            if !(typed && has_cursor(&field)) {
+                address.replace(if uri == HOME { "".into() } else { uri });
+                field.set_text(&address.borrow());
             }
             steps(view);
         }
@@ -2315,7 +2431,6 @@ fn frame(
         true
     });
 
-    let reporting = block.then(|| Rc::new(RefCell::new(block::Reporting::default())));
     if let Some(reporting) = &reporting {
         view.connect_load_changed(glib::clone!(
             #[strong]
@@ -2347,6 +2462,20 @@ fn frame(
             reporting,
             move |view| settle(id, view, &reporting, false)
         ));
+        // Or the engine asks whether to leave, and waits in a window no one is at.
+        view.connect_script_dialog(glib::clone!(
+            #[strong]
+            reporting,
+            move |_, dialog| {
+                let asks = dialog.dialog_type() == webkit::ScriptDialogType::BeforeUnloadConfirm;
+                let leaves = asks && reporting.borrow().follows();
+                if leaves {
+                    dialog.confirm_set_confirmed(true);
+                }
+                leaves
+            }
+        ));
+        window.add_controller(uses(view, reporting));
     }
 
     let turn = glib::clone!(
@@ -2871,6 +3000,7 @@ mod tests {
             url: String::new(),
             session: String::new(),
             block: false,
+            reported: false,
         };
         let new = |id| Msg::Said(wire::Said::New { id, url: None });
         let end = |id| Msg::Said(wire::Said::End { id });
@@ -2919,6 +3049,7 @@ mod tests {
             url,
             session: String::new(),
             block: false,
+            reported: false,
         };
         assert_eq!(wire::told(&next_line(&mut told)), Some(linked));
         desk.take(end(4));
@@ -3050,6 +3181,18 @@ mod tests {
             }
         }
 
+        fn reported_at(&self, name: &str, revision: u64) -> block::Event {
+            block::Event::Changed {
+                block: self.ids.block.clone(),
+                url: at(name),
+                revision,
+            }
+        }
+
+        fn looks(&self) -> u64 {
+            self.desk.windows[&1].block.as_ref().unwrap().looks
+        }
+
         /// The news is the test's to say, and not the stand-in's stream's.
         fn hears_an_answer(&mut self) {
             let next = || self.heard.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -3112,6 +3255,7 @@ mod tests {
         );
         pages.desk.take(Msg::Said(wire::Said::Report {
             id: 1,
+            number: 1,
             url: at("c"),
             title: String::new(),
             session: String::new(),
@@ -3127,6 +3271,70 @@ mod tests {
             reporter.join(Instant::now() + Duration::from_secs(20));
         }
         pages.desk.take(Msg::Missed(1, at("e")));
+        pages.ends();
+    }
+
+    #[test]
+    fn a_window_follows_what_another_reported_once_the_block_is_still() {
+        let (mut pages, _stub) = Pages::opened("follows");
+        pages.says(
+            "answer",
+            r#"{"url":"https://c.example/","session":"QUJD","revision":5,"asked":2}"#,
+        );
+        for (name, revision) in [("b", 4), ("c", 5)] {
+            pages.event(pages.reported_at(name, revision));
+        }
+        pages.desk.look_again();
+        assert_eq!(pages.looks(), 1);
+        link::tests::until("the look", || {
+            pages.desk.look_again();
+            pages.looks() == 2
+        });
+        pages.hears_an_answer();
+        let to = block::Follow {
+            url: at("c"),
+            session: "QUJD".to_owned(),
+            asked: false,
+        };
+        let follow = wire::Told::Follow {
+            id: 1,
+            to,
+            heard: 0,
+        };
+        assert_eq!(pages.told(), Some(follow));
+        pages.event(pages.reported_at("c", 5));
+        std::thread::sleep(block::STILL);
+        pages.desk.look_again();
+        assert_eq!(pages.looks(), 2);
+        pages.is_told_nothing();
+        pages.ends();
+    }
+
+    #[test]
+    fn a_window_does_not_follow_its_own_report() {
+        let (mut pages, _stub) = Pages::opened("own");
+        pages.says("answer", r#"{"revision":4}"#);
+        pages.desk.take(Msg::Said(wire::Said::Report {
+            id: 1,
+            number: 1,
+            url: at("b"),
+            title: String::new(),
+            session: String::new(),
+        }));
+        pages.event(pages.reported_at("b", 4));
+        std::thread::sleep(block::STILL);
+        pages.desk.look_again();
+        assert_eq!(pages.looks(), 1);
+        pages.is_told_nothing();
+        pages.ends();
+    }
+
+    #[test]
+    fn a_block_that_changes_while_its_window_is_on_its_way_is_looked_at_again() {
+        let mut pages = Pages::new("changes");
+        let _stub = pages.asks();
+        pages.event(pages.reported_at("b", 4));
+        assert_eq!(pages.looks(), 2);
         pages.ends();
     }
 

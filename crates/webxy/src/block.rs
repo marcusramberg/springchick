@@ -11,12 +11,14 @@ pub const REX: &str = "rex";
 pub const SERVER_ENV: &str = "REX_SERVER";
 
 const ASKED: &str = "navigate_asked";
+const CHANGED: &str = "state_changed";
 pub const BLANK: &str = "about:blank";
 pub const SESSION_MOST: usize = 1024 * 1024;
 /// Rex refuses a request over 1024 KiB.
 pub const SESSION_SENT: usize = 900 * 1024;
 pub const URL_MOST: usize = 8192;
 pub const REPORT_EVERY: Duration = Duration::from_millis(500);
+pub const STILL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ids {
@@ -216,6 +218,14 @@ pub struct Page {
     pub asked: u64,
 }
 
+impl Page {
+    /// Whether a window has said where it is since the block was made or last
+    /// asked to go somewhere.
+    pub fn reported(&self) -> bool {
+        self.revision > self.asked
+    }
+}
+
 pub fn state(answer: &str) -> Result<Page, String> {
     let value = object(answer, "state")?;
     let url = value["url"]
@@ -283,6 +293,11 @@ pub enum Event {
         url: String,
         revision: Option<u64>,
     },
+    Changed {
+        block: String,
+        url: String,
+        revision: u64,
+    },
     Look(Option<String>),
 }
 
@@ -309,6 +324,14 @@ pub fn event(line: &str) -> Option<Event> {
                 revision: asked["revision"].as_u64(),
             }
         }
+        "block_event" if payload["creator_name"] == CREATOR && payload["name"] == CHANGED => {
+            let changed = &payload["payload"];
+            Event::Changed {
+                block: block()?,
+                url: changed["url"].as_str().and_then(page_url)?,
+                revision: changed["revision"].as_u64()?,
+            }
+        }
         _ => return None,
     })
 }
@@ -330,18 +353,86 @@ impl Report {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Known(pub u64);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Heard {
+    revision: u64,
+    url: String,
+    look: Instant,
+}
+
+/// What a window's host knows of the block: the revision its window is at, and
+/// the newer one it has heard of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    revision: u64,
+    heard: Option<Heard>,
+    looks: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Move {
+    Go(String),
+    Follow(Follow),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Follow {
+    pub url: String,
+    pub session: String,
+    /// The block was also asked to go there: that loads the page it has, too.
+    pub asked: bool,
+}
 
 impl Known {
+    pub fn at(revision: u64) -> Self {
+        Known {
+            revision,
+            ..Known::default()
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     fn learns(&mut self, revision: u64) -> bool {
-        let news = revision > self.0;
-        self.0 = self.0.max(revision);
+        let news = revision > self.revision;
+        self.revision = self.revision.max(revision);
+        self.heard.take_if(|heard| heard.revision <= self.revision);
         news
     }
 
     pub fn asked(&mut self, revision: Option<u64>) -> bool {
         revision.is_none_or(|revision| self.learns(revision))
+    }
+
+    /// A title that never stands still does not put the look off.
+    pub fn changed(&mut self, revision: u64, url: &str, now: Instant) {
+        let newest = self.heard.as_ref().map_or(self.revision, |h| h.revision);
+        if revision <= newest {
+            return;
+        }
+        let look = match self.heard.take() {
+            Some(heard) if heard.url == url => heard.look,
+            _ => {
+                self.looks = 0;
+                now + STILL
+            }
+        };
+        self.heard = Some(Heard {
+            revision,
+            url: url.to_owned(),
+            look,
+        });
+    }
+
+    pub fn looks(&mut self, reporting: bool, now: Instant) -> bool {
+        let Some(heard) = self.heard.as_mut().filter(|h| !reporting && h.look <= now) else {
+            return false;
+        };
+        heard.look = now + backoff(self.looks.saturating_add(2));
+        self.looks = self.looks.saturating_add(1);
+        true
     }
 
     pub fn answered(&mut self, answer: &str) -> Option<String> {
@@ -353,10 +444,27 @@ impl Known {
             .flatten()
     }
 
-    pub fn caught_up(&mut self, page: &Page) -> Option<String> {
-        let missed = page.asked > self.0;
-        self.learns(page.revision.max(page.asked));
-        missed.then(|| page.url.clone())
+    pub fn looked(&mut self, page: &Page, reporting: bool, now: Instant) -> Option<Move> {
+        let asked = page.asked > self.revision;
+        if !asked {
+            let moves = |heard: &Heard| heard.url != page.url && heard.look > now;
+            if reporting || self.heard.as_ref().is_some_and(moves) {
+                self.changed(page.revision, &page.url, now);
+                return None;
+            }
+        }
+        if !self.learns(page.revision.max(page.asked)) {
+            return None;
+        }
+        Some(if page.reported() {
+            Move::Follow(Follow {
+                url: page.url.clone(),
+                session: page.session.clone(),
+                asked,
+            })
+        } else {
+            Move::Go(page.url.clone())
+        })
     }
 }
 
@@ -371,14 +479,38 @@ pub fn reported_url(uri: &str, failed: Option<&str>) -> Option<String> {
         .or_else(|| (uri == BLANK).then(|| BLANK.to_owned()))
 }
 
-#[derive(Default)]
+/// Whose report gave the block the address it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum By {
+    #[default]
+    Nobody,
+    This,
+    Another,
+}
+
+/// What a window tells its block, and when it goes where its block is.
+#[derive(Clone, Debug, Default)]
 pub struct Reporting {
     shown: bool,
     failed: Option<String>,
     last: Option<Report>,
+    block: String,
+    by: By,
+    used: bool,
+    used_at: Option<String>,
+    said: u64,
+    waits: Option<Follow>,
 }
 
 impl Reporting {
+    pub fn new(url: &str, reported: bool) -> Self {
+        Reporting {
+            block: url.to_owned(),
+            by: if reported { By::Another } else { By::Nobody },
+            ..Reporting::default()
+        }
+    }
+
     pub fn failed(&mut self, uri: &str) {
         self.failed = Some(uri.to_owned());
     }
@@ -391,12 +523,85 @@ impl Reporting {
         }
     }
 
-    pub fn settled(&mut self, uri: &str, title: &str, session: &str) -> Option<Report> {
+    pub fn used(&mut self, uri: &str) {
+        if !self.used {
+            self.used = true;
+            self.used_at = reported_url(uri, self.failed.as_deref());
+        }
+    }
+
+    pub fn follows(&self) -> bool {
+        self.by == By::Another && !self.used
+    }
+
+    pub fn went(&mut self, url: &str) {
+        self.sent(url, By::Nobody);
+    }
+
+    fn sent(&mut self, url: &str, by: By) {
+        self.block = url.to_owned();
+        self.by = by;
+        self.used = false;
+        self.used_at = None;
+        self.last = None;
+        self.waits = None;
+    }
+
+    /// `heard` is how many of the window's reports its host had when it said
+    /// so. The host still gets one that is on its way, and that one is later
+    /// than what it asks to follow.
+    pub fn follow(
+        &mut self,
+        follow: Follow,
+        heard: u64,
+        uri: &str,
+        loading: bool,
+    ) -> Option<Follow> {
+        let crossed = heard < self.said;
+        if follow.asked {
+            let by = if crossed { By::Nobody } else { By::Another };
+            self.sent(&follow.url, by);
+            return Some(follow);
+        }
+        if crossed {
+            return None;
+        }
+        if loading && self.used {
+            self.waits = Some(follow);
+            return None;
+        }
+        let there = follow.url == self.block || follow.url == uri;
+        if there {
+            self.waits = None;
+            self.block = follow.url;
+            self.by = By::Another;
+            return None;
+        }
+        self.sent(&follow.url, By::Another);
+        Some(follow)
+    }
+
+    /// What waited for a load that ended with nothing to report.
+    pub fn waited(&mut self, uri: &str) -> Option<Follow> {
+        let follow = self.waits.take()?;
+        self.follow(follow, self.said, uri, false)
+    }
+
+    fn may_say(&self, url: &str) -> bool {
+        self.by != By::Another
+            || (self.used && url != self.block && self.used_at.as_deref() != Some(url))
+    }
+
+    pub fn settled(&mut self, uri: &str, title: &str, session: &str) -> Option<(u64, Report)> {
         let url = reported_url(uri, self.failed.as_deref())?;
         if (url == BLANK && !self.shown) || url.len() > URL_MOST {
             return None;
         }
         self.shown = true;
+        if !self.may_say(&url) {
+            self.used_at.take_if(|at| *at != url);
+            return None;
+        }
         let report = Report {
             url,
             title: one_line(title),
@@ -405,17 +610,24 @@ impl Reporting {
         if self.last.as_ref() == Some(&report) {
             return None;
         }
+        self.block.clone_from(&report.url);
+        self.by = By::This;
+        self.used_at = None;
+        self.waits = None;
         self.last = Some(report.clone());
-        Some(report)
+        self.said += 1;
+        Some((self.said, report))
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Pace<T> {
     every: Duration,
     sent: Option<Instant>,
     waiting: Option<T>,
     again: Option<Instant>,
     failed: u32,
+    away: bool,
 }
 
 impl<T> Pace<T> {
@@ -426,6 +638,7 @@ impl<T> Pace<T> {
             waiting: None,
             again: None,
             failed: 0,
+            away: false,
         }
     }
 
@@ -446,11 +659,17 @@ impl<T> Pace<T> {
         }
         self.sent = Some(now);
         self.again = None;
+        self.away = true;
         self.waiting.take()
+    }
+
+    pub fn reporting(&self) -> bool {
+        self.away || self.waiting.is_some()
     }
 
     pub fn taken(&mut self) {
         self.failed = 0;
+        self.away = false;
     }
 
     pub fn failed(&mut self, report: T, now: Instant) -> bool {
@@ -458,6 +677,7 @@ impl<T> Pace<T> {
             self.waiting = Some(report);
             self.again = Some(now + backoff(self.failed));
         }
+        self.away = false;
         self.failed = self.failed.saturating_add(1);
         self.failed == 1
     }
@@ -876,9 +1096,16 @@ mod tests {
     }
 
     #[test]
-    fn a_blocks_state_changed_teaches_its_window_no_revision() {
-        let changed = asked(BLOCK, CREATOR, "state_changed", "https://example.com/");
-        assert_eq!(event(&changed), None);
+    fn a_blocks_state_changed_says_which_revision_is_where() {
+        let url = "https://example.com/";
+        let news = Event::Changed {
+            block: BLOCK.to_owned(),
+            url: url.to_owned(),
+            revision: 4,
+        };
+        assert_eq!(event(&asked(BLOCK, CREATOR, CHANGED, url)), Some(news));
+        assert_eq!(event(&asked(BLOCK, "com.evil", CHANGED, url)), None);
+        assert_eq!(event(&asked(BLOCK, CREATOR, CHANGED, "file:///x")), None);
     }
 
     #[test]
@@ -935,15 +1162,21 @@ mod tests {
         assert!(!none.json(0).contains("session"));
     }
 
+    fn says(window: &mut Reporting, uri: &str, title: &str, session: &str) -> Option<Report> {
+        window
+            .settled(uri, title, session)
+            .map(|(_, report)| report)
+    }
+
     #[test]
     fn the_empty_page_is_not_reported_over_the_blocks_page_as_the_window_starts() {
         let mut reporting = Reporting::default();
-        assert_eq!(reporting.settled(BLANK, "", ""), None);
-        assert_eq!(reporting.settled(BLANK, "", "QUJD"), None);
-        let first = reporting.settled("https://example.com/a", "A", "QUJD");
+        assert_eq!(says(&mut reporting, BLANK, "", ""), None);
+        assert_eq!(says(&mut reporting, BLANK, "", "QUJD"), None);
+        let first = says(&mut reporting, "https://example.com/a", "A", "QUJD");
         assert_eq!(first, Some(report("https://example.com/a", "A", "QUJD")));
         assert_eq!(
-            reporting.settled(BLANK, "", "QUJE"),
+            says(&mut reporting, BLANK, "", "QUJE"),
             Some(report(BLANK, "", "QUJE"))
         );
     }
@@ -951,19 +1184,24 @@ mod tests {
     #[test]
     fn a_page_is_reported_once_and_not_again_until_it_changes() {
         let mut reporting = Reporting::default();
-        assert_eq!(reporting.settled(BLANK, "", ""), None);
-        let there = reporting.settled("https://example.com/", "Example", "QQ==");
+        assert_eq!(says(&mut reporting, BLANK, "", ""), None);
+        let there = says(&mut reporting, "https://example.com/", "Example", "QQ==");
         assert!(there.is_some());
         assert_eq!(
-            reporting.settled("https://example.com/", "Example", "QQ=="),
+            says(&mut reporting, "https://example.com/", "Example", "QQ=="),
             None
         );
-        let renamed = reporting.settled("https://example.com/", "Example (2)", "QQ==");
+        let renamed = says(
+            &mut reporting,
+            "https://example.com/",
+            "Example (2)",
+            "QQ==",
+        );
         assert_eq!(renamed.unwrap().title, "Example (2)");
-        let titled = reporting.settled("https://example.com/", "two\nlines", "QQ==");
+        let titled = says(&mut reporting, "https://example.com/", "two\nlines", "QQ==");
         assert_eq!(titled.unwrap().title, "two lines");
         let long = format!("https://example.com/{}", "a".repeat(URL_MOST));
-        assert_eq!(reporting.settled(&long, "Long", "QQ=="), None);
+        assert_eq!(says(&mut reporting, &long, "Long", "QQ=="), None);
     }
 
     #[test]
@@ -987,18 +1225,17 @@ mod tests {
         reporting.failed(failing);
         reporting.began(failing);
         assert_eq!(
-            reporting.settled(BLANK, "Problem loading page", ""),
+            says(&mut reporting, BLANK, "Problem loading page", ""),
             Some(report(failing, "Problem loading page", ""))
         );
         reporting.began("https://up.example/");
         assert_eq!(
-            reporting
-                .settled("https://up.example/", "Up", "")
+            says(&mut reporting, "https://up.example/", "Up", "")
                 .unwrap()
                 .url,
             "https://up.example/"
         );
-        assert_eq!(reporting.settled(BLANK, "", "").unwrap().url, BLANK);
+        assert_eq!(says(&mut reporting, BLANK, "", "").unwrap().url, BLANK);
     }
 
     #[test]
@@ -1074,11 +1311,11 @@ mod tests {
     #[test]
     fn a_report_from_before_a_navigate_says_where_the_window_should_have_gone() {
         let stale = r#"{"revision":6,"stale":true,"url":"https://b.example/"}"#;
-        let mut known = Known(3);
+        let mut known = Known::at(3);
         assert_eq!(known.answered(r#"{"revision":4}"#), None);
-        assert_eq!(known, Known(4));
+        assert_eq!(known, Known::at(4));
         assert_eq!(known.answered(stale).as_deref(), Some("https://b.example/"));
-        assert_eq!(known, Known(6));
+        assert_eq!(known, Known::at(6));
         assert_eq!(known.answered(stale), None);
         assert!(!known.asked(Some(6)));
         assert!(known.asked(Some(8)));
@@ -1087,7 +1324,7 @@ mod tests {
             None
         );
         assert!(known.asked(None));
-        assert_eq!(known, Known(8));
+        assert_eq!(known, Known::at(8));
 
         for odd in [
             "",
@@ -1100,26 +1337,560 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_window_goes_where_it_was_asked_to_while_it_heard_nothing() {
-        let page = |revision, asked| Page {
-            url: "https://b.example/".to_owned(),
+    fn page(name: &str, revision: u64, asked: u64) -> Page {
+        Page {
+            url: at(name),
             title: String::new(),
-            session: String::new(),
+            session: "QUJD".to_owned(),
             revision,
             asked,
+        }
+    }
+
+    fn at(name: &str) -> String {
+        format!("https://{name}.example/")
+    }
+
+    fn to(name: &str, asked: bool) -> Follow {
+        Follow {
+            url: at(name),
+            session: "QUJD".to_owned(),
+            asked,
+        }
+    }
+
+    #[test]
+    fn a_newer_state_changed_leads_to_a_look_once_the_block_is_still() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut known = Known::at(3);
+        known.changed(3, &at("a"), ms(0));
+        assert!(!known.looks(false, ms(5000)));
+        known.changed(4, &at("a"), ms(0));
+        known.changed(5, &at("b"), ms(600));
+        assert!(!known.looks(false, ms(1500)));
+        assert!(known.looks(false, ms(1600)));
+        assert!(!known.looks(false, ms(1700)));
+
+        let there = known.looked(&page("b", 5, 0), false, ms(1700));
+        assert_eq!(there, Some(Move::Follow(to("b", false))));
+        assert_eq!(known.revision(), 5);
+        assert_eq!(known.looked(&page("b", 5, 0), false, ms(1800)), None);
+    }
+
+    #[test]
+    fn a_block_that_went_on_during_the_look_is_followed_to_where_it_stops() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut known = Known::at(3);
+        known.changed(4, &at("a"), ms(0));
+        assert!(known.looks(false, ms(1000)));
+        known.changed(5, &at("b"), ms(1100));
+        assert_eq!(known.looked(&page("a", 4, 0), false, ms(1200)), None);
+        assert!(!known.looks(false, ms(2000)));
+        assert!(known.looks(false, ms(2100)));
+        let there = known.looked(&page("b", 5, 0), false, ms(2200));
+        assert_eq!(there, Some(Move::Follow(to("b", false))));
+    }
+
+    #[test]
+    fn a_title_that_never_stands_still_does_not_keep_a_window_from_following() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut known = Known::at(0);
+        for tick in 1..=3 {
+            known.changed(tick, &at("a"), ms(tick * 400));
+        }
+        assert!(known.looks(false, ms(1400)));
+        known.changed(4, &at("a"), ms(1500));
+        let there = known.looked(&page("a", 4, 0), false, ms(1600));
+        assert_eq!(there, Some(Move::Follow(to("a", false))));
+    }
+
+    #[test]
+    fn a_look_that_got_no_answer_is_tried_again() {
+        let start = Instant::now();
+        let secs = |secs: u64| start + Duration::from_secs(secs);
+        let mut known = Known::at(0);
+        known.changed(1, &at("a"), secs(0));
+        assert!(known.looks(false, secs(1)));
+        assert!(!known.looks(false, secs(4)));
+        assert!(known.looks(false, secs(5)));
+        assert!(!known.looks(false, secs(12)));
+        assert!(known.looks(false, secs(13)));
+    }
+
+    #[test]
+    fn ones_own_state_changed_leads_to_no_look_before_or_after_the_answer_to_the_report() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let mut before = Known::at(3);
+        before.changed(4, &at("a"), now);
+        assert!(!before.looks(true, later));
+        before.answered(r#"{"revision":4}"#);
+        assert!(!before.looks(false, later));
+
+        let mut after = Known::at(3);
+        after.answered(r#"{"revision":4}"#);
+        after.changed(4, &at("a"), now);
+        assert!(!after.looks(false, later));
+
+        let mut overtaken = Known::at(3);
+        overtaken.changed(5, &at("b"), now);
+        overtaken.answered(r#"{"revision":4}"#);
+        assert!(overtaken.looks(false, later));
+    }
+
+    #[test]
+    fn a_window_with_a_report_on_its_way_follows_no_look_and_looks_again_after_it() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let mut known = Known::at(3);
+        assert_eq!(known.looked(&page("b", 5, 0), true, now), None);
+        assert_eq!(known.revision(), 3);
+        known.answered(r#"{"revision":4}"#);
+        assert!(known.looks(false, later));
+        let mut covered = Known::at(3);
+        assert_eq!(covered.looked(&page("b", 4, 0), true, now), None);
+        covered.answered(r#"{"revision":5}"#);
+        assert!(!covered.looks(false, later));
+    }
+
+    #[test]
+    fn a_report_is_on_its_way_from_when_it_is_offered_until_it_is_taken() {
+        let now = Instant::now();
+        let mut pace = Pace::new(REPORT_EVERY);
+        assert!(!pace.reporting());
+        pace.offer("a");
+        assert!(pace.reporting());
+        let sent = pace.due(now).unwrap();
+        assert!(pace.reporting());
+        pace.failed(sent, now);
+        assert!(pace.reporting());
+        pace.due(now + Duration::from_secs(5)).unwrap();
+        pace.taken();
+        assert!(!pace.reporting());
+    }
+
+    #[test]
+    fn after_a_gap_in_the_events_the_window_is_where_the_block_is() {
+        let now = Instant::now();
+        let after = |page: &Page| {
+            let mut known = Known::at(4);
+            let there = known.looked(page, false, now);
+            assert_eq!(known, Known::at(page.revision.max(4)));
+            assert_eq!(known.looked(page, false, now), None);
+            there
         };
-        let mut known = Known(4);
-        assert_eq!(known.caught_up(&page(4, 4)), None);
-        assert_eq!(known.caught_up(&page(5, 4)), None);
-        assert_eq!(known, Known(5));
-        let there = known.caught_up(&page(7, 6));
-        assert_eq!(there.as_deref(), Some("https://b.example/"));
-        assert_eq!(known, Known(7));
-        assert_eq!(known.caught_up(&page(7, 6)), None);
-        assert!(known.asked(Some(9)));
-        assert_eq!(known.caught_up(&page(8, 8)), None);
-        assert_eq!(known, Known(9));
+        assert_eq!(after(&page("a", 4, 4)), None);
+        assert_eq!(after(&page("b", 5, 4)), Some(Move::Follow(to("b", false))));
+        assert_eq!(after(&page("c", 6, 6)), Some(Move::Go(at("c"))));
+        assert_eq!(after(&page("d", 7, 6)), Some(Move::Follow(to("d", true))));
+
+        let mut reporting = Known::at(4);
+        let there = reporting.looked(&page("c", 6, 6), true, now);
+        assert_eq!(there, Some(Move::Go(at("c"))));
+    }
+
+    fn window_at(name: &str, reported: bool) -> Reporting {
+        let mut window = Reporting::new(&at(name), reported);
+        window.shown = true;
+        window
+    }
+
+    #[test]
+    fn a_window_that_followed_reports_nothing_until_it_is_used_and_then_again() {
+        let mut window = window_at("a", false);
+        assert!(says(&mut window, &at("a"), "A", "").is_some());
+        assert_eq!(
+            window.follow(to("b", false), 1, &at("a"), false),
+            Some(to("b", false))
+        );
+        assert!(window.follows());
+        assert_eq!(says(&mut window, &at("b"), "B", ""), None);
+        assert_eq!(says(&mut window, &at("b-mobile"), "B", ""), None);
+
+        window.used(&at("b-mobile"));
+        assert!(!window.follows());
+        assert_eq!(says(&mut window, &at("b-mobile"), "B (1)", ""), None);
+        let next = says(&mut window, &at("c"), "C", "");
+        assert_eq!(next, Some(report(&at("c"), "C", "")));
+        let back = says(&mut window, &at("b-mobile"), "B", "");
+        assert_eq!(back.unwrap().url, at("b-mobile"));
+    }
+
+    #[test]
+    fn a_page_a_used_window_comes_back_to_is_reported_like_any_other() {
+        let mut window = window_at("a", true);
+        assert_eq!(says(&mut window, &at("b"), "B", ""), None);
+        window.used(&at("b"));
+        assert_eq!(says(&mut window, &at("a"), "A", ""), None);
+        assert!(says(&mut window, &at("b"), "B", "").is_some());
+
+        window.follow(to("c", false), 1, &at("b"), false);
+        window.used(&at("c"));
+        assert!(says(&mut window, &at("b"), "B", "").is_some());
+    }
+
+    #[test]
+    fn a_title_or_history_is_told_only_by_the_window_whose_report_gave_the_address() {
+        let mut one = window_at("a", false);
+        let mut two = window_at("a", false);
+        assert!(says(&mut one, &at("a"), "(1)", "").is_some());
+        assert_eq!(two.follow(to("a", false), 0, &at("a"), false), None);
+        two.used(&at("a"));
+        assert_eq!(says(&mut two, &at("a"), "(2)", "QQ=="), None);
+        assert!(says(&mut one, &at("a"), "(2)", "").is_some());
+        assert!(says(&mut two, &at("b"), "B", "").is_some());
+        assert_eq!(
+            one.follow(to("a", false), 2, &at("a"), false),
+            None,
+            "a new title at the same address loads nothing"
+        );
+        assert_eq!(says(&mut one, &at("a"), "(3)", ""), None);
+    }
+
+    #[test]
+    fn after_a_navigate_any_window_may_report_until_one_has() {
+        for used in [false, true] {
+            let mut window = window_at("a", true);
+            if used {
+                window.used(&at("a"));
+            }
+            window.went(&at("b"));
+            assert!(says(&mut window, &at("b-mobile"), "B", "").is_some());
+
+            window.went(&at("c"));
+            window.follow(to("c", false), 1, &at("c"), true);
+            assert_eq!(says(&mut window, &at("c-mobile"), "C", ""), None);
+        }
+        let mut fresh = window_at("a", false);
+        assert!(says(&mut fresh, &at("a"), "A", "").is_some());
+        let mut later = window_at("a", true);
+        assert_eq!(says(&mut later, &at("a"), "A", ""), None);
+    }
+
+    #[test]
+    fn a_load_the_user_started_ends_before_the_window_follows() {
+        let mut window = window_at("a", true);
+        window.used(&at("a"));
+        assert_eq!(window.follow(to("b", false), 0, &at("c"), true), None);
+        assert!(says(&mut window, &at("c"), "C", "").is_some());
+        assert_eq!(window.waited(&at("c")), None);
+
+        let mut stopped = window_at("a", true);
+        stopped.used(&at("a"));
+        assert_eq!(stopped.follow(to("b", false), 0, &at("a"), true), None);
+        assert_eq!(says(&mut stopped, &at("a"), "A", ""), None);
+        assert_eq!(stopped.waited(&at("a")), Some(to("b", false)));
+
+        let mut idle = window_at("a", true);
+        assert!(idle.follow(to("b", false), 0, &at("a"), true).is_some());
+        let mut sent = window_at("a", true);
+        sent.used(&at("a"));
+        assert!(sent.follow(to("b", true), 0, &at("c"), true).is_some());
+    }
+
+    #[test]
+    fn a_window_whose_landing_is_where_the_block_goes_next_loads_nothing() {
+        let mut window = window_at("a", true);
+        assert_eq!(says(&mut window, &at("a-mobile"), "A", ""), None);
+        let same = window.follow(to("a", false), 0, &at("a-mobile"), false);
+        assert_eq!(same, None);
+        let there = window.follow(to("a-mobile", false), 0, &at("a-mobile"), false);
+        assert_eq!(there, None);
+    }
+
+    /// Two windows of one block, each with its host and an engine that may
+    /// land elsewhere than it was sent, and all that is on its way between them.
+    mod every_order {
+        use super::*;
+        use std::collections::{HashSet, VecDeque};
+
+        #[derive(Clone, Debug)]
+        struct Side {
+            lands: Option<&'static str>,
+            known: Known,
+            pace: Pace<(Report, u64)>,
+            heard: u64,
+            window: Reporting,
+            uri: String,
+            load: Option<String>,
+            loads: u32,
+            reports: VecDeque<(u64, Report)>,
+            told: VecDeque<(Move, u64)>,
+            events: VecDeque<(u64, String, bool)>,
+            answers: VecDeque<String>,
+            look: Option<Page>,
+            loses: bool,
+        }
+
+        #[derive(Clone, Debug)]
+        struct World {
+            block: Page,
+            sides: [Side; 2],
+        }
+
+        const ACTS: usize = 9;
+
+        impl Side {
+            fn new(lands: Option<&'static str>, now: Instant) -> Self {
+                let mut pace = Pace::new(Duration::ZERO);
+                pace.sent = Some(now);
+                Side {
+                    lands,
+                    known: Known::at(1),
+                    pace,
+                    heard: 0,
+                    window: window_at("start", true),
+                    uri: at("start"),
+                    load: None,
+                    loads: 0,
+                    reports: VecDeque::new(),
+                    told: VecDeque::new(),
+                    events: VecDeque::new(),
+                    answers: VecDeque::new(),
+                    look: None,
+                    loses: false,
+                }
+            }
+
+            /// Its events end once, and those on their way are lost.
+            fn cut_off(self) -> Self {
+                Side {
+                    loses: true,
+                    ..self
+                }
+            }
+
+            fn browses(mut self, name: &str) -> Self {
+                self.window.used(&self.uri);
+                self.load = Some(at(name));
+                self
+            }
+
+            fn go(&mut self, url: String) {
+                self.told.push_back((Move::Go(url), self.heard));
+            }
+
+            fn obeys(&mut self, (told, heard): (Move, u64)) {
+                let to = match told {
+                    Move::Go(url) => {
+                        self.window.went(&url);
+                        Some(url)
+                    }
+                    Move::Follow(follow) => {
+                        let uri = self.load.as_ref().unwrap_or(&self.uri);
+                        let loading = self.load.is_some();
+                        let to = self.window.follow(follow, heard, uri, loading);
+                        to.map(|to| to.url)
+                    }
+                };
+                self.sends(to);
+            }
+
+            fn sends(&mut self, to: Option<String>) {
+                if to.is_some() {
+                    self.loads += 1;
+                    self.load = to;
+                }
+            }
+
+            fn ends_load(&mut self, to: &str) {
+                let to = to.replace("-wide", "").replace("-small", "");
+                self.uri = match self.lands {
+                    Some(kind) => to.replace(".example", &format!("-{kind}.example")),
+                    None => to,
+                };
+                self.reports.extend(self.window.settled(&self.uri, "", ""));
+                let waited = self.window.waited(&self.uri);
+                self.sends(waited.map(|to| to.url));
+            }
+        }
+
+        impl World {
+            fn new(one: Side, two: Side) -> Self {
+                World {
+                    block: page("start", 1, 0),
+                    sides: [one, two],
+                }
+            }
+
+            fn says(&mut self, asked: bool) {
+                let (revision, url) = (self.block.revision, self.block.url.clone());
+                for side in &mut self.sides {
+                    side.events.push_back((revision, url.clone(), asked));
+                }
+            }
+
+            fn navigates(mut self, name: &str) -> Self {
+                self.block.url = at(name);
+                self.block.revision += 1;
+                self.block.asked = self.block.revision;
+                self.says(true);
+                self.says(false);
+                self
+            }
+
+            fn takes(&mut self, report: &Report, base: u64) -> String {
+                if base < self.block.asked {
+                    let (revision, url) = (self.block.revision, &self.block.url);
+                    return json!({"revision": revision, "stale": true, "url": url}).to_string();
+                }
+                if self.block.url != report.url {
+                    self.block.url.clone_from(&report.url);
+                    self.block.revision += 1;
+                    self.says(false);
+                }
+                json!({"revision": self.block.revision}).to_string()
+            }
+
+            fn act(&mut self, which: usize, act: usize, now: Instant) -> Option<()> {
+                let block = self.block.clone();
+                let side = &mut self.sides[which];
+                match act {
+                    0 => {
+                        let (revision, url, asked) = side.events.pop_front()?;
+                        if !asked {
+                            side.known.changed(revision, &url, now);
+                        } else if side.known.asked(Some(revision)) {
+                            side.go(url);
+                        }
+                    }
+                    1 => {
+                        let answer = side.answers.pop_front()?;
+                        side.pace.taken();
+                        if let Some(url) = side.known.answered(&answer) {
+                            side.go(url);
+                        }
+                    }
+                    2 => {
+                        if side.pace.away {
+                            return None;
+                        }
+                        let (report, base) = side.pace.due(now)?;
+                        let answer = self.takes(&report, base);
+                        self.sides[which].answers.push_back(answer);
+                    }
+                    3 => {
+                        let (number, report) = side.reports.pop_front()?;
+                        side.heard = number;
+                        side.pace.offer((report, side.known.revision()));
+                    }
+                    4 => {
+                        let told = side.told.pop_front()?;
+                        side.obeys(told);
+                    }
+                    5 => {
+                        let due = side.known.heard.as_ref()?.look;
+                        if side.look.is_some() || !side.known.looks(side.pace.reporting(), due) {
+                            return None;
+                        }
+                        side.known.looks = 0;
+                        side.known.heard.as_mut()?.look = now + STILL;
+                        side.look = Some(block);
+                    }
+                    6 => {
+                        let page = side.look.take()?;
+                        let reporting = side.pace.reporting();
+                        if let Some(told) = side.known.looked(&page, reporting, now) {
+                            side.told.push_back((told, side.heard));
+                        }
+                    }
+                    7 => {
+                        let to = side.load.take()?;
+                        side.ends_load(&to);
+                    }
+                    _ => {
+                        if !std::mem::take(&mut side.loses) {
+                            return None;
+                        }
+                        side.events.clear();
+                        side.look = Some(block);
+                    }
+                }
+                Some(())
+            }
+        }
+
+        fn ends(start: World, now: Instant) -> Vec<World> {
+            let (mut seen, mut open, mut ended) = (HashSet::new(), vec![start], Vec::new());
+            while let Some(world) = open.pop() {
+                if !seen.insert(format!("{world:?}")) {
+                    continue;
+                }
+                let loads = world.sides.iter().map(|side| side.loads);
+                assert!(loads.max() <= Some(4), "it goes on and on: {world:#?}");
+                let mut last = true;
+                for (which, act) in (0..2).flat_map(|w| (0..ACTS).map(move |act| (w, act))) {
+                    let mut next = world.clone();
+                    if next.act(which, act, now).is_some() {
+                        last = false;
+                        open.push(next);
+                    }
+                }
+                if last {
+                    ended.push(world);
+                }
+            }
+            assert!(!ended.is_empty());
+            ended
+        }
+
+        fn end_at_one_address(worlds: impl IntoIterator<Item = World>, now: Instant) {
+            for world in worlds {
+                for end in ends(world, now) {
+                    let [one, two] = &end.sides;
+                    let all = [&end.block.url, &one.uri, &two.uri];
+                    assert!(all.iter().all(|url| *url == all[0]), "{end:#?}");
+                }
+            }
+        }
+
+        #[test]
+        fn two_windows_that_report_at_the_same_time_end_at_the_same_address() {
+            let now = Instant::now();
+            let side = || Side::new(None, now);
+            let worlds = [
+                World::new(side().browses("a"), side().browses("b")),
+                World::new(side().browses("a"), side()).navigates("b"),
+                World::new(side().browses("a"), side().browses("b")).navigates("c"),
+            ];
+            end_at_one_address(worlds, now);
+        }
+
+        #[test]
+        fn a_window_that_lost_events_ends_at_the_blocks_address() {
+            let now = Instant::now();
+            let side = || Side::new(None, now);
+            let worlds = [
+                World::new(side().cut_off(), side().browses("b")),
+                World::new(side().cut_off(), side()).navigates("c"),
+                World::new(side().cut_off(), side().browses("b")).navigates("c"),
+                World::new(side().browses("a").cut_off(), side().browses("b")),
+                World::new(side().browses("a").cut_off(), side().browses("b")).navigates("c"),
+            ];
+            end_at_one_address(worlds, now);
+        }
+
+        #[test]
+        fn two_windows_whose_engines_redirect_differently_stop_after_one_round() {
+            let now = Instant::now();
+            let sides = || (Side::new(Some("wide"), now), Side::new(Some("small"), now));
+            let (wide, small) = sides();
+            for end in ends(World::new(wide.browses("a"), small), now) {
+                assert_eq!(end.block.url, at("a-wide"));
+                assert_eq!(end.sides[1].uri, at("a-small"));
+                assert_eq!((end.sides[0].loads, end.sides[1].loads), (0, 1));
+            }
+            let (wide, small) = sides();
+            for end in ends(World::new(wide, small).navigates("a"), now) {
+                let [one, two] = &end.sides;
+                assert_eq!((&one.uri, &two.uri), (&at("a-wide"), &at("a-small")));
+                assert!(one.loads <= 2 && two.loads <= 2, "{end:#?}");
+                assert!(end.block.revision <= 4, "{end:#?}");
+            }
+        }
     }
 
     #[test]

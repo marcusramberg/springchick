@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::block::{self, Ids};
+use crate::block::{self, Follow, Ids};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -34,10 +34,17 @@ pub enum Told {
         url: String,
         session: String,
         block: bool,
+        reported: bool,
     },
     Go {
         id: Window,
         url: String,
+    },
+    Follow {
+        id: Window,
+        to: Follow,
+        /// The number of the last report heard from the window.
+        heard: u64,
     },
     Close {
         id: Window,
@@ -60,6 +67,7 @@ pub enum Told {
 pub enum Said {
     Report {
         id: Window,
+        number: u64,
         url: String,
         title: String,
         session: String,
@@ -116,11 +124,13 @@ pub fn said(line: &str) -> Option<Said> {
     match read(line.strip_prefix(MARK)?)? {
         Said::Report {
             id,
+            number,
             url,
             title,
             session,
         } => Some(Said::Report {
             id,
+            number,
             url: block::page_url(&url)?,
             title: block::one_line(&title),
             session: if block::base64(&session) {
@@ -245,10 +255,20 @@ mod tests {
                 url: "https://example.com/a".to_owned(),
                 session: "QUJD".to_owned(),
                 block: true,
+                reported: true,
             },
             Told::Go {
                 id: 2,
                 url: "https://example.com/b".to_owned(),
+            },
+            Told::Follow {
+                id: 2,
+                to: Follow {
+                    url: "https://example.com/c".to_owned(),
+                    session: "QUJD".to_owned(),
+                    asked: false,
+                },
+                heard: 7,
             },
             Told::Close { id: 3 },
             Told::Storage {
@@ -276,6 +296,7 @@ mod tests {
     fn what_the_windows_say_is_told_from_what_the_engine_writes() {
         let report = Said::Report {
             id: 2,
+            number: 3,
             url: "https://example.com/".to_owned(),
             title: "Ex\"ample".to_owned(),
             session: "QUJD".to_owned(),
@@ -314,6 +335,7 @@ mod tests {
     fn report_line(url: &str, title: &str, session: &str) -> String {
         said_line(&Said::Report {
             id: 1,
+            number: 1,
             url: url.to_owned(),
             title: title.to_owned(),
             session: session.to_owned(),
@@ -331,6 +353,7 @@ mod tests {
             said(&report_line("about:blank", "two\nlines", "no base64!")),
             Some(Said::Report {
                 id: 1,
+                number: 1,
                 url: "about:blank".to_owned(),
                 title: "two lines".to_owned(),
                 session: String::new(),
