@@ -73,10 +73,12 @@ fn find(server: &str, blocks: &[&str]) -> Result<Vec<shell::Wanted>, Box<dyn Err
     let found = blocks
         .iter()
         .map(|block| {
-            let session = rex::find(&mut control, block)?;
+            let held = rex::find(&mut control, block)?;
             Ok(shell::Wanted {
                 block: (*block).to_owned(),
-                session: session.ok_or_else(|| format!("no session holds {block}"))?,
+                session: held
+                    .ok_or_else(|| format!("no session holds {block}"))?
+                    .session,
                 route: server::Route {
                     endpoint: server.to_owned(),
                     creator: sc_rex::proto::terminal::CREATOR.to_owned(),

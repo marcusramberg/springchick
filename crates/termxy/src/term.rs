@@ -32,7 +32,8 @@ use crate::config::CopyOnSelect;
 use crate::event::{Clipboard, Event, Why};
 use crate::frame::{Frame, Pixels};
 use crate::hints::{Hints, Paragraph, Place, Settings, Shown};
-use crate::server::{Request, TEXT_CHUNK};
+use crate::rex::Missing;
+use crate::server::{Request, Size, TEXT_CHUNK};
 use crate::{links, snapshot};
 
 /// The most a program can keep its last frame on screen for.
@@ -50,6 +51,12 @@ pub enum Piece {
     /// A new stream opens, with this nonce, and starts with a snapshot.
     Start(u64),
     Chunk(Vec<u8>),
+    /// Nothing draws the block: this is what its window shows.
+    Missing {
+        size: Size,
+        theme: Value,
+        missing: Missing,
+    },
     /// Runs once everything before it has been parsed.
     Then(Box<dyn FnOnce() + Send>),
 }
@@ -397,6 +404,15 @@ impl Block {
                     }
                 }
             }
+            Piece::Missing {
+                size,
+                theme,
+                missing,
+            } => {
+                if let Err(e) = self.say(size, &theme, &missing) {
+                    eprintln!("termxy: {e}");
+                }
+            }
             Piece::Then(then) => then(),
         }
     }
@@ -435,8 +451,23 @@ impl Block {
         Ok(())
     }
 
+    fn say(
+        &mut self,
+        size: Size,
+        colors: &Value,
+        missing: &Missing,
+    ) -> Result<(), snapshot::Error> {
+        let mut terminal = Terminal::new(size.cols, size.rows)?;
+        theme(&mut terminal, colors)?;
+        terminal.vt_write(missing.text(size.cols).as_bytes());
+        self.hold(terminal)
+    }
+
     fn restore(&mut self, saved: &[u8]) -> Result<(), snapshot::Error> {
-        let mut terminal = snapshot::decode(saved)?;
+        self.hold(snapshot::decode(saved)?)
+    }
+
+    fn hold(&mut self, mut terminal: Terminal<'static>) -> Result<(), snapshot::Error> {
         terminal.set_scrollback_max_bytes(self.options.scrollback)?;
         terminal.set_clipboard_write_max_bytes(Some(CLIPBOARD_BYTES))?;
         let host = Host {

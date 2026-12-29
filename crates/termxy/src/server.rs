@@ -15,7 +15,7 @@ use sc_rex::{Control, Data, Error, Hangup, Link};
 use serde_json::{Value, json};
 
 use crate::event::{Event, Why};
-use crate::rex;
+use crate::rex::{self, Held, Missing};
 use crate::term;
 
 /// The blocks that `creator` draws on a server. They have a connection of their
@@ -190,6 +190,10 @@ enum Fail {
     Gone,
     /// The plugin that draws it is not running.
     Later,
+    /// No plugin has the methods a terminal is drawn with.
+    Mute,
+    /// Its server has nothing that draws it, and says when it has.
+    Missing(Missing),
     Away,
 }
 
@@ -197,6 +201,7 @@ impl From<Error> for Fail {
     fn from(e: Error) -> Self {
         match e {
             Error::Rpc(e) if e.code == "block_unavailable" => Fail::Later,
+            Error::Rpc(e) if e.code == "method_not_found" => Fail::Mute,
             Error::Rpc(_) => Fail::Moved,
             _ => Fail::Away,
         }
@@ -231,6 +236,18 @@ struct Block {
     /// The question whether the server still has the terminal, and the code
     /// its program ended with.
     ended: Option<(String, i64)>,
+    /// Shown in place of the block until the server says it is back.
+    missing: Option<Missing>,
+}
+
+impl Block {
+    fn shows(&self, missing: &Missing, theme: &Value) -> term::Piece {
+        term::Piece::Missing {
+            size: self.size,
+            theme: theme.clone(),
+            missing: missing.clone(),
+        }
+    }
 }
 
 struct Live {
@@ -253,6 +270,8 @@ struct State {
     attached: HashSet<String>,
     readers: u64,
     tried: Option<Instant>,
+    /// Blocks the server said something new of, for the next tick.
+    back: HashSet<String>,
 }
 
 fn run(
@@ -279,6 +298,7 @@ fn run(
         attached: HashSet::new(),
         readers: 0,
         tried: None,
+        back: HashSet::new(),
     };
     handle
         .insert_source(rx, |event, _, state: &mut State| {
@@ -329,6 +349,7 @@ impl State {
                         unwritten: String::new(),
                         writing: None,
                         ended: None,
+                        missing: None,
                     },
                 );
                 if self.live.is_some() {
@@ -360,6 +381,9 @@ impl State {
             Request::Resize { block, size } => {
                 if let Some(b) = self.blocks.get_mut(&block) {
                     b.size = size;
+                    if let Some(missing) = &b.missing {
+                        let _ = b.pieces.send(b.shows(missing, &self.theme));
+                    }
                     let payload = proto::block(&b.session, &block, size.args());
                     self.send(&self.route.method("resize"), payload);
                 }
@@ -474,7 +498,12 @@ impl State {
         let (id, refused) = match msg {
             Incoming::Response { id, result, .. } => (id, result.is_err()),
             Incoming::Event { mut payload, .. } => {
-                if payload["type"] == "client_perform_requested" {
+                let told = &payload["payload"]["event"];
+                if told["type"] == "block_availability_changed" {
+                    if let Some(block) = told["payload"]["block_id"].as_str() {
+                        self.back.insert(block.to_owned());
+                    }
+                } else if payload["type"] == "client_perform_requested" {
                     let _ = self.events.send(Event::Asked {
                         route: self.route.clone(),
                         request: payload["payload"].take(),
@@ -564,9 +593,13 @@ impl State {
         let waiting: Vec<String> = self
             .blocks
             .iter()
-            .filter(|(_, b)| !matches!(b.stream, Stream::Open { .. }))
+            .filter(|(id, b)| {
+                let back = b.missing.is_none() || self.back.contains(*id);
+                back && !matches!(b.stream, Stream::Open { .. })
+            })
             .map(|(id, _)| id.clone())
             .collect();
+        self.back.clear();
         for block in waiting {
             self.open(&block);
         }
@@ -628,15 +661,24 @@ impl State {
         ) {
             return;
         }
+        let was_missing = self.blocks[block].missing.is_some();
         let mut result = self.blocking(true).map_err(Fail::from);
         if result.is_ok() {
             result = self.try_open(block);
             for _ in 0..FOLLOWS {
-                if !matches!(result, Err(Fail::Moved)) {
+                if !matches!(result, Err(Fail::Moved | Fail::Mute)) {
                     break;
                 }
                 result = match self.ask_holder(block) {
-                    Ok(Some(session)) => {
+                    Ok(Some(Held {
+                        missing: Some(missing),
+                        ..
+                    })) => Err(Fail::Missing(missing)),
+                    // Its plugin is back, and draws it as something else.
+                    Ok(Some(_)) if was_missing && matches!(result, Err(Fail::Mute)) => {
+                        Err(Fail::Gone)
+                    }
+                    Ok(Some(Held { session, .. })) => {
                         if let Some(b) = self.blocks.get_mut(block) {
                             b.session = session;
                         }
@@ -656,7 +698,15 @@ impl State {
                 });
             }
             // Looked for again at the next tick.
-            Err(Fail::Moved | Fail::Later) => {}
+            Err(Fail::Moved | Fail::Later | Fail::Mute) => {}
+            Err(Fail::Missing(missing)) => {
+                if let Some(b) = self.blocks.get_mut(block)
+                    && b.missing.as_ref() != Some(&missing)
+                {
+                    let _ = b.pieces.send(b.shows(&missing, &self.theme));
+                    b.missing = Some(missing);
+                }
+            }
             Err(Fail::Gone) => {
                 self.blocks.remove(block);
                 let _ = self.events.send(Event::Closed {
@@ -673,7 +723,7 @@ impl State {
         self.on_control();
     }
 
-    fn ask_holder(&self, block: &str) -> Result<Option<String>, Error> {
+    fn ask_holder(&self, block: &str) -> Result<Option<Held>, Error> {
         let mut control = rex::control(&self.route.endpoint, None)?;
         let found = rex::find(&mut control, block);
         control.close();
@@ -737,6 +787,7 @@ impl State {
             self.own.clone(),
         )?;
         b.stream = Stream::Open { reader, hangup };
+        b.missing = None;
         Ok(())
     }
 
@@ -1107,6 +1158,7 @@ mod tests {
         match pieces.recv_timeout(WAIT).unwrap() {
             term::Piece::Start(nonce) => format!("start {nonce}"),
             term::Piece::Chunk(chunk) => String::from_utf8(chunk).unwrap(),
+            term::Piece::Missing { missing, .. } => format!("{}: {}", missing.label, missing.why),
             term::Piece::Then(then) => {
                 then();
                 "then".to_owned()
@@ -1183,6 +1235,43 @@ mod tests {
         }
         assert!(rex.listener.accept().is_err());
         assert!(client.events.try_recv().is_err(), "it is not closed");
+    }
+
+    #[test]
+    fn a_block_that_nothing_draws_says_so_and_opens_once_its_server_says_it_is_back() {
+        let rex = Rex::new();
+        let client = Client::of("org.example", rex.endpoint(), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        peer.take("session.attach");
+        peer.take("session.own_block");
+        // What Rex 1.1 answers when the plugin is not there at all.
+        let (id, _) = peer.expect("org.example.resize");
+        peer.fail(&id, "method_not_found");
+        let mut asker = rex.control(json!({}));
+        let (id, _) = asker.expect("session.attach_all");
+        asker.answer(
+            &id,
+            json!({"sessions": [{"session_id": "session:1", "label": ""}]}),
+        );
+        let (id, _) = asker.expect("session.list_blocks");
+        let gone =
+            json!({"state": "unavailable", "reason": "creator_missing", "message": "no example"});
+        let block = json!({"block_id": "block:1", "label": "window", "availability": gone});
+        asker.answer(&id, json!({"blocks": [block]}));
+        assert!(asker.closed());
+        assert_eq!(shown(&pieces), "window: no example");
+
+        std::thread::sleep(QUICK.tick * 5);
+        assert!(rex.listener.accept().is_err(), "it is not looked for again");
+        client.mark(&mut peer, "nothing was asked");
+
+        peer.event(json!({"type": "session_event", "payload": {
+            "session_id": "session:1",
+            "event": {"type": "block_availability_changed", "payload": {"block_id": "block:1"}},
+        }}));
+        peer.take("session.own_block");
+        peer.take("org.example.resize");
     }
 
     #[test]
