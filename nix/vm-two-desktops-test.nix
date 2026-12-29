@@ -88,6 +88,43 @@ mkSessionsTest {
             stays(["green", "away", "red", "blue"])
         desktop("run move-window-left")
 
+    with subtest("a terminal has the size of the desktop in use, also after the other reconnects"):
+        def owner():
+            return json.loads(far(f"block call -b {block('away')} size '{{}}'")).get("owner")
+
+        def termxys():
+            def here(client):
+                named = client["info"].get("name") == "termxy"
+                return named and client["connection_state"] == "connected"
+
+            clients = json.loads(far("client ls --json"))["clients"]
+            return len([c for c in clients if here(c)])
+
+        def comes_to_it():
+            focus("red")
+            focus("away")
+
+        with on(fox):
+            comes_to_it()
+        time.sleep(2)
+        there = owner()
+        comes_to_it()
+        wait("it is taken here", lambda: owner() not in [None, there])
+        here = owner()
+        with on(fox):
+            comes_to_it()
+        wait("it is taken there", lambda: owner() == there)
+        both = termxys()
+        fox.succeed("systemctl stop tls")
+        wait("this desktop is away", lambda: termxys() == 1, 90)
+        fox.succeed("systemctl start tls")
+        wait("it is back", lambda: termxys() == both, 90)
+        time.sleep(5)
+        assert owner() == there, "the reconnect took it"
+        desktop("key a")
+        wait("it is taken by typing here", lambda: owner() == here)
+        desktop("key BackSpace")
+
     with subtest("closed there, or by a client of the server, it is gone from both"):
         with on(fox):
             close("blue")

@@ -610,6 +610,10 @@ impl Watcher {
     fn make(&mut self, mut make: Make) {
         let (key, session, label) = (&make.key, &make.session, make.label.as_deref());
         let made = self.call(|c| verbs::make_block(c, key, session, label, &make.block));
+        if let Ok(block) = &made {
+            // Refused where this connection is not attached, and owns nothing.
+            let _ = self.call(|c| verbs::disown(c, session, block));
+        }
         let Some(joined) = &mut self.server else {
             let waits = make.until.is_none();
             if !waits {
@@ -913,6 +917,15 @@ mod tests {
         assert_eq!(asked.len(), 2);
         assert_eq!(asked[0], asked[1]);
         assert_eq!(asked[0]["idempotency_key"], "key");
+    }
+
+    #[test]
+    fn a_block_made_here_is_left_for_the_client_that_shows_it_to_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_watch, told, asked) = ask_a_slow_server(dir.path(), true, None);
+        assert_eq!(made(&told), Some((7, Some("block:1".to_owned()))));
+        let left = json!({"session_id": "session:a", "block_ids": ["block:1"]});
+        assert_eq!(asked_to(&asked, "session.disown_block"), [left]);
     }
 
     #[test]
