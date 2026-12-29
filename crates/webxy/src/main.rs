@@ -661,6 +661,7 @@ enum Msg {
     Missed(wire::Window, String),
     Looked(wire::Window, u64, Result<block::Page, link::Fail>),
     Added(wire::Window, block::Opener, Result<block::Ids, String>),
+    Woken(Result<(), String>),
 }
 
 struct Blocked {
@@ -707,9 +708,38 @@ struct Desk {
     storage: String,
     engine: String,
     way: Way,
+    waking: bool,
 }
 
 impl Desk {
+    /// A block's proxy is its plugin's to start, which does so when it is asked
+    /// where that is.
+    fn wake(&mut self) {
+        let shown = self.windows.values().filter_map(|w| w.block.as_ref());
+        let Some(rex) = shown.map(|block| block.rex.clone()).next() else {
+            return;
+        };
+        if std::mem::replace(&mut self.waking, true) {
+            return;
+        }
+        let (proxy, hears) = (self.way.proxy.clone(), self.hears.clone());
+        std::thread::spawn(move || {
+            let met = rex.ask("proxy").map_err(String::from);
+            let _ = hears.send(Msg::Woken(met.and_then(|_| proxy.meet())));
+        });
+    }
+
+    fn woken(&mut self, met: Result<(), String>) {
+        self.waking = false;
+        match met {
+            Ok(()) => {
+                note!("webxy: the proxy was started again");
+                self.say_way(String::new());
+            }
+            Err(why) => note!("webxy: the proxy was not started again: {why}"),
+        }
+    }
+
     fn tell(&mut self, told: &wire::Told) {
         if let Some(stdin) = self.child.stdin.as_mut() {
             let _ = stdin
@@ -793,6 +823,7 @@ impl Desk {
             Msg::Missed(id, url) => self.go(id, url),
             Msg::Looked(id, look, page) => self.looked(id, look, page),
             Msg::Added(from, opener, made) => self.added(from, opener, made),
+            Msg::Woken(met) => self.woken(met),
         }
     }
 
@@ -1339,6 +1370,7 @@ fn serve(
         storage: String::new(),
         engine: engine_notice,
         way,
+        waking: false,
     };
     if notice.is_some() || !desk.engine.is_empty() {
         desk.say_storage(notice.unwrap_or_default());
@@ -1460,6 +1492,7 @@ fn wait(desk: &Rc<RefCell<Desk>>, heard: &Rc<Receiver<Msg>>, held: Option<u64>) 
                     kept::Beat::Silent(why) => {
                         note!("webxy: the proxy did not answer: {why}");
                         desk.say_way(kept::way_notice(&why));
+                        desk.wake();
                     }
                 }
                 glib::ControlFlow::Continue
@@ -2852,6 +2885,7 @@ mod tests {
             storage: String::new(),
             engine: String::new(),
             way: way_to(nowhere()),
+            waking: false,
         };
         (desk, told)
     }
