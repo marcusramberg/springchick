@@ -116,6 +116,7 @@
           vm-slow-server = import ./nix/vm-slow-server-test.nix { inherit self pkgs rex; };
           vm-far-pages = import ./nix/vm-far-pages-test.nix { inherit self pkgs rex; };
           vm-two-machines = import ./nix/vm-two-machines-test.nix { inherit self pkgs rex; };
+          vm-row-order = import ./nix/vm-row-order-test.nix { inherit self pkgs rex; };
           vm-two-desktops = import ./nix/vm-two-desktops-test.nix { inherit self pkgs rex; };
           vm-places = import ./nix/vm-places-test.nix { inherit self pkgs rex; };
           vm-video = import ./nix/vm-video-test.nix { inherit self pkgs rex; };

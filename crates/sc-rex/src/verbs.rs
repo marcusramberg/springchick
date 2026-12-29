@@ -403,6 +403,56 @@ pub fn own_window<S: Transport>(
     Ok(())
 }
 
+pub fn swap_blocks<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    one: &str,
+    other: &str,
+) -> Result<(), Error> {
+    let ask = json!({"session_id": session, "block_id": one, "other_block_id": other});
+    control.call("session.swap_blocks", ask).map(|_| ())
+}
+
+/// Has two columns that change places do so on the server too, as far as they
+/// share a window: a split of the two stays one, and a stack leaves it. The
+/// order of the windows is [`order_windows`]'s.
+pub fn trade_columns<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    columns: &[Vec<String>; 2],
+) -> Result<(), Error> {
+    if let [[one], [other]] = [&columns[0][..], &columns[1][..]] {
+        let (shown, _) = view(control, session)?;
+        let window = |block| view::window_of(&shown, block).map(|(window, _)| window);
+        if window(one).is_some_and(|w| window(other) == Some(w)) {
+            return swap_blocks(control, session, one, other);
+        }
+    }
+    let mut columns = columns.iter();
+    columns.try_for_each(|column| own_column(control, session, column))
+}
+
+/// Puts the stack `blocks` in a window of its own, unless it has one.
+fn own_column<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    blocks: &[String],
+) -> Result<(), Error> {
+    let Some(first) = blocks.first() else {
+        return Ok(());
+    };
+    let (shown, _) = view(control, session)?;
+    let (_, held) = view::window_of(&shown, first).ok_or(protocol("not found"))?;
+    if held <= blocks.len() {
+        return Ok(());
+    }
+    own_window(control, session, first)?;
+    for pair in blocks.windows(2) {
+        stack_under(control, session, &pair[1], &pair[0])?;
+    }
+    Ok(())
+}
+
 /// Makes a window of `session` that holds `block` alone, last in its
 /// order: the new window.
 fn new_window_for<S: Transport>(
@@ -648,6 +698,68 @@ mod tests {
         let (mut control, _) = server(|_, _| refuse("internal"));
         let answer = ports(&mut control, "session:a", "block:2").unwrap();
         assert_eq!(answer, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_stack_gets_a_window_of_its_own_only_where_it_shares_one() {
+        let (mut control, calls) = server(|method, _| match method {
+            "session.view" => shown(
+                "session:a",
+                vec![window("window:1", &["block:1", "block:2", "block:3"])],
+            ),
+            "session.new_window" => ok(json!({"window_id": "window:2", "block_ids": ["block:9"]})),
+            _ => ok(json!({})),
+        });
+        let stack = ["block:2".to_owned(), "block:3".to_owned()];
+        own_column(&mut control, "session:a", &stack).unwrap();
+        let moved: Vec<Value> = {
+            let calls = calls.lock().unwrap();
+            let moved = calls.iter().filter(|(m, _)| m == "session.move_block");
+            moved
+                .map(|(_, ask)| json!([ask["block_id"], ask["anchor_block_id"]]))
+                .collect()
+        };
+        assert_eq!(
+            moved,
+            [json!(["block:2", "block:9"]), json!(["block:3", "block:2"])]
+        );
+        calls.lock().unwrap().clear();
+        let all = [
+            "block:1".to_owned(),
+            "block:2".to_owned(),
+            "block:3".to_owned(),
+        ];
+        own_column(&mut control, "session:a", &all).unwrap();
+        assert_eq!(methods(&calls), ["session.view"]);
+    }
+
+    #[test]
+    fn two_columns_of_one_window_trade_places_in_it() {
+        let (mut control, calls) = server(|method, _| match method {
+            "session.view" => shown(
+                "session:a",
+                vec![
+                    window("window:1", &["block:1", "block:2"]),
+                    window("window:2", &["block:3"]),
+                ],
+            ),
+            "session.new_window" => ok(json!({"window_id": "window:3", "block_ids": ["block:9"]})),
+            _ => ok(json!({})),
+        });
+        let mut trade = |one: &str, other: &str| {
+            let columns = [vec![one.to_owned()], vec![other.to_owned()]];
+            trade_columns(&mut control, "session:a", &columns).unwrap();
+            let asked = methods(&calls);
+            calls.lock().unwrap().clear();
+            asked
+        };
+        assert_eq!(
+            trade("block:1", "block:2"),
+            ["session.view", "session.swap_blocks"]
+        );
+        let apart = trade("block:2", "block:3");
+        assert!(!apart.contains(&"session.swap_blocks".to_owned()));
+        assert!(apart.contains(&"session.move_block".to_owned()));
     }
 
     #[test]

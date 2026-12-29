@@ -90,6 +90,10 @@ pub enum Arrange {
     Under { block: String, above: String },
     /// Out of the splits it is in, into a window of its own.
     Out(String),
+    /// Two blocks change places, wherever each is.
+    Swap([String; 2]),
+    /// Two columns, each from top to bottom, change places.
+    Trade([Vec<String>; 2]),
     /// The blocks' windows go in this order among the session's windows.
     Order(Vec<String>),
 }

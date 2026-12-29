@@ -953,13 +953,17 @@ impl State {
         if !matches!(self.ui, UiState::App { .. }) {
             return;
         }
-        let moved = if self.columns_mode() {
-            self.workspaces.move_focused_in_row(dx)
-        } else {
-            self.workspaces.move_focused_window(dx)
+        let columns = self.columns_mode();
+        let passed = match columns {
+            true => self.workspaces.move_focused_in_row(dx),
+            false => self.workspaces.move_focused_window(dx),
         };
-        if let Some(id) = self.workspaces.focused().filter(|_| moved) {
-            self.rex_reordered(id);
+        if let Some((moved, passed)) = self.workspaces.focused().zip(passed) {
+            match columns {
+                true => self.rex_traded(moved, passed),
+                false => self.rex_swapped(moved, passed),
+            }
+            self.rex_reordered(moved);
         }
         self.show_minimap();
     }

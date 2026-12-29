@@ -357,6 +357,8 @@ impl Joined {
         let done = match how {
             Arrange::Under { block, above } => verbs::stack_under(c, session, block, above),
             Arrange::Out(block) => verbs::own_window(c, session, block),
+            Arrange::Swap([one, other]) => verbs::swap_blocks(c, session, one, other),
+            Arrange::Trade(columns) => verbs::trade_columns(c, session, columns),
             Arrange::Order(blocks) => verbs::order_windows(c, session, blocks),
         };
         told(done, session)

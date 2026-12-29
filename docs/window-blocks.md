@@ -173,7 +173,9 @@ connected, so a springchick that crashed leaves places too.
 - Windows go in the same order on the server as on the workspace, whichever
   client moves one, and windows stacked in a column are a split in the vertical
   direction. A side-by-side `rex split` stays whole there: what opens in the
-  middle of it is after it on the server, and here too after a restart.
+  middle of it is after it on the server, and here too after a restart. Its two
+  sides can trade places in it. A side that goes past any other column, or that
+  another goes past, gets a window of its own there.
 
 ## Closing
 

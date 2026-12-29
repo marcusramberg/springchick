@@ -861,14 +861,13 @@ impl Workspaces {
 
     /// Swaps the focused window with the one `dx` along the row, whatever
     /// column each is in; the focus moves with it. Each takes the other's
-    /// place in the stacks and its column's width. False at the row's ends.
-    pub fn move_focused_window(&mut self, dx: i32) -> bool {
+    /// place in the stacks and its column's width. That window; none at the
+    /// row's ends.
+    pub fn move_focused_window(&mut self, dx: i32) -> Option<ToplevelId> {
         let row = &mut self.rows[self.current];
-        let Some(i) = row.focus.checked_add_signed(dx.signum() as isize) else {
-            return false;
-        };
+        let i = row.focus.checked_add_signed(dx.signum() as isize)?;
         if i >= row.windows.len() || i == row.focus {
-            return false;
+            return None;
         }
         let (a, b) = (row.windows[row.focus], row.windows[i]);
         row.windows.swap(row.focus, i);
@@ -887,7 +886,7 @@ impl Workspaces {
             self.kept.remove(&id);
             self.unmaximized.remove(&id);
         }
-        true
+        Some(b)
     }
 
     /// Stacks `id` directly under `above` in its column, at the column's
@@ -970,17 +969,15 @@ impl Workspaces {
     }
 
     /// Swaps the focused column with its neighbour `dx` along the row, every
-    /// window in them; the focus moves with it. False at the row's ends.
-    pub fn move_focused_in_row(&mut self, dx: i32) -> bool {
-        let Some((spans, at)) = self.focused_span() else {
-            return false;
-        };
-        let other = at.checked_add_signed(dx.signum() as isize);
-        let Some(other) = other.and_then(|i| spans.get(i)).filter(|_| dx != 0) else {
-            return false;
-        };
+    /// window in them; the focus moves with it. The first window of
+    /// that neighbour; none at the row's ends.
+    pub fn move_focused_in_row(&mut self, dx: i32) -> Option<ToplevelId> {
+        let (spans, at) = self.focused_span()?;
+        let other = at.checked_add_signed(dx.signum() as isize)?;
+        let other = spans.get(other).filter(|_| dx != 0)?;
         let mine = &spans[at];
         let row = &mut self.rows[self.current];
+        let passed = row.windows[other.start];
         if dx > 0 {
             row.windows[mine.start..other.end].rotate_left(mine.len());
             row.focus += other.len();
@@ -988,7 +985,7 @@ impl Workspaces {
             row.windows[other.start..mine.end].rotate_left(other.len());
             row.focus -= other.len();
         }
-        true
+        Some(passed)
     }
 
     /// Swaps the focused window with its neighbour `dy` down its column's
@@ -1512,16 +1509,16 @@ mod tests {
     fn moving_in_a_row_swaps_with_the_neighbour_and_stops_at_its_ends() {
         let mut w = with(&[1, 2, 3]);
         w.focus(2);
-        assert!(w.move_focused_in_row(1));
+        assert!(w.move_focused_in_row(1).is_some());
         assert_eq!(layout(&w), vec![vec![1, 3, 2], vec![]]);
         assert_eq!(w.focused(), Some(2));
-        assert!(!w.move_focused_in_row(1));
-        assert!(w.move_focused_in_row(-1));
-        assert!(w.move_focused_in_row(-1));
+        assert!(w.move_focused_in_row(1).is_none());
+        assert!(w.move_focused_in_row(-1).is_some());
+        assert!(w.move_focused_in_row(-1).is_some());
         assert_eq!(layout(&w), vec![vec![2, 1, 3], vec![]]);
-        assert!(!w.move_focused_in_row(-1));
+        assert!(w.move_focused_in_row(-1).is_none());
         let mut one = with(&[1]);
-        assert!(!one.move_focused_in_row(1) && !one.move_focused_in_row(-1));
+        assert!(one.move_focused_in_row(1).is_none() && one.move_focused_in_row(-1).is_none());
     }
 
     #[test]
@@ -2683,15 +2680,18 @@ mod tests {
     fn moving_along_the_row_swaps_whole_columns() {
         let mut w = stacked();
         w.step_in_column(1);
-        assert!(w.move_focused_in_row(1));
+        assert!(w.move_focused_in_row(1).is_some());
         assert_eq!(stacks(&w), "4 1/[2]/3");
-        assert!(!w.move_focused_in_row(1), "the row's end");
-        assert!(w.move_focused_in_row(-1));
+        assert!(w.move_focused_in_row(1).is_none(), "the row's end");
+        assert!(w.move_focused_in_row(-1).is_some());
         assert_eq!(stacks(&w), "1/[2]/3 4");
         w.step_in_row(1);
-        assert!(w.move_focused_in_row(-1), "a column of one past a stack");
+        assert!(
+            w.move_focused_in_row(-1).is_some(),
+            "a column of one past a stack"
+        );
         assert_eq!(stacks(&w), "[4] 1/2/3");
-        assert!(!w.move_focused_in_row(-1));
+        assert!(w.move_focused_in_row(-1).is_none());
     }
 
     #[test]
@@ -2814,7 +2814,7 @@ mod tests {
         let mut w = stacked();
         w.cycle_width(4);
         w.step_window(2);
-        assert!(w.move_focused_window(1));
+        assert!(w.move_focused_window(1).is_some());
         assert_eq!(stacks(&w), "1/2/4 [3]", "past the stack's end, out of it");
         assert_eq!(layout(&w), [vec![1, 2, 4, 3], vec![]]);
         assert_eq!(
@@ -2822,12 +2822,12 @@ mod tests {
             (0.5, 2.0 / 3.0),
             "widths stay put"
         );
-        assert!(!w.move_focused_window(1), "the row's end");
-        assert!(w.move_focused_window(-1));
-        assert!(w.move_focused_window(-1));
-        assert!(w.move_focused_window(-1));
+        assert!(w.move_focused_window(1).is_none(), "the row's end");
+        assert!(w.move_focused_window(-1).is_some());
+        assert!(w.move_focused_window(-1).is_some());
+        assert!(w.move_focused_window(-1).is_some());
         assert_eq!(stacks(&w), "[3]/1/2 4", "to the top of the stack");
-        assert!(!w.move_focused_window(-1));
+        assert!(w.move_focused_window(-1).is_none());
         assert_eq!(w.stack(3), (0, 3));
     }
 

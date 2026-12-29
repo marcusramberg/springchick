@@ -681,6 +681,36 @@ impl State {
         }
     }
 
+    /// The columns of these two windows changed places in the row.
+    pub(crate) fn rex_traded(&mut self, moved: ToplevelId, passed: ToplevelId) {
+        let Some(session) = self.rex_windows.get(&moved).map(|s| s.session.clone()) else {
+            return;
+        };
+        if ![moved, passed].iter().any(|id| self.is_split_in_rex(*id)) {
+            return;
+        }
+        let blocks = |id| {
+            let column = self.workspaces.column_of(id);
+            let shown = column.iter().filter_map(|w| self.rex_windows.get(w));
+            let blocks = shown.filter(|shown| shown.session == session);
+            blocks.map(|shown| shown.block.clone()).collect()
+        };
+        let how = Arrange::Trade([blocks(moved), blocks(passed)]);
+        self.rex_take(Event::Arrange { session, how });
+    }
+
+    /// These two windows changed places, each into the other's stack.
+    pub(crate) fn rex_swapped(&mut self, one: ToplevelId, other: ToplevelId) {
+        if ![one, other].iter().any(|id| self.is_split_in_rex(*id)) {
+            return;
+        }
+        let Some((session, one, other)) = self.rex_pair(one, other) else {
+            return;
+        };
+        let how = Arrange::Swap([one, other]);
+        self.rex_take(Event::Arrange { session, how });
+    }
+
     /// Window `id` went out of `column`, its stack, to another workspace. Its
     /// block follows once that one has a session; back here before then, the
     /// window has a new place all the same.
