@@ -28,11 +28,10 @@ let
     END
     # Every engine lands somewhere of its own.
     cat > $out/apart.html <<'END'
-    <title>apart</title>
-    <script>location.replace("landed.html?" + Math.random())</script>
-    END
-    cat > $out/landed.html <<'END'
-    <script>document.title = "landed " + location.search</script>
+    <script>
+      history.replaceState(null, "", "?" + Math.random());
+      document.title = "landed " + location.search;
+    </script>
     END
   '';
 in
@@ -44,7 +43,13 @@ mkSessionsTest {
   ];
   serverFlags = fox.flags;
 
-  extraMachineConfig.imports = [ fox.here ];
+  extraMachineConfig = {
+    imports = [ fox.here ];
+    virtualisation.qemu.options = [
+      "-device qemu-xhci,id=xhci"
+      "-device usb-mouse,bus=xhci.0"
+    ];
+  };
   otherNodes.fox = {
     imports = [ fox.there ];
     systemd.services.pages = {
@@ -97,8 +102,10 @@ mkSessionsTest {
             desktop("key Return")
 
     def goes(node, way):
+        """From the address field: a page that has the keyboard keeps Alt+Left."""
         with on(node):
             focus(page_title())
+            chord("Control_L", "l")
             chord("Alt_L", way)
 
     fox.wait_for_unit("tls.service")
@@ -174,9 +181,13 @@ mkSessionsTest {
         browses(fox, "link")
         both_show("link")
         focus("link")
-        for step in ["mouse_move 2000 2000", "mouse_move -300 -300"]:
-            machine.send_monitor_command(step)
-            time.sleep(0.5)
+        assert isinstance(machine, QemuMachine)
+        mice = machine.send_monitor_command("info mice").splitlines()
+        usb = [m for m in mice if "#" in m and "absolute" not in m][-1]
+        machine.send_monitor_command(f"mouse_set {usb.split('#')[1].split(':')[0]}")
+        for step in ["200 200"] * 20 + ["-20 -20"] * 5:
+            machine.send_monitor_command(f"mouse_move {step}")
+            time.sleep(0.05)
         for button in ["1", "0"]:
             machine.send_monitor_command(f"mouse_button {button}")
             time.sleep(0.2)

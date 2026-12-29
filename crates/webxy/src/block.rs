@@ -1601,8 +1601,6 @@ mod tests {
         assert_eq!(there, None);
     }
 
-    /// Two windows of one block, each with its host and an engine that may
-    /// land elsewhere than it was sent, and all that is on its way between them.
     mod every_order {
         use super::*;
         use std::collections::{HashSet, VecDeque};
@@ -1655,7 +1653,6 @@ mod tests {
                 }
             }
 
-            /// Its events end once, and those on their way are lost.
             fn cut_off(self) -> Self {
                 Side {
                     loses: true,
