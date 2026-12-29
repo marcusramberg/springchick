@@ -10,6 +10,8 @@
 //! `.dic`, which has no frequencies.
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// Each time a word is typed is worth this much frequency.
@@ -214,7 +216,13 @@ impl Predict {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, body);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path);
+        let _ = file.and_then(|mut file| file.write_all(body.as_bytes()));
     }
 }
 
@@ -258,6 +266,7 @@ fn case_variants(prefix: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     const LIST: &str =
         "tastatur\t120\ntastaturprogram\t60\ntast\t90\ntaste\t100\nOslo\t150\nhus\t180\n";
@@ -382,6 +391,8 @@ mod tests {
         p.learn(Some("springchick"), "kompositor");
         p.save(&path);
 
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let mut q = fixture();
         q.load_learned(&path);
         assert_eq!(c(&q, "spring"), ["springchick"]);

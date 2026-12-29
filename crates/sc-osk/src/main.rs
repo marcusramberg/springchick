@@ -80,6 +80,12 @@ const NUMERIC_PURPOSES: [u32; 3] = [2, 3, 4];
 /// A whitelist, so a purpose we have not thought about gets no completion.
 const PROSE_PURPOSES: [u32; 3] = [0, 1, 7];
 
+/// Whether what is typed is words: to complete, and to keep on disk. With no
+/// field that says so it can be anything, a password too.
+fn is_prose(bar: Bar, field: Option<u32>) -> bool {
+    bar != Bar::Terminal && field.is_some_and(|purpose| PROSE_PURPOSES.contains(&purpose))
+}
+
 /// Every input to [`grid::layout`] but the keymap, which invalidates by hand.
 type GridKey = (Page, Bar, bool, u32, u32, u32, usize);
 
@@ -140,7 +146,9 @@ fn main() {
     let recent_path = sc_env::state_home(std::env::var_os)
         .unwrap_or_default()
         .join("springchick/osk-recent");
-    let learned_path = recent_path.with_file_name("osk-learned");
+    // It could hold parts of passwords, and nothing tells them from words.
+    let _ = std::fs::remove_file(recent_path.with_file_name("osk-learned"));
+    let learned_path = recent_path.with_file_name("osk-words");
     let config = sc_config::load();
     let mut predict = sc_predict::Predict::default();
     predict.load_learned(&learned_path);
@@ -550,7 +558,10 @@ impl App {
         let layout = self.active_layout;
         let label = |code: u16, level: u8| keymap.label(code, level, layout);
         let prev = self.tracker.prev().map(str::to_string);
-        if let Some(done) = self.tracker.feed(outs, &label) {
+        let done = self.tracker.feed(outs, &label);
+        if !self.prose() {
+            self.tracker.clear();
+        } else if let Some(done) = done {
             self.predict.learn(prev.as_deref(), &done);
             self.predict.save(&self.learned_path);
         }
@@ -572,14 +583,13 @@ impl App {
         self.strip = suggest::strip(words, area);
     }
 
-    /// Words are only wanted where prose is. A password must never be
-    /// completed, and a terminal or a URL is not prose either.
     fn completing(&self) -> bool {
-        self.osk.page == Page::Letters
-            && self.osk.bar != grid::Bar::Terminal
-            && PROSE_PURPOSES.contains(&self.pending_purpose)
-            // The shell's field searches; it holds no prose.
-            && (self.pending_active || !self.shell_wants)
+        self.osk.page == Page::Letters && self.prose()
+    }
+
+    fn prose(&self) -> bool {
+        let field = self.pending_active.then_some(self.pending_purpose);
+        is_prose(self.osk.bar, field)
     }
 
     fn touch_down(&mut self, id: i32, (x, y): (f64, f64)) {
@@ -1047,3 +1057,19 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, App> for ToplevelsData {
 
 delegate_registry!(App);
 delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_field_that_says_so_has_words() {
+        const PASSWORD: u32 = 8;
+        const PIN: u32 = 9;
+        assert!(is_prose(Bar::Default, Some(0)));
+        assert!(!is_prose(Bar::Default, Some(PASSWORD)));
+        assert!(!is_prose(Bar::Default, Some(PIN)));
+        assert!(!is_prose(Bar::Terminal, Some(0)));
+        assert!(!is_prose(Bar::Default, None));
+    }
+}
