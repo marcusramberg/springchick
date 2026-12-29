@@ -532,9 +532,11 @@ Weighed and left:
   window. Such a process also opens windows no launch asked for (a dialog,
   its own new window, a link another program opened), and one of those
   would take the block of a page still on its way.
-- A block's `state_changed` taken as news of its revision by its window.
-  The first one after a gap in the events would hide a `navigate` lost in
-  the gap, so only `navigate_asked` counts.
+- Following a `state_changed` without asking the block. The event has no back
+  and forward, and the first one after a gap would hide a `navigate` lost in
+  the gap; `state` has both.
+- One window that leads, chosen by the block; every page change as a
+  `navigate`; catching up when a window gets the focus.
 - The end a script gave its cookie. The proxy cannot see it, and ending
   such a cookie with the session would end a login a script keeps after a
   day off.
@@ -655,9 +657,9 @@ rex block close BLOCK
   same rule as `navigate`'s, and its `session` must be standard base64. It
   may say `base`, the revision the window last knew; a report with a `base`
   from before the last `navigate` takes nothing and is answered
-  `{revision, stale: true, url}`. One without `base` is taken. Two windows
-  of one block each say where they are, and the last to say so is what the
-  block keeps. A `title` left out stays
+  `{revision, stale: true, url}`. One without `base` is taken. When two
+  windows of one block report, the last report is what the block keeps, and
+  the other window follows it (below). A `title` left out stays
   while the address does and is forgotten with it (one longer than 1024
   bytes is cut); a `session` left out stays. A report of what is already
   stored changes nothing. Otherwise the revision goes up by one and
@@ -721,15 +723,35 @@ ever given to it.
   seconds at most for all of them. Told that a report was stale, the window
   goes where its block was asked to go.
 - The host follows `rex events --all --json`, once for each server with a
-  window. `navigate_asked` makes the block's window load the address. While
+  window. `navigate_asked` makes the block's windows load the address, also
+  when it is the one they have. While
   the stream is down the window says under its address field that its server
   is not answering, and the host tries again.
 - The host asks for a block's `state` when Rex says that the block closed or
   was made (a move is both), and for that of every block of a server when a
   session there ends or the stream has held for five seconds. The window of a
   block that `rex` does not find, asked twice, closes; any other goes where
-  its block was asked to go. Only the last answer counts, and a server or a
+  its block is by then. Only the last answer counts, and a server or a
   plugin that gives none closes no window.
+- Every window of a block shows the same page: a window follows what another
+  reports. A `state_changed` newer than what the host knows has it ask for
+  `state` once the block's address has been still for a second. The window
+  goes there with the block's back and forward, and takes no focus. It stays
+  if only the title or the history is new.
+- A window that followed says nothing of where it lands or what the page then
+  does, until someone uses it: a key (not a modifier alone), a click or a
+  touch, in the page or in the bar. Two engines can land apart from one
+  address, and would otherwise send each other on for ever. From then on a new
+  address is reported. A new title or history at the same address is told
+  only by the window whose report gave the block the address.
+- After a `navigate`, and for a new block, any window may report until one
+  has. A window that opens on a page already reported is one that followed.
+- While a window has a report on its way it follows nothing, and then only
+  what is newer than the answer. A load someone started in it ends first. A
+  report that crosses what the window is told to follow stands.
+- A page that asks whether to leave it does not keep a window from following:
+  what was typed there is lost. An address half typed in the address field
+  stays.
 - Ctrl+N, or a link that asks for a new window, makes a page in a window of
   its own, so the new window is a block too and is kept with the session.
   Under springchick the host runs `springchick page`, with the page's block as
@@ -870,12 +892,25 @@ Limits, plainly:
   that started them, so every page of the profile shares that page's scope,
   its accounting and its limits; the later pages' own scopes hold only the
   small `webxy` that was run.
-- A `navigate` asked while the host's events stream is down reaches the
-  window when the stream is back, or with the answer to the window's next
-  report.
+- What changes while the host's events stream is down reaches the window five
+  seconds after the stream is back; a `navigate` also with the answer to the
+  window's next report.
+- Not in step between windows: scrolling, forms, a video's position, zoom and
+  site storage. A site that keeps its login in localStorage can be logged in
+  on one machine and not on another.
+- A page that is followed is loaded again, with GET. One that answered a form
+  can look different there, and an address that acts when it is opened (log
+  out, unsubscribe, a login's one-time code) acts once for each window. The
+  second of stillness spares the other windows most steps of a login, not all.
+- A page whose address changes more than once a second is followed when it
+  stops.
+- After a restart, the title a block keeps changes again only once its window
+  goes to another address: no window that is open then has reported it.
+- A `webxy` from before windows followed each other reports, and does not
+  follow.
 - A report the block refuses for good (a page that is at no web address)
   is tried again every 30 seconds until the page changes or the window
-  closes.
+  closes. The window follows nothing meanwhile.
 - A line of the engine's output that is not UTF-8 ends the host's reading
   of the windows' process: it then hears of no more reports or closed
   windows.
