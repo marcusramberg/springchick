@@ -14,6 +14,10 @@ The first name in a block's `ui` that springchick knows decides who draws it.
 Where the server gives no `ui`, as Rex 1.0 does, the block's creator does. A
 block with none that springchick knows has no window.
 
+A block whose plugin is gone from its server has a window that says so, until
+the plugin is back or you close it. Only one with an empty `ui`, which is not
+meant to be seen, has none then either.
+
 A terminal or a page is the server's, and its window only shows it. What this
 page says of a terminal's window goes for the others `termxy` draws. An address
 opens as a page whoever opens it: you, a link in an app, an agent. The block

@@ -34,8 +34,15 @@ impl Kind {
             web::CREATOR => Some(Kind::Web),
             _ => None,
         };
+        // Shown, a block that nothing will draw again can be closed.
+        let left = || left(about).then(|| Kind::Screen(creator.to_owned()));
         match about["ui"].as_array() {
-            Some(ui) => ui.iter().filter_map(Value::as_str).find_map(shown),
+            Some(ui) if ui.is_empty() => None,
+            Some(ui) => ui
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(shown)
+                .or_else(left),
             None if creator == terminal::CREATOR => Some(Kind::Terminal),
             None => shown(creator),
         }
@@ -56,6 +63,14 @@ impl Kind {
     pub fn portable(&self) -> bool {
         *self != Kind::Wayland
     }
+}
+
+/// Whether the block's server no longer has what made it. One whose maker is
+/// starting, or crashed and starts again, comes back within seconds.
+fn left(about: &Value) -> bool {
+    const LEFT: [&str; 3] = ["creator_missing", "plugin_removed", "plugin_disabled"];
+    let reason = about["availability"]["reason"].as_str();
+    reason.is_some_and(|reason| LEFT.contains(&reason))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -303,6 +318,21 @@ mod tests {
         assert_eq!(kind(holder), None);
         let new = json!({"creator_name": CREATOR, "ui": ["com.example.new"]});
         assert_eq!(kind(new), None);
+    }
+
+    #[test]
+    fn a_block_whose_maker_is_gone_is_shown_unless_it_never_was() {
+        let left = |ui: Value, reason: &str| {
+            let out = json!({"state": "unavailable", "reason": reason});
+            kind(json!({"creator_name": "com.example", "ui": ui, "availability": out}))
+        };
+        let new = || json!(["com.example.new"]);
+        let screen = Some(Kind::Screen("com.example".into()));
+        assert_eq!(left(new(), "creator_missing"), screen);
+        assert_eq!(left(new(), "plugin_removed"), screen);
+        assert_eq!(left(new(), "plugin_crashed"), None, "it starts again");
+        assert_eq!(left(json!([]), "creator_missing"), None);
+        assert_eq!(left(Value::Null, "creator_missing"), None);
     }
 
     #[test]
