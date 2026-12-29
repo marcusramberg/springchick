@@ -201,7 +201,8 @@ While it runs the host watches its way to the proxy: the forward's `rex`
 for another machine's proxy, and every five seconds the listening port for
 this machine's. A forward that ended is opened again at once on the port it
 had, which is where the engine looks for the proxy; this machine's proxy is
-started again. The proxy is then met again: it answers with its certificate
+started again, by the plugin of an open page's block if there is one. The
+proxy is then met again: it answers with its certificate
 and takes the token. A way that will not open is tried again every 30
 seconds. While the proxy cannot be reached, or what listens there is not
 the proxy, the windows say so under their address fields; what listens
@@ -673,8 +674,8 @@ rex block close BLOCK
   proxy's state folder, where the pin and `ca.pem` are read. It is the same
   for both since the proxy inherits the plugin's environment, and the plugin
   the server's. No token is answered: the window has its own ("Webxy", above),
-  and says it only to what answers with the pin. The proxy outlives the
-  plugin and the server.
+  and says it only to what answers with the pin. Where Rex is a system
+  service, the proxy ends with the plugin and with the server.
 
 Each page is written to `block_<uuid>.json` in the plugin's state folder
 (the `state_dir` of the server's hello:
@@ -879,8 +880,8 @@ Limits, plainly:
 - A line of the engine's output that is not UTF-8 ends the host's reading
   of the windows' process: it then hears of no more reports or closed
   windows.
-- The proxy outlives the plugin, the server and springchick. Nothing stops
-  it.
+- Where Rex is no system service, the proxy outlives the plugin, the server
+  and springchick. Nothing stops it.
 - A token that comes later than the quarter second finds its window already
   placed as nobody's. Its page is then given up on as one that showed no
   window, and comes back when the session is attached again.
