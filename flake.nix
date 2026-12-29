@@ -112,6 +112,7 @@
           vault-core = pkgs.webxy-vault-core;
           vm-screenshots = import ./nix/vm-screenshots-test.nix { inherit self pkgs; };
           vm-sessions = import ./nix/vm-sessions-test.nix { inherit self pkgs rex; };
+          vm-storage = import ./nix/vm-storage-test.nix { inherit self pkgs rex; };
           vm-closing = import ./nix/vm-closing-test.nix { inherit self pkgs rex; };
           vm-locks = import ./nix/vm-locks-test.nix { inherit self pkgs rex; };
           vm-agents = import ./nix/vm-agents-test.nix { inherit self pkgs rex; };

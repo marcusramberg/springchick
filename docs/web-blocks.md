@@ -168,8 +168,8 @@ What the host, the windows' process and the engine say goes to
 it said, and starts the file over when it is larger than 1 MiB. A `webxy`
 whose host would not start says why, or names that file.
 
-The host takes the storage from the proxy when it starts, unpacks it in its
-folder under `$XDG_RUNTIME_DIR/webxy`, tells the proxy every 30 seconds that
+The host takes the storage from the proxy when it starts, unpacks it in a
+folder under `~/.local/state/webxy/taken`, tells the proxy every 30 seconds that
 it still has the version it took, and puts it back when its last window has
 closed and the engine has let go of the folder. It waits 30 seconds for the
 process that draws the windows and the engine under it, then asks them to
@@ -187,15 +187,18 @@ since GTK can take its time to notice that it is gone. A `webxy` waits for
 its window for 100 seconds at most, and only while its own display is there.
 Then it hangs up: the host opens it no window, and it starts no host.
 
-The host notes in its folder which version of the storage it took and for
-which profile (`taken`). A put-back the proxy does not answer is tried three
+The host notes in its folder which version of the storage it took, for which
+profile, by what name the proxy knows the host, and in which run of the
+machine (`taken`). A put-back the proxy does not answer is tried three
 times; after that the folder is left where it is and said to be. The next
 host of the profile to start offers the proxy every folder so left, and
-those of hosts that crashed, before it takes the storage out itself. The
-proxy takes one only if no newer copy was put back since it was taken; one
+those of hosts that crashed, before it takes the storage out itself. It does
+so by the name of the host that left it, which has the hold still. The proxy
+takes one only if no newer copy was put back since it was taken; one
 it refuses is dropped, and that is said. A folder that says nothing of what
-it holds is removed. The folders are under `$XDG_RUNTIME_DIR`, so they do
-not outlive a logout or a restart of the machine.
+it holds is removed, and so is one that has waited 30 days for a host of its
+profile. The folders are on disk, also those of another machine's profile: at
+a shutdown the proxy may end before the host can put the storage back.
 
 While it runs the host watches its way to the proxy: the forward's `rex`
 for another machine's proxy, and every five seconds the listening port for
@@ -231,8 +234,7 @@ of this: every window on every machine has them at once.
 The storage goes back only when the last window closes. After a crash, or
 when the proxy could not be reached then, what was stored is in the host's
 folder until the next host of the profile on that machine puts it back, and
-is lost if another machine puts its storage back first or the machine
-restarts.
+is lost if another machine puts its storage back first.
 
 ### Passkeys and passwords
 
@@ -898,9 +900,7 @@ Limits, plainly:
 - The storage goes back through the forward too. springchick ends the last
   page's session two seconds after its window, and what is not there by
   then is sent again, whole, through another session. When the server has
-  no other, the folder is left for the profile's next host; for as long as
-  the hold of the one that ended lasts, 90 seconds at most, a page opened
-  there is told that the storage is in use and keeps none.
+  no other, the folder is left for the profile's next host.
 - A page whose storage takes longer to arrive than `webxy` waits gets no
   window, unless it is asked for again while the storage still comes.
 - A `webxy` that was started just before springchick ended, and gets going

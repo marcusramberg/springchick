@@ -1,23 +1,41 @@
+use std::time::Duration;
+
 pub const MARK: &str = "taken";
+
+/// How long a folder waits for a host of its profile.
+const FORGOTTEN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub version: u64,
     pub key: String,
+    /// The name its host greets the proxy by.
+    pub holder: String,
+    /// Which run of the machine it is of: the next one gives the same process
+    /// ids to other programs.
+    pub boot: String,
 }
 
 impl Mark {
     pub fn text(&self) -> String {
-        format!("{}\n{}\n", self.version, self.key)
+        let Mark {
+            version,
+            key,
+            holder,
+            boot,
+        } = self;
+        format!("{version}\n{key}\n{holder}\n{boot}\n")
     }
 
     pub fn read(text: &str) -> Option<Mark> {
         let mut lines = text.lines();
         let version = lines.next()?.trim().parse().ok()?;
-        let key = lines.next()?.trim();
-        (!key.is_empty()).then(|| Mark {
+        let mut word = || Some(lines.next()?.trim().to_owned()).filter(|word| !word.is_empty());
+        Some(Mark {
             version,
-            key: key.to_owned(),
+            key: word()?,
+            holder: word()?,
+            boot: word()?,
         })
     }
 }
@@ -26,14 +44,15 @@ impl Mark {
 pub enum Left {
     Stays,
     Removed,
-    Offered(u64),
+    Offered,
 }
 
-pub fn left(mark: Option<&Mark>, key: &str, in_use: bool) -> Left {
+pub fn left(mark: Option<&Mark>, key: &str, in_use: bool, age: Duration) -> Left {
     match mark {
         _ if in_use => Left::Stays,
         None => Left::Removed,
-        Some(mark) if mark.key == key => Left::Offered(mark.version),
+        Some(mark) if mark.key == key => Left::Offered,
+        Some(_) if age > FORGOTTEN => Left::Removed,
         Some(_) => Left::Stays,
     }
 }
@@ -157,10 +176,19 @@ mod tests {
         let mark = Mark {
             version: 7,
             key: "host-1a2b".to_owned(),
+            holder: "fox-7".to_owned(),
+            boot: "0c1d".to_owned(),
         };
-        assert_eq!(mark.text(), "7\nhost-1a2b\n");
+        assert_eq!(mark.text(), "7\nhost-1a2b\nfox-7\n0c1d\n");
         assert_eq!(Mark::read(&mark.text()), Some(mark));
-        for bad in ["", "7", "7\n", "x\nhost", "7\n \n"] {
+        for bad in [
+            "",
+            "7",
+            "7\n",
+            "x\nhost\nfox-7\n0c1d",
+            "7\n \nfox-7\n0c1d",
+            "7\nhost\n",
+        ] {
             assert_eq!(Mark::read(bad), None, "{bad:?}");
         }
     }
@@ -170,12 +198,18 @@ mod tests {
         let mark = Mark {
             version: 3,
             key: "host-a".to_owned(),
+            holder: "fox-7".to_owned(),
+            boot: "0c1d".to_owned(),
         };
-        assert_eq!(left(Some(&mark), "host-a", false), Left::Offered(3));
-        assert_eq!(left(Some(&mark), "host-b", false), Left::Stays);
-        assert_eq!(left(Some(&mark), "host-a", true), Left::Stays);
-        assert_eq!(left(None, "host-a", true), Left::Stays);
-        assert_eq!(left(None, "host-a", false), Left::Removed);
+        assert_eq!(left(Some(&mark), "host-a", false, FORGOTTEN), Left::Offered);
+        assert_eq!(left(Some(&mark), "host-b", false, FORGOTTEN), Left::Stays);
+        assert_eq!(left(Some(&mark), "host-a", true, FORGOTTEN), Left::Stays);
+        assert_eq!(left(None, "host-a", true, FORGOTTEN), Left::Stays);
+        assert_eq!(left(None, "host-a", false, FORGOTTEN), Left::Removed);
+        let old = FORGOTTEN * 2;
+        assert_eq!(left(Some(&mark), "host-a", false, old), Left::Offered);
+        assert_eq!(left(Some(&mark), "host-b", true, old), Left::Stays);
+        assert_eq!(left(Some(&mark), "host-b", false, old), Left::Removed);
     }
 
     #[test]
