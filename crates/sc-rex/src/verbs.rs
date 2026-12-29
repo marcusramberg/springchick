@@ -253,6 +253,17 @@ pub fn make_block_beside<S: Transport>(
     make_block(control, &key, session, None, block)
 }
 
+/// Leaves the block's size to the clients that show it: what a connection
+/// attached to the session makes is its own until then.
+pub fn disown<S: Transport>(
+    control: &mut Control<S>,
+    session: &str,
+    block: &str,
+) -> Result<(), Error> {
+    let ask = json!({"session_id": session, "block_ids": [block]});
+    control.call("session.disown_block", ask).map(|_| ())
+}
+
 /// Names the session; empty gives back the server's own label.
 pub fn set_label<S: Transport>(
     control: &mut Control<S>,

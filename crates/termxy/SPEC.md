@@ -69,9 +69,14 @@ for older clients, and an older server answers at its own newest revision.
 **Attaching.** For each server, call `session.attach` for every session with a
 block on show. For each block:
 
-1. `session.own_block`, so that the terminal takes this window's size.
+1. `session.own_block` with the mode `request`, so that the terminal takes this
+   window's size if no other client has it.
 2. `com.superlogical.terminal.resize` with the window's columns and rows.
 3. `data.connect`, then open the data connection.
+
+**The size** follows the client in use. A block is taken, with the mode `take`,
+when its window gets the focus and when something is typed or pasted in it while
+another client has it. Opening, a reconnect and the mouse take nothing.
 
 **The stream** is a snapshot, then program output with Rex's messages in it.
 

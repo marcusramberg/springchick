@@ -231,6 +231,11 @@ struct Block {
     /// The question whether the server still has the terminal, and the code
     /// its program ended with.
     ended: Option<(String, i64)>,
+    /// The server gives it this client's size.
+    ours: bool,
+    /// It was used here, and the server has not said yet that it is ours.
+    wanted: bool,
+    taking: Option<String>,
 }
 
 struct Live {
@@ -329,6 +334,9 @@ impl State {
                         unwritten: String::new(),
                         writing: None,
                         ended: None,
+                        ours: false,
+                        wanted: false,
+                        taking: None,
                     },
                 );
                 if self.live.is_some() {
@@ -365,20 +373,21 @@ impl State {
                 }
             }
             Request::Key { block, key } => {
+                self.used(&block);
                 if let Some(b) = self.blocks.get(&block) {
                     let payload = json!({"session_id": b.session, "block_id": block, "key": key});
                     self.send("client.key", payload);
                 }
             }
             Request::Paste { block, text } => {
+                self.used(&block);
                 self.event(&block, "paste", json!({"text": text}));
             }
             Request::Focus { block, focused } => {
-                if focused && let Some(b) = self.blocks.get(&block) {
-                    let own = json!({"session_id": b.session, "block_ids": [block]});
-                    let resize = proto::block(&b.session, &block, b.size.args());
-                    self.send("session.own_block", own);
-                    self.send(&self.route.method("resize"), resize);
+                if focused {
+                    self.take(&block);
+                } else if let Some(b) = self.blocks.get_mut(&block) {
+                    b.wanted = false;
                 }
                 let action = if focused { "in" } else { "out" };
                 self.event(&block, "focus", json!({"action": action}));
@@ -393,8 +402,7 @@ impl State {
             }
             Request::Exited { block, code } => {
                 if let Some(b) = self.blocks.get(&block) {
-                    let asked = json!({"session_id": b.session, "block_ids": [block]});
-                    let id = self.send("session.own_block", asked);
+                    let id = self.send("session.own_block", own(&b.session, &block, "request"));
                     if let Some(b) = self.blocks.get_mut(&block) {
                         b.ended = id.map(|id| (id, code));
                     }
@@ -410,6 +418,27 @@ impl State {
             } => self.on_stopped(&block, reader, parked),
             Request::Quit => self.signal.stop(),
         }
+    }
+
+    fn used(&mut self, block: &str) {
+        let held = |b: &Block| b.ours || b.taking.is_some();
+        if !self.blocks.get(block).is_none_or(held) {
+            self.take(block);
+        }
+    }
+
+    fn take(&mut self, block: &str) {
+        let Some(b) = self.blocks.get_mut(block) else {
+            return;
+        };
+        b.wanted = true;
+        let ask = own(&b.session, block, "take");
+        let resize = proto::block(&b.session, block, b.size.args());
+        let id = self.send("session.own_block", ask);
+        if let Some(b) = self.blocks.get_mut(block) {
+            b.taking = id;
+        }
+        self.send(&self.route.method("resize"), resize);
     }
 
     /// Sends without waiting. Nothing is kept for a server that is away.
@@ -471,9 +500,36 @@ impl State {
     }
 
     fn on_message(&mut self, msg: Incoming) {
+        let Some(live) = &self.live else { return };
+        let me = &live.control.welcome["client"]["id"];
         let (id, refused) = match msg {
-            Incoming::Response { id, result, .. } => (id, result.is_err()),
+            Incoming::Response { id, result, .. } => {
+                let mut blocks = self.blocks.values_mut();
+                if let Some(b) = blocks.find(|b| b.taking.as_ref() == Some(&id)) {
+                    b.taking = None;
+                    if let Ok(owned) = result {
+                        (b.ours, b.wanted) = (owns(&owned["blocks"][0], me), false);
+                    }
+                    return;
+                }
+                (id, result.is_err())
+            }
             Incoming::Event { mut payload, .. } => {
+                let told = &payload["payload"]["event"];
+                let changed = &told["payload"];
+                // A block that is moved is made anew for whoever moved it, and
+                // is ours to take again where it went.
+                if told["type"] == "block_owner_changed"
+                    && changed["reason"] != "create"
+                    && let Some(b) = changed["block_id"]
+                        .as_str()
+                        .and_then(|id| self.blocks.get_mut(id))
+                {
+                    b.ours = owns(changed, me);
+                }
+                if payload["type"] == "event_dropped" {
+                    self.blocks.values_mut().for_each(|b| b.ours = false);
+                }
                 if payload["type"] == "client_perform_requested" {
                     let _ = self.events.send(Event::Asked {
                         route: self.route.clone(),
@@ -538,7 +594,8 @@ impl State {
         self.handle.remove(live.source);
         for (id, b) in &mut self.blocks {
             b.unwritten.clear();
-            (b.writing, b.ended) = (None, None);
+            (b.writing, b.ended, b.taking) = (None, None, None);
+            b.ours = false;
             // The data connection goes the way of the control one. Its reader
             // hands the stream back as `Stopped`.
             if let Stream::Open { hangup, .. } = &b.stream {
@@ -686,21 +743,21 @@ impl State {
             return Err(Fail::Away);
         };
         let control = &mut live.control;
-        let claim = |control: &mut Control<Link>, b: &Block| -> Result<(), Error> {
-            control.call(
-                "session.own_block",
-                json!({"session_id": b.session, "block_ids": [block]}),
-            )?;
-            let ask = |args| proto::block(&b.session, block, args);
-            control.call(&self.route.method("resize"), ask(b.size.args()))?;
-            control.call(&self.route.method("set_theme"), ask(self.theme.clone()))?;
-            Ok(())
-        };
         if !self.attached.contains(&b.session) {
             control.call("session.attach", json!({"session_id": b.session}))?;
             self.attached.insert(b.session.clone());
         }
-        claim(control, b)?;
+        let mode = if b.wanted || b.ours {
+            "take"
+        } else {
+            "request"
+        };
+        let (owned, _) = control.call("session.own_block", own(&b.session, block, mode))?;
+        let me = &control.welcome["client"]["id"];
+        (b.ours, b.wanted) = (owns(&owned["blocks"][0], me), false);
+        let ask = |args| proto::block(&b.session, block, args);
+        control.call(&self.route.method("resize"), ask(b.size.args()))?;
+        control.call(&self.route.method("set_theme"), ask(self.theme.clone()))?;
 
         let mut resumed = None;
         if let Stream::Parked(mut data) = std::mem::replace(&mut b.stream, Stream::Closed) {
@@ -743,7 +800,7 @@ impl State {
     /// Waits for the answers still due, which a blocking call would discard.
     fn settle(&mut self) -> Result<(), Error> {
         let started = Instant::now();
-        let due = |b: &Block| b.writing.is_some() || b.ended.is_some();
+        let due = |b: &Block| b.writing.is_some() || b.ended.is_some() || b.taking.is_some();
         while self.blocks.values().any(due) {
             let Some(live) = &mut self.live else {
                 return Ok(());
@@ -757,6 +814,14 @@ impl State {
         }
         Ok(())
     }
+}
+
+fn own(session: &str, block: &str, mode: &str) -> Value {
+    json!({"session_id": session, "block_ids": [block], "mode": mode})
+}
+
+fn owns(told: &Value, me: &Value) -> bool {
+    me.is_string() && told["owner"] == *me
 }
 
 /// A connection that times out until told not to through the last of these:
@@ -825,6 +890,8 @@ mod tests {
         cell_width: 9,
         cell_height: 18,
     };
+    const ME: &str = "client:me";
+    const OTHER: &str = "client:other";
     const QUICK: Pace = Pace {
         tick: Duration::from_millis(50),
         silence: PACE.silence,
@@ -911,6 +978,10 @@ mod tests {
                 assert_eq!(peer.take("session.attach"), json!({"session_id": session}));
             }
             self.claims(peer, session, block);
+            self.streams(peer, session, block)
+        }
+
+        fn streams(&self, peer: &mut Peer, session: &str, block: &str) -> Socket {
             let (id, asked) = peer.expect("data.connect");
             assert_eq!(
                 asked,
@@ -930,10 +1001,12 @@ mod tests {
         }
 
         fn claims(&self, peer: &mut Peer, session: &str, block: &str) {
-            assert_eq!(
-                peer.take("session.own_block"),
-                json!({"session_id": session, "block_ids": [block]})
-            );
+            self.asks(peer, session, block, "request", ME);
+        }
+
+        /// The block is asked for as `mode` says, and is `owner`'s after.
+        fn asks(&self, peer: &mut Peer, session: &str, block: &str, mode: &str, owner: &str) {
+            peer.owned(session, block, mode, owner);
             assert_eq!(
                 peer.take(RESIZE),
                 json!({
@@ -974,7 +1047,7 @@ mod tests {
     }
 
     fn first() -> Value {
-        json!({"reconnect_token": "token:1", "resumed": false})
+        json!({"id": ME, "reconnect_token": "token:1", "resumed": false})
     }
 
     struct Peer {
@@ -1008,6 +1081,22 @@ mod tests {
             let (id, payload) = self.expect(method);
             self.answer(&id, json!({}));
             payload
+        }
+
+        fn owned(&mut self, session: &str, block: &str, mode: &str, owner: &str) {
+            let (id, asked) = self.expect("session.own_block");
+            let ask = json!({"session_id": session, "block_ids": [block], "mode": mode});
+            assert_eq!(asked, ask);
+            let blocks = json!([{"block_id": block, "owner": owner}]);
+            self.answer(&id, json!({ "blocks": blocks }));
+        }
+
+        fn passes(&mut self, block: &str, owner: &str, reason: &str) {
+            let changed = json!({"block_id": block, "owner": owner, "reason": reason});
+            self.event(json!({"type": "session_event", "payload": {
+                "session_id": "session:1",
+                "event": {"type": "block_owner_changed", "payload": changed},
+            }}));
         }
 
         fn say(&mut self, mut msg: Value) {
@@ -1076,6 +1165,13 @@ mod tests {
         fn mark(&self, peer: &mut Peer, mark: &str) {
             self.server.send(Request::Reply(json!(mark)));
             assert_eq!(peer.take("client.reply"), json!(mark));
+        }
+
+        /// Another client takes the block, and this one has read that it did.
+        fn loses(&self, peer: &mut Peer, block: &str) {
+            peer.passes(block, OTHER, "take");
+            peer.event(json!({"type": "client_perform_requested", "payload": "read"}));
+            assert_eq!(self.told(), r#"asked "read""#);
         }
 
         fn told(&self) -> String {
@@ -1236,10 +1332,7 @@ mod tests {
                 focused,
             });
             if focused {
-                assert_eq!(
-                    peer.take("session.own_block"),
-                    json!({"session_id": "session:1", "block_ids": ["block:1"]})
-                );
+                peer.owned("session:1", "block:1", "take", ME);
                 assert_eq!(peer.take(RESIZE)["args"]["columns"], 80);
             }
             assert_eq!(
@@ -1254,6 +1347,83 @@ mod tests {
             size,
         });
         assert_eq!(peer.take(RESIZE)["args"]["columns"], 100);
+    }
+
+    fn typed(client: &Client) {
+        client.server.send(Request::Key {
+            block: "block:1".to_owned(),
+            key: json!({}),
+        });
+    }
+
+    fn pasted(client: &Client) {
+        client.server.send(Request::Paste {
+            block: "block:1".to_owned(),
+            text: "ls".to_owned(),
+        });
+    }
+
+    fn focus(client: &Client, focused: bool) {
+        client.server.send(Request::Focus {
+            block: "block:1".to_owned(),
+            focused,
+        });
+    }
+
+    #[test]
+    fn a_block_another_client_took_is_taken_back_when_it_is_typed_or_pasted_in() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
+
+        let uses: [(fn(&Client), _); 2] = [(typed, "client.key"), (pasted, "block.event")];
+        for (used, sent) in uses {
+            used(&client);
+            peer.take(sent);
+            client.loses(&mut peer, "block:1");
+            client.mark(&mut peer, "it is not taken back unused");
+            used(&client);
+            peer.owned("session:1", "block:1", "take", ME);
+            assert_eq!(peer.take(RESIZE)["args"]["columns"], 80);
+            peer.take(sent);
+        }
+    }
+
+    #[test]
+    fn a_mouse_report_takes_no_block_from_another_client() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(client.told(), "block:1 up");
+        client.loses(&mut peer, "block:1");
+        write(&client, "block:1", "\x1b[<35;1;1M");
+        written(&mut peer);
+    }
+
+    #[test]
+    fn a_block_is_taken_once_for_all_that_is_typed_before_the_answer() {
+        let (rex, client) = start();
+        let _pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        peer.take("session.attach");
+        rex.asks(&mut peer, "session:1", "block:1", "request", OTHER);
+        let _data = rex.streams(&mut peer, "session:1", "block:1");
+        typed(&client);
+        typed(&client);
+        let (id, _) = peer.expect("session.own_block");
+        peer.take(RESIZE);
+        peer.take("client.key");
+        peer.take("client.key");
+        peer.answer(
+            &id,
+            json!({"blocks": [{"block_id": "block:1", "owner": ME}]}),
+        );
+        client.mark(&mut peer, "it is ours");
+        typed(&client);
+        peer.take("client.key");
     }
 
     #[test]
@@ -1334,8 +1504,12 @@ mod tests {
         moved("session:1");
         client.mark(&mut peer, "it is there already");
 
+        // The server gives it to whoever moved it.
+        peer.passes("block:1", OTHER, "create");
         moved("session:2");
-        let mut data = rex.opens(&mut peer, "session:2", "block:1", true);
+        assert_eq!(peer.take("session.attach")["session_id"], "session:2");
+        rex.asks(&mut peer, "session:2", "block:1", "take", ME);
+        let mut data = rex.streams(&mut peer, "session:2", "block:1");
         assert!(old.read().is_err());
         assert_eq!(client.told(), "block:1 up");
         let mut both = [shown(&pieces), shown(&pieces)];
@@ -1488,7 +1662,7 @@ mod tests {
         assert_eq!(client.told(), "block:1 up");
 
         ended(&client);
-        peer.take("session.own_block");
+        peer.owned("session:1", "block:1", "request", OTHER);
         client.mark(&mut peer, "it is there");
         data.close(None).unwrap();
         assert_eq!(shown(&pieces), "then");
@@ -1553,7 +1727,7 @@ mod tests {
         let rex = Rex::new();
         let client = Client::new(rex.endpoint(), QUICK);
         let pieces = client.add("block:1", "session:1");
-        let again = json!({"reconnect_token": "token:2", "resumed": true});
+        let again = json!({"id": ME, "reconnect_token": "token:2", "resumed": true});
         let mut peer = reconnected(&rex, &client, &pieces, again);
 
         rex.claims(&mut peer, "session:1", "block:1");
@@ -1569,11 +1743,55 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_takes_no_block_from_the_client_that_has_it_now() {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        let again = json!({"id": ME, "reconnect_token": "token:2", "resumed": true});
+        let mut peer = reconnected(&rex, &client, &pieces, again);
+        rex.asks(&mut peer, "session:1", "block:1", "request", OTHER);
+        let (_, mut data) = rex.data();
+        data.send(Message::binary(welcome([2; 16], 7))).unwrap();
+        assert_eq!(client.told(), "block:1 up");
+        typed(&client);
+        peer.owned("session:1", "block:1", "take", ME);
+    }
+
+    /// The mode a block is asked for with on the next connection, after
+    /// `meanwhile` on one whose server no longer answers.
+    fn asked_after(meanwhile: impl FnOnce(&Client)) -> Value {
+        let rex = Rex::new();
+        let client = Client::new(rex.endpoint(), QUICK);
+        let pieces = client.add("block:1", "session:1");
+        let mut peer = rex.control(first());
+        let _data = rex.opens(&mut peer, "session:1", "block:1", true);
+        assert_eq!(shown(&pieces), "start 7");
+        assert_eq!(client.told(), "block:1 up");
+        meanwhile(&client);
+        peer.expect("session.own_block");
+        drop(peer);
+        assert_eq!(client.told(), "block:1 down");
+        assert_eq!(shown(&pieces), "then");
+        let again = json!({"id": ME, "reconnect_token": "token:2", "resumed": true});
+        rex.control(again).take("session.own_block")["mode"].take()
+    }
+
+    #[test]
+    fn a_block_focused_while_the_server_was_away_is_taken_once_it_is_back() {
+        assert_eq!(asked_after(|client| focus(client, true)), "take");
+        let left = |client: &Client| {
+            focus(client, true);
+            focus(client, false);
+        };
+        assert_eq!(asked_after(left), "request");
+    }
+
+    #[test]
     fn a_stream_the_server_no_longer_keeps_is_opened_anew() {
         let rex = Rex::new();
         let client = Client::new(rex.endpoint(), QUICK);
         let pieces = client.add("block:1", "session:1");
-        let again = json!({"reconnect_token": "token:2", "resumed": true});
+        let again = json!({"id": ME, "reconnect_token": "token:2", "resumed": true});
         let mut peer = reconnected(&rex, &client, &pieces, again);
 
         rex.claims(&mut peer, "session:1", "block:1");
@@ -1594,7 +1812,7 @@ mod tests {
         let rex = Rex::new();
         let client = Client::new(rex.endpoint(), QUICK);
         let pieces = client.add("block:1", "session:1");
-        let again = json!({"reconnect_token": "token:2", "resumed": false});
+        let again = json!({"id": ME, "reconnect_token": "token:2", "resumed": false});
         let mut peer = reconnected(&rex, &client, &pieces, again);
         assert_eq!(
             peer.take("session.attach"),
