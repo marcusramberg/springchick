@@ -235,6 +235,10 @@ pub fn window(
                          profile's site storage, in the windows that are open"
                     );
                 }
+                // One that found another host ends at once.
+                if let Some((mut child, _)) = host {
+                    std::thread::spawn(move || child.wait());
+                }
                 return Ok(stream);
             }
             Some((_, Reply::Refused { why })) => return Err(why),
@@ -276,33 +280,18 @@ pub fn stay(stream: UnixStream, signals: &[i32]) -> bool {
         });
     }
     let (ended, hears) = mpsc::channel();
+    let ends = main_loop.clone();
     std::thread::spawn(move || {
         let closed = BufReader::new(stream)
             .lines()
             .map_while(Result::ok)
             .any(|line| wire::reply(&line) == Some(Reply::Closed));
         let _ = ended.send(closed);
+        // From the loop itself: one that is told to quit before it runs runs on.
+        glib::idle_add_once(move || ends.quit());
     });
-    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
-    glib::timeout_add_local(
-        Duration::from_millis(50),
-        glib::clone!(
-            #[strong]
-            closed,
-            #[strong]
-            main_loop,
-            move || match hears.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                said => {
-                    closed.set(said.unwrap_or(false));
-                    main_loop.quit();
-                    glib::ControlFlow::Break
-                }
-            }
-        ),
-    );
     main_loop.run();
-    closed.get()
+    hears.try_recv().unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -461,6 +450,50 @@ mod tests {
         assert!(!log_path(&base, name).exists(), "it started a host");
         std::fs::remove_dir_all(&base).unwrap();
         (why, hung_up.is_ok())
+    }
+
+    #[test]
+    fn a_host_that_found_another_is_not_left_defunct() {
+        let me = format!(" {} ", std::process::id());
+        let defunct = || {
+            let all = std::fs::read_dir("/proc").unwrap().flatten();
+            let stats = all.filter_map(|p| std::fs::read_to_string(p.path().join("stat")).ok());
+            let ours = |stat: &String| stat.contains(&format!(") Z{me}"));
+            stats
+                .filter(ours)
+                .filter(|stat| stat.contains("(webxy"))
+                .count()
+        };
+        let base = std::env::temp_dir().join(format!("webxy-reaped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let asked = Asked {
+            key: "reaped".to_owned(),
+            request: Request {
+                token: String::new(),
+                address: None,
+                block: None,
+                springchick: false,
+            },
+            // The tests' program, which lists no test of this name and ends.
+            host: vec!["--exact".to_owned(), "no such test".to_owned()],
+            environment: Vec::new(),
+            take: false,
+        };
+        let sock = base.join(socket_name("reaped"));
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let (lock, listener) = claim(&sock).unwrap().unwrap();
+            listener.set_nonblocking(false).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            say(&stream, &Reply::Opened);
+            (lock, stream)
+        });
+        window(&base, &asked, &None, Instant::now() + ASKS).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        until("none is defunct", || defunct() == 0);
+        drop(late.join().unwrap());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
