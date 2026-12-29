@@ -352,6 +352,8 @@ pub(crate) struct State {
         f32,
         std::time::Instant,
     )>,
+    /// Whose copy is on the clipboard.
+    pub clipboard_unit: Option<resources::AppCgroup>,
     /// Pointer press held on a client surface.
     pub pointer_grab: bool,
     /// False under winit, where the host draws the cursor.
@@ -854,6 +856,7 @@ impl State {
             fingers: Default::default(),
             front_before_fingers: None,
             bar_candidate: None,
+            clipboard_unit: None,
             pointer_grab: false,
             cursor_overlay: false,
             cursor_visible: false,
@@ -1201,8 +1204,9 @@ impl State {
                     continue;
                 };
                 // A visible window never sleeps, nor the app whose video is
-                // in a picture-in-picture panel.
+                // in a picture-in-picture panel, nor the one a paste asks.
                 if fg.as_ref() == Some(&unit)
+                    || self.clipboard_unit.as_ref() == Some(&unit)
                     || self.columns.iter().any(|(t, _)| *t == tid)
                     || pip_units.contains(&unit)
                 {
@@ -1252,8 +1256,11 @@ impl State {
 
     pub(crate) fn toplevel_unit(&self, tid: usize) -> Option<resources::AppCgroup> {
         let tl = self.toplevels.get(tid)?.as_ref()?;
-        let client = tl.surface.wl_surface().client()?;
-        let pid = client.get_credentials(&self.dh).ok()?.pid;
+        self.client_unit(tl.surface.wl_surface())
+    }
+
+    pub(crate) fn client_unit(&self, surface: &WlSurface) -> Option<resources::AppCgroup> {
+        let pid = surface.client()?.get_credentials(&self.dh).ok()?.pid;
         resources::unit_of_pid(pid)
     }
 

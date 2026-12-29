@@ -95,6 +95,7 @@
           vm-arrange = import ./nix/vm-arrange-test.nix { inherit self pkgs; };
           vm-icon-menu = import ./nix/vm-icon-menu-test.nix { inherit self pkgs; };
           vm-library = import ./nix/vm-library-test.nix { inherit self pkgs; };
+          vm-clipboard-freeze = import ./nix/vm-clipboard-freeze-test.nix { inherit self pkgs; };
           vm-lock = import ./nix/vm-lock-test.nix { inherit self pkgs; };
           vm-sc-lock = import ./nix/vm-sc-lock-test.nix { inherit self pkgs; };
           vm-capture = import ./nix/vm-capture-test.nix { inherit self pkgs; };
