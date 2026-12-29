@@ -177,7 +177,8 @@ connected, so a springchick that crashed leaves places too.
 
 ## Closing
 
-- A window you close takes its block along: a terminal's shell ends with it.
+- A window you close takes its block along once its app has closed it: a
+  terminal's shell ends with it, and an app may stay, to ask about unsaved work.
   A server that is away is told when it is back, if springchick still runs.
 - A terminal closes when its program ends. Its server keeps one that failed
   within a quarter of a second, or was started with `rex run --keep-open`: the

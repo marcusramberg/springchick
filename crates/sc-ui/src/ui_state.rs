@@ -14,10 +14,14 @@ pub type ToplevelId = usize;
 pub struct CardClose {
     pub toplevel: ToplevelId,
     pub progress: Spring,
+    /// Seconds since its app was asked to close.
+    asked: Option<f32>,
 }
 
 /// Past the top edge from the deck's front slot.
 const CLOSE_GONE: f32 = 0.85;
+/// Seconds after which an app asked to close is taken to stay.
+const CLOSE_REFUSED: f32 = 0.6;
 
 /// A card picked up by a long press, to drop on another workspace. Offsets
 /// are px from its slot: pinned to the finger while `held`, then sprung back.
@@ -741,10 +745,23 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     }
                     if let Some(c) = close {
                         c.progress.step(dt);
-                        if c.progress.value >= CLOSE_GONE {
-                            let toplevel = c.toplevel;
-                            *close = None;
-                            return Effect::CloseToplevel { toplevel };
+                        match &mut c.asked {
+                            None if c.progress.value >= CLOSE_GONE => {
+                                c.asked = Some(0.0);
+                                return Effect::CloseToplevel {
+                                    toplevel: c.toplevel,
+                                };
+                            }
+                            None => {}
+                            Some(waited) => {
+                                *waited += dt;
+                                if *waited >= CLOSE_REFUSED {
+                                    c.progress.target = 0.0;
+                                    if c.progress.is_settled() {
+                                        *close = None;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -912,6 +929,7 @@ pub fn transition(state: &mut UiState, event: UiEvent) -> Effect {
                     *close = Some(CardClose {
                         toplevel,
                         progress: card_spring(0.0, 1.2),
+                        asked: None,
                     });
                 }
             }
@@ -1645,6 +1663,16 @@ mod tests {
             "nothing closes until the card has left"
         );
         assert_eq!(settle(&mut state), Effect::CloseToplevel { toplevel: 1 });
+        let gone = |state: &UiState| {
+            let UiState::Switcher { close: Some(c), .. } = state else {
+                return false;
+            };
+            c.progress.value >= CLOSE_GONE
+        };
+        transition(&mut state, UiEvent::Tick { dt: 0.1 });
+        assert!(gone(&state), "its app has yet to answer");
+        assert_eq!(settle(&mut state), Effect::None);
+        assert!(!gone(&state), "an app that stays has its card back");
         assert!(matches!(state, UiState::Switcher { close: None, .. }));
         transition(&mut state, UiEvent::SwitcherCloseCard { toplevel: 77 });
         assert!(matches!(state, UiState::Switcher { close: None, .. }));

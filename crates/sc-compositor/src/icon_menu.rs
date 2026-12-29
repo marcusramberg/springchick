@@ -196,14 +196,7 @@ impl crate::state::State {
 
     fn close_all(&mut self, app_id: &str) {
         for id in self.instances(app_id) {
-            self.detach_toplevel(id);
-            crate::ui_state::transition(
-                &mut self.ui,
-                crate::ui_state::UiEvent::ToplevelClosed {
-                    toplevel: id,
-                    next: None,
-                },
-            );
+            self.close_toplevel(id);
         }
     }
 

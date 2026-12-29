@@ -95,6 +95,14 @@
           vm-arrange = import ./nix/vm-arrange-test.nix { inherit self pkgs; };
           vm-icon-menu = import ./nix/vm-icon-menu-test.nix { inherit self pkgs; };
           vm-library = import ./nix/vm-library-test.nix { inherit self pkgs; };
+          vm-unsaved = import ./nix/vm-unsaved-test.nix {
+            inherit self pkgs;
+            wide = true;
+          };
+          vm-unsaved-phone = import ./nix/vm-unsaved-test.nix {
+            inherit self pkgs;
+            wide = false;
+          };
           vm-lock = import ./nix/vm-lock-test.nix { inherit self pkgs; };
           vm-sc-lock = import ./nix/vm-sc-lock-test.nix { inherit self pkgs; };
           vm-capture = import ./nix/vm-capture-test.nix { inherit self pkgs; };

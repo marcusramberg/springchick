@@ -543,6 +543,8 @@ pub(crate) struct State {
         smithay::reexports::wayland_server::backend::ClientId,
         std::time::Instant,
     )>,
+    /// Goes Home, and not to the app behind it, once it has closed.
+    pub quitting: Option<ToplevelId>,
     /// The UI as it was before the last window mapped in front of it, and
     /// the workspace in view then, for a window that turns out to be a
     /// picture-in-picture panel.
@@ -969,6 +971,7 @@ impl State {
             pip_drag: None,
             pip_touch: None,
             pip_pressed: None,
+            quitting: None,
             before_map: None,
             rex_windows: HashMap::new(),
             web: Default::default(),

@@ -547,20 +547,14 @@ impl State {
             self.before_map = None;
             self.forget_pip(id);
             self.web_closed(id);
-            self.close_toplevel(id);
+            self.unplace_toplevel(id);
+            let quit = self.quitting.take_if(|q| *q == id).is_some();
+            let next = if quit { None } else { self.next_app() };
+            transition(&mut self.ui, UiEvent::ToplevelClosed { toplevel: id, next });
         }
     }
 
-    /// A window the client closes hands the screen back to the app behind it
-    /// (a dialog, or a portal's unparented GTK3 dialog in its own process).
-    /// Only [`Self::close_front_app`] goes Home, and only off a wide output.
-    pub(crate) fn close_toplevel(&mut self, id: ToplevelId) {
-        self.detach_toplevel(id);
-        let next = self.next_app();
-        transition(&mut self.ui, UiEvent::ToplevelClosed { toplevel: id, next });
-    }
-
-    /// `detach_toplevel` has already pruned the closed id, so this is its
+    /// `unplace_toplevel` has already pruned the closed id, so this is its
     /// neighbour. An emptied workspace is gone too: the one below takes over.
     pub(crate) fn next_app(&self) -> Option<(ToplevelId, String)> {
         let id = self.workspaces.focused()?;
@@ -568,13 +562,11 @@ impl State {
         Some((id, tl.app_id.clone()))
     }
 
-    /// Ask the client to close without a UI transition (the card is already
-    /// gone). The slot stays until `toplevel_destroyed`: dropping the surface
-    /// now would destroy the resource before `close` is flushed.
-    pub(crate) fn detach_toplevel(&mut self, id: ToplevelId) {
+    /// Closes window `id` by hand. It has its place until its client lets go of
+    /// it: an app may stay, to ask about unsaved work.
+    pub(crate) fn close_toplevel(&mut self, id: ToplevelId) {
         self.rex_closing(id);
         self.ask_to_close(id);
-        self.unplace_toplevel(id);
     }
 
     pub(crate) fn ask_to_close(&mut self, id: ToplevelId) {
@@ -603,20 +595,8 @@ impl State {
         if !self.may_close(id) {
             return;
         }
-        // Columns hand the focus to the neighbour, as a client's own close does.
-        if self.columns_mode() {
-            self.close_toplevel(id);
-            return;
-        }
-        // Quitting the front app goes Home, even for a dialog.
-        self.detach_toplevel(id);
-        transition(
-            &mut self.ui,
-            UiEvent::ToplevelClosed {
-                toplevel: id,
-                next: None,
-            },
-        );
+        self.quitting = (!self.columns_mode()).then_some(id);
+        self.close_toplevel(id);
     }
 
     /// Centered zoom. `reorder = false` leaves the workspace focus to the
