@@ -318,7 +318,17 @@ impl SelectionHandler for State {
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        if let (SelectionTarget::Clipboard, Some(source)) = (ty, source) {
+        if ty != SelectionTarget::Clipboard {
+            return;
+        }
+        // Smithay doesn't say whose a source is. An app copies with the focus;
+        // only a program that uses data-control can do so without.
+        let owner = self.seat.get_keyboard().unwrap().current_focus();
+        self.clipboard_unit = source
+            .as_ref()
+            .and(owner)
+            .and_then(|surface| self.client_unit(&surface));
+        if let Some(source) = source {
             self.clipboard_offered(source.mime_types());
         }
     }
