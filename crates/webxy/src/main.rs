@@ -470,7 +470,12 @@ fn keeper_lives(pid: u32) -> bool {
     is_keeper(&exe.to_string_lossy(), &environ)
 }
 
-fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, u64)> {
+fn boot() -> String {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    id.trim().to_owned()
+}
+
+fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, kept::Mark)> {
     let mut offered = Vec::new();
     let Ok(entries) = std::fs::read_dir(base) else {
         return offered;
@@ -485,45 +490,60 @@ fn sweep(base: &Path, key: &str) -> Vec<(PathBuf, u64)> {
         let engine = std::fs::read_to_string(entry.path().join("group"))
             .ok()
             .and_then(|group| group.trim().parse().ok());
-        let in_use = keeper_lives(pid) || engine.is_some_and(group_lives);
         let mark = std::fs::read_to_string(entry.path().join(kept::MARK)).ok();
         let mark = mark.as_deref().and_then(kept::Mark::read);
-        match kept::left(mark.as_ref(), key, in_use) {
+        let earlier = mark.as_ref().is_some_and(|mark| mark.boot != boot());
+        let in_use = !earlier && (keeper_lives(pid) || engine.is_some_and(group_lives));
+        let written = entry.path().join(kept::MARK).metadata();
+        let written = written.and_then(|about| about.modified());
+        let age = written.ok().and_then(|at| at.elapsed().ok());
+        match kept::left(mark.as_ref(), key, in_use, age.unwrap_or_default()) {
             kept::Left::Stays => {}
             kept::Left::Removed => drop(std::fs::remove_dir_all(entry.path())),
-            kept::Left::Offered(version) => offered.push((entry.path(), version)),
+            kept::Left::Offered => offered.extend(mark.map(|mark| (entry.path(), mark))),
         }
     }
     offered
 }
 
-fn offer_back(way: &mut Way, left: Vec<(PathBuf, u64)>) {
-    for (folder, version) in left {
-        let taken = Taken {
-            version,
-            data: folder.join("data"),
-            wrote: String::new(),
-        };
-        let name = folder.display();
-        match put_back(way, &taken, 1, PUT_AGAIN) {
-            kept::Put::Done => {
-                note!("webxy: what sites stored in windows that ended badly ({name}) was kept after all");
-                release(way);
-            }
-            kept::Put::Refused(why) => {
-                note!("webxy: what sites stored in windows that ended badly ({name}) is dropped: {why}");
-            }
-            kept::Put::Held(who) => {
-                note!("webxy: {name} is not put back while {who} has the storage");
-                continue;
-            }
-            kept::Put::Failed(why) => {
-                note!("webxy: {name} could not be put back yet: {why}");
-                continue;
-            }
-        }
-        let _ = std::fs::remove_dir_all(&folder);
+/// Each in the name of the host that left it, which the proxy may believe to
+/// have the storage still.
+fn offer_back(way: &mut Way, left: Vec<(PathBuf, kept::Mark)>) {
+    let ours = way.proxy.window.clone();
+    for (folder, mark) in left {
+        way.proxy.window = mark.holder;
+        offer(way, &folder, mark.version);
+        way.proxy.window.clone_from(&ours);
     }
+}
+
+fn offer(way: &mut Way, folder: &Path, version: u64) {
+    let taken = Taken {
+        version,
+        data: folder.join("data"),
+        wrote: String::new(),
+    };
+    let name = folder.display();
+    match put_back(way, &taken, 1, PUT_AGAIN) {
+        kept::Put::Done => {
+            note!(
+                "webxy: what sites stored in windows that ended badly ({name}) was kept after all"
+            );
+        }
+        kept::Put::Refused(why) => {
+            note!(
+                "webxy: what sites stored in windows that ended badly ({name}) is dropped: {why}"
+            );
+        }
+        kept::Put::Held(who) => {
+            return note!("webxy: {name} is not put back while {who} has the storage");
+        }
+        kept::Put::Failed(why) => {
+            return note!("webxy: {name} could not be put back yet: {why}");
+        }
+    }
+    release(way);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 struct Taken {
@@ -595,7 +615,7 @@ fn take(way: &mut Way, force: bool, work: &Path) -> Result<Taken, String> {
 fn put_back(way: &mut Way, taken: &Taken, mut tries: u32, again: Duration) -> kept::Put {
     let packed = match folder::pack(&taken.data) {
         Ok(packed) => packed,
-        Err(why) => return kept::Put::Refused(format!("it cannot be packed ({why})")),
+        Err(why) => return kept::Put::Failed(format!("it cannot be packed ({why})")),
     };
     let path = format!("/storage?base={}&engine={}", taken.version, engine());
     loop {
@@ -1228,6 +1248,13 @@ fn reached(args: &Args, base: &Path) -> Result<(Way, String, link::Rex), String>
     Ok((way, pem, rex))
 }
 
+/// One left by an earlier run of the machine may have the name.
+fn unused(folders: &Path, name: &str) -> PathBuf {
+    let others = (1..).map(|n: u32| folders.join(format!("{n}-{name}")));
+    let mut names = std::iter::once(folders.join(name)).chain(others);
+    names.find(|path| !path.exists()).unwrap_or_default()
+}
+
 fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
     let base = private::runtime_dir()?;
     if sock.parent() != Some(base.as_path()) {
@@ -1238,12 +1265,12 @@ fn hosted(args: &Args, sock: &Path) -> Result<bool, String> {
     };
     let key = sock.file_name().and_then(|name| name.to_str());
     let key = key.unwrap_or_default().to_owned();
-    let left = sweep(&base, &key);
+    let folders = private::storage_dir()?;
+    let left = sweep(&folders, &key);
     let (mut way, pem, rex) = reached(args, &base)?;
     offer_back(&mut way, left);
 
-    let work = base.join(&way.proxy.window);
-    let _ = std::fs::remove_dir_all(&work);
+    let work = unused(&folders, &way.proxy.window);
     let served = private::dir(&work)
         .map_err(|e| format!("{}: {e}", work.display()))
         .and_then(|()| trust(&pem, &work))
@@ -1276,6 +1303,8 @@ fn serve(
         let mark = kept::Mark {
             version: taken.version,
             key: key.to_owned(),
+            holder: way.proxy.window.clone(),
+            boot: boot(),
         };
         if let Err(why) = private::write(&work.join(kept::MARK), mark.text().as_bytes()) {
             note!("webxy: {}: {why}", work.display());
@@ -3402,21 +3431,29 @@ mod tests {
         std::fs::write(running.join("group"), group_of(&mine).unwrap().to_string()).unwrap();
         std::fs::write(base.join("proxy.log"), b"").unwrap();
 
-        let note = |folder: &Path, version, key: &str| {
-            let mark = kept::Mark {
-                version,
-                key: key.to_owned(),
-            };
+        let marked = |version, key: &str, boot: String| kept::Mark {
+            version,
+            key: key.to_owned(),
+            holder: "fox-7".to_owned(),
+            boot,
+        };
+        let note = |folder: &Path, version, key: &str, boot: String| {
+            let mark = marked(version, key, boot);
             std::fs::create_dir_all(folder.join("data")).unwrap();
             std::fs::write(folder.join(kept::MARK), mark.text()).unwrap();
         };
         let ours = base.join(format!("fox-{}", u32::MAX - 2));
         let theirs = base.join(format!("fox-{}", u32::MAX - 3));
-        note(&ours, 4, "host-ours");
-        note(&theirs, 9, "host-theirs");
-        note(&running, 2, "host-ours");
+        note(&ours, 4, "host-ours", boot());
+        note(&theirs, 9, "host-theirs", boot());
+        note(&running, 2, "host-ours", boot());
 
-        assert_eq!(sweep(&base, "host-ours"), [(ours.clone(), 4)]);
+        let found = sweep(&base, "host-ours");
+        assert_eq!(found, [(ours.clone(), marked(4, "host-ours", boot()))]);
+
+        // The ids of an earlier run of the machine are other programs' now.
+        note(&running, 2, "host-ours", "an earlier run".to_owned());
+        assert_eq!(sweep(&base, "host-ours").len(), 2);
         assert!(!left.exists());
         assert!(ours.exists() && theirs.exists());
         assert!(running.exists() && other.exists() && base.join("proxy.log").exists());
@@ -3773,25 +3810,34 @@ mod tests {
     fn the_next_host_offers_the_proxy_what_was_left_behind() {
         let folder = |name: &str| {
             let (work, taken) = stored(name);
-            (work, taken.version)
+            let mark = kept::Mark {
+                version: taken.version,
+                key: "host-ours".to_owned(),
+                holder: "fox-7".to_owned(),
+                boot: boot(),
+            };
+            (work, mark)
         };
-        let (taken, version) = folder("offer-taken");
+        let (taken, mark) = folder("offer-taken");
         let (mut way, asks) = stand_in(vec![says(200, "5\n"), says(200, "ok\n")]);
-        offer_back(&mut way, vec![(taken.clone(), version)]);
+        way.proxy.window = "fox-8".to_owned();
+        offer_back(&mut way, vec![(taken.clone(), mark)]);
+        assert_eq!(way.proxy.window, "fox-8");
         assert_eq!(asked(&asks), [put_4().as_str(), "POST /storage/release"]);
         assert!(!taken.exists());
 
-        let (stale, version) = folder("offer-stale");
+        let (stale, mark) = folder("offer-stale");
         let (held, _) = folder("offer-held");
         let (unheard, _) = folder("offer-unheard");
         let (mut way, asks) = stand_in(vec![
             Canned::Drops,
             says(409, "stale\n"),
+            says(200, "ok\n"),
             says(409, "held fox-9\n"),
         ]);
-        let left = [&unheard, &stale, &held].map(|folder| (folder.clone(), version));
+        let left = [&unheard, &stale, &held].map(|folder| (folder.clone(), mark.clone()));
         offer_back(&mut way, left.to_vec());
-        assert_eq!(asked(&asks).len(), 3);
+        assert_eq!(asked(&asks).len(), 4);
         assert!(!stale.exists());
         assert!(held.exists() && unheard.exists());
         for dir in [held, unheard] {

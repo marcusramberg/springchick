@@ -30,6 +30,8 @@ nix build .#checks.aarch64-linux.vm-boot -L
 
 `vm-sessions`, `vm-closing`, `vm-places`, `vm-locks`, `vm-agents`, `vm-slow-server`, `vm-far-pages`, `vm-two-machines`, `vm-two-desktops` and `vm-video` run the desktop beside a real Rex server (`nix/sessions-support.nix`). No CI runs a VM check: run these ten after a change to windows, sessions, `termxy` or `webxy`.
 
+Run `vm-storage` after a change to `webxy`'s host, `webxy-proxy` or the web plugin: it restarts the machine, the server and the plugin with a page open.
+
 Build the check matching `builtins.currentSystem`: cross-building runs rustc under qemu-user, which SIGSEGVs. `nix/package.nix` filters `src`, so edits under `nix/`, `tests/`, `docs/` don't rebuild the compositor.
 
 ## Running / driving it

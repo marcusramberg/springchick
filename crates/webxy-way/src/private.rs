@@ -67,6 +67,16 @@ pub fn runtime_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Where a host has the site storage it took: on disk, so that it is there to
+/// put back after the machine was restarted.
+pub fn storage_dir() -> Result<PathBuf, String> {
+    let state = webxy_state::dir();
+    fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let dir = state.join("taken");
+    claim(&dir)?;
+    Ok(dir)
+}
+
 pub fn dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
