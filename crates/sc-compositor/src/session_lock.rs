@@ -317,13 +317,6 @@ impl SessionLockHandler for State {
         }
         // So the client learns the scale and renders HiDPI.
         self.output.enter(surface.wl_surface());
-        // Logical size; the client scales by `dpi`.
-        let (w, h) = (self.panel_size.0 as f64, self.panel_size.1 as f64);
-        let size = ((w / self.dpi).round() as u32, (h / self.dpi).round() as u32);
-        surface.with_pending_state(|state| {
-            state.size = Some(size.into());
-        });
-        surface.send_configure();
         // Nothing else will redraw after a lock client dies; without this its last
         // frame stays on screen.
         smithay::wayland::compositor::add_destruction_hook(
@@ -334,7 +327,30 @@ impl SessionLockHandler for State {
             },
         );
         self.session_lock.set_surface(surface);
+        self.configure_lock_surface();
         self.needs_render = true;
+    }
+}
+
+impl State {
+    /// The lock surface's logical size: the view's, which turns with it.
+    pub(crate) fn lock_size(&self) -> (i32, i32) {
+        let (w, h) = self.output_size();
+        (
+            (w as f64 / self.dpi).round() as i32,
+            (h as f64 / self.dpi).round() as i32,
+        )
+    }
+
+    pub(crate) fn configure_lock_surface(&mut self) {
+        let (w, h) = self.lock_size();
+        let Some(surface) = self.session_lock.surface.as_ref().filter(|s| s.alive()) else {
+            return;
+        };
+        surface.with_pending_state(|state| {
+            state.size = Some((w as u32, h as u32).into());
+        });
+        surface.send_configure();
     }
 }
 

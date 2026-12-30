@@ -55,14 +55,18 @@ pub fn desired_rotation(device: DeviceOrientation, rotatable: bool) -> Rotation 
 }
 
 /// Panel dark, external display showing: the sensor is moot and the mirror
-/// un-rotates the blit, so a fullscreen app is always landscape. Keeps the
-/// turn it already has.
+/// un-rotates the blit, so a fullscreen app is always landscape.
 pub fn mirror_only_rotation(current: Rotation, rotatable: bool) -> Rotation {
     match (rotatable, current) {
         (false, _) => Rotation::None,
         (true, Rotation::None) => Rotation::LeftUp,
         (true, turned) => turned,
     }
+}
+
+// turn loclscreen if rotation is ensbled
+pub fn lock_turns(rotate_ui: bool, sensor_under_glass: bool) -> bool {
+    rotate_ui && !sensor_under_glass
 }
 
 /// Named for the device edge that is up.
@@ -452,6 +456,21 @@ mod tests {
             mirror_only_rotation(Rotation::LeftUp, false),
             Rotation::None
         );
+    }
+
+    #[test]
+    fn the_lock_screen_turns_with_a_shell_that_turns() {
+        assert!(lock_turns(true, false));
+    }
+
+    #[test]
+    fn the_lock_screen_stays_upright_over_an_app_that_turned_alone() {
+        assert!(!lock_turns(false, false));
+    }
+
+    #[test]
+    fn the_lock_screen_stays_upright_over_a_sensor_under_the_glass() {
+        assert!(!lock_turns(true, true));
     }
 
     #[test]
