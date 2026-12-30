@@ -7,7 +7,7 @@ use crate::pip::{DragInput, PipHit};
 use crate::touch_viz;
 use crate::ui_state::desired_focus;
 use crate::State;
-use sc_input::fingers::Lift;
+use sc_input::fingers::{Lift, Tapped};
 use smithay::backend::input::{Axis, AxisRelativeDirection, AxisSource};
 use smithay::backend::input::{InputTime, TouchSlot};
 use smithay::desktop::utils::under_from_surface_tree;
@@ -314,6 +314,7 @@ fn popup_press(state: &mut State, x: f32, y: f32) -> PopupPress {
 /// Only left-click drives shell gestures; right/middle on Home would launch
 /// the icon under the cursor.
 pub(crate) const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 
 /// Screen centre before any pointer event; (0, 0) would aim at a corner.
 fn cursor_pos(state: &State) -> (f32, f32) {
@@ -751,8 +752,12 @@ pub fn down(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTime)
     }
     let over = !state.fingers.swiping() && land(state, x, y, slot, time);
     state.fingers.down(slot_id(slot), (x, y), over);
+    let on_app = over && state.touch_targets.contains_key(&slot);
+    state
+        .two_finger_tap
+        .down(slot_id(slot), (x, y), time.millis(), on_app);
     let fingers = state.swipe.fingers;
-    if state.fingers.gathered(fingers) && state.swipes(fingers) {
+    if state.fingers.gathered(fingers) && state.gathers(fingers) {
         cancel_clients(state, time);
         state.cancel_gestures();
         // A finger that landed on another column took the focus there.
@@ -786,6 +791,36 @@ fn cancel_clients(state: &mut State, time: InputTime) {
     }
     touch.cancel(state);
     state.touch_frame_due = false;
+}
+
+/// The pointer's right button, pressed and let go on the client at `x`, `y`.
+fn right_click(state: &mut State, x: f32, y: f32, time: InputTime) {
+    let target = match popup_press(state, x, y) {
+        PopupPress::Consumed => return,
+        PopupPress::Route(target) => Some(target),
+        PopupPress::None => surface_under(state, x, y).filter(|t| !t.bar),
+    };
+    let Some(target) = target else {
+        return;
+    };
+    state.last_pointer_pos = Some((x, y));
+    aim(state, Some(target), x, y, time);
+    let ptr = state.seat.get_pointer().unwrap();
+    for pressed in [
+        smithay::backend::input::ButtonState::Pressed,
+        smithay::backend::input::ButtonState::Released,
+    ] {
+        ptr.button(
+            state,
+            &ButtonEvent {
+                button: BTN_RIGHT,
+                state: pressed,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        ptr.frame(state);
+    }
 }
 
 /// True where a swipe of several fingers may start: on the foreground app, or on nothing.
@@ -854,6 +889,7 @@ pub fn motion(state: &mut State, x: f32, y: f32, slot: TouchSlot, time: InputTim
             .contact(slot_id(slot), x, y, std::time::Instant::now());
         state.needs_render = true;
     }
+    state.two_finger_tap.motion(slot_id(slot), (x, y));
     if state.fingers.motion(slot_id(slot), (x, y), time.millis()) {
         return;
     }
@@ -939,6 +975,8 @@ pub fn frame(state: &mut State) {
 /// Once a frame: its fingers share one time, and a swipe reads its speed between moves.
 fn swipe_moved(state: &mut State) {
     if let Some((by, time)) = state.fingers.take_moved() {
+        let spread = state.fingers.spread();
+        state.swipe_spread(spread);
         state.swipe_move(by, time);
     }
 }
@@ -962,6 +1000,7 @@ pub fn cancel(state: &mut State) {
     let touch = state.touch.clone();
     touch.cancel(state);
     state.fingers.cancel();
+    state.two_finger_tap.cancel();
     // A panel let go mid-drag settles from where it is.
     if state
         .pip_drag
@@ -984,6 +1023,15 @@ pub fn up(state: &mut State, slot: TouchSlot, time: InputTime) {
         state.needs_render = true;
     }
     swipe_moved(state);
+    match state.two_finger_tap.up(slot_id(slot), time.millis()) {
+        Tapped::No => {}
+        // The app sees neither finger's tap as one of its own.
+        Tapped::Lifting => {
+            cancel_clients(state, time);
+            state.touch_targets.clear();
+        }
+        Tapped::At((x, y)) => right_click(state, x, y, time),
+    }
     match state.fingers.up(slot_id(slot)) {
         Lift::Free => {}
         Lift::Swiping => {
