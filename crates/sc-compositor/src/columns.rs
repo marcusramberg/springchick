@@ -10,6 +10,7 @@ use crate::workspaces::Tile;
 use crate::State;
 use sc_anim::Spring;
 use sc_config::style::GAP as GAP_LOGICAL;
+use sc_input::fingers::Moving;
 use sc_layout::Rect;
 
 /// Scrim over the columns that don't have the focus.
@@ -26,6 +27,9 @@ const AXIS_LOCK: f64 = 8.0;
 enum Axis {
     Columns,
     Rows,
+    /// The fingers part or close: nothing follows them, and parted far
+    /// enough they toggle fullscreen as they lift.
+    Spread,
 }
 
 /// Fingers swiping on the touchpad or the screen. It goes one way for as
@@ -38,6 +42,8 @@ pub struct Swiping {
     travel: (f32, f32),
     /// Px a second.
     velocity: (f32, f32),
+    /// `Fingers::spread`, of fingers on the screen.
+    spread: f32,
     time: u32,
     /// Where the view was caught and is now: its left edge in area widths
     /// through the columns, its offset in view heights between workspaces,
@@ -722,7 +728,9 @@ impl State {
                     self.row_slide.step(dt);
                 } else {
                     self.row_slide = RowSlide::default();
-                    self.swiping = None;
+                    self.swiping = self
+                        .swiping
+                        .filter(|s| matches!(s.axis, None | Some(Axis::Spread)));
                 }
                 Vec::new()
             }
@@ -975,17 +983,31 @@ impl State {
         fingers == self.swipe.fingers && over
     }
 
+    /// True while that many fingers coming down are the shell's: they swipe,
+    /// or over an app they spread.
+    pub(crate) fn gathers(&self, fingers: u32) -> bool {
+        self.swipes(fingers)
+            || (fingers == self.swipe.fingers && matches!(self.ui, UiState::App { .. }))
+    }
+
     /// Which way the swipe goes is settled once the fingers have moved.
     pub(crate) fn swipe_begin(&mut self, fingers: u32, time: u32) {
-        if self.swipes(fingers) {
+        if self.gathers(fingers) {
             self.swiping = Some(Swiping {
                 axis: None,
                 travel: (0.0, 0.0),
                 velocity: (0.0, 0.0),
+                spread: 0.0,
                 time,
                 start: 0.0,
                 at: 0.0,
             });
+        }
+    }
+
+    pub(crate) fn swipe_spread(&mut self, spread: f32) {
+        if let Some(s) = &mut self.swiping {
+            s.spread = spread;
         }
     }
 
@@ -1028,7 +1050,20 @@ impl State {
             Some(axis) => axis,
             None => {
                 let (x, y) = s.travel;
-                if f64::from(x.hypot(y)) < AXIS_LOCK * self.dpi {
+                if f64::from(x.hypot(y).max(s.spread.abs())) < AXIS_LOCK * self.dpi {
+                    self.swiping = Some(s);
+                    return;
+                }
+                let clear = (self.swipe.threshold * self.dpi) as f32;
+                let moving = if self.swipes(self.swipe.fingers) {
+                    sc_input::fingers::moving(s.travel, s.spread, clear)
+                } else {
+                    Moving::Spreading
+                };
+                if moving != Moving::Swiping {
+                    if moving == Moving::Spreading {
+                        s.axis = Some(Axis::Spread);
+                    }
                     self.swiping = Some(s);
                     return;
                 }
@@ -1048,6 +1083,7 @@ impl State {
             }
         };
         match axis {
+            Axis::Spread => {}
             Axis::Columns => s.at = self.workspaces.swipe_by(s.at, -by.0 / pitch),
             Axis::Rows => {
                 s.at = (s.at + by.1 / h).clamp(-1.0, 1.0);
@@ -1099,6 +1135,11 @@ impl State {
         let thrown = !cancelled && time.wrapping_sub(s.time) <= STILL_MS;
         let threshold = (self.swipe.threshold * self.dpi) as f32;
         match axis {
+            Axis::Spread => {
+                if !cancelled && s.spread >= threshold {
+                    self.toggle_fullscreen();
+                }
+            }
             Axis::Columns => {
                 let velocity = if thrown { -s.velocity.0 / pitch } else { 0.0 };
                 self.column_scroll = sc_anim::Spring::new(s.at);

@@ -25,6 +25,13 @@ pub const ICON_TAP_SLOP_PX: f32 = 12.0;
 pub const ICON_HOLD_SLOP_PX: f32 = 32.0;
 pub const SWITCHER_TAP_SLOP_PX: f32 = 15.0;
 
+/// Two fingers down and up again within this long are a tap.
+pub const TWO_FINGER_TAP_MS: u32 = 300;
+/// Travel of either finger that still counts as that tap.
+pub const TWO_FINGER_TAP_SLOP_PX: f32 = 32.0;
+/// Further apart than this they are two hands, each at something of its own.
+pub const TWO_FINGER_TAP_APART_PX: f32 = 400.0;
+
 /// Travel (fraction of width) for a slow page drag to commit.
 pub const PAGE_COMMIT_FRAC: f32 = 0.3;
 /// Page-drag speed (widths/s) that commits regardless of distance.

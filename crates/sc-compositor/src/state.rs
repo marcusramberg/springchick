@@ -342,6 +342,7 @@ pub(crate) struct State {
     pub gesture_slot: Option<smithay::backend::input::TouchSlot>,
     /// Every finger down on the touchscreen, whoever has it.
     pub fingers: sc_input::fingers::Fingers,
+    pub two_finger_tap: sc_input::fingers::TwoFingerTap,
     /// The focus there was when the first of them came down.
     pub front_before_fingers: Option<ToplevelId>,
     /// A client-routed slot that landed in an app's bar band, with its start:
@@ -852,6 +853,7 @@ impl State {
             touch_targets: HashMap::new(),
             gesture_slot: None,
             fingers: Default::default(),
+            two_finger_tap: Default::default(),
             front_before_fingers: None,
             bar_candidate: None,
             pointer_grab: false,

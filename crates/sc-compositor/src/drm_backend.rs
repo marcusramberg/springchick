@@ -32,7 +32,7 @@ use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay::reexports::drm::control::{
     connector, crtc, property, Device as ControlDevice, ModeTypeFlags,
 };
-use smithay::reexports::input::{Device, DeviceCapability, Libinput, SendEventsMode};
+use smithay::reexports::input::{ClickMethod, Device, DeviceCapability, Libinput, SendEventsMode};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
@@ -1039,6 +1039,14 @@ fn apply_pointing(device: &mut Device, pointers: sc_config::Pointers) {
     if device.config_left_handed_is_available() {
         if let Err(e) = device.config_left_handed_set(want.left_handed) {
             warn!("left-handed on {}: {e:?}", device.name());
+        }
+    }
+    if device
+        .config_click_methods()
+        .contains(&ClickMethod::Clickfinger)
+    {
+        if let Err(e) = device.config_click_set_method(ClickMethod::Clickfinger) {
+            warn!("clickfinger on {}: {e:?}", device.name());
         }
     }
 }

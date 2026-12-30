@@ -1,5 +1,7 @@
 //! The fingers down on a touchscreen, and the swipe several make together.
 
+use crate::thresholds as th;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
     /// Its own, `over` what a swipe moves or not.
@@ -25,6 +27,8 @@ pub struct Fingers {
     down: Vec<(u64, (f32, f32), Role)>,
     /// How far the swipe has gone since it was last taken, and when.
     moved: Option<((f32, f32), u32)>,
+    /// The swiping fingers' mean distance from their middle as they began.
+    began_apart: f32,
 }
 
 impl Fingers {
@@ -62,6 +66,31 @@ impl Fingers {
             f.2 = Role::Swiping;
         }
         self.moved = None;
+        self.began_apart = self.apart();
+    }
+
+    fn apart(&self) -> f32 {
+        let at: Vec<(f32, f32)> = self
+            .down
+            .iter()
+            .filter(|f| f.2 == Role::Swiping)
+            .map(|f| f.1)
+            .collect();
+        let n = at.len().max(1) as f32;
+        let mid = (
+            at.iter().map(|p| p.0).sum::<f32>() / n,
+            at.iter().map(|p| p.1).sum::<f32>() / n,
+        );
+        at.iter()
+            .map(|p| (p.0 - mid.0).hypot(p.1 - mid.1))
+            .sum::<f32>()
+            / n
+    }
+
+    /// The px the swiping fingers have each gone from their middle since they
+    /// began, between them: negative once they have closed in.
+    pub fn spread(&self) -> f32 {
+        self.apart() - self.began_apart
     }
 
     /// True for a finger that is a swipe's or is spent: nothing else gets it.
@@ -101,6 +130,91 @@ impl Fingers {
                     f.2 = Role::Spent;
                 }
                 Lift::Swiping
+            }
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// What fingers that began together are doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moving {
+    Swiping,
+    Spreading,
+    /// Parting, but no further yet than fingers settling on the glass do.
+    Unsettled,
+}
+
+/// Fingers that part or close further than they travel together are not
+/// swiping, and spread once that is `clear` px.
+pub fn moving(travel: (f32, f32), spread: f32, clear: f32) -> Moving {
+    if spread.abs() <= travel.0.hypot(travel.1) {
+        Moving::Swiping
+    } else if spread.abs() >= clear {
+        Moving::Spreading
+    } else {
+        Moving::Unsettled
+    }
+}
+
+/// What a lifting finger makes of two that came down together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tapped {
+    No,
+    /// The first of the two lifted, in time and in place.
+    Lifting,
+    /// Both are up: a tap, midway between where they came down.
+    At((f32, f32)),
+}
+
+/// Two fingers that come down close together and lift again quickly, where
+/// they landed.
+#[derive(Clone, Debug, Default)]
+pub struct TwoFingerTap {
+    down: Vec<(u64, (f32, f32))>,
+    /// Where each finger came down since none was, lifted or not.
+    landed: Vec<(f32, f32)>,
+    since: u32,
+    spoilt: bool,
+}
+
+impl TwoFingerTap {
+    /// `ok` for a finger on what a tap of two may click.
+    pub fn down(&mut self, id: u64, at: (f32, f32), time: u32, ok: bool) {
+        if self.down.is_empty() {
+            *self = Self {
+                since: time,
+                ..Self::default()
+            };
+        }
+        let far = self
+            .landed
+            .first()
+            .is_some_and(|a| (at.0 - a.0).hypot(at.1 - a.1) > th::TWO_FINGER_TAP_APART_PX);
+        self.down.push((id, at));
+        self.landed.push(at);
+        self.spoilt |= !ok || far || self.landed.len() > 2;
+    }
+
+    pub fn motion(&mut self, id: u64, at: (f32, f32)) {
+        if let Some((_, from)) = self.down.iter().find(|f| f.0 == id) {
+            self.spoilt |= (at.0 - from.0).hypot(at.1 - from.1) > th::TWO_FINGER_TAP_SLOP_PX;
+        }
+    }
+
+    pub fn up(&mut self, id: u64, time: u32) -> Tapped {
+        self.down.retain(|f| f.0 != id);
+        self.spoilt |=
+            self.landed.len() != 2 || time.wrapping_sub(self.since) > th::TWO_FINGER_TAP_MS;
+        match (self.spoilt, self.down.is_empty()) {
+            (true, _) => Tapped::No,
+            (false, false) => Tapped::Lifting,
+            (false, true) => {
+                let (a, b) = (self.landed[0], self.landed[1]);
+                Tapped::At(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0))
             }
         }
     }
@@ -216,5 +330,141 @@ mod tests {
         assert!(!f.swiping());
         assert!(!f.motion(0, (150.0, 100.0), 10));
         assert_eq!(f.up(0), Lift::Free);
+    }
+
+    #[test]
+    fn fingers_that_travel_together_have_not_spread() {
+        let mut f = three();
+        f.begin();
+        f.motion(0, (100.0, 180.0), 10);
+        f.motion(1, (200.0, 180.0), 10);
+        f.motion(2, (300.0, 180.0), 10);
+        assert_eq!(f.spread(), 0.0);
+        let (travel, _) = f.take_moved().unwrap();
+        assert_eq!(moving(travel, f.spread(), 80.0), Moving::Swiping);
+    }
+
+    #[test]
+    fn fingers_that_part_spread_by_how_far_each_goes_from_their_middle() {
+        let mut f = three();
+        f.begin();
+        f.motion(0, (40.0, 100.0), 10);
+        f.motion(2, (360.0, 100.0), 10);
+        assert_eq!(f.spread(), 40.0);
+        f.motion(0, (160.0, 100.0), 20);
+        f.motion(2, (240.0, 100.0), 20);
+        assert_eq!(f.spread(), -40.0);
+    }
+
+    #[test]
+    fn a_thumb_that_parts_from_two_fingers_spreads_though_their_middle_moves() {
+        let mut f = Fingers::default();
+        f.down(0, (0.0, 0.0), true);
+        f.down(1, (200.0, -200.0), true);
+        f.down(2, (260.0, -180.0), true);
+        f.begin();
+        f.motion(0, (-70.0, 70.0), 10);
+        f.motion(1, (306.0, -306.0), 10);
+        f.motion(2, (366.0, -286.0), 10);
+        let (travel, _) = f.take_moved().unwrap();
+        assert!(travel.0.hypot(travel.1) > 60.0);
+        assert_eq!(moving(travel, f.spread(), 80.0), Moving::Spreading);
+    }
+
+    #[test]
+    fn fingers_settling_as_they_land_have_not_spread_and_may_yet_swipe() {
+        assert_eq!(moving((3.0, 4.0), 16.0, 80.0), Moving::Unsettled);
+        assert_eq!(moving((3.0, 4.0), -16.0, 80.0), Moving::Unsettled);
+        assert_eq!(moving((30.0, 40.0), 16.0, 80.0), Moving::Swiping);
+        assert_eq!(moving((30.0, 40.0), -90.0, 80.0), Moving::Spreading);
+    }
+
+    fn two_down() -> TwoFingerTap {
+        let mut t = TwoFingerTap::default();
+        t.down(0, (500.0, 400.0), 1000, true);
+        t.down(1, (560.0, 420.0), 1030, true);
+        t
+    }
+
+    #[test]
+    fn two_fingers_down_and_up_tap_midway_between_them() {
+        let mut t = two_down();
+        t.motion(0, (504.0, 398.0));
+        assert_eq!(t.up(1, 1100), Tapped::Lifting);
+        assert_eq!(t.up(0, 1120), Tapped::At((530.0, 410.0)));
+    }
+
+    #[test]
+    fn one_finger_does_not_tap_for_two() {
+        let mut t = TwoFingerTap::default();
+        t.down(0, (500.0, 400.0), 1000, true);
+        assert_eq!(t.up(0, 1050), Tapped::No);
+    }
+
+    #[test]
+    fn fingers_that_stay_down_too_long_do_not_tap() {
+        let mut t = two_down();
+        assert_eq!(t.up(1, 1100), Tapped::Lifting);
+        assert_eq!(t.up(0, 1000 + th::TWO_FINGER_TAP_MS + 1), Tapped::No);
+        let mut t = two_down();
+        assert_eq!(t.up(1, 1000 + th::TWO_FINGER_TAP_MS + 1), Tapped::No);
+        assert_eq!(t.up(0, 1000 + th::TWO_FINGER_TAP_MS + 2), Tapped::No);
+    }
+
+    #[test]
+    fn a_finger_that_moves_does_not_tap() {
+        let mut t = two_down();
+        t.motion(1, (560.0, 420.0 + th::TWO_FINGER_TAP_SLOP_PX + 1.0));
+        assert_eq!(t.up(1, 1100), Tapped::No);
+        assert_eq!(t.up(0, 1120), Tapped::No);
+    }
+
+    #[test]
+    fn a_third_finger_spoils_the_tap() {
+        let mut t = two_down();
+        t.down(2, (620.0, 400.0), 1040, true);
+        assert_eq!(t.up(2, 1080), Tapped::No);
+        assert_eq!(t.up(1, 1100), Tapped::No);
+        assert_eq!(t.up(0, 1120), Tapped::No);
+        let mut t = two_down();
+        assert_eq!(t.up(1, 1100), Tapped::Lifting);
+        t.down(1, (560.0, 420.0), 1150, true);
+        assert_eq!(t.up(1, 1200), Tapped::No);
+        assert_eq!(t.up(0, 1220), Tapped::No);
+    }
+
+    #[test]
+    fn a_finger_on_what_takes_no_click_spoils_the_tap() {
+        let mut t = TwoFingerTap::default();
+        t.down(0, (500.0, 400.0), 1000, true);
+        t.down(1, (560.0, 420.0), 1030, false);
+        assert_eq!(t.up(1, 1100), Tapped::No);
+        assert_eq!(t.up(0, 1120), Tapped::No);
+    }
+
+    #[test]
+    fn two_hands_far_apart_do_not_tap() {
+        let mut t = TwoFingerTap::default();
+        t.down(0, (200.0, 400.0), 1000, true);
+        t.down(
+            1,
+            (200.0 + th::TWO_FINGER_TAP_APART_PX + 1.0, 400.0),
+            1030,
+            true,
+        );
+        assert_eq!(t.up(1, 1100), Tapped::No);
+        assert_eq!(t.up(0, 1120), Tapped::No);
+    }
+
+    #[test]
+    fn a_tap_follows_a_spoilt_one_once_every_finger_has_lifted() {
+        let mut t = two_down();
+        t.motion(0, (900.0, 400.0));
+        assert_eq!(t.up(0, 1100), Tapped::No);
+        assert_eq!(t.up(1, 1120), Tapped::No);
+        t.down(0, (500.0, 400.0), 2000, true);
+        t.down(1, (560.0, 420.0), 2030, true);
+        assert_eq!(t.up(0, 2100), Tapped::Lifting);
+        assert_eq!(t.up(1, 2120), Tapped::At((530.0, 410.0)));
     }
 }
