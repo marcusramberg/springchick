@@ -89,9 +89,9 @@ impl CompositorHandler for State {
         // A new wp_content_type tag drives the auto-landscape hint.
         if self.app_focus_surface().as_ref() == Some(surface) {
             self.refresh_landscape_hint();
-            // The first commit at the turned size ends the rotation fade.
-            self.note_rotation_commit(surface);
         }
+        // The first commit at the turned size ends the rotation fade.
+        self.note_rotation_commit(surface);
     }
 }
 

@@ -836,7 +836,12 @@ impl State {
             closing: self.layers.closing_view(),
             card_layers: (docked, self.card_layer_host.clone()),
             card_chrome,
-            dim: self.rotation_fade.dim(std::time::Instant::now()),
+            // keep orientation when locked upright
+            dim: if self.lock_upright() {
+                0.0
+            } else {
+                self.rotation_fade.dim(std::time::Instant::now())
+            },
         }
     }
 

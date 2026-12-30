@@ -1827,11 +1827,10 @@ fn draw_locked(
     size: Size<i32, Physical>,
     ctx: &mut DrawCtx<'_>,
 ) -> Result<Vec<Rectangle<i32, Physical>>, SwapBuffersError> {
-    let damage = Rectangle::from_size(size);
-    ctx.skia
-        .begin_frame(crate::rotation::Rotation::None, size, ctx.skia_flip_y);
+    let view = Rectangle::from_size(ctx.view(size));
+    ctx.skia.begin_frame(ctx.rotation, size, ctx.skia_flip_y);
 
-    // Configured at the output's logical size, so drawn from the origin.
+    // Configured at the view's logical size, so drawn from the origin.
     let elements = ctx
         .prep
         .lock_surface
@@ -1839,7 +1838,7 @@ fn draw_locked(
         .map(|surface| surface_elements(renderer, surface, (0, 0), ctx.app_scale, 1.0))
         .unwrap_or_default();
 
-    let mut frame = renderer.render(framebuffer, size, ctx.transform)?;
+    let mut frame = renderer.render(framebuffer, size, ctx.base())?;
     // Black without a surface: an idle-looking backdrop would hide a dead
     // lock client. Under one, what Home has, for a locker that leaves it
     // showing.
@@ -1847,15 +1846,15 @@ fn draw_locked(
         Some(_) => ctx.skia.theme.background,
         None => 0,
     };
-    frame.clear(opaque(ground), &[damage])?;
+    frame.clear(opaque(ground), &[view])?;
     if let Some(tex) = ctx
         .wallpaper
         .texture()
         .filter(|_| ctx.prep.lock_surface.is_some())
     {
-        draw_wallpaper(&mut frame, tex, damage)?;
+        draw_wallpaper(&mut frame, tex, view)?;
     }
-    if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &elements, &[damage]) {
+    if let Err(e) = draw_render_elements(&mut frame, ctx.app_scale, &elements, &[view]) {
         warn!(?e, "failed to draw lock surface");
     }
     let _sync = frame.finish()?;
@@ -1874,12 +1873,13 @@ fn draw_locked(
         ctx.skia
             .draw_cursor(x, y, crate::skia_gl::CursorShape::Arrow);
     }
+    ctx.skia.draw_screen_dim(ctx.prep.dim);
 
     ctx.skia.end_frame();
     if let Some(surface) = &ctx.prep.lock_surface {
         collect_surface_obligations(surface, ctx);
     }
-    Ok(vec![damage])
+    Ok(vec![Rectangle::from_size(size)])
 }
 
 pub fn send_frames_surface_tree(surface: &WlSurface, time: u32) {

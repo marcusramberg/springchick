@@ -1330,9 +1330,14 @@ impl State {
         (u.x, u.y)
     }
 
-    /// The lock screen is always upright.
+    /// A lock screen that holds the view upright, whatever `rotation` reads.
+    pub(crate) fn lock_upright(&self) -> bool {
+        let sensor = self.panel.as_ref().is_some_and(|p| p.fingerprint.is_some());
+        self.session_lock.is_locked() && !rotation::lock_turns(self.rotate_ui, sensor)
+    }
+
     pub(crate) fn view_rotation(&self) -> rotation::Rotation {
-        if self.session_lock.is_locked() {
+        if self.lock_upright() {
             rotation::Rotation::None
         } else {
             self.rotation

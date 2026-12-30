@@ -1018,7 +1018,7 @@ impl State {
             .map(|tid| self.window_logical(Some(tid), usable))
             .collect();
         // What the geometry followed: the layer map arranges against the view,
-        // which is upright while locked however `rotation` reads.
+        // which an upright lock holds however `rotation` reads.
         let orientation = self.view_rotation();
         // Only the app in front (and the one just left, so its card stays
         // right) and the columns beside it need the OSK zone. The rest are
@@ -1379,6 +1379,7 @@ impl State {
         // The grid springs hold targets for the old view. Clearing makes
         // `advance_frame` re-seed them snapped, not fly across the screen.
         self.grid_anim.clear();
+        self.configure_lock_surface();
         let (_, vh) = self.output_size();
         // With the turn, or the anchor is configured for the old rail and
         // the fade waits on a size that is replaced a frame later.
@@ -1386,8 +1387,8 @@ impl State {
         // False for a LeftUp->RightUp swap: same height, so the layer map and
         // every window size are already right.
         if self.layers.set_view_height(vh as f32, self.dpi) || rail {
-            // Not for one fullscreen app's turn, nor the lock's turn back.
-            let all = rail || self.rotate_ui && !self.session_lock.is_locked();
+            // Not for one fullscreen app's turn, nor an upright lock's turn back.
+            let all = rail || self.rotate_ui && !self.lock_upright();
             self.reconfigure_toplevels(self.layers.settled_usable(), all);
             self.reconstrain_popups();
         }
@@ -1427,7 +1428,7 @@ impl State {
     }
 
     pub(crate) fn tick_rotation(&mut self, now: std::time::Instant) {
-        // A session lock turns the view back without touching `rotation`.
+        // An upright lock turns the view back without touching `rotation`.
         self.sync_output_transform();
         if let Some(orientation) = self.orientation_settle.poll(now) {
             self.apply_device_orientation(orientation, now);
@@ -1478,6 +1479,11 @@ impl State {
             .then(|| self.rotation_anchor().flatten())
             .flatten()
             .and_then(|tid| self.reconfigure_anchor(tid));
+        // The lock surface covers the app, so the fade waits for its redraw.
+        let configured = match self.session_lock.wl_surface() {
+            Some(_) if changed => Some(self.lock_size()),
+            _ => configured,
+        };
         self.rotation_await_size = configured;
         if configured.is_none() {
             // Nothing to wait for; don't sit out `Fade::MAX_WAIT` on black.
@@ -1490,7 +1496,9 @@ impl State {
         let Some(want) = self.rotation_await_size else {
             return;
         };
-        if self.app_focus_surface().as_ref() != Some(surface) {
+        let awaited = self.session_lock.wl_surface().cloned();
+        let awaited = awaited.or_else(|| self.app_focus_surface());
+        if awaited.as_ref() != Some(surface) {
             return;
         }
         let size = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| {
