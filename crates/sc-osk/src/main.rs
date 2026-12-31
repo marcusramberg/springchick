@@ -61,6 +61,7 @@ use osk::{Osk, Out};
 
 /// Apps that get Esc/Ctrl/Alt/Super and terminal paste (Ctrl+Shift+V).
 const TERMINALS: &[&str] = &[
+    "rex",
     "foot",
     "footclient",
     "org.codeberg.dnkl.foot",
