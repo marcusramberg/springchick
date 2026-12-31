@@ -2,7 +2,9 @@
 //! drained once a tick. The accelerometer is only claimed while an app is
 //! fullscreen: a claim keeps the sensor powered. Any failure means no rotation.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dbus::arg::{RefArg, Variant};
@@ -82,11 +84,39 @@ pub fn spawn() -> Option<Sensor> {
     })
 }
 
-fn has_accelerometer(conn: &Connection) -> bool {
-    let proxy = conn.with_proxy(SERVICE, PATH, CALL_TIMEOUT);
-    proxy
-        .get::<bool>(IFACE, "HasAccelerometer")
-        .unwrap_or(false)
+#[derive(Default)]
+struct Claim {
+    wanted: bool,
+    held: bool,
+    refused: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Claim,
+    Release,
+}
+
+impl Claim {
+    fn want(&mut self, wanted: bool) {
+        self.wanted = wanted;
+        self.refused = false;
+    }
+
+    /// iio-sensor-proxy keeps its claims in memory, and some devices restart
+    /// it at boot and around every sleep.
+    fn proxy_started(&mut self) {
+        self.held = false;
+        self.refused = false;
+    }
+
+    fn step(&self) -> Option<Step> {
+        match (self.wanted, self.held) {
+            (true, false) if !self.refused => Some(Step::Claim),
+            (false, true) => Some(Step::Release),
+            _ => None,
+        }
+    }
 }
 
 /// Unreadable reads as `Undefined`, which does not rotate.
@@ -102,7 +132,7 @@ fn read_orientation(conn: &Connection) -> DeviceOrientation {
 }
 
 /// The polkit action is `allow_active`: an SSH-started compositor gets
-/// `AccessDenied`. Logged once, never retried.
+/// `AccessDenied`.
 fn claim(conn: &Connection) -> bool {
     let proxy = conn.with_proxy(SERVICE, PATH, CALL_TIMEOUT);
     match proxy.method_call::<(), _, _, _>(IFACE, "ClaimAccelerometer", ()) {
@@ -129,11 +159,6 @@ fn worker(tx: &Sender<DeviceOrientation>, rx: &Receiver<Cmd>) {
             return;
         }
     };
-    if !has_accelerometer(&conn) {
-        debug!(target: "springchick::debug", "iio-sensor-proxy reports no accelerometer; rotation stays portrait");
-        return;
-    }
-    info!(target: "springchick::debug", "accelerometer available; rotation follows the device");
     run(conn, tx, rx);
 }
 
@@ -159,35 +184,115 @@ fn run(conn: Connection, tx: &Sender<DeviceOrientation>, rx: &Receiver<Cmd>) {
         return;
     }
 
-    let mut claimed = false;
-    loop {
-        match rx.try_recv() {
-            Ok(Cmd::Wanted(true)) if !claimed => {
-                claimed = claim(&conn);
-                if claimed {
-                    // The signal only fires on changes; seed the current value.
-                    let _ = tx.send(read_orientation(&conn));
-                }
+    let started = Arc::new(AtomicBool::new(false));
+    let seen = started.clone();
+    let rule = MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged")
+        .with_sender("org.freedesktop.DBus");
+    let matched = conn.add_match(
+        rule,
+        move |(name, _, owner): (String, String, String), _, _| {
+            if name == SERVICE && !owner.is_empty() {
+                seen.store(true, Ordering::Relaxed);
             }
-            Ok(Cmd::Wanted(false)) if claimed => {
+            true
+        },
+    );
+    if let Err(e) = matched {
+        warn!(%e, "could not watch for iio-sensor-proxy; orientation will not update");
+        return;
+    }
+
+    let mut state = Claim::default();
+    loop {
+        if started.swap(false, Ordering::Relaxed) {
+            state.proxy_started();
+        }
+        match rx.try_recv() {
+            Ok(Cmd::Wanted(wanted)) => state.want(wanted),
+            Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {}
+        }
+        match state.step() {
+            Some(Step::Claim) => {
+                state.held = claim(&conn);
+                state.refused = !state.held;
+                let _ = tx.send(if state.held {
+                    // The signal only fires on changes; seed the current value.
+                    read_orientation(&conn)
+                } else {
+                    // Unclaimed: report unrotated.
+                    DeviceOrientation::Normal
+                });
+            }
+            Some(Step::Release) => {
                 release(&conn);
-                claimed = false;
+                state.held = false;
                 // Unclaimed: report unrotated.
                 let _ = tx.send(DeviceOrientation::Normal);
             }
-            Ok(Cmd::Wanted(_)) => {}
-            Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => break,
-            Err(TryRecvError::Empty) => {}
+            None => {}
         }
         if let Err(e) = conn.process(POLL) {
             warn!(%e, "sensor connection error; giving up on orientation");
             break;
         }
     }
-    if claimed {
+    if state.held {
         release(&conn);
     }
     debug!("sensor thread stopped");
 }
 
 type PropMap = std::collections::HashMap<String, Variant<Box<dyn RefArg>>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_proxy_is_asked_for_the_claim_the_old_one_held() {
+        let mut claim = Claim {
+            wanted: true,
+            held: true,
+            refused: false,
+        };
+        assert_eq!(claim.step(), None);
+        claim.proxy_started();
+        assert_eq!(claim.step(), Some(Step::Claim));
+    }
+
+    #[test]
+    fn a_refusal_stands_until_the_proxy_is_a_new_one() {
+        let mut claim = Claim {
+            wanted: true,
+            held: false,
+            refused: true,
+        };
+        assert_eq!(claim.step(), None);
+        claim.proxy_started();
+        assert_eq!(claim.step(), Some(Step::Claim));
+    }
+
+    #[test]
+    fn a_refused_claim_is_asked_for_again_when_it_is_wanted_again() {
+        let mut claim = Claim {
+            wanted: true,
+            held: false,
+            refused: true,
+        };
+        claim.want(false);
+        assert_eq!(claim.step(), None);
+        claim.want(true);
+        assert_eq!(claim.step(), Some(Step::Claim));
+    }
+
+    #[test]
+    fn a_claim_nobody_wants_is_released() {
+        let claim = Claim {
+            wanted: false,
+            held: true,
+            refused: false,
+        };
+        assert_eq!(claim.step(), Some(Step::Release));
+    }
+}
