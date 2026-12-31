@@ -67,6 +67,20 @@ impl CompositorHandler for State {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        // smithay holds a wp_commit_timing commit until a frame releases it,
+        // and calls `commit` only then.
+        // shortcut: one frame only, so a later time waits for the next draw; render until that time if a client needs it.
+        smithay::wayland::compositor::add_pre_commit_hook::<Self, _>(
+            surface,
+            |state, _dh, surface| {
+                if crate::pacing::is_timed(surface) && state.commit_affects_frame(surface) {
+                    state.needs_render = true;
+                }
+            },
+        );
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.join_on_first_buffer(surface);

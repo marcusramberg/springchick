@@ -6,9 +6,11 @@
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::{Monotonic, Time};
-use smithay::wayland::commit_timing::{CommitTimerBarrierStateUserData, Timestamp};
+use smithay::wayland::commit_timing::{
+    CommitTimerBarrierStateUserData, CommitTimerStateUserData, Timestamp,
+};
 use smithay::wayland::compositor::CompositorHandler;
-use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
+use smithay::wayland::compositor::{with_states, with_surface_tree_downward, TraversalAction};
 use smithay::wayland::fifo::FifoBarrierCachedState;
 
 use crate::state::State;
@@ -36,6 +38,22 @@ pub fn signal_fifo(surface: &WlSurface, unblocked: &mut Vec<Client>) {
         },
         |_, _, &()| true,
     );
+}
+
+/// Whether a commit on `surface` has a `wp_commit_timing` time, before or
+/// after smithay's hook moves it to the barrier.
+pub fn is_timed(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        let asked = states
+            .data_map
+            .get::<CommitTimerStateUserData>()
+            .is_some_and(|timer| timer.borrow().timestamp.is_some());
+        let held = states
+            .data_map
+            .get::<CommitTimerBarrierStateUserData>()
+            .is_some_and(|timers| timers.lock().unwrap().next_deadline().is_some());
+        asked || held
+    })
 }
 
 /// Release every commit timed for `target` (the frame being composited) or
