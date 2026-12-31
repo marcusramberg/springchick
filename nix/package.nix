@@ -3,6 +3,7 @@
   stdenv,
   rustPlatform,
   fetchurl,
+  runCommand,
   makeWrapper,
   pkg-config,
   python3,
@@ -89,6 +90,13 @@ let
     sv = "sha256-7d9RXP8jXKpqnWQDl95nO8S8sTYgv+Xmwe1IiLLZITU=";
     tr = "sha256-pLY49Vxw5e8f4MFFDasOwWq1VAVlPnd0+9LyREQd5Wg=";
   };
+  predict = runCommand "springchick-predict" { nativeBuildInputs = [ python3 ]; } ''
+    mkdir -p $out
+    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: b64: ''
+      base64 -d ${b64} > ${name}.combined.gz
+      python3 ${../scripts/aosp-wordlist.py} ${name}.combined.gz > $out/${name}.txt
+    '') predictLists)}
+  '';
 
   skiaBinariesHashes = {
     "aarch64-unknown-linux-gnu" = "sha256-Kon6K/vpEbS0/9Y1tlCw/kwpWtAJfGSec2+IPVZV2yk=";
@@ -367,12 +375,7 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/lib/systemd/user/termxy.service \
       --replace-fail '@bin@' "$out/bin"
 
-    mkdir -p $out/share/springchick/predict
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: b64: ''
-      base64 -d ${b64} > ${name}.combined.gz
-      python3 ${../scripts/aosp-wordlist.py} ${name}.combined.gz \
-        > $out/share/springchick/predict/${name}.txt
-    '') predictLists)}
+    ln -s ${predict} $out/share/springchick/predict
 
     # Starts springchick.service (Type=notify) instead of exec'ing the
     # compositor, so the service's BindsTo can raise graphical-session.target.
