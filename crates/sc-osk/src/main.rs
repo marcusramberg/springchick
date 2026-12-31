@@ -87,6 +87,14 @@ fn is_prose(bar: Bar, field: Option<u32>) -> bool {
     bar != Bar::Terminal && field.is_some_and(|purpose| PROSE_PURPOSES.contains(&purpose))
 }
 
+/// Seconds. eframe drops text input for one frame when a redraw is 250 ms overdue.
+const HIDE_HOLD: f64 = 0.15;
+
+/// When the keyboard hides: the earlier of `held` and `due`.
+fn hide_at(held: Option<f64>, wanted: bool, shown: bool, due: f64) -> Option<f64> {
+    (shown && !wanted).then(|| held.map_or(due, |held| held.min(due)))
+}
+
 /// Every input to [`grid::layout`] but the keymap, which invalidates by hand.
 type GridKey = (Page, Bar, bool, u32, u32, u32, usize);
 
@@ -122,6 +130,7 @@ struct App {
     haptics: Option<sc_haptics::Haptics>,
     im: Option<ZwpInputMethodV2>,
     pending_active: bool,
+    hide_at: Option<f64>,
     /// The shell asks for the keyboard, for a field of its own.
     shell_wants: bool,
     pending_purpose: u32,
@@ -197,6 +206,7 @@ fn main() {
             .flatten(),
         im: None,
         pending_active: false,
+        hide_at: None,
         shell_wants: false,
         pending_purpose: 0,
         im_serial: 0,
@@ -251,6 +261,7 @@ fn main() {
             .deadline()
             .into_iter()
             .chain(frame)
+            .chain(app.hide_at)
             .reduce(f64::min)
             .map(|d| {
                 let s = (d - app.now()).max(0.0);
@@ -287,7 +298,10 @@ fn main() {
             if wants && app.layer.is_none() {
                 app.osk.page = Page::Letters;
             }
-            app.follow(&qh);
+            app.follow(&qh, 0.0);
+        }
+        if app.hide_at.is_some_and(|at| app.now() >= at) {
+            app.hide();
         }
         if TOGGLE.swap(false, Ordering::Relaxed) {
             if app.layer.is_some() {
@@ -370,14 +384,18 @@ impl App {
         self.height = h;
     }
 
-    /// Up for a focused text field or for the shell's own, down for neither.
-    fn follow(&mut self, qh: &QueueHandle<Self>) {
+    /// Up for a focused text field or for the shell's own, down `hold` seconds after neither.
+    fn follow(&mut self, qh: &QueueHandle<Self>, hold: f64) {
         let wanted = self.pending_active || self.shell_wants;
         if wanted && self.layer.is_none() {
             self.show(qh);
-        } else if !wanted && self.layer.is_some() {
-            self.hide();
         }
+        self.hide_at = hide_at(
+            self.hide_at,
+            wanted,
+            self.layer.is_some(),
+            self.now() + hold,
+        );
     }
 
     fn output_size(&self) -> (i32, i32) {
@@ -413,6 +431,7 @@ impl App {
         // A new text field is a new word, and the old one's text is gone.
         self.tracker.clear();
         self.strip.clear();
+        self.hide_at = None;
         self.layer = None;
         self.width = 0;
     }
@@ -988,7 +1007,7 @@ impl Dispatch2<ZwpInputMethodV2, App> for ImData {
                         Page::Letters
                     };
                 }
-                app.follow(qh);
+                app.follow(qh, HIDE_HOLD);
             }
             Event::Unavailable => {
                 eprintln!("sc-osk: another input method holds the seat; start with --show");
@@ -1072,5 +1091,29 @@ mod tests {
         assert!(!is_prose(Bar::Default, Some(PIN)));
         assert!(!is_prose(Bar::Terminal, Some(0)));
         assert!(!is_prose(Bar::Default, None));
+    }
+
+    #[test]
+    fn a_field_back_within_the_hold_keeps_the_keyboard_up() {
+        let going = hide_at(None, false, true, 1.0 + HIDE_HOLD);
+        assert_eq!(going, Some(1.0 + HIDE_HOLD));
+        assert_eq!(hide_at(going, true, true, 1.02 + HIDE_HOLD), None);
+    }
+
+    #[test]
+    fn a_second_deactivate_does_not_put_the_hide_off() {
+        let going = hide_at(None, false, true, 1.0 + HIDE_HOLD);
+        assert_eq!(hide_at(going, false, true, 1.1 + HIDE_HOLD), going);
+    }
+
+    #[test]
+    fn the_shell_closing_its_field_hides_at_once() {
+        let going = hide_at(None, false, true, 1.0 + HIDE_HOLD);
+        assert_eq!(hide_at(going, false, true, 1.05), Some(1.05));
+    }
+
+    #[test]
+    fn a_hidden_keyboard_has_nothing_to_hide() {
+        assert_eq!(hide_at(None, false, false, 1.0), None);
     }
 }
